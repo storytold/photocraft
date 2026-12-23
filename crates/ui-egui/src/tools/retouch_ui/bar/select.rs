@@ -16,11 +16,11 @@ use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use egui::Color32;
 
-use super::heal::check;
+use super::heal::{check, choose};
 use crate::PhotocraftApp;
 use crate::option_cells::{hint, number};
 use crate::panels::options_bar::selection::select_subject;
-use crate::state::{ObjectFinderMode, OverlayShow, QuickSelectionMode};
+use crate::state::{ObjectFinderMode, ObjectSelectionMode, OverlayShow, QuickSelectionMode};
 
 /// Quick Selection's New / Add / Subtract segments (#12925), after the preset picker: its own
 /// mode in the tool options, without Intersect, apart from the per-tool modes the other selection
@@ -184,11 +184,15 @@ fn finder_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAle
 }
 
 /// Object Selection's options: the selection operation (#12853), Refresh, the Show all objects
-/// toggle and the gear menu with its Overlay Options section, Sample All Layers and Hard Edge.
+/// toggle and the gear menu with its Overlay Options section, Mode (Rectangle / Lasso), Sample All
+/// Layers and Hard Edge.
 pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
     let alert = finder_buttons(app, ui);
+    Divider::vertical().show(ui);
+    let modes = [Entry::new(ObjectSelectionMode::Rectangle, tl!("Rectangle").to_string()), Entry::new(ObjectSelectionMode::Lasso, tl!("Lasso").to_string())];
+    choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => object_selection_mode), &modes, true, None);
     let (sample_all, hard_edge) = bind_tracked!(app.ui.tool_options => sample_all.object_selection, object_hard_edge);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     check(ui, tl!("Hard Edge"), hard_edge, true, None);

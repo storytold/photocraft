@@ -22,7 +22,7 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tool_feedback;
 use crate::retouch_ui::{self, PatchPress};
-use crate::state::Tool;
+use crate::state::{ObjectSelectionMode, Tool};
 
 /// The retouch gestures in progress.
 #[derive(Default)]
@@ -38,6 +38,8 @@ pub(crate) struct RetouchTools {
     offset: Option<[i32; 2]>,
     /// The outline a Patch or Content-Aware Move press outside the selection draws.
     lasso: LassoTool,
+    /// The freehand polygon points collected while Object Selection drags in Lasso mode.
+    object_lasso_points: Vec<[f64; 2]>,
     /// The outline drag of an Object Selection press inside the selection (see `RetouchTool::drags_outline`).
     drag: InsideSelectionDrag,
 }
@@ -74,16 +76,17 @@ impl RetouchTools {
 
 /// The retouch tool for the selected tool (Patch, Content-Aware Move, Red Eye or Object Selection).
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut RetouchTools, _host: CanvasHost) -> FamilyTool<'a> {
-    let (tool, probe, bar, finder) = scope.with_app(|app| {
+    let (tool, probe, bar, finder, object_lasso) = scope.with_app(|app| {
         let tool = app.ui.tool;
         let bar = tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true);
         // Indexed Color and Bitmap refuse Object Selection: the press must reach `finish_object_selection` for the
         // tool's alert (#12867), never deselect or move the outline.
         let refused = app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode).is_some());
-        (tool, PcSelection::of(app), bar, app.ui.tool_options.object_finder && !refused)
+        let object_lasso = tool == Tool::ObjectSelection && app.ui.tool_options.object_selection_mode == ObjectSelectionMode::Lasso;
+        (tool, PcSelection::of(app), bar, app.ui.tool_options.object_finder && !refused, object_lasso)
     });
     state.drag.operation(bar);
-    Box::new(RetouchTool { scope, state: RefCell::new(state), tool, probe, bar, finder })
+    Box::new(RetouchTool { scope, state: RefCell::new(state), tool, probe, bar, finder, object_lasso })
 }
 
 /// A Red Eye click. CMYK, Grayscale and Indexed Color documents get the reference's alert (#12575); the alert host
@@ -160,6 +163,8 @@ struct RetouchTool<'a> {
     bar: SelectionOperation,
     /// Object Selection can drag the outline: Object Finder is on and the document's mode allows the tool.
     finder: bool,
+    /// Object Selection is in Lasso mode (freehand polygon outline instead of rectangle).
+    object_lasso: bool,
 }
 
 impl RetouchTool<'_> {
@@ -214,6 +219,10 @@ impl CanvasTool for RetouchTool<'_> {
             state.last = at;
             state.shift = mods.shift;
             state.offset = None;
+            state.object_lasso_points.clear();
+            if self.object_lasso {
+                state.object_lasso_points.push(at);
+            }
             return ToolAction::Claimed;
         }
         if self.lassos() {
@@ -240,6 +249,12 @@ impl CanvasTool for RetouchTool<'_> {
             state.last = at;
             state.shift = shift;
             state.offset = offset;
+            if self.object_lasso {
+                let append = state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
+                if append {
+                    state.object_lasso_points.push(at);
+                }
+            }
             self.offset_readout(&state, cx);
         } else if self.lassos() {
             state.lasso.pass(&self.probe).drag(pointer, cx);
@@ -264,8 +279,14 @@ impl CanvasTool for RetouchTool<'_> {
         let start = press.start;
         state.last = end;
         state.shift = mods.shift;
+        let mut lasso_points = std::mem::take(&mut state.object_lasso_points);
+        if self.object_lasso && lasso_points.last().is_none_or(|last| *last != end) {
+            lasso_points.push(end);
+        }
+        let object_lasso = self.object_lasso;
         self.scope.with_app(|app| match tool {
-            // The rectangle combines as its press decided, as the cursor's badge showed.
+            // The rectangle or lasso combines as its press decided, as the cursor's badge showed.
+            Tool::ObjectSelection if object_lasso => retouch_ui::finish_object_selection_lasso(app, start, end, &lasso_points, press.modifiers),
             Tool::ObjectSelection => retouch_ui::finish_object_selection(app, start, end, press.modifiers),
             // A click with no drag moves nothing.
             _ if end == start => {}
@@ -289,6 +310,7 @@ impl CanvasTool for RetouchTool<'_> {
         let mut state = self.state.borrow_mut();
         state.press = None;
         state.offset = None;
+        state.object_lasso_points.clear();
         state.drag.cancel(&self.probe, reason, cx);
         if self.lassos() {
             state.lasso.pass(&self.probe).cancel(reason, cx);
@@ -301,14 +323,37 @@ impl CanvasTool for RetouchTool<'_> {
         } else if self.tool == Tool::ObjectSelection {
             let state = self.state.borrow();
             let Some(press) = state.press().filter(|press| press.tool == Tool::ObjectSelection) else { return };
+            let Some(space) = cx.space() else { return };
+            let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
+            if self.object_lasso {
+                let mut doc_pts = state.object_lasso_points.clone();
+                let last = state.last_point();
+                if doc_pts.last().is_none_or(|p| *p != last) {
+                    doc_pts.push(last);
+                }
+                if doc_pts.len() < 2 {
+                    return;
+                }
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = (doc_pts[0][0], doc_pts[0][1], doc_pts[0][0], doc_pts[0][1]);
+                for &[px, py] in &doc_pts {
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                }
+                if (max_x - min_x).max(max_y - min_y) < minimum {
+                    return;
+                }
+                let points: Vec<_> = doc_pts.into_iter().map(|[x, y]| space.view.to_screen(Point::new(x, y))).collect();
+                cx.marching_ants(&points, true);
+                return;
+            }
             let [x, y] = press.start;
             let [last_x, last_y] = state.last_point();
             let rect = craft::behavior::kurbo::Rect::from_points(Point::new(x, y), Point::new(last_x, last_y));
-            let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
             if rect.width() < minimum || rect.height() < minimum {
                 return;
             }
-            let Some(space) = cx.space() else { return };
             let points = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x1, rect.y1), (rect.x0, rect.y1)].map(|(x, y)| space.view.to_screen(Point::new(x, y)));
             cx.marching_ants(&points, true);
         }
@@ -374,7 +419,7 @@ impl CanvasTool for RetouchTool<'_> {
     /// Content-Aware Move lasso takes them as the lasso says.
     fn takes_every_move(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        state.drag.active() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
+        state.drag.active() || (self.object_lasso && state.press.is_some()) || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
     }
 
     fn command_form(&self) -> ToolPath {

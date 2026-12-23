@@ -561,6 +561,12 @@ pub fn find_object_in_rect(doc: &Document, layer: Option<LayerId>, all_layers: b
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, OBJECT_SELECT_WORK_PX))
 }
 
+/// Object Selection's lasso search: the object GrabCut finds inside the polygon `points` (document
+/// pixels), sampling `layer` (or the composite).
+pub fn find_object_in_lasso(doc: &Document, layer: Option<LayerId>, all_layers: bool, points: &[(f32, f32)]) -> Option<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select_lasso(smp, doc.bounds(), points, OBJECT_SELECT_WORK_PX))
+}
+
 /// Working-resolution budget (pixels) of [`find_object_in_rect`].
 const OBJECT_SELECT_WORK_PX: usize = 160_000;
 
@@ -1175,12 +1181,37 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(v)) => *v,
         Some(_) => return Err(bad("select.object", "`recordEmptyArea` must be true or false")),
     };
+    if p.get("points").is_some() {
+        let pts = points(p);
+        if pts.len() < 3 || pts.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+            return Err(bad("select.object", "`points` needs at least 3 finite [x, y] pairs"));
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &(x, y) in &pts {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let clamp = |v: f32| v.clamp(-1e7, 1e7) as i32;
+        let all_layers = b(p, "sampleAllLayers", false);
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let canvas = d.doc.bounds();
+        let bbox = Rect::new(clamp(min_x.floor()), clamp(min_y.floor()), clamp(max_x.ceil()), clamp(max_y.ceil())).intersect(&canvas);
+        if record_empty && (bbox.is_empty() || no_sampled_pixels(&d.doc, d.active_layer, all_layers, bbox)) {
+            let selected = s.edit("Object Selection", |doc, _| Ok(doc.selection.is_some()))?;
+            return Ok(json!({ "selected": selected, "changed": false }));
+        }
+        check_sampled_pixels(&d.doc, d.active_layer, all_layers, bbox)?;
+        let found = find_object_in_lasso(&d.doc, d.active_layer, all_layers, &pts);
+        return apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"));
+    }
     if p.get("rect").is_none()
         && let Some(pt) = point_param(p)
     {
         return object_at_point(s, p, pt);
     }
-    let rect = rect_param(p).ok_or_else(|| bad("select.object", "needs \"rect\": [x, y, w, h] or \"point\": [x, y]"))?;
+    let rect = rect_param(p).ok_or_else(|| bad("select.object", "needs \"rect\": [x, y, w, h], \"points\": [[x, y], ...], or \"point\": [x, y]"))?;
     let all_layers = b(p, "sampleAllLayers", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // The tool's drag over an empty area: the reference application finds nothing but still
@@ -1445,7 +1476,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.object",
             "Object Selection",
             [],
-            r##"{"rect":[x,y,w,h]? (takes precedence),"point":[x,y]? (supply a point or a rect),"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
+            r##"{"rect":[x,y,w,h]?,"points":[[x,y],…]? (lasso polygon, ≥3 points),"point":[x,y]? (supply points, a rect, or a point),"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect or lasso where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
             has_doc,
             object_selection
         ),

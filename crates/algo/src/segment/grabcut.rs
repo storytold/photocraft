@@ -138,6 +138,78 @@ pub fn object_select(sampler: &dyn Sampler, canvas: Rect, rect: Rect, work_px: u
     super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
 }
 
+/// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
+/// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
+/// pixels, then re-cuts the boundary at full resolution. `canvas` bounds the analysis.
+pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<Region> {
+    if points.len() < 3 || points.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+        return None;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(x, y) in points {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let clamp = |v: f32| v.clamp(-1e7, 1e7) as i32;
+    let bbox = Rect::new(clamp(min_x.floor()), clamp(min_y.floor()), clamp(max_x.ceil()), clamp(max_y.ceil())).intersect(&canvas);
+    if bbox.width() < 2 || bbox.height() < 2 {
+        return None;
+    }
+    let margin = ((bbox.width().max(bbox.height()) as f32 * 0.15).ceil() as i32).max(8);
+    let window = bbox.inflate(margin).intersect(&canvas);
+    let step = super::scale_for(window, work_px);
+    let img = sampler.rgb_scaled(window, step);
+    let (lw, lh) = (img.w, img.h);
+    let mut trimap = vec![BG; lw * lh];
+    let mut xs = Vec::new();
+    let mut any_fg = false;
+    let half_step = step as f32 * 0.5;
+    let step_f = step as f32;
+    for y in 0..lh {
+        let cy = window.y0 as f32 + (y * step) as f32 + half_step;
+        xs.clear();
+        let mut j = points.len() - 1;
+        for i in 0..points.len() {
+            let (xi, yi) = points[i];
+            let (xj, yj) = points[j];
+            if (yi > cy) != (yj > cy) {
+                xs.push(xi + (cy - yi) / (yj - yi) * (xj - xi));
+            }
+            j = i;
+        }
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.chunks_exact(2) {
+            let x_start = ((pair[0] - window.x0 as f32 - half_step) / step_f).ceil().max(0.0) as usize;
+            let x_end = ((pair[1] - window.x0 as f32 - half_step) / step_f).ceil().max(0.0) as usize;
+            for x in x_start.min(lw)..x_end.min(lw) {
+                trimap[y * lw + x] = PR_FG;
+                any_fg = true;
+            }
+        }
+    }
+    if !any_fg {
+        return None;
+    }
+    if !trimap.contains(&BG) {
+        // The polygon covers the whole canvas: use a thin outer ring as background.
+        let ring = (lw.min(lh) / 50).max(1);
+        for y in 0..lh {
+            for x in 0..lw {
+                if x < ring || y < ring || x + ring >= lw || y + ring >= lh {
+                    trimap[y * lw + x] = BG;
+                }
+            }
+        }
+    }
+    let (fg, bg) = grabcut(&img, &mut trimap, OBJECT_SELECT_ITERS)?;
+    let low: Vec<bool> = trimap.iter().map(|t| is_fg(*t)).collect();
+    let low = super::clean_mask(&low, lw, lh, 0.1, 0.0);
+    let low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.0, 0.05);
+    super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
+}
+
 /// Working-resolution budget (pixels) for [`object_at`]: small enough to run while the pointer
 /// hovers.
 pub const OBJECT_AT_WORK_PX: usize = 60_000;
