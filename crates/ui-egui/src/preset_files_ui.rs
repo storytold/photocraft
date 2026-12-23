@@ -83,6 +83,54 @@ pub(crate) fn import_gradients_dialog(app: &mut PhotocraftApp) {
     }
 }
 
+/// Properties panel menu › Save Levels Preset… (#25709): asks where to write, gets the file's bytes from
+/// `levels.presets.save` for the Levels layer `layer` and lays them at the chosen path through the app's writer.
+/// The answer is settled in the document the menu was opened in, whichever is active by then.
+pub(crate) fn save_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    let suggested = format!("Levels.{}", photocraft_engine::presets::levels::EXT);
+    let doc = app.active_doc_id()?;
+    app.pick_save(&suggested, move |app, path| {
+        let mut asked = json!({"layer": layer.0});
+        if let Some(name) = std::path::Path::new(&path).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty()) {
+            asked["name"] = json!(name);
+        }
+        let saved = app.with_document(doc, |app| app.run(photocraft_engine::presets::levels::SAVE, asked))?;
+        let bytes = saved["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        let template = "Saved Levels preset {name} to {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", saved["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({"path": path, "name": saved["name"]}))
+    })
+}
+
+/// Properties panel menu › Load Levels Preset… (#25709): asks for a Levels preset file and runs
+/// `levels.presets.load` for the Levels layer `layer`, in the document the menu was opened in. A file the command
+/// refuses (damaged, another colour mode, larger than a preset can be) leaves the layer as it was; the refusal goes
+/// to the status bar as an error.
+pub(crate) fn load_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    use photocraft_engine::presets::levels::{EXT, LOAD, MAX_FILE_BYTES};
+    let doc = app.active_doc_id()?;
+    // The picker reads no more than a preset can hold: an oversized file is refused before it is read.
+    app.pick_file_bytes_limited(&[EXT], MAX_FILE_BYTES, move |app, picked| {
+        let (name, bytes) = picked?;
+        let mut asked = source(&name, &bytes);
+        asked["layer"] = json!(layer.0);
+        let loaded = app.with_document(doc, |app| {
+            let loaded = app.run(LOAD, asked)?;
+            app.live_adjust = None;
+            Ok(loaded)
+        })?;
+        app.ui.status_error = false;
+        let template = "Loaded Levels preset {name} from {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", loaded["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&name))]);
+        Ok(loaded)
+    })
+}
+
 /// Command params for the file: a real path keeps the journal small; browser files arrive as bytes.
 fn source(name: &str, bytes: &[u8]) -> Value {
     #[cfg(not(target_arch = "wasm32"))]

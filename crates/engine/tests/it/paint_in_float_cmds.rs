@@ -156,6 +156,23 @@ fn a_patch_refused_on_a_locked_layer_leaves_the_piece_floating() {
     assert_still_floating(&s, id, steps, "Patch on a locked layer");
 }
 
+/// A Levels preset file the command refuses (here, not a preset at all) changes nothing: the piece floating over
+/// another layer still floats, with no Move step (CodeRabbit on #27022).
+#[test]
+fn a_refused_levels_preset_load_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    // The new layer took the selection as its mask; select the red square again.
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let refused = s.execute("levels.presets.load", json!({"layer": levels.0, "data": photocraft_engine::paint::tile::b64_encode(b"not a preset")}));
+    assert!(refused.is_err(), "the damaged file is refused");
+    assert_still_floating(&s, id, steps, "Load Levels Preset with a damaged file");
+}
+
 /// The issue's own case: the Magic Eraser in an Indexed Color document answers with its alert
 /// (#12032) and leaves the moved piece floating.
 #[test]

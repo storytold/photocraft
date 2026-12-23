@@ -16,6 +16,8 @@
 //!   `crate::swatch_cmds`, `.aco`/`.ase` import and export).
 //! - curve presets ([`curves`]): the Curves dialog's gear menu (`curves.presets.*`), one file per
 //!   preset in our own `.pcrv` format.
+//! - Levels presets ([`levels`]): the Properties panel menu of a Levels layer (`levels.presets.*`,
+//!   `levels.auto`), one `.plvl` file per preset.
 //!
 //! The built-in groups are our own (clean-room): colours, styles and shapes were designed here,
 //! not copied from Photoshop's presets. User edits persist with the preferences document: see
@@ -24,6 +26,7 @@
 pub mod clone_source;
 pub mod curves;
 pub mod gradients;
+pub mod levels;
 pub mod patterns;
 pub mod shapes;
 pub mod styles;
@@ -805,6 +808,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(tools::specs());
     v.extend(clone_source::specs());
     v.extend(curves::specs());
+    v.extend(levels::specs());
     v
 }
 

@@ -1,4 +1,5 @@
-//! Layer-mask commands at the top of the Properties panel's dock menu.
+//! Layer-mask commands at the top of the Properties panel's dock menu, and the entries of a Levels adjustment
+//! layer (#25709).
 
 use std::sync::Arc;
 
@@ -6,7 +7,9 @@ use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_doc::LayerId;
+use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
+use photocraft_engine::presets::levels as levels_cmds;
+use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
@@ -20,9 +23,111 @@ fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
     crate::mask_props_ui::targeted(app, layer).then_some(layer.id)
 }
 
+/// The menu rows of a Levels adjustment layer, in the reference application's order. Each is a panel command; the
+/// ones that act run an engine command, so automation does the same headless: Save and Load Levels Preset
+/// `levels.presets.save` and `levels.presets.load`, Auto Options `levels.auto`, Reset Levels `layer.setAdjustment`.
+pub(crate) const LEVELS_AUTO_SELECT: &str = "propertiesPanel:levels:autoSelectParameter";
+pub(crate) const LEVELS_SAVE_PRESET: &str = "propertiesPanel:levels:savePreset";
+pub(crate) const LEVELS_LOAD_PRESET: &str = "propertiesPanel:levels:loadPreset";
+pub(crate) const LEVELS_DELETE_PRESET: &str = "propertiesPanel:levels:deletePreset";
+pub(crate) const LEVELS_AUTO_OPTIONS: &str = "propertiesPanel:levels:autoOptions";
+pub(crate) const LEVELS_SHOW_CLIPPING: &str = "propertiesPanel:levels:showClipping";
+pub(crate) const LEVELS_RESET: &str = "propertiesPanel:levels:reset";
+
+/// The Levels rows in menu order; `None` is a separator.
+const LEVELS_ROWS: [Option<&str>; 10] = [
+    Some(LEVELS_AUTO_SELECT),
+    None,
+    Some(LEVELS_SAVE_PRESET),
+    Some(LEVELS_LOAD_PRESET),
+    Some(LEVELS_DELETE_PRESET),
+    None,
+    Some(LEVELS_AUTO_OPTIONS),
+    Some(LEVELS_SHOW_CLIPPING),
+    None,
+    Some(LEVELS_RESET),
+];
+
+/// What the Levels rows read of the active layer.
+#[derive(Clone, Copy)]
+struct LevelsFacts {
+    layer: LayerId,
+    /// Every channel is at input 0 / 1.00 / 255 and output 0 / 255: nothing to reset.
+    at_defaults: bool,
+    /// `levels.auto` can measure the document (RGB).
+    auto: bool,
+}
+
+/// The active layer when it is a Levels adjustment layer whose settings the panel shows (not its mask).
+fn levels_layer(app: &PhotocraftApp) -> Option<LevelsFacts> {
+    let state = app.session.active()?;
+    let layer = state.doc.layer(state.active_layer?)?;
+    if crate::mask_props_ui::targeted(app, layer) || crate::mask_props_ui::vector_targeted(app, layer) {
+        return None;
+    }
+    let LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) = &layer.content else { return None };
+    let at_defaults = photocraft_engine::adjust_params::default_for("levels", state.doc.mode).is_ok_and(|defaults| defaults == *adj);
+    Some(LevelsFacts { layer: layer.id, at_defaults, auto: state.doc.mode == ColorMode::Rgb })
+}
+
+/// Each Levels row's command with its label and state. Auto-Select Parameter, Delete Current Preset and Show
+/// Clipping for Black/White Points are listed greyed: PhotoCraft has no parameter auto-select, no user Levels preset
+/// list (so the current preset is never one the user could delete) and no clipping display for the menu to switch yet.
+fn levels_commands(facts: LevelsFacts) -> [(CommandRef, CommandState); 7] {
+    let row = |id: &str, label: &'static str, enabled: bool| (CommandRef::new(id), CommandState::new().enabled(enabled).title(label));
+    [
+        (CommandRef::new(LEVELS_AUTO_SELECT), CommandState::new().enabled(false).checked(false).title(tl!("Auto-Select Parameter"))),
+        row(LEVELS_SAVE_PRESET, tl!("Save Levels Preset…"), true),
+        row(LEVELS_LOAD_PRESET, tl!("Load Levels Preset…"), true),
+        row(LEVELS_DELETE_PRESET, tl!("Delete Current Preset"), false),
+        row(LEVELS_AUTO_OPTIONS, tl!("Auto Options…"), facts.auto),
+        (CommandRef::new(LEVELS_SHOW_CLIPPING), CommandState::new().enabled(false).checked(false).title(tl!("Show Clipping for Black/White Points"))),
+        row(LEVELS_RESET, tl!("Reset Levels"), !facts.at_defaults),
+    ]
+}
+
+fn levels_rows() -> Vec<PanelRow> {
+    LEVELS_ROWS.iter().map(|row| row.map_or(PanelRow::Separator, |id| PanelRow::Command(CommandRef::new(id)))).collect()
+}
+
+/// Runs a Levels row on the layer the rows were listed for.
+fn run_levels(app: &mut PhotocraftApp, id: &str) {
+    let Some(facts) = levels_layer(app) else { return };
+    let result = match id {
+        LEVELS_SAVE_PRESET => crate::preset_files_ui::save_levels_preset(app, facts.layer).map(drop),
+        LEVELS_LOAD_PRESET => crate::preset_files_ui::load_levels_preset(app, facts.layer).map(drop),
+        LEVELS_AUTO_OPTIONS if facts.auto => crate::filter_dialog::open_for_layer(app, levels_cmds::AUTO, Some(facts.layer)).map(drop),
+        LEVELS_RESET if !facts.at_defaults => {
+            let adjustment = app.session.active().and_then(|state| match &state.doc.layer(facts.layer)?.content {
+                LayerContent::Adjustment(adjustment) => Some(adjustment.clone()),
+                _ => None,
+            });
+            let Some(adjustment) = adjustment else { return };
+            // The panel's Reset button's params, as a state of its own: the button joins the layer's pending edit
+            // step, the menu entry is one "Reset Levels" state that one Undo takes back.
+            let mut params = crate::adjust_editors::layer_reset(app, facts.layer, &adjustment);
+            if let Some(object) = params.as_object_mut() {
+                object.remove("coalesce");
+            }
+            params["historyName"] = json!("Reset");
+            let reset = app.run("layer.setAdjustment", params).map(drop);
+            app.live_adjust = None;
+            reset
+        }
+        // The greyed rows do nothing.
+        _ => Ok(()),
+    };
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     if mask_layer(app).is_none() {
-        return Vec::new();
+        return if levels_layer(app).is_some() { levels_rows() } else { Vec::new() };
     }
     let mut rows = vec![PanelRow::Command(CommandRef::new(layers_tree::MASK_OPTIONS)), PanelRow::Separator];
     rows.extend(MASK_LOADS.map(|operation| PanelRow::Command(load_command(operation))));
@@ -32,6 +137,11 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 /// Stable labels for the shortcut list, including before the first mask state is published.
 pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     labelled_commands().into_iter().map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_owned()), command)).collect()
+}
+
+/// Whether `id` is one of the Levels rows.
+fn is_levels_row(id: &str) -> bool {
+    LEVELS_ROWS.contains(&Some(id))
 }
 
 fn load_command(operation: &str) -> CommandRef {
@@ -68,11 +178,20 @@ fn labelled_commands() -> [(CommandRef, &'static str); 4] {
 
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let targeted = mask_layer(app).is_some();
-    let facts = (targeted, crate::i18n::current().code());
-    derived_states(app, name, &facts, || labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label))).into())
+    let levels = levels_layer(app);
+    let facts = (targeted, levels.map(|facts| (facts.layer.0, facts.at_defaults, facts.auto)), crate::i18n::current().code());
+    derived_states(app, name, &facts, || {
+        let masks = labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)));
+        // The Levels rows have states only while they are listed.
+        masks.into_iter().chain(levels.into_iter().flat_map(levels_commands)).collect()
+    })
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if is_levels_row(&command.id) {
+        run_levels(app, &command.id);
+        return true;
+    }
     if command.id != layers_tree::MASK_OPTIONS && !command.id.strip_prefix(layers_tree::LOAD_MASK).is_some_and(|operation| MASK_LOADS.contains(&operation)) {
         return false;
     }
@@ -87,3 +206,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 #[cfg(test)]
 #[path = "properties_masks_flyout_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "levels_layer_flyout_tests.rs"]
+mod levels_layer_flyout_tests;
