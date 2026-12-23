@@ -277,7 +277,7 @@ fn warp_layer_inner(
     ctl: &Interrupt,
 ) -> Result<()> {
     let locks = crate::transform_cmds::transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
-    if locks.position || locks.all {
+    if crate::transform_cmds::locks_refuse(locks, l, lift.is_some()) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     // The layer's own pixels decide the kernel (#17577); a group passes the choice on to each child.
