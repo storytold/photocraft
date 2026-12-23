@@ -181,7 +181,11 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
         _ => None,
     });
     if let Some(press) = last {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press);
+            // Any new press ends the pick before it.
+            data.remove_temp::<u64>(egui::Id::unique("pc-popup-click"));
+        });
     }
     // The press or release of a click in a popup, for `popup_just_clicked`.
     if input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. })) {
