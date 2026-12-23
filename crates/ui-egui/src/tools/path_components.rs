@@ -58,8 +58,8 @@ pub(crate) fn lands_on(r: PathRef, path: &Path, at: [f64; 2], tol: f64) -> bool 
 /// The selected components: their path and the first subpath of each, in order. With Direct
 /// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
-/// tool (they show no selection, so they act on none), except a shape tool during a ⌘/Ctrl press
-/// (`DirectSelection::lent`).
+/// tool (they show no selection, so they act on none), except during a press
+/// that lent Path Selection (`DirectSelection::lent`).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     let (r, path) = selection_target(app)?;
     let components = path.components();
@@ -90,9 +90,15 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
     app.ui.direct_selection = DirectSelection::default();
 }
 
+/// The [`selected`] components a Path Operations pick acts on: none during a press that lent Path Selection, whose tool
+/// keeps the pick for its next path (#25463).
+fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+    selected(app).filter(|_| !app.ui.direct_selection.lent)
+}
+
 /// The operation every selected component has, for the menu's icon; `None` when they differ.
 pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
-    let (_, path, heads) = selected(app)?;
+    let (_, path, heads) = operated(app)?;
     let mut ops = heads.iter().filter(|h| **h < path.subpaths.len()).map(|h| op_value(path.effective_op(*h)));
     let first = ops.next()?;
     ops.all(|o| o == first).then_some(first)
@@ -108,7 +114,7 @@ pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
         crate::vector_ui::set_path_op(app, op);
         return Ok(());
     }
-    let selection = selected(app);
+    let selection = operated(app);
     if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
         crate::vector_ui::set_path_op(app, op);
     }
@@ -266,7 +272,7 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool 
         (false, false) => vec![hit.start],
     };
     select(app, r, &path, &heads);
-    app.ui.direct_selection.lent = crate::vector_ui::is_shape_tool(app.ui.tool);
+    app.ui.direct_selection.lent = crate::direct_select::lender(app.ui.tool);
     was_selected
 }
 
