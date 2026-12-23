@@ -537,7 +537,8 @@ pub struct PhotocraftApp {
     /// that shows them, with that viewport (#18645).
     pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
     /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
-    /// the panel instead of committing the box, while Escape still cancels it (#18645).
+    /// the panel instead of committing the box, while Escape still cancels it (#18645). Ctrl/Cmd+A, the digits
+    /// and Tab stay there too (#25387).
     pub(crate) properties_transform_holds_enter: bool,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
@@ -782,8 +783,9 @@ pub struct PhotocraftApp {
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
-    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass: the Move tool then drags no
-    /// layer, so the selected layers stay snap targets (`snap_ui::moving_pixels`).
+    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass, or a press on a ruler strip
+    /// began this one: the Move tool then drags no layer and the box marquees draw none, so the selected layers stay snap
+    /// targets (`snap_ui::moving_pixels`, `snap_ui::options`).
     pub(crate) guide_dragging: bool,
     /// What the chrome derives from each open document, kept per document revision (`app::doc_queries`).
     pub(crate) doc_queries: app::doc_queries::DocQueries,
@@ -1499,6 +1501,8 @@ mod brush_shift_click_fast_stroke_tests;
 mod brush_settings_eraser_modes_tests;
 #[cfg(test)]
 mod marquee_draw_snap_tests;
+#[cfg(test)]
+mod marquee_selection_snap_tests;
 #[cfg(test)]
 mod mixer_brush_settings_greyed_tests;
 
