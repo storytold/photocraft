@@ -605,6 +605,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     // Rows the app draws itself (`PrefsCustom`).
     tweak(&mut rules, "scratchDisks.disks", |r| r.group("Scratch Disks").custom_rows());
+    tweak(&mut rules, "scratchDisks.sizeLimitMb", |r| r.group("Scratch Disks"));
     for path in ["tools.pressureCurve", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }

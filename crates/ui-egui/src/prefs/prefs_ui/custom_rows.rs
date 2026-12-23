@@ -1517,8 +1517,8 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut clicked = None;
     let mut ticked = None;
     let mut moved = None;
-    Row::new().show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
+    Row::new().fill_width().show(ui, |ui, _| {
+        Stack::new().fill_width().show(ui, |ui, _| {
             if places.has_drives() {
                 let edit = scratch_drives::table(ui, &places, &disks, picked);
                 (clicked, ticked) = (edit.picked, edit.ticked);
