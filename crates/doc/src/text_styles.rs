@@ -192,41 +192,58 @@ impl TextStyles {
 
     /// "Character Style N" / "Paragraph Style N" with the first unused N.
     pub fn unique_name(&self, paragraph: bool, base: &str) -> String {
-        let taken = |n: &str| {
-            if paragraph {
-                n == BASIC_PARAGRAPH || self.paragraph.iter().any(|s| s.name == n)
-            } else {
-                n == NO_CHARACTER_STYLE || self.character.iter().any(|s| s.name == n)
-            }
+        // Collected once: with N occupied names the search tries up to N + 1 candidates, and
+        // scanning the styles for each was quadratic.
+        let names: std::collections::HashSet<&str> = if paragraph {
+            self.paragraph.iter().map(|s| s.name.as_str()).chain([BASIC_PARAGRAPH]).collect()
+        } else {
+            self.character.iter().map(|s| s.name.as_str()).chain([NO_CHARACTER_STYLE]).collect()
         };
-        (1..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default()
+        (1..).map(|i| format!("{base} {i}")).find(|n| !names.contains(n.as_str())).unwrap_or_default()
     }
 
     /// Paragraph attributes from Basic Paragraph and `para` (a missing id falls back to Basic
     /// Paragraph). The result references `para`.
     pub fn resolve_para(&self, para: Option<u32>) -> ParagraphStyle {
+        self.resolve_para_def(para.and_then(|id| self.para_style(id)))
+    }
+
+    /// [`resolve_para`](Self::resolve_para) given the definition itself (a listing has it in
+    /// hand, and looking each up by id again is a scan of the styles per style).
+    pub fn resolve_para_def(&self, para: Option<&ParagraphStyleDef>) -> ParagraphStyle {
         let mut s = apply_or_keep("resolve_para.basic", Some(0), ParagraphStyle::default(), &self.basic.para_attrs);
-        if let Some(def) = para.filter(|id| *id != 0).and_then(|id| self.para_style(id)) {
+        // Basic Paragraph is the definition itself, whatever id a malformed document stored in it.
+        let para = para.filter(|d| !self.is_basic(d));
+        if let Some(def) = para {
             s = apply_or_keep("resolve_para.paragraph", Some(def.id), s, &def.para_attrs);
         }
-        s.style_sheet = para.filter(|id| *id != 0 && self.para_style(*id).is_some());
+        s.style_sheet = para.map(|d| d.id);
         s
+    }
+
+    /// Whether `def` is Basic Paragraph (the definition this `TextStyles` holds, not just an id).
+    fn is_basic(&self, def: &ParagraphStyleDef) -> bool {
+        std::ptr::eq(def, &self.basic)
     }
 
     /// Character attributes a run gets from its styles alone: defaults (with `default_family`
     /// for an unset family) ← Basic Paragraph ← paragraph style ← character style. The result
     /// references `chr`.
     pub fn resolve_char(&self, para: Option<u32>, chr: Option<u32>, default_family: &str) -> CharStyle {
+        self.resolve_char_def(para.and_then(|id| self.para_style(id)), chr.and_then(|id| self.char_style(id)), default_family)
+    }
+
+    /// [`resolve_char`](Self::resolve_char) given the definitions themselves.
+    pub fn resolve_char_def(&self, para: Option<&ParagraphStyleDef>, chr: Option<&CharacterStyleDef>, default_family: &str) -> CharStyle {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
         let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
-        if let Some(def) = para.and_then(|id| self.para_style(id)).filter(|d| d.id != 0) {
+        if let Some(def) = para.filter(|d| !self.is_basic(d)) {
             s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
         }
-        let chr = chr.filter(|id| self.char_style(*id).is_some());
-        if let Some(def) = chr.and_then(|id| self.char_style(id)) {
+        if let Some(def) = chr {
             s = apply_or_keep("resolve_char.character", Some(def.id), s, &def.attrs);
         }
-        s.style_sheet = chr;
+        s.style_sheet = chr.map(|d| d.id);
         s
     }
 
@@ -318,6 +335,15 @@ mod tests {
         let p = s.resolve_para(Some(1));
         assert_eq!((p.align, p.style_sheet), (TextAlign::Center, Some(1)));
         assert_eq!(s.resolve_para(None).align, TextAlign::Left);
+    }
+
+    #[test]
+    fn basic_paragraph_resolves_without_a_style_sheet_whatever_its_stored_id() {
+        let mut s = styles();
+        s.basic.id = 7;
+        assert_eq!(s.resolve_para(Some(0)).style_sheet, None);
+        assert_eq!(s.resolve_para_def(Some(&s.basic)).style_sheet, None);
+        assert_eq!(s.resolve_para(Some(1)).style_sheet, Some(1));
     }
 
     #[test]

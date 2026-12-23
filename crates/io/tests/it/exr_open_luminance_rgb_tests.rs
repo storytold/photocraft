@@ -13,7 +13,7 @@ const H: u32 = 16;
 
 /// A minimal uncompressed scanline EXR, `W` x `H`, FLOAT channels; each channel is `left` in
 /// columns 0..16 and `right` in 16..32. Hand-written so channel names like `Z` are possible.
-fn exr(channels: &[(&str, f32, f32)]) -> Vec<u8> {
+pub(crate) fn exr(channels: &[(&str, f32, f32)]) -> Vec<u8> {
     let mut chans: Vec<&(&str, f32, f32)> = channels.iter().collect();
     chans.sort_by_key(|c| c.0);
     let mut out = vec![0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0];
