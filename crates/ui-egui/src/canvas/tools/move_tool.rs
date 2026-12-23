@@ -75,6 +75,8 @@ struct Run {
     unsnapped: bool,
     /// The boards outlined in the Smart Guides colour while a dragged board lines up with another (#25459).
     boards: Vec<[f64; 4]>,
+    /// The lone Background under the press: it stays put here, but a release over another document copies it (#27054).
+    background: Option<photocraft_doc::LayerId>,
 }
 
 impl Run {
@@ -95,6 +97,7 @@ impl Run {
             lines: Vec::new(),
             unsnapped: false,
             boards: Vec::new(),
+            background: None,
         }
     }
 }
@@ -107,6 +110,8 @@ pub(crate) struct MoveLayerDrag {
     pub floating_before: Option<Floating>,
     /// The drag moves the selected pixels (they float with it), not whole layers.
     pub moves_selection: bool,
+    /// The lone Background the drag copies to another document, whatever the press did to the layer selection.
+    pub background: Option<photocraft_doc::LayerId>,
 }
 
 /// The Move tool's state between passes.
@@ -176,10 +181,11 @@ impl MoveTool {
         Some((self.run.as_ref()?.shown_rect?, delta))
     }
 
-    /// The drag under way when it moves layers or selected pixels.
+    /// The drag under way when another document can take it: it moves layers or selected pixels, or it holds the lone
+    /// Background.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
-        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels))?;
-        Some(MoveLayerDrag { start: r.start, floating_before: r.floating_before.clone(), moves_selection: r.kind == Kind::Pixels })
+        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels) || r.background.is_some())?;
+        Some(MoveLayerDrag { start: r.start, floating_before: r.floating_before.clone(), moves_selection: r.kind == Kind::Pixels, background: r.background })
     }
 }
 
@@ -436,6 +442,23 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     (ToolAction::Claimed, Some(run))
 }
 
+/// The document's only layer when it is the selected Background and the Move tool pressed it at `p`: its drag can copy
+/// it to another document (#27054).
+fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<photocraft_doc::LayerId> {
+    let st = app.session.active()?;
+    let [layer] = st.doc.layers.as_slice() else { return None };
+    (app.ui.tool == Tool::Move
+        && !mods.cmd
+        && !mods.alt
+        && st.doc.is_background(layer.id)
+        && st.selected_layers() == [layer.id]
+        && st.doc.selection.is_none()
+        && st.doc.quick_mask.is_none()
+        && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+        && inside_document(app, p))
+    .then_some(layer.id)
+}
+
 /// How far apart two coordinates may be and still line up exactly: the moved box sits on whole pixels.
 const EXACT: f64 = 1e-6;
 
@@ -678,7 +701,19 @@ impl CanvasTool for MoveRun<'_> {
                 return ToolAction::Done;
             }
         }
-        let (action, run) = self.scope.with_app(|app| press_at(app, [at.x, at.y], pointer.mods, style));
+        let (action, run) = self.scope.with_app(|app| {
+            // Asked before the press: Auto-Select's marquee clears the layer selection.
+            let background = lone_background(app, [at.x, at.y], pointer.mods);
+            let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style);
+            if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
+                run.background = background;
+                // An alert at the first move would end the drag before it reaches the other document.
+                if run.kind == Kind::Refused {
+                    run.kind = Kind::LockedDrag;
+                }
+            }
+            (action, run)
+        });
         self.state.run = run;
         action
     }
