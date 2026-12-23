@@ -47,7 +47,12 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
 
 /// Whether a press at `at` lands on a component of the path Path Selection already selects in.
 pub(crate) fn on_target(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
-    target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
+    target(app).is_some_and(|(_, path)| lands_on(&path, at, tol))
+}
+
+/// Whether a press at `at` lands on a component of `path`; one in a component's hole does not.
+pub(crate) fn lands_on(path: &Path, at: [f64; 2], tol: f64) -> bool {
+    component_at(path, at, tol).is_some()
 }
 
 /// The selected components: their path and the first subpath of each, in order. With Direct

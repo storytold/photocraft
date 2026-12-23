@@ -229,3 +229,20 @@ fn a_ctrl_drag_on_a_type_path_leaves_the_work_path() {
     drag(&mut app, [150.0, 200.0], [190.0, 230.0], CTRL, CTRL);
     assert_eq!((work(&app), counts(&app)), before);
 }
+
+#[test]
+fn a_ctrl_drag_in_a_hole_of_an_inactive_shape_changes_nothing() {
+    let mut app = app(Tool::Rectangle);
+    let id = two_squares(&mut app);
+    let square = |lo: f64, hi: f64, op: &str| json!({"closed": true, "op": op, "knots": [[lo, lo], [hi, lo], [hi, hi], [lo, hi]]});
+    app.run("shape.edit", json!({"layer": id, "path": {"subpaths": [square(100.0, 400.0, "combine"), square(200.0, 300.0, "join")]}})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    let state = |app: &PhotocraftApp| (corners(app, id), counts(app), app.session.active().unwrap().active_layer);
+    let before = state(&app);
+    drag(&mut app, [250.0, 250.0], [280.0, 270.0], CTRL, CTRL);
+    assert_eq!(state(&app), before);
+    // On the solid part the same shape is the target.
+    drag(&mut app, [150.0, 150.0], [160.0, 150.0], CTRL, CTRL);
+    assert_eq!(corners(&app, id), [[110.0, 100.0], [210.0, 200.0]]);
+}

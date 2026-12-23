@@ -1225,7 +1225,10 @@ pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f
     if crate::path_components::on_target(app, at, tol) {
         return;
     }
-    if let Some(id) = path_selection_pick(app, at, tol) {
+    if let Some(id) = path_selection_pick(app, at, tol)
+        && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
+        && crate::path_components::lands_on(&shape.path, at, tol)
+    {
         app.ui.selected_path = None;
         select_picked_layer(app, id);
     }
