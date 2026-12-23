@@ -2,15 +2,17 @@
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
 use craft::behavior::IconId;
+use craft::behavior::NumberCodec;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt, dialog_id};
 use craft::ui::display::{Divider, Elide, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::text::NumberField;
 use photocraft_doc::{DocId, Document, MeasurementScale};
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -93,6 +95,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
         Kind::ScaleMarker => {
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             fields.set("length", suggested_length(&doc));
+            publish_length_top(app);
             fields.set("fontSize", 12.0);
             fields.set("displayText", true);
             fields.set("textPosition", "bottom");
@@ -322,6 +325,114 @@ fn data_point_bulk_buttons() -> Param {
     .full_width()
 }
 
+/// The most a Length row takes when no document gives its width: the old field's top end.
+const MAX_LENGTH: f64 = 1e7;
+
+/// The top of Place Scale Marker's Length (#25870): the image width in the scale's logical units, rounded down, as the
+/// reference measures it (400 on a 400 px image at 1 px = 1 pixels, 16 at 50 px = 2 mm). The bottom is 0.
+fn length_max(d: &Document) -> f64 {
+    let high = (f64::from(d.size.width) * d.measurement.scale.factor()).floor();
+    // A coarse scale makes the width more than `MAX_LENGTH` units; the width is still the top.
+    if high.is_finite() { high.max(0.0) } else { MAX_LENGTH }
+}
+
+fn length_top_id() -> egui::Id {
+    egui::Id::unique("pc-scale-marker-length-top")
+}
+
+/// Hands the Length row the top of its range from the active document as it is now. The host calls it on every pass
+/// the dialog is open, so a scale or width change made under the open dialog (a script, a control client) moves the
+/// range with it, in step with the engine's check at placement.
+pub(crate) fn publish_length_top(app: &PhotocraftApp) {
+    if let Some(open) = app.session.active() {
+        let high = length_max(&open.doc);
+        app.ctx().data_mut(|data| data.insert_temp(length_top_id(), high));
+    }
+}
+
+fn length_alert_id() -> egui::Id {
+    egui::Id::unique("pc-scale-marker-length-alert")
+}
+
+/// Place Scale Marker's Length row (#25870): 0 to the top `publish_length_top` left. A number past the range takes the
+/// closest end and text that is no number puts the previous value back, each with the reference's alert, on Tab, a
+/// click elsewhere or Enter; the dialog stays open. Length 0 passes the row; OK then gets the engine's refusal on the
+/// status line. Whether the row checks while typing was not measured: it checks when the keyboard leaves it, as today.
+fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
+    let high = ui.ctx().data(|data| data.get_temp::<f64>(length_top_id())).unwrap_or(MAX_LENGTH);
+    let stored = fields.number("length").unwrap_or(0.0);
+    // Whether the text did not parse in the previous pass: leaving the field then puts the value back.
+    let state = ui.scope_id().with("pc-scale-marker-length");
+    let unparsed_before: bool = ui.data(|data| data.get_temp(state)).unwrap_or_default();
+    let env = Env::of(ui);
+    // Text the region's number format does not read is read as `other_number` does.
+    let reader = env.units().reader(None);
+    let decimal = reader.decimal_separator();
+    let codec = NumberCodec::new(reader, 4).or_parse(move |text| other_number(text, decimal));
+    let mut field =
+        NumberField::new(tl!("Length:"), Bind::given(Some(stored))).range(0.0..=high).step(1.0).commit_decimals(4).codec(codec).cancel_rejected_submit();
+    if let Some(key) = cx.part_key("length") {
+        field = field.automation_key(key);
+    }
+    let shown = field.show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+        fields.set("length", FieldValue::Number(next));
+    }
+    // Whether the keyboard is still in the field: text that is no number then is still being typed.
+    let rect = shown.edit.response.rect;
+    let editing = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| rect.intersects(r.rect));
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    // `edit.rejected` is the field letting go of such text, also in the pass the text arrived (a paste and Enter).
+    let left = !editing || enter || shown.rejected;
+    let end = |n: f64| env.units().number_ungrouped(n, 0..=4);
+    let (low, high) = (end(0.0), end(high));
+    let ends = [("low", low.as_str()), ("high", high.as_str())];
+    let message = if shown.out_of_range.is_some() {
+        Some(crate::i18n::fmt(tl!("A value between {low} and {high} is required. Closest value inserted."), &ends))
+    } else if shown.emptied.is_some() || shown.edit.rejected || (left && unparsed_before && !shown.edit.unparsed) {
+        Some(crate::i18n::fmt(tl!("Invalid numeric entry. A value between {low} and {high} is required. Previous value inserted."), &ends))
+    } else {
+        None
+    };
+    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert.
+    cx.unparsed(shown.edit.unparsed || message.is_some());
+    ui.data_mut(|data| {
+        data.insert_temp(state, shown.edit.unparsed && message.is_none());
+        if let Some(message) = message {
+            data.insert_temp(length_alert_id(), message);
+        }
+    });
+    shown.edit.response
+}
+
+/// What the Length row makes of typed text the region's number format does not read, as the reference application
+/// does (#25870): a number written with the other decimal mark ("2,5" where the mark is a point) or in exponent form
+/// ("1e2") is that number. Other text is no number.
+fn other_number(text: &str, decimal: char) -> Option<f64> {
+    let marks = text.chars().filter(|c| matches!(c, '.' | ',')).count();
+    let plain = text.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-'));
+    let other = if decimal == ',' { '.' } else { ',' };
+    let exponent = text.contains(['e', 'E']);
+    // The region's own mark is the reader's to judge, except in exponent form, which the reader does not know.
+    if !plain || marks > 1 || !(exponent || text.contains(other)) {
+        return None;
+    }
+    text.replace(',', ".").parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
+/// A Length set from outside the row (`ui.dialog.set`): a number below 0 takes 0, as a typed one does; a value that is
+/// no number is refused and Length stays. A length wider than the image reaches the engine, which refuses it.
+fn set_length(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let length = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("{key} must be a number from 0, got {value}"))?;
+    fields.set(key, FieldValue::Number(length.max(0.0)));
+    Ok(())
+}
+
+/// The alert the Length row left in this pass, once (#25870): the host opens it over the dialog.
+pub(crate) fn take_length_alert(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(length_alert_id()))
+}
+
 /// The dialog of `kind` over `fields`.
 fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
     let key = kind.command();
@@ -393,7 +504,7 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
         }
         Kind::ScaleMarker => {
             let rows = vec![
-                Param::new("length", tl!("Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
+                Param::custom("length", tl!("Length:"), length_row).on_set(set_length).not_remembered(),
                 Param::new("fontSize", tl!("Font Size:"), ParamKind::number(Some(1.0), Some(1000.0), 12.0, 1.0, 1)).unit(UnitKind::Points).not_remembered(),
                 Param::new("displayText", tl!("Display Text"), ParamKind::bool(true)).not_remembered(),
                 Param::new(
@@ -439,3 +550,7 @@ mod scale_empty_units_tests;
 #[cfg(test)]
 #[path = "scale_marker_dialog_keys_tests.rs"]
 mod scale_marker_dialog_keys_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_length_check_tests.rs"]
+mod scale_marker_length_check_tests;

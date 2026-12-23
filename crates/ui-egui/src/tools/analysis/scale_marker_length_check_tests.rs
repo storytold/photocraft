@@ -1,0 +1,210 @@
+//! #25870: Place Scale Marker's Length takes 0 to the image width in logical units, rounded down; a number past it
+//! gets the closest end and text that is no number the previous value, each with the reference's alert, and the
+//! dialog stays open.
+
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+
+use crate::app::framework::BuildApp;
+use crate::{PhotocraftApp, Services};
+
+const COMMAND: &str = "image.analysis.placeScaleMarker";
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The dialog open on a 400 x 300 px document, after `setup` ran on the session.
+fn open_with(setup: impl FnOnce(&mut PhotocraftApp)) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    setup(&mut app);
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(6);
+    h
+}
+
+fn open() -> H {
+    open_with(|_| {})
+}
+
+/// Types `text` over Length (it opens focused with its value selected) and presses `key`.
+fn type_and(h: &mut H, text: &str, key: egui::Key) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    if text.is_empty() {
+        h.key_press(egui::Key::Backspace);
+    } else {
+        h.event(egui::Event::Text(text.into()));
+    }
+    h.run_steps(2);
+    h.key_press(key);
+    h.run_steps(6);
+}
+
+fn alerts(h: &H) -> Vec<String> {
+    h.state()
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| d.fields.as_ref()?.get("message").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+fn length(h: &H) -> Option<f64> {
+    let dialogs = h.state().framework.dialogs.open_dialogs();
+    dialogs.into_iter().find(|d| d.key.as_deref() == Some(COMMAND)).and_then(|d| d.fields?.get("length")?.as_f64())
+}
+
+fn marker_open(h: &H) -> bool {
+    h.state().framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some(COMMAND))
+}
+
+fn marker_groups(h: &H) -> usize {
+    photocraft_engine::analysis_cmds::scale_marker_groups(&h.state().session.active().unwrap().doc).len()
+}
+
+#[test]
+fn a_length_past_the_image_width_takes_the_closest_end_with_the_alert_on_tab_and_enter() {
+    for key in [egui::Key::Tab, egui::Key::Enter] {
+        let mut h = open();
+        type_and(&mut h, "500", key);
+        assert_eq!(alerts(&h), ["A value between 0 and 400 is required. Closest value inserted."], "{key:?}");
+        assert!(marker_open(&h), "{key:?}: the dialog stays open");
+        assert_eq!(length(&h), Some(400.0), "{key:?}: the closest value is inserted");
+        assert_eq!(marker_groups(&h), 0, "{key:?}: nothing is placed");
+    }
+}
+
+#[test]
+fn the_top_of_the_range_follows_the_measurement_scale() {
+    let mut h = open_with(|app| {
+        app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 50, "logicalLength": 2, "units": "mm"})).unwrap();
+    });
+    type_and(&mut h, "20", egui::Key::Tab);
+    assert_eq!(alerts(&h), ["A value between 0 and 16 is required. Closest value inserted."]);
+    assert_eq!(length(&h), Some(16.0));
+}
+
+#[test]
+fn the_top_of_the_range_follows_a_scale_change_under_the_open_dialog() {
+    // A script or control client changes the scale while the dialog is open; nothing in the dialog does.
+    let scale = |pixels: u32| json!({"preset": "custom", "pixelLength": pixels, "logicalLength": 2, "units": "mm"});
+    // The top grows: a length the new scale allows is taken as typed.
+    let mut h = open_with(|app| {
+        app.run("image.analysis.setMeasurementScale", scale(50)).unwrap();
+    });
+    h.state_mut().run("image.analysis.setMeasurementScale", scale(10)).unwrap();
+    h.run_steps(4);
+    type_and(&mut h, "60", egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "60 mm is inside 400 px at 10 px = 2 mm: {:?}", alerts(&h));
+    assert_eq!(length(&h), Some(60.0));
+    // The top shrinks: a length the opening scale allowed is past the range now.
+    let mut h = open();
+    h.state_mut().run("image.analysis.setMeasurementScale", scale(50)).unwrap();
+    h.run_steps(4);
+    type_and(&mut h, "300", egui::Key::Tab);
+    assert_eq!(alerts(&h).len(), 1, "300 mm is past 400 px at 50 px = 2 mm: {:?}", alerts(&h));
+    assert!(length(&h).is_some_and(|length| length < 300.0), "{:?}", length(&h));
+}
+
+#[test]
+fn text_that_is_no_number_puts_the_previous_value_back_with_the_alert() {
+    for typed in ["abc", ""] {
+        let mut h = open();
+        let before = length(&h);
+        type_and(&mut h, typed, egui::Key::Tab);
+        assert_eq!(alerts(&h), ["Invalid numeric entry. A value between 0 and 400 is required. Previous value inserted."], "{typed:?}");
+        assert!(marker_open(&h), "{typed:?}: the dialog stays open");
+        assert_eq!(length(&h), before, "{typed:?}: the previous value is back");
+    }
+}
+
+#[test]
+fn a_comma_a_point_and_an_exponent_are_numbers() {
+    for (typed, value) in [("2.5", 2.5), ("2,5", 2.5), ("1e2", 100.0)] {
+        let mut h = open();
+        type_and(&mut h, typed, egui::Key::Tab);
+        assert!(alerts(&h).is_empty(), "{typed}: {:?}", alerts(&h));
+        assert_eq!(length(&h), Some(value), "{typed}");
+    }
+}
+
+#[test]
+fn length_zero_passes_the_field_and_ok_shows_an_error_without_placing_or_remembering_it() {
+    let mut h = open();
+    let suggested = length(&h);
+    let layers = h.state().session.active().unwrap().doc.walk().len();
+    type_and(&mut h, "0", egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "0 is in range: {:?}", alerts(&h));
+    assert_eq!(length(&h), Some(0.0));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    assert!(h.state().ui.status_error, "the user sees an error");
+    assert_eq!(h.state().session.active().unwrap().doc.walk().len(), layers, "no new layers");
+    assert_eq!(marker_groups(&h), 0);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(6);
+    assert_eq!(length(&h), suggested, "0 is not the next default");
+}
+
+#[test]
+fn a_width_in_units_past_ten_million_is_still_the_top() {
+    let mut h = open_with(|app| {
+        app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 1, "logicalLength": 100_000, "units": "nm"})).unwrap();
+    });
+    type_and(&mut h, "20000000", egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "20000000 is half the image width: {:?}", alerts(&h));
+    assert_eq!(length(&h), Some(20_000_000.0));
+}
+
+#[test]
+fn a_key_in_the_pass_the_text_arrives_still_alerts() {
+    for key in [egui::Key::Enter, egui::Key::Tab] {
+        let mut h = open();
+        let before = length(&h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(4);
+        // Queued events get a pass each; these two go into the input of one pass.
+        let press = egui::Event::Key { key, pressed: true, modifiers: egui::Modifiers::default(), repeat: false, physical_key: None };
+        h.input_mut().events.extend([egui::Event::Text("abc".into()), press]);
+        h.run_steps(6);
+        assert_eq!(alerts(&h).len(), 1, "{key:?}: {:?}", alerts(&h));
+        assert!(marker_open(&h), "{key:?}: the dialog stays open");
+        assert_eq!(length(&h), before, "{key:?}");
+    }
+}
+
+#[test]
+fn the_previous_value_is_the_one_from_before_the_edit() {
+    // A number typed on the way to text that is no number is not the previous value.
+    let mut h = open();
+    let before = length(&h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    for typed in ["1", "2"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    assert_ne!(length(&h), before, "the typed number applies while it is one");
+    for typed in ["a", "b"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    h.key_press(egui::Key::Tab);
+    h.run_steps(6);
+    assert_eq!(alerts(&h).len(), 1, "{:?}", alerts(&h));
+    assert_eq!(length(&h), before, "12 was only on the way to 12ab");
+
+    let mut h = open();
+    let before = length(&h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(6);
+    assert_eq!(alerts(&h).len(), 1, "{:?}", alerts(&h));
+    assert_eq!(length(&h), before, "7 was typed and deleted again");
+}

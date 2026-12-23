@@ -452,6 +452,10 @@ pub(crate) mod params {
         settle_picks(app, ctx);
         for id in hosted(app) {
             let key = key_of(app, id);
+            // Place Scale Marker's Length follows the active document's width and scale while it is open (#25870).
+            if key.as_deref() == Some("image.analysis.placeScaleMarker") {
+                crate::analysis::dialogs::publish_length_top(app);
+            }
             let Some(dialog) = dialog_mut(app, id) else { continue };
             let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
@@ -473,6 +477,12 @@ pub(crate) mod params {
                 if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
+            }
+            // Place Scale Marker's Length row words its own alerts (#25870).
+            if key.as_deref() == Some("image.analysis.placeScaleMarker")
+                && let Some(message) = crate::analysis::dialogs::take_length_alert(ctx)
+            {
+                range = Some(craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message));
             }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
