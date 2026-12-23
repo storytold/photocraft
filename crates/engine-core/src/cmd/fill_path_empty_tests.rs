@@ -30,6 +30,8 @@ fn fill_path_with_nothing_to_fill_is_refused() {
         // Open straight lines.
         (json!([[20, 280], [380, 280]]), false, vec![0, 5]),
         (json!([[20, 20], [380, 280]]), false, vec![0, 5]),
+        // Bounds that overlap the canvas while the triangle itself misses it (it lies beyond the line x + y = 0).
+        (json!([[-5, 2], [2, -5], [-20, -20]]), true, vec![0]),
     ];
     for (knots, closed, feathers) in cases {
         for feather in feathers {
@@ -40,6 +42,51 @@ fn fill_path_with_nothing_to_fill_is_refused() {
             assert_eq!(steps(&s), before, "{knots} feather {feather}");
         }
     }
+}
+
+#[test]
+fn fill_path_off_canvas_rectangle_with_straight_subpath_is_refused() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let rect = json!({"closed": true, "knots": [[500, 50], [600, 50], [600, 150], [500, 150]]});
+    let line = json!({"closed": false, "knots": [[20, 280], [380, 280]]});
+    s.execute("path.set", json!({"name": "P", "path": {"subpaths": [rect, line]}})).unwrap();
+    let before = steps(&s);
+    assert!(s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).is_err());
+    assert_eq!(steps(&s), before);
+}
+
+#[test]
+fn fill_path_with_huge_coordinates_still_fills_what_the_rasterizer_covers() {
+    let mut s = session(json!([[-1e18, -1e18], [1e18, 1e18], [20, 30]]), true);
+    s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap();
+    assert!(alpha(&s, 20, 25) > 0.99);
+}
+
+#[test]
+fn fill_path_reports_the_layer_refusal_before_an_empty_fill() {
+    let line = json!([[20, 280], [380, 280]]);
+    let off = json!([[500, 50], [600, 50], [600, 150], [500, 150]]);
+    for knots in [line, off] {
+        let closed = knots.as_array().unwrap().len() > 2;
+        let mut s = session(knots, closed);
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before = steps(&s);
+        let err = s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap_err().to_string();
+        assert!(err.contains("is locked"), "{err}");
+        assert_eq!(steps(&s), before);
+    }
+}
+
+#[test]
+fn fill_path_reports_a_missing_pixel_layer_before_an_empty_fill() {
+    let mut s = session(json!([[20, 280], [380, 280]]), false);
+    s.execute("layer.new.group", json!({})).unwrap();
+    let before = steps(&s);
+    let err = s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap_err().to_string();
+    assert!(err.contains("needs a pixel layer"), "{err}");
+    assert_eq!(steps(&s), before);
 }
 
 #[test]

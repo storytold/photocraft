@@ -675,6 +675,16 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     s.edit("Fill Path", |doc, _| {
+        // The layer's own refusals come first, so they are what the user sees when the fill would be empty too.
+        let locks = doc.effective_locks(id);
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if locks.pixels || locks.all {
+            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+        }
+        if l.surface_mut().is_none() {
+            return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+        }
+        let lock = locks.transparency;
         let canvas = doc.bounds();
         // An inverted path covers the canvas around its subpaths, so only an upright one can have nothing to fill.
         let lines = if path.inverted { Vec::new() } else { vector::flatten_path(&path, vector::DEFAULT_TOLERANCE) };
@@ -688,7 +698,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         let feather_pad = (feather.ceil() as i32).saturating_mul(3).saturating_add(1);
         let area = r.pixel_bounds().map_or(canvas, |b| b.inflate(feather_pad).intersect(&canvas));
         // Without feather nothing reaches back in from outside; `area` has a pixel of slack, so test the points.
-        let outside = feather <= 0.0 && drawn && lines.iter().all(|l| is_beside(&l.pts, canvas));
+        // A straight subpath covers nothing wherever it lies.
+        let outside = feather <= 0.0 && drawn && lines.iter().all(|l| is_straight(&l.pts) || is_beside(&l.pts, canvas));
         if area.is_empty() || outside {
             return Err(EngineError::Other("Could not fill the path because it does not overlap the canvas".into()));
         }
@@ -704,21 +715,24 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
-        let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.pixels || locks.all {
-            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-        }
-        let lock = locks.transparency;
-        let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
+        let surf = doc.layer_mut(id).and_then(|l| l.surface_mut()).ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
         paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         Ok(())
     })?;
     Ok(Value::Null)
 }
 
+/// The rasterizer clamps coordinates to this before it builds edges (`vector::raster`).
+const RASTER_COORD_LIMIT: f64 = 1e15;
+
+/// The points as the rasterizer sees them, clamped to its coordinate limit.
+fn clamped(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    pts.iter().map(|p| (p.0.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT), p.1.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT))).collect()
+}
+
 /// Whether all the points lie on one line (or are one point), so they enclose nothing.
 fn is_straight(pts: &[(f64, f64)]) -> bool {
+    let pts = clamped(pts);
     let Some(&(x, y)) = pts.first() else { return true };
     let offsets = || pts.iter().map(move |p| (p.0 - x, p.1 - y));
     let (dx, dy) = offsets().fold((0.0, 0.0), |far: (f64, f64), d| if d.0.hypot(d.1) > far.0.hypot(far.1) { d } else { far });
@@ -726,12 +740,57 @@ fn is_straight(pts: &[(f64, f64)]) -> bool {
     len <= 0.0 || offsets().all(|d| (d.0 * (dy / len) - d.1 * (dx / len)).abs() <= 1e-6)
 }
 
-/// Whether all the points are past the same edge of `area`.
+/// The convex hull of the points, counter-clockwise (fewer than three points come back as they are).
+fn convex_hull(mut pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(pts.len() * 2);
+    for &p in &pts {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in pts.iter().rev().skip(1) {
+        while hull.len() >= lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    hull.pop();
+    hull
+}
+
+/// Whether the points are all clear of `area`: past one edge of it, or on the far side of a line
+/// along an edge of their convex hull. A point that touches `area` or is not a number is not clear.
 fn is_beside(pts: &[(f64, f64)], area: Rect) -> bool {
-    pts.iter().all(|p| p.0 <= f64::from(area.x0))
+    if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
+        return false;
+    }
+    let pts = clamped(pts);
+    if pts.iter().all(|p| p.0 <= f64::from(area.x0))
         || pts.iter().all(|p| p.0 >= f64::from(area.x1))
         || pts.iter().all(|p| p.1 <= f64::from(area.y0))
         || pts.iter().all(|p| p.1 >= f64::from(area.y1))
+    {
+        return true;
+    }
+    // Room for rounding in the cross products, which grow with the coordinates.
+    let scale = pts.iter().fold(1.0_f64, |m, p| m.max(p.0.abs()).max(p.1.abs()));
+    let eps = 1e-6 + scale * 1e-14;
+    let corners = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
+    let hull = convex_hull(pts);
+    hull.iter().zip(hull.iter().cycle().skip(1)).any(|(&a, &b)| {
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let len = ex.hypot(ey);
+        // The hull runs counter-clockwise, so its inside is on the left of every edge.
+        len > 0.0 && corners.iter().all(|c| (ex * (c.1 - a.1) - ey * (c.0 - a.0)) / len <= -eps)
+    })
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).
