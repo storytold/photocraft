@@ -175,6 +175,24 @@ fn ctrl_alt_drag_on_an_inactive_shape_moves_the_pressed_component_alone() {
 }
 
 #[test]
+fn ctrl_alt_drag_on_a_shape_off_the_selected_work_path_moves_the_shape() {
+    for tool in TOOLS {
+        let mut app = no_path(tool);
+        let path = json!({"subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]});
+        let pressed = app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let work = json!({"subpaths": [{"closed": true, "knots": [[600, 100], [700, 100], [700, 200]]}]});
+        app.run("path.set", json!({"name": "work", "path": work})).unwrap();
+        app.ui.selected_path = Some("work".into());
+        let before = app.session.active().unwrap().doc.work_path.clone();
+        assert!(before.is_some(), "the Work Path is there");
+        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+        assert_eq!(moves_of(&shape(&app, pressed)), first_moved([30.0, 40.0]), "{tool:?}: the pressed component alone moved");
+        assert_eq!(app.session.active().unwrap().doc.work_path, before, "{tool:?}: the Work Path stays");
+    }
+}
+
+#[test]
 fn a_tool_switch_during_the_drag_ends_the_temporary_path_selection() {
     for tool in TOOLS {
         for other in [Tool::Brush, Tool::PathSelection] {

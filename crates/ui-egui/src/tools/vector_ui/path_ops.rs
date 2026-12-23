@@ -1216,6 +1216,11 @@ pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: 
     }
     let Some(id) = path_selection_pick(app, at, tol) else { return false };
     select_picked_layer(app, id);
+    // The Work Path selected in the Paths panel would stay the target, so it gives way to the shape, as a saved path
+    // does (`path_components::untarget_saved_path_off`).
+    if app.ui.selected_path.as_deref() == Some("work") {
+        app.ui.selected_path = None;
+    }
     matches!(target_path_ref(app), Some((PathRef::Layer(target), _)) if target == id.0)
 }
 
