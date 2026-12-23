@@ -748,7 +748,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         let in_style = run.style_sheet == Some(id);
         let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
-        two_states &= !(in_style && over.is_empty());
+        two_states &= span.0 < span.1 && !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.attrs.extend(over);
     }

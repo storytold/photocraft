@@ -194,6 +194,16 @@ fn redefine_from_text_without_overrides_stays_one_state() {
     assert_eq!(names(&mut s, "type.characterStyle.redefine", json!({})), ["Redefine Character Style"]);
 }
 
+/// An empty layer has no text that could let go of its overrides first.
+#[test]
+fn redefine_from_an_empty_layer_stays_one_state() {
+    let (mut s, layer, style) = overridden();
+    s.execute("type.edit", json!({"layer": layer, "text": ""})).unwrap();
+    assert!(first_run(&s, layer).italic, "the layer keeps the italic for the next text");
+    assert_eq!(names(&mut s, "type.characterStyle.redefine", json!({"layer": layer})), ["Redefine Character Style"]);
+    assert_eq!(attrs(&s, style)["italic"], json!(true));
+}
+
 /// The reply counts the layers whose text is another one now. The sampled text keeps its look, the style takes it over.
 #[test]
 fn redefine_counts_the_layers_whose_text_changes() {
