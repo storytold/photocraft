@@ -9,9 +9,12 @@ pub(super) struct CanvasCallback {
     pub(super) params: ViewParams,
 }
 
-/// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest.
-pub(super) fn filter_mode(scale: f32) -> (f32, f32) {
-    if scale < 0.999 {
+/// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest, 3 nearest on the full-resolution level
+/// (`unfiltered`, at any zoom).
+pub(super) fn filter_mode(scale: f32, unfiltered: bool) -> (f32, f32) {
+    if unfiltered {
+        (3.0, 0.0)
+    } else if scale < 0.999 {
         (0.0, (-scale.log2()).max(0.0))
     } else if (scale - scale.round()).abs() < 1e-3 || scale >= 2.0 {
         (2.0, 0.0)
@@ -76,7 +79,7 @@ impl CanvasCallback {
         // goes there, so it covers just the pixels the checkerboard does (#17099).
         let (exact, _) = self.exact_placement(ppp);
         let shift = [exact[0] - origin[0], exact[1] - origin[1]].map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0.0 });
-        let (mode, lod) = filter_mode(scale);
+        let (mode, lod) = filter_mode(scale, p.unfiltered);
         let g = style.gamut_color;
         // 32-bit preview: linear-light gain 2^exposure (0 = off) and 1 / gamma.
         let (gain, inv_gamma) = match p.hdr {

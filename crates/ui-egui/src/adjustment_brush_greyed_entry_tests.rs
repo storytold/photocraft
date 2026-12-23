@@ -11,7 +11,7 @@ use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
 const OPTIONS: &str = "Adjustment:";
-const MESSAGE: &str = "The selected adjustment is unavailable in this image mode.";
+const MESSAGE: &str = "Could not complete your request because the tool has an unavailable adjustment type selected for the current image mode.";
 
 fn click_canvas(app: &mut PhotocraftApp) {
     tool_event(app, ToolEvent::Down { x: 80.0, y: 80.0, pressure: 1.0 }, Modifiers::NONE);
@@ -33,7 +33,7 @@ fn unavailable_adjustment_stays_visible_refuses_the_click_and_can_be_replaced() 
         let mut h = app_harness(app);
 
         if label == "Grain" {
-            // Main lists Grain but does not create Grain layers yet. Supply the stored choice.
+            // Supply the stored choice before switching to Grayscale.
             h.state_mut().ui.tool_options.adjustment_brush_kind = "grain".into();
         } else {
             h.get_by_role_and_label(Role::ComboBox, OPTIONS).click();

@@ -219,12 +219,18 @@ fn edit(app: &mut PhotocraftApp, id: DialogId, change: impl FnOnce(&mut Vec<Stri
 }
 
 /// Browse…: in Files mode the multi-select Open dialog, whose files are appended; in Folder mode the folder picker,
-/// whose images (the files the batch reads from a folder, by name, without sub-folders) replace the list.
+/// whose images (the files the batch reads from a folder, by name, without sub-folders) replace the list. An answer
+/// that comes after the dialog was closed, or closed and opened again (its id repeats at every opening), is dropped.
 fn browse(app: &mut PhotocraftApp, id: DialogId) -> Result<(), String> {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(()) };
     let folder = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|d| folder_mode(d.fields()));
     let paths = |picked: &Picked| picked.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let same_opening = move |app: &PhotocraftApp| app.framework.dialogs.open_serial(id) == Some(serial);
     let asked = if folder {
         app.ask_file(PickRequest::folder("lensBatch").title(tl!("Select folder")), move |app, picked| {
+            if !same_opening(app) {
+                return Ok(Value::Null);
+            }
             let dir = paths(&picked).into_iter().next().ok_or(crate::file_dialog::UNEXPECTED)?;
             let images = photocraft_engine::file_cmds::list_images(&dir).map_err(|e| e.to_string())?;
             edit(app, id, |list| *list = images)?;
@@ -232,6 +238,9 @@ fn browse(app: &mut PhotocraftApp, id: DialogId) -> Result<(), String> {
         })
     } else {
         app.ask_file(PickRequest::open_many("lensBatch"), move |app, picked| {
+            if !same_opening(app) {
+                return Ok(Value::Null);
+            }
             edit(app, id, |list| append(list, paths(&picked)))?;
             Ok(Value::Null)
         })

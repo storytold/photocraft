@@ -34,6 +34,7 @@ pub use tool_options::{
     SampleAllLayers, SelectionOverlayColor, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
+pub(crate) use transform::TransformHint;
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,7 +352,7 @@ impl ExtraViews {
     }
 
     /// Every kept view with its key.
-    pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(ViewKey, View)> + Clone {
         self.others.iter()
     }
 
@@ -399,6 +400,9 @@ impl Default for DocumentSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Lens Correction batch settings from the last successful menu OK, for this session only.
+    #[serde(skip)]
+    pub lens_batch_kept: craft::ui::patterns::form_dialogs::DialogFields,
     /// Session-only Import Data Set settings and the current opening.
     #[serde(skip)]
     pub import_data_set_dialog: crate::import_data_set_dialog::State,
@@ -789,7 +793,7 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
 /// that state under its new name (#17654).
-fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+pub(crate) fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
     let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
     state.toggled = std::mem::take(&mut state.toggled)
         .into_iter()
@@ -806,6 +810,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            lens_batch_kept: Default::default(),
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,

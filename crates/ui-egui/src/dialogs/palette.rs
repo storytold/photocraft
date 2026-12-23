@@ -2,15 +2,14 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::patterns::panels::{CommandPalette, PaletteState as SearchState};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// What the app keeps for the palette: whether it is open and the commands last run. Neither is saved: the palette
-/// starts closed and the recents last one session.
+/// The palette starts closed each session, without a query or recent commands.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaletteState {
     /// The palette is open.
@@ -19,6 +18,11 @@ pub struct PaletteState {
     /// The commands last run, newest first (per session).
     #[serde(skip)]
     pub recents: Vec<CommandRef>,
+    /// Reopening Search keeps the query until the active document changes (#26538).
+    #[serde(skip)]
+    search: SearchState,
+    #[serde(skip)]
+    active_generation: u64,
 }
 
 /// Every command the palette lists: the menu commands with their paths and English names, and one entry per tool's
@@ -64,8 +68,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let view = env.view();
     let index = SearchIndex::new(&view, &listed, &Synonyms::of(&view.words::<SearchWords>()));
-    let PaletteState { open, recents } = &mut app.ui.palette;
-    CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open)).recents(Bind::bound(recents)).show(ui);
+    let generation = app.session.active_generation();
+    let PaletteState { open, recents, search, active_generation } = &mut app.ui.palette;
+    if *active_generation != generation {
+        *active_generation = generation;
+        *search = SearchState::default();
+    }
+    CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open)).state(Bind::bound(search)).recents(Bind::bound(recents)).show(ui);
 }
 
 /// Records `id` as the most recently run command. The palette records its own picks; this covers commands run from
@@ -119,3 +128,7 @@ mod tests {
 #[cfg(test)]
 #[path = "palette_screen_mode_tests.rs"]
 mod palette_screen_mode_tests;
+
+#[cfg(test)]
+#[path = "search_query_kept_tests.rs"]
+mod search_query_kept_tests;

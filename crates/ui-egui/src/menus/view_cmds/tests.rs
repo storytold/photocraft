@@ -111,21 +111,27 @@ fn fire(app: &mut PhotocraftApp, ctx: &egui::Context, command: craft::ui::canvas
 /// command once a frame has shown the shell, and applies it in that pass.
 fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     frame(app, ctx);
-    menu(app, ctx, id, json!({})).unwrap();
+    let reply = menu(app, ctx, id, json!({})).unwrap();
+    if let Some(dialog) = reply.get("dialog") {
+        assert_eq!(id, "view.screenMode.fullScreen");
+        let dialog = opened(app, &json!({"dialog": dialog}));
+        crate::dialogs::confirm(app, ctx, dialog).unwrap();
+    }
     frame(app, ctx);
 }
 
-/// The form must list every source first and default to Current only when a document exists.
+/// The interactive form defaults to Folder; old automation sources remain accepted explicitly.
 #[test]
-fn image_processor_source_choices_include_current_and_all_open_documents() {
+fn image_processor_source_defaults_to_folder_and_preserves_legacy_current() {
     for n in [0, 2] {
         let (mut app, ctx) = app_with(n);
         let id = open_form(&mut app, &ctx, "file.scripts.imageProcessor");
-        assert_eq!(fields(&app, id)["source"], json!(if n == 0 { "folder" } else { "current" }));
-        assert_eq!(choice_ids(&mut app, "file.scripts.imageProcessor", "source"), ["current", "open", "folder"]);
-        assert_eq!(label_of(&mut app, "file.scripts.imageProcessor", "source"), "Source");
-        let (params, _) = params_for(&mut app, "file.scripts.imageProcessor").unwrap();
-        assert_eq!(params.first().map(|p| p.key.as_str()), Some("source"));
+        assert_eq!(fields(&app, id)["source"], json!("folder"));
+        assert_eq!(fields(&app, id)["input"], json!(""));
+        set(&mut app, &ctx, id, "source", json!("current"));
+        assert_eq!(fields(&app, id)["source"], json!("current"));
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "source", json!("unsupported")).is_err());
+        assert_eq!(fields(&app, id)["source"], json!("current"));
     }
 }
 
@@ -1306,7 +1312,7 @@ fn batch_dialogs_include_all_subfolders() {
         // Batch keeps its check box inside the Source options row (#13668), so only Image Processor has a row of its own.
         if command == "file.scripts.imageProcessor" {
             assert_eq!(shown["includeSubfolders"], json!(false), "{command}");
-            assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
+            assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All sub-folders", "{command}");
         }
         if command == "file.automate.batch" {
             assert_eq!(shown["source"], json!("folder"));
@@ -1316,7 +1322,7 @@ fn batch_dialogs_include_all_subfolders() {
             assert_eq!(sent["includeNonImages"], false);
             assert!(sent.get("errorLog").is_none());
         }
-        // The folder rows show only for the Folder source.
+        // Select the folder source before supplying folder inputs.
         set(&mut app, &ctx, d, "source", json!("folder"));
         set(&mut app, &ctx, d, "input", json!(input));
         set(&mut app, &ctx, d, "output", json!(dir.join(out).to_string_lossy()));
@@ -1474,8 +1480,11 @@ fn new_floating_windows_follow_their_document_proportions() {
     menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0})).unwrap();
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id]);
     assert_eq!(app.ui.document_windows.floating[0].0.id, square_window);
-    // The portrait's front view floats, so New Window opens its second view in a floating window of its own (#16893).
+    // New Window adds the portrait's second view to its window as a tab (#28420); floated with the preference off's
+    // size, it gets a window of its own.
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let second = crate::canvas::document_windows::front_key(&app, 1).unwrap();
+    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0, "view": second.view, "opening": true})).unwrap();
     let (_, portrait) = app.ui.document_windows.floating.last().unwrap();
     assert!((portrait.width() * 2.0 - portrait.height()).abs() < 1.0, "the portrait image opened in {portrait:?}");
     assert!(area.contains_rect(*portrait));

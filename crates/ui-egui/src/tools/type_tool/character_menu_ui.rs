@@ -182,7 +182,7 @@ impl Shown {
         let toggles = [
             v.faux_bold == Some(true),
             v.faux_italic == Some(true),
-            v.caps == Some(Caps::AllCaps),
+            values::layer_caps(app).map_or(v.caps == Some(Caps::AllCaps), |(caps, _)| caps == Caps::AllCaps),
             v.caps == Some(Caps::SmallCaps),
             v.position == Some(BaselinePosition::Superscript),
             v.position == Some(BaselinePosition::Subscript),
@@ -308,12 +308,23 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         }
         return Ok(());
     }
-    if let Some(props) = toggle_props(command, shown.checked(command)) {
+    // A mixed layer selection always turns All Caps on, even when its
+    // bottommost layer is already capped. The displayed check is independent.
+    let on = if command == C::AllCaps && values::layer_caps(app).is_some_and(|(_, mixed)| mixed) { false } else { shown.checked(command) };
+    if let Some(props) = toggle_props(command, on) {
         super::defaults::apply(app, props, None);
     }
     // The greyed rows have no command yet.
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "character_mixed_toggles_tests.rs"]
+mod character_mixed_toggles_tests;
+
+#[cfg(test)]
+#[path = "character_bottom_layer_caps_antialias_tests.rs"]
+mod character_bottom_layer_caps_antialias_tests;
 
 /// Runs a fired command of the Character menu; false for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {

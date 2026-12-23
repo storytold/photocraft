@@ -119,3 +119,41 @@ fn every_undo_of_new_channel_returns_to_red() {
         assert_eq!(doc(&s).channels.len(), 1);
     }
 }
+
+/// Redo of Delete Channel or Channel Order keeps the target the user picked after the undo
+/// (#20748).
+#[test]
+fn redo_of_delete_or_move_keeps_the_target_picked_after_undo() {
+    for (cmd, params) in [("channel.delete", json!({"channel": "Alpha 1"})), ("channel.move", json!({"channel": "Alpha 1", "to": 1}))] {
+        let mut s = session();
+        s.execute("channel.new", json!({})).unwrap();
+        s.execute("channel.new", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        s.execute(cmd, params).unwrap();
+        assert!(s.undo());
+        s.execute("channel.target", json!({"channel": "green"})).unwrap();
+        let picked = view(&s).target;
+        assert!(s.redo());
+        assert_eq!(view(&s).target, picked, "{cmd}");
+    }
+}
+
+/// An alpha channel targeted and shown after the undo is still targeted and shown after redo
+/// moves its index.
+#[test]
+fn redo_of_delete_or_move_follows_an_alpha_target_picked_after_undo() {
+    for (cmd, params) in [("channel.delete", json!({"channel": "Alpha 1"})), ("channel.move", json!({"channel": "Alpha 1", "to": 1}))] {
+        let mut s = session();
+        s.execute("channel.new", json!({})).unwrap();
+        s.execute("channel.new", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        s.execute(cmd, params).unwrap();
+        assert!(s.undo());
+        s.execute("channel.target", json!({"channel": "Alpha 2"})).unwrap();
+        assert!(s.redo());
+        let st = s.active().unwrap();
+        let ChannelTarget::Alpha(i) = st.channel_view.target else { panic!("{cmd}: an alpha channel stays targeted") };
+        assert_eq!(st.doc.channels[i].name, "Alpha 2", "{cmd}");
+        assert!(st.channel_view.alpha_shown(i), "{cmd}: its eye moves with it");
+    }
+}
