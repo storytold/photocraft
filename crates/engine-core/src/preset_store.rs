@@ -1824,13 +1824,19 @@ impl PresetStoreExt for Session {
             load(r)?;
         }
         // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
-        // until the tile is made from the library. A pattern the library lacks (a saved one not loaded yet, or
-        // deleted) or cannot read leaves the placeholder, so the next call tries again.
-        if let (Pattern::Procedural { .. }, Some(id)) = (&b.texture.pattern, &b.texture.pattern_id)
-            && let Some(p) = self.patterns.items.iter().find(|p| p.id == *id)
-            && let Ok(p) = crate::pattern_cmds::full(self, p)
-        {
-            b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
+        // until the tile is made from the library. While the saved patterns are not loaded yet, and when the
+        // pattern cannot be read, the placeholder stays, so the next call tries again. With the pattern deleted
+        // meanwhile, the texture goes off: it would paint the placeholder, another pattern.
+        if let (Pattern::Procedural { .. }, Some(id)) = (&b.texture.pattern, &b.texture.pattern_id) {
+            match self.patterns.items.iter().find(|p| p.id == *id) {
+                Some(p) => {
+                    if let Ok(p) = crate::pattern_cmds::full(self, p) {
+                        b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
+                    }
+                }
+                None if self.preset_store().is_some() => b.texture.enabled = false,
+                None => {}
+            }
         }
         Ok(())
     }

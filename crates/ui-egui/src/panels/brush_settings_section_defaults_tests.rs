@@ -340,3 +340,20 @@ fn a_remembered_library_pattern_that_is_not_loaded_yet_comes_back_when_it_is() {
     app.session.load_brush_tips(&mut loaded).unwrap();
     assert_eq!(loaded, b);
 }
+
+/// The pattern was deleted from the library before the next start: the texture is off instead of painting another pattern.
+#[test]
+fn a_texture_whose_library_pattern_is_gone_comes_back_turned_off() {
+    let mut app = app(Tool::Brush);
+    put_a_large_pattern_first(&mut app);
+    let mut b = reset(&mut app);
+    b.texture.enabled = true;
+    let saved = remembered_settings(&b).unwrap();
+    app.session.patterns.items.remove(0);
+    assert!(restored_settings(&app.session, &saved).unwrap().texture.enabled, "the saved patterns may still be loading");
+    let store = photocraft_engine::preset_store::MemBackend::default();
+    assert!(app.session.attach_preset_store(photocraft_engine::preset_store::open(Box::new(store))).is_empty());
+    let gone = restored_settings(&app.session, &saved).unwrap();
+    assert!(!gone.texture.enabled);
+    assert_eq!(gone.texture.pattern_id, b.texture.pattern_id);
+}
