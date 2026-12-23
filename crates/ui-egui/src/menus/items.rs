@@ -436,6 +436,30 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
+/// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
+pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
+
+/// Edit › Transform's title then.
+pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
+
+/// Renames Edit › Transform in a menu path to the title it shows while the menu reads Transform Points.
+fn name_transform_points(path: &mut [String]) {
+    if let [top, submenu, ..] = path
+        && top == "Edit"
+        && submenu == "Transform"
+    {
+        *submenu = TRANSFORM_POINTS.into();
+    }
+}
+
+/// `path`, by the catalogue's titles, as [`menu_rows`] names it now (#16902).
+pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<String> {
+    if crate::vector_ui::free_transform_points(app) {
+        name_transform_points(&mut path);
+    }
+    path
+}
+
 /// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
@@ -492,6 +516,17 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    // After Edit › Menus is applied, which names the submenu by its catalogue title.
+    if crate::vector_ui::free_transform_points(app) {
+        for row in &mut rows {
+            if row.command.id == "edit.freeTransform" {
+                row.label = FREE_TRANSFORM_POINTS.into();
+            }
+            name_transform_points(&mut row.path);
+        }
+    }
     rows
 }
 
@@ -686,7 +721,14 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     // A coloured submenu's own row, while the titles are still the English ones its id names.
-    menu_customization(app).tint_submenus(&mut bar);
+    let mut customization = menu_customization(app);
+    // The Transform submenu's colour goes with it while it reads Transform Points (#16902).
+    if crate::vector_ui::free_transform_points(app)
+        && let Some(color) = customization.submenu_colors.remove(&["Edit", "Transform"].map(String::from)[..])
+    {
+        customization.submenu_colors.insert(["Edit", TRANSFORM_POINTS].map(String::from).to_vec(), color);
+    }
+    customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.

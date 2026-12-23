@@ -182,14 +182,18 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
-/// the origin's x to the end of the advance width and from the line's top to its bottom, through
-/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
-/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
-/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
-/// warped, rotated or skewed type, and a layer with a frame.
+/// the origin's x to the end of the advance width and from the line's top to its bottom
+/// ([`photocraft_text::TextLayout::type_box`], #20136), through the layer's matrix, each side on
+/// the nearest pixel so none is more than half a pixel from the measured box. A matrix that keeps
+/// the box axis-aligned counts: a scale or mirror, and the half and quarter turns the flip and
+/// rotate presets leave, so repeating a preset turns about the same box. `None` (the content's
+/// frame) for what was not measured: several lines, vertical, warped, rotated or skewed type, and
+/// a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
-    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    // Tiny type still gets a box a pixel wide and high.
+    let (left, top) = (x0.round(), y0.round());
+    let r = [left, top, x1.round().max(left + 1.0), y1.round().max(top + 1.0)];
     if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
         return None;
     }
@@ -197,7 +201,7 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     (!r.is_empty()).then_some(r)
 }
 
-/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+/// [`point_type_frame`] before it is rounded to whole pixels: `[x0, y0, x1, y1]`.
 fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
     let LayerContent::Text(t) = &layer.content else { return None };
     let [a, b, c, d, e, f] = t.transform.m;
@@ -212,10 +216,7 @@ fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
         return None;
     }
     let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
-    if layout.vertical || layout.lines.len() != 1 {
-        return None;
-    }
-    let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
+    let [x0, y0, x1, y1] = layout.type_box()?.map(f64::from);
     // Two opposite corners fix the box: the matrix keeps its sides on the axes.
     let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
     let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
@@ -786,10 +787,12 @@ impl LayerInterpolation {
         Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
-    fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
-        let other = requested.unwrap_or_default();
+    /// The `requested` method, or `default` when the request names none.
+    fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
+        let other = requested.unwrap_or(default);
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        Self { pixels, other, smart_placement: requested, canvas: None }
+        // A smart object draws every bicubic alike, and keeps its own method when none is named.
+        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None }
     }
 }
 
@@ -991,6 +994,19 @@ pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface
 /// selection is left alone.
 pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, interp: Interp) -> Result<()> {
     transform_by_map(doc, id, &crate::smart_cmds::affine_homography(&affine), Some(affine), interp)
+}
+
+/// Moves layer `id` of the scratch document `doc` as `edit.transform` does with `h` (and `affine` when it is
+/// affine), for a live preview: sampled bilinearly, or by the nearest pixel with `nearest`. Fails as the command does.
+pub fn preview_transform(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, nearest: bool) -> Result<()> {
+    transform_by_map(doc, id, h, affine, if nearest { Interp::Nearest } else { Interp::Bilinear })
+}
+
+/// Whether `edit.transform` refuses to move layer `id` by `h` (and `affine` when it is affine) for its size: a
+/// result past the memory budget or the warp's reach. For a live preview made at a reduced size, which would pass.
+pub fn transform_too_large(doc: &Document, id: LayerId, h: &Homography, affine: Option<Affine>) -> bool {
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
+    doc.layer(id).is_some_and(|l| check_layer_budget(None, l, h, redraw).is_err())
 }
 
 /// [`transform_by`] with the map already built, and `affine` only when it is affine (Distort and
@@ -1365,7 +1381,9 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
-    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse);
+    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse_all);
+    // With no method named, General › Image Interpolation decides, as the options bar's menu starts.
+    let default = Interp::parse_all(s.prefs().general.image_interpolation.name());
     let lone = lone.is_some();
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     let p = p.clone();
@@ -1374,7 +1392,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     crate::jobs::edit_job(
         s,
         step_name,
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, interp, ctl)),
+        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), ctl)),
         move |()| json!({"rect": rect, "layers": layers}),
     )
 }
@@ -1390,10 +1408,10 @@ fn transform_doc(
     lone: bool,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Option<Interp>,
+    (requested, default): (Option<Interp>, Interp),
     ctl: &Interrupt,
 ) -> Result<()> {
-    let sampling = LayerInterpolation::free_transform(doc, interp);
+    let sampling = LayerInterpolation::free_transform(doc, requested, default);
     let sel = doc.selection.clone();
     let carries = lone || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
@@ -1467,7 +1485,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
@@ -1484,6 +1502,10 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_interpolation_tests.rs"]
+mod transform_interpolation_tests;
 
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]

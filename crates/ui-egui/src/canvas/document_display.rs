@@ -244,6 +244,8 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
     options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
+    // H and a press below the fit zoom show the fit zoom until the release, as above it (#18847).
+    options.birds_eye_below_fit = true;
     options
 }
 
@@ -946,7 +948,10 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect, output);
+    // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
+    if app.session.active_index() == Some(host.idx) {
+        crate::type_tool::canvas_controls(app, ui, rect, output, primary);
+    }
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
@@ -960,7 +965,8 @@ fn canvas_controls(
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);
-    crate::artboard_tool::show_overlay(app, ui, rect);
+    let own_canvas = primary && app.session.active_index() == Some(host.idx);
+    crate::artboard_tool::show_overlay(app, ui, rect, own_canvas);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);

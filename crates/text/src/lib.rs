@@ -404,4 +404,6 @@ mod list_marker_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod type_box_tests;
+#[cfg(test)]
 mod vertical_tests;
