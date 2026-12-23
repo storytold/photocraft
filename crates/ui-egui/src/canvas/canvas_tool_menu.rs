@@ -1231,6 +1231,15 @@ fn path_selection_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &
     }
 }
 
+/// The subpaths of the path `name` that Path Selection has selected, for the Paths panel's Stroke Path; `None` means the
+/// whole path.
+pub(crate) fn subpaths_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Option<Vec<usize>> {
+    if app.ui.tool != Tool::PathSelection || pen_pending(app) {
+        return None;
+    }
+    components_selected_on(app, name, saved).map(|components| components.into_iter().flatten().collect())
+}
+
 /// The components Path Selection has selected on the path the menu was opened for, as the subpath ranges of each;
 /// `None` for another tool, with nothing selected, or with the selection on another path (the menu's rows then act on
 /// the whole path).
@@ -1238,13 +1247,18 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
     if menu.tool != Tool::PathSelection || pen_pending(app) {
         return None;
     }
-    let name = menu.path_name.as_deref()?;
+    components_selected_on(app, menu.path_name.as_deref()?, menu.path_saved)
+}
+
+/// The components selected on the path the engine calls `name` (`saved`: a saved path called "layer").
+fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Option<Vec<std::ops::Range<usize>>> {
     let (target, path, heads) = crate::path_components::selected(app)?;
     let st = app.session.active()?;
     let same = match target {
         PathRef::Work => name == "work",
-        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || menu.path_saved)),
-        PathRef::Layer(id) => name == "layer" && !menu.path_saved && st.active_layer.is_some_and(|a| a.0 == id),
+        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || saved)),
+        // Without a Work Path, "work" is the layer's path too, as in the engine.
+        PathRef::Layer(id) => (name == "layer" && !saved || name == "work" && st.doc.work_path.is_none()) && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
     };
     let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
