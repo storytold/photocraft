@@ -62,7 +62,7 @@ fn options_bar_fields_that_alert_past_their_range() {
         (Tool::BackgroundEraser, "Angle", "400", 180.0, true, |a| a.session.tools.brush.angle),
         (Tool::BackgroundEraser, "Angle", "-200", -180.0, true, |a| a.session.tools.brush.angle),
         // Alerts since #12019 (measured; it was kept silent when the bar moved to the framework).
-        (Tool::MagicEraser, "Tolerance", "300", 255.0, true, |a| a.ui.tool_options.tolerance),
+        (Tool::MagicEraser, "Tolerance", "300", 255.0, true, |a| a.ui.tool_options.magic_eraser_tolerance),
         (Tool::Sponge, "Flow", "150", 100.0, true, |a| a.ui.tool_options.sponge_flow),
         (Tool::Blur, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
         (Tool::Sharpen, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
