@@ -3,7 +3,7 @@
 
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
-use craft::ui::canvas::ViewCommands;
+use craft::ui::canvas::{ViewCommands, ViewRequest};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -128,4 +128,20 @@ fn fit_on_screen_in_a_view_without_the_box_shows_the_canvas_alone() {
     assert!(app.ui.transform.is_some(), "the box is open");
     assert_eq!(fit(&mut app, other), other_alone, "the view without the box");
     assert!(fit(&mut app, front) < front_alone, "the view that draws the box zooms out to it");
+}
+
+/// The fit a document opens with (and its settle refit) is the app's, not the user's: it shows the canvas alone, whether
+/// or not the Move tool's controls are on.
+#[test]
+fn the_opening_fit_shows_the_canvas_alone_with_the_move_tools_controls_on() {
+    let opened = |controls: bool| {
+        let mut app = app(controls);
+        let key = active_key(&app).expect("a document is open");
+        view_mut(&mut app, key).expect("the view is kept").pending.push(ViewRequest::Open);
+        shown(&mut app);
+        view_of(&app, key).expect("the view is kept").zoom
+    };
+    assert_eq!(opened(true), opened(false), "the controls do not change the opening zoom");
+    let mut app = app(true);
+    assert!(shows(&fitted(&mut app), &LAYER), "a fit the user asks for afterwards still shows the controls");
 }

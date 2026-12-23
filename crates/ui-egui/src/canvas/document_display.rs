@@ -333,6 +333,12 @@ fn places_fit(pending: &[ViewRequest]) -> bool {
     pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
 }
 
+/// Whether the last Fit on Screen `pending` asks for is the user's command (a menu row, a shortcut, an action step), and
+/// not the app placing the view or opening a document, which fit the document alone.
+fn user_fit(pending: &[ViewRequest]) -> bool {
+    pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Command(_)))
+}
+
 /// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
 /// there were any. The canvas would run them itself without telling the app first.
 pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mut View) -> bool {
@@ -346,10 +352,9 @@ pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mu
 
 /// `target` for a pass that runs the Fit on Screen the user asked of `view` on `host`: with a transform box there, the
 /// fit shows the box along with the document, so handles outside a small canvas come into view. A view the app places
-/// itself (a new document's fit) fits the document alone.
+/// itself or opens a document in (a new document's fit) fits the document alone.
 fn with_transform_box(app: &mut PhotocraftApp, host: CanvasHost, view: &View, pixels_per_point: f32, target: ViewTarget) -> ViewTarget {
-    let asked = view.pending.iter().any(|request| request.command() == ViewCommands::FitOnScreen);
-    if !asked || places_fit(&view.pending) {
+    if !user_fit(&view.pending) {
         return target;
     }
     fit_transform_box(app, host, pixels_per_point, target).unwrap_or(target)
