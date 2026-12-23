@@ -86,6 +86,27 @@ fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
     }
 }
 
+/// The engine samples a targeted layer mask or alpha channel by the depth's rule even under a shape layer, which keeps
+/// every entry when its own content moves: the box over the channel opens on Bilinear and greys Bicubic.
+#[test]
+fn a_targeted_alpha_channel_under_a_shape_layer_follows_the_depth_rule() {
+    let mut h = harness_in("gray", 32, Some(Interpolation::Bicubic));
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#808080"})).unwrap();
+    h.run_steps(2);
+    open(&mut h);
+    assert_eq!(session_interpolation(&h), Interpolation::Bicubic, "the shape layer itself keeps Bicubic");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(2);
+
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    h.run_steps(2);
+    open(&mut h);
+    assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.target.is_some()), "the box is over the channel");
+    assert_eq!(session_interpolation(&h), Interpolation::Bilinear, "the channel opens on Bilinear");
+    assert!(entries_enabled(&mut h).iter().all(|(label, on)| *on == !["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())));
+}
+
 #[test]
 fn a_greyed_bicubic_cannot_be_picked() {
     let mut h = harness(32, Some(Interpolation::NearestNeighbor));
