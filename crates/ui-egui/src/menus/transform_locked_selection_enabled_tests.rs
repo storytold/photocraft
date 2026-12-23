@@ -92,3 +92,33 @@ fn a_targeted_mask_greys_the_items_only_when_its_transform_is_refused() {
         assert_eq!(runs, !linked || lock == "pixels", "a lock in place keeps a linked mask only: linked {linked}, {lock}");
     }
 }
+
+/// One box moves several selected layers, or a layer and its linked ones, so with a selection Lock image pixels on any
+/// of them greys the items (measured on the reference application); Lock position keeps them.
+#[test]
+fn a_pixel_lock_on_one_of_several_layers_greys_the_items_with_a_selection() {
+    for linked in [false, true] {
+        for (lock, selection, greyed) in [("pixels", true, true), ("position", true, false), ("pixels", false, false)] {
+            // The locked layer isn't the active one.
+            let mut app = app_with(selection, json!({ lock: true }));
+            let locked = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.duplicate", json!({})).unwrap();
+            app.run("layer.lockLayers", json!({ lock: false })).unwrap();
+            let active = app.session.active().unwrap().active_layer.unwrap();
+            assert_ne!(active, locked);
+            app.run("layer.select", json!({"layer": locked.0, "mode": "add"})).unwrap();
+            if linked {
+                app.run("layer.linkLayers", json!({})).unwrap();
+            }
+            app.run("layer.select", json!({"layer": active.0})).unwrap();
+            if !linked {
+                app.run("layer.select", json!({"layer": locked.0, "mode": "add"})).unwrap();
+            }
+            for id in ["edit.freeTransform", "edit.transform.scale", "edit.transform.distort", "edit.transform.flipHorizontal"] {
+                assert_eq!(enabled(&app, id), !greyed, "{id}, linked {linked}, {lock}, selection {selection}");
+            }
+            let runs = app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).is_ok();
+            assert_eq!(runs, !greyed, "the command agrees: linked {linked}, {lock}, selection {selection}");
+        }
+    }
+}

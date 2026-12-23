@@ -279,15 +279,22 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
 /// One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
 /// before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
 /// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
-/// when the layer has a linked vector mask, whose path moves whole (#28136). Several layers and an open box keep their
-/// own rules.
+/// when the layer has a linked vector mask, whose path moves whole (#28136). Over several layers, linked ones included,
+/// one such pixel layer is enough with a selection; without one they keep their alert. An open box keeps its own rules.
 ///
 /// A linked mask that `target` names and that moves by itself has its own rule
 /// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
 fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
-    if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
+    if app.ui.transform.is_some() {
         return false;
+    }
+    let p = serde_json::json!({ "target": target });
+    let lone = photocraft_engine::transform_cmds::selection_lone_target(st, None, &p).is_ok_and(|t| t.is_some());
+    let moved = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
+    if !lone && moved.len() > 1 {
+        let raster = |id: LayerId| st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        return st.doc.selection.is_some() && moved.iter().any(|id| raster(*id) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, *id));
     }
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| {
         let greys = match layer.content {
@@ -295,8 +302,6 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
             LayerContent::Raster(_) => st.doc.selection.is_some(),
             _ => false,
         };
-        let p = serde_json::json!({ "target": target });
-        let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(layer.id), &p).is_ok_and(|t| t.is_some());
         greys
             && if lone {
                 photocraft_engine::transform_cmds::linked_mask_locked(&st.doc, Some(layer.id), &p)
@@ -425,6 +430,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
         if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
+            if lock_blocks_transform(app, &target) {
+                return true;
+            }
             let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(photocraft_engine::transform_cmds::holds_type));
             return match id {
                 "edit.transform.warp"
