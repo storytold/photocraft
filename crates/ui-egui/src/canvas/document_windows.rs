@@ -534,6 +534,25 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
     true
 }
 
+/// File > Close and its shortcut on the active view: closes it when its document has another view ([`close_view`]), and
+/// a floating window of tabs that stays then activates the view it shows, as after its tab's close button. `false`
+/// (nothing changes) when the document has no other view.
+pub(crate) fn close_active_view(app: &mut PhotocraftApp) -> bool {
+    let Some(key) = active_key(app) else { return false };
+    let window = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&key)).map(|(group, _)| group.id);
+    if !close_view(app, key) {
+        return false;
+    }
+    if let Some(window) = window {
+        // The command may come from the main window's menu, which holds the keyboard then. A window drawn inside the
+        // main one has no focus of its own.
+        let host = WindowHost::of(app.ctx());
+        let focused = host.viewport_of(window_id(window)).and_then(|viewport| host.facts(viewport)).is_none_or(|facts| facts.focused);
+        activate_shown(app, window, focused, None);
+    }
+    true
+}
+
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
 /// group (the first one, or a new one), and a closed document leaves every group, the windows it empties going with
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
