@@ -17,7 +17,14 @@ use crate::Buffer;
 /// The settings of a Light adjustment; none for another kind.
 pub fn controls(adj: &Adjustment) -> Option<ToneControls> {
     let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = *adj else { return None };
-    Some(ToneControls { exposure, contrast, highlights, shadows, whites, blacks })
+    let mut c = ToneControls::default();
+    c.exposure = exposure;
+    c.contrast = contrast;
+    c.highlights = highlights;
+    c.shadows = shadows;
+    c.whites = whites;
+    c.blacks = blacks;
+    Some(c)
 }
 
 /// The image a Light layer reads, measured. It does not depend on the layer's settings.
