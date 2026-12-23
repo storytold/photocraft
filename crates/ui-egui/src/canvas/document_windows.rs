@@ -767,6 +767,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let hidden = full_screen_shows_active(app);
     let mut returning = screen_mode_return(app, ui.ctx(), hidden);
     if hidden {
+        settle_embedded_mark(app, ui.ctx(), None);
         note_hidden_zooms(app, ui.ctx());
         return;
     }
@@ -1112,7 +1113,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
         }
         // The whole window, with the title row it has there above its body.
-        if tool_press_on(ui.ctx(), layer, output.response.rect) {
+        if press_on(ui.ctx(), layer, output.response.rect) {
             pressed_window = Some(id);
         }
         shown_by_window.push((key, output.response.id));
@@ -1649,17 +1650,17 @@ fn deferred_activation_key() -> egui::Id {
 /// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
 /// view (#16897). A press on the main window's canvas counts either button too.
 fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
-    tool_press_on(ui.ctx(), ui.layer_id(), rect)
+    use craft::behavior::PointerButton;
+    let press = craft::ui::runtime::pointer::press_state(ui.ctx()).press;
+    press.is_some_and(|press| matches!(press.button, PointerButton::Primary | PointerButton::Secondary)) && press_on(ui.ctx(), ui.layer_id(), rect)
 }
 
-/// A left or right press in `rect` of `layer`, with no other layer over it there.
-fn tool_press_on(ctx: &egui::Context, layer: egui::LayerId, rect: Rect) -> bool {
-    use craft::behavior::PointerButton;
+/// A press of any button in `rect` of `layer`, with no other layer over it there.
+fn press_on(ctx: &egui::Context, layer: egui::LayerId, rect: Rect) -> bool {
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
-    craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        let tool_press = matches!(press.button, PointerButton::Primary | PointerButton::Secondary);
-        tool_press && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
-    })
+    craft::ui::runtime::pointer::press_state(ctx)
+        .press
+        .is_some_and(|press| rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer))
 }
 
 /// The canvas `host` of a document window, showing the view `key`, drawn in its own viewport.

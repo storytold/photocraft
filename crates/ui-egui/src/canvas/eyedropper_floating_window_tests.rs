@@ -489,9 +489,7 @@ fn a_press_outside_the_sampled_fallback_layer_window_keeps_the_next_key_in_the_a
         desktop.steps(2);
         assert_eq!(desktop.h.state().session.active_index(), Some(0), "a press on {place} ends the wait for B (same pass: {same_pass})");
         assert!(untouched(&desktop, &before, 1), "the key after a press on {place} must not edit B (same pass: {same_pass})");
-        if !same_pass {
-            assert!(!untouched(&desktop, &before, 0), "the key after a press on {place} edits A");
-        }
+        assert!(!untouched(&desktop, &before, 0), "the key after a press on {place} edits A (same pass: {same_pass})");
     }
 }
 
@@ -521,6 +519,39 @@ fn a_press_on_the_sampled_fallback_layer_windows_title_bar_keeps_the_next_key_in
     assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
     assert!(untouched(&desktop, &before, 0));
     assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
+fn a_middle_press_in_the_sampled_fallback_layer_window_keeps_the_next_key_in_it() {
+    let mut desktop = Desktop::fallback();
+    let at = desktop.sample_b_inside_main();
+    let before = contents(&desktop);
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(2);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
+    assert!(untouched(&desktop, &before, 0));
+    assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
+fn a_press_while_the_active_document_shows_full_screen_keeps_the_next_key_in_it() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    desktop.steps(3);
+    assert!(super::full_screen_shows_active(desktop.h.state()), "A shows alone, without the floating windows");
+    desktop.click_inside_main(pos2(700.0, 450.0));
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "view.screenMode.standard", json!({})).unwrap();
+    desktop.steps(6);
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "the press on A ended the wait for B");
+    assert!(untouched(&desktop, &before, 1), "the key must not edit B");
+    assert!(!untouched(&desktop, &before, 0), "the key edits A");
 }
 
 #[test]
