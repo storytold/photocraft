@@ -119,3 +119,26 @@ fn a_recorded_layer_plays_back_with_the_checkbox_it_was_created_with() {
     };
     assert!(!*preserve_luminosity, "the step carries the checkbox the recorded layer received");
 }
+
+#[test]
+fn script_steps_take_the_session_choice_like_direct_commands() {
+    let (mut s, _) = document();
+    let (first, _) = create(&mut s, json!({}));
+    s.execute(EDIT, json!({"layer":first.0, "preserveLuminosity":false})).unwrap();
+    let ran =
+        s.execute("file.scripts.browse", json!({"steps": [{"command": NEW, "params": {}}, {"command": NEW, "params": {"preserveLuminosity": true}}]})).unwrap();
+    assert_eq!(ran["ok"], true, "{ran}");
+    let layers: Vec<bool> = s
+        .active()
+        .unwrap()
+        .doc
+        .layers
+        .iter()
+        .filter_map(|l| match &l.content {
+            LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. }) => Some(*preserve_luminosity),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(layers.len(), 3);
+    assert_eq!(layers[1..], [false, true], "an omitted checkbox follows the session, an explicit one wins");
+}

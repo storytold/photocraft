@@ -2058,11 +2058,10 @@ impl Session {
             }
         }
         // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
-        // journaled so a recorded step repeats what it created. Playback, batches and scripts keep their own defaults (checked).
+        // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
         if id == "layer.newAdjustmentLayer.colorBalance"
             && self.recording.playing == 0
             && self.recording.batch_depth == 0
-            && self.recording.script_depth == 0
             && params.get("preserveLuminosity").is_none_or(Value::is_null)
             && let Some(last) = self.edit_state.color_balance_preserve_luminosity
         {
