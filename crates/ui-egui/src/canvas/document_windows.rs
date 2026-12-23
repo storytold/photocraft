@@ -583,23 +583,23 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
         && super::tabs::docked_document_indices(app).is_empty()
 }
 
-/// With Open Documents as Tabs on, the documents in `new` that just opened join the window of `previous`, the
-/// document that was active before them, as tabs, the active one in front: as a tab next to the active document,
-/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they stay in the docked tabs
-/// where [`sync_documents`] put them, and when it floats they join its window, a window showing another view of a
-/// document (New Window for Document) too. A new document a command already floated keeps its window.
+/// With Open Documents as Tabs on, the documents in `new` that just opened join the window or pane of `previous`, the
+/// document that was active before them, as its last tabs, the active one in front: next to the active document,
+/// wherever it is (#19797, #28419). `previous`'s front view decides: when it is docked they join its pane of Window ›
+/// Arrange's layouts (with one tab strip they are there already, where [`sync_documents`] put them), and when it
+/// floats they join its window, a window showing another view of a document (New Window for Document) too. A new
+/// document a command already floated keeps its window.
 pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: &[DocId]) {
     let previous = app.ui.extra_views.front(previous);
     let windows = &app.ui.document_windows;
-    if windows.docked.iter().any(|group| group.documents.contains(&previous)) {
-        return;
-    }
-    let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&previous)) else {
-        return;
-    };
-    // The first view of each new document that sits in the docked tabs.
-    let joining: Vec<ViewKey> =
-        new.iter().map(|id| ViewKey::first(*id)).filter(|key| windows.docked.iter().any(|group| group.documents.contains(key))).collect();
+    let mut groups = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group));
+    let Some(target) = groups.find(|group| group.documents.contains(&previous)) else { return };
+    // The first view of each new document that sits in the docked tabs of another group.
+    let joining: Vec<ViewKey> = new
+        .iter()
+        .map(|id| ViewKey::first(*id))
+        .filter(|key| !target.documents.contains(key) && windows.docked.iter().any(|group| group.documents.contains(key)))
+        .collect();
     if joining.is_empty() {
         return;
     }
@@ -612,7 +612,8 @@ pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: 
         }
     }
     windows.docked.retain(|group| !group.documents.is_empty());
-    let Some((group, _)) = windows.floating.get_mut(at) else { return };
+    let mut groups = windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group));
+    let Some(group) = groups.find(|group| group.documents.contains(&previous)) else { return };
     group.shown = active.filter(|id| joining.contains(id)).or_else(|| joining.last().copied());
     group.documents.extend(joining);
 }
@@ -1681,6 +1682,10 @@ mod floating_minimise_activates_next_tests;
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
 pub(super) mod eyedropper_floating_window_tests;
+
+#[cfg(test)]
+#[path = "arrange_new_document_pane_tests.rs"]
+mod arrange_new_document_pane_tests;
 
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]
