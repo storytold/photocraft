@@ -451,6 +451,23 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     labelled
 }
 
+/// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
+/// Color Picker, #21967), and read at launch.
+fn availability(rules: &mut BTreeMap<String, SettingRule>, path: &str) {
+    if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path) {
+        tweak(rules, path, |r| r.hidden());
+    }
+    if prefs::LINUX_ONLY.contains(&path) {
+        tweak(rules, path, |r| r.linux_only());
+    }
+    if !cfg!(target_os = "windows") && prefs::WINDOWS_ONLY.contains(&path) {
+        tweak(rules, path, |r| r.hidden());
+    }
+    if read_at_launch(path) {
+        tweak(rules, path, |r| r.restart());
+    }
+}
+
 /// The search label of the General page's reset buttons: the web build has no Reset Preferences On Quit.
 fn reset_row_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
@@ -489,15 +506,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             } else if default.is_string() && prefs::is_color(&path) {
                 tweak(&mut rules, &path, |r| r.color());
             }
-            if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path.as_str()) {
-                tweak(&mut rules, &path, |r| r.hidden());
-            }
-            if prefs::LINUX_ONLY.contains(&path.as_str()) {
-                tweak(&mut rules, &path, |r| r.linux_only());
-            }
-            if read_at_launch(&path) {
-                tweak(&mut rules, &path, |r| r.restart());
-            }
+            availability(&mut rules, &path);
         }
     }
 

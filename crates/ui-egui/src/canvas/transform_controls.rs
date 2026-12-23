@@ -127,23 +127,29 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     };
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
-    // A link group is framed whole below, so only a layer that stays alone after the links is checked here.
-    if let [l] = layers.as_slice()
-        && ids.len() < 2
-        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
-        // An overset paragraph has no pixels but its box moves.
-        && crate::type_transform::paragraph_frame_without_ink(l).is_none()
+    let b = if ids.len() < 2
+        && let [layer] = layers.as_slice()
+        && matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point))
     {
-        return None;
-    }
-    // The box Free Transform opens on them: a lone point type layer's text box, else the
-    // content's frames joined (#20036), several layers' whole (#25373).
-    let b = if lone {
-        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        point_controls(app, layer)?
     } else {
-        match dropped_box(app, st, &ids) {
-            Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
-            None => crate::transform_tool::several_box(&st.doc, &ids),
+        // A link group is framed whole below, so only a layer that stays alone after the links is checked here.
+        if let [l] = layers.as_slice()
+            && ids.len() < 2
+            && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+            // An overset paragraph has no pixels but its box moves.
+            && crate::type_transform::paragraph_frame_without_ink(l).is_none()
+        {
+            return None;
+        }
+        // The box Free Transform opens on them: the content's frames joined (#20036), several layers' whole (#25373).
+        if lone {
+            photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        } else {
+            match dropped_box(app, st, &ids) {
+                Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
+                None => crate::transform_tool::several_box(&st.doc, &ids),
+            }
         }
     };
     if b.is_empty() {
@@ -183,6 +189,55 @@ fn dropped_box(app: &PhotocraftApp, st: &photocraft_engine::DocState, ids: &[pho
     let b = crate::transform_tool::several_box(&photocraft_engine::float_cmds::dropped(st, extra)?, ids);
     app.ctx().data_mut(|d| d.insert_temp::<Memo>(key, (parts, st.revision, offset, ids.to_vec(), b)));
     Some(b)
+}
+
+/// A lone point type layer's text box (#24195). Font changes can affect layout
+/// without editing the document.
+#[derive(Clone, Copy)]
+pub(crate) struct PointBoxMemo {
+    key: (u64, u64, photocraft_doc::LayerId, u64, bool),
+    frame: photocraft_engine::transform_cmds::PointTypeFrame,
+}
+
+impl PointBoxMemo {
+    /// A deferred measurement can finish without any change to the document.
+    /// Include readiness in the menu facts so Free Transform follows the handles.
+    pub(crate) fn menu_state(app: &PhotocraftApp) -> Option<(u64, bool, bool)> {
+        if app.ui.tool != Tool::Move || !app.ui.tool_options.move_show_transform {
+            return None;
+        }
+        let st = app.session.active_tracked()?;
+        let [layer] = st.selected_layers() else { return None };
+        let fonts = photocraft_text::fonts::shared_generation();
+        let protection = app.session.prefs().type_.missing_glyph_protection();
+        let measured = app.point_box_memo.get().is_some_and(|memo| memo.key == (st.source(), st.revision, *layer, fonts, protection));
+        Some((fonts, protection, measured))
+    }
+}
+
+fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
+    let st = app.session.active_tracked()?;
+    let fonts = photocraft_text::fonts::shared_generation();
+    let protection = app.session.prefs().type_.missing_glyph_protection();
+    // Reopening a saved document can reuse both IDs and the initial revision.
+    let key = (st.source(), st.revision, layer.id, fonts, protection);
+    let frame = if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
+        memo.frame
+    } else if let Some(frame) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer, protection) {
+        app.point_box_memo.set(Some(PointBoxMemo { key, frame }));
+        frame
+    } else {
+        // The font scan ends on its own thread and wakes nobody; poll it as the Layers panel does rather
+        // than redrawing at full rate. A busy render is short, so retry on the next frame.
+        // The framework call records the wake the memoized canvas view needs to run again.
+        let wait = if photocraft_text::try_shared().is_none() { 0.5 } else { 0.016 };
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), wait);
+        return None;
+    };
+    Some(match frame {
+        photocraft_engine::transform_cmds::PointTypeFrame::Measured(bounds) => bounds,
+        photocraft_engine::transform_cmds::PointTypeFrame::Ink => photocraft_engine::transform_cmds::content_frame(&st.doc, layer),
+    })
 }
 
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and
@@ -377,6 +432,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         return;
     }
     let now = ui.input(|i| i.time);
+    let settings = crate::transform_tool::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         // The session's box hides its reference point unless the setting shows it, and a hidden point takes no part
         // of the press: show it, so the session's box carries a drag that began on the centre (#18161).
@@ -386,6 +442,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         for event in out.edit.events.iter().cloned() {
             t.session.apply(TransformEdit::Box(event), now);
         }
+        t.note_press(out.held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
     }
 }
 
