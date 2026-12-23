@@ -2,7 +2,10 @@
 //! document that holds their smart object, so that Save still reaches it.
 
 use super::*;
+use craft::behavior::{EditEvent, Mixed};
+use craft::draw::ui::transform::TransformEdit;
 use photocraft_engine::smart_cmds::{contents_of, decode_source};
+use photocraft_geom::warp::{Warp, WarpStyle};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -87,6 +90,48 @@ fn contents_not_saved_leave_the_design_to_its_own_answer() {
     answer(&mut h, "save", false);
     assert!(h.state().session.documents().is_empty());
     assert!(written.borrow().last().is_some_and(|doc| !holds_the_edit(doc)));
+}
+
+/// A warp held under a box mode whose box is too flat to carry it is refused when its document is
+/// left. The question about the contents leaves the document, not the user: the box stays open, and
+/// Cancel goes back to it.
+#[test]
+fn cancel_keeps_a_warp_that_could_not_be_applied() {
+    for command in [EXIT, "file.closeAll"] {
+        let (mut app, _) = editing_contents(1, true);
+        let (design, contents) = (doc_id(&app, 0), doc_id(&app, 1));
+        app.session.set_active(0);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+        let warp = Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 8.0, 8.0]);
+        app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(crate::state::SessionWarp::new(warp, false)), 0.0);
+        assert!(crate::transform_tool::hold_warp(&mut app));
+        let session = &mut app.ui.transform.as_mut().unwrap().session;
+        let before = *session.state();
+        let mut flat = before;
+        flat.quad[2] = before.quad[1].midpoint(before.quad[3]);
+        session.apply(TransformEdit::Box(EditEvent::set(Mixed::Same(before), flat, "Distort".into(), None)), 0.0);
+        session.settle(0.0, false);
+        let open = app.ui.transform.as_ref().map(|t| t.id);
+
+        let mut h = prompt_for(app, command, craft::host::target::Os::Windows);
+        assert!(asks_about(&h, contents), "{command}");
+        // Each frame ends a box whose document was left.
+        for _ in 0..2 {
+            crate::transform_tool::end_if_left(h.state_mut());
+            assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(contents), "{command}: the document asked about stays shown");
+        }
+        answer(&mut h, "cancel", false);
+        crate::transform_tool::end_if_left(h.state_mut());
+        let app = h.state();
+        assert!(app.discard.is_none(), "{command}");
+        assert_eq!(app.session.active().map(|d| d.doc.id), Some(design), "{command}: back at the open box");
+        assert_eq!(app.ui.transform.as_ref().map(|t| t.id), open, "{command}: the box is still open");
+        assert_eq!(crate::transform_tool::unsaved_transform(app), Some(design), "{command}: with its warp");
+    }
 }
 
 /// Close Others never asks about the contents document it keeps.
