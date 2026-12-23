@@ -214,7 +214,8 @@ fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
                 let warped = warp_surface(&src, area, &h, interp).unwrap();
                 assert_eq!(warped.content_bounds(), bounds, "{what}");
                 let px = warped.read_region(bounds);
-                assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] > 0.999), "{what}: a partly transparent pixel");
+                // Nearer to 1 than a 16-bit step, with room for the rounding of 32-bit pixels.
+                assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] > 1.0 - 1e-6), "{what}: a partly transparent pixel");
                 // Only the edges changed: inside them the unclipped sampler draws the same.
                 let inside = Rect::new(bounds.x0 + 3, bounds.y0 + 3, bounds.x1 - 3, bounds.y1 - 3);
                 let open = warp_surface_in_canvas(&src, area, &h, interp, area).unwrap().read_region(inside);
@@ -253,10 +254,11 @@ fn a_line_scaled_below_a_pixel_does_not_vanish() {
 #[test]
 fn a_fractional_move_with_a_rounding_error_in_its_scale_is_drawn_as_a_move() {
     let (src, area) = lined_layer();
-    let plain = warp_surface(&src, area, &scale_about_centre(1.0, 1.0, 0.25, 0.0), Interp::Bilinear).unwrap();
+    let alpha = |s: &Surface| [99, 100, 299, 300].map(|x| (s.sample_channel(x, 150, 3) * 255.0).round());
+    let plain = alpha(&warp_surface(&src, area, &scale_about_centre(1.0, 1.0, 0.25, 0.0), Interp::Bilinear).unwrap());
+    assert!([plain[1], plain[3]].iter().all(|a| *a > 0.0 && *a < 255.0), "the move itself has soft edges: {plain:?}");
     for error in [-1e-12, 1e-12] {
         let moved = warp_surface(&src, area, &scale_about_centre(1.0 + error, 1.0 + error, 0.25, 0.0), Interp::Bilinear).unwrap();
-        let alpha = |s: &Surface| [99, 100, 299, 300].map(|x| (s.sample_channel(x, 150, 3) * 255.0).round());
-        assert_eq!(alpha(&moved), alpha(&plain), "scale off by {error}");
+        assert_eq!(alpha(&moved), plain, "scale off by {error}");
     }
 }

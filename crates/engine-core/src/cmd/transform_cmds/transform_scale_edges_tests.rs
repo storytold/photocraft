@@ -33,7 +33,7 @@ fn a_scaled_selection_lands_on_whole_pixels_with_hard_edges() {
                 } else {
                     [0.0; 4]
                 };
-                let same = (p[3] - want[3]).abs() < 1e-3 && (want[3] == 0.0 || p.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0 / 255.0));
+                let same = (p[3] - want[3]).abs() < 1e-6 && (want[3] == 0.0 || p.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0 / 255.0));
                 assert!(same, "{what}: ({x}, {y}) is {p:?}, not {want:?}");
             }
         }
