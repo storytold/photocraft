@@ -17,6 +17,7 @@ use craft::ui::canvas::{
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
+use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
@@ -323,6 +324,17 @@ fn places_fit(pending: &[ViewRequest]) -> bool {
     pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
 }
 
+/// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
+/// there were any. The canvas would run them itself without telling the app first.
+pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mut View) -> bool {
+    let mut any = false;
+    while let Some((command, _)) = take_around::<ViewCommands>(ctx, id, &CommandChain::default()) {
+        view.request(command);
+        any = true;
+    }
+    any
+}
+
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
 /// content, else the document's. It walks the document and the layers' tiles, so the canvas asks for it only in the
 /// pass that runs the command.
@@ -464,6 +476,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     });
     let snap = super::snap_ui::snap(app, idx);
     let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    // A shortcut's Fit on Screen in the pass of a placed fit comes after it, so the user's fit decides the ceiling.
+    if !measuring && places_fit(&view.pending) {
+        queue_routed_commands(ctx, id, view);
+    }
     if places_fit(&view.pending) {
         target = target.fit_ceiling(PLACED_FIT_CEILING);
     }

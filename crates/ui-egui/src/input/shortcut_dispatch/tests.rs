@@ -1243,6 +1243,21 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
 }
 
+/// #27039: a fit the app placed (a committed crop's) and Ctrl+0 in one pass: the user's fit still enlarges.
+#[test]
+fn fit_shortcut_in_the_pass_of_a_placed_fit_still_enlarges() {
+    let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    press(&mut h, "Cmd+0");
+    let fitted = zoom(&h);
+    assert!(fitted > 1.0, "a small document: {fitted}");
+    press(&mut h, "Cmd+1");
+    let active = h.state().session.active_index().unwrap();
+    h.state_mut().ui.views[active].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    press(&mut h, "Cmd+0");
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "{} instead of {fitted}", zoom(&h));
+}
+
 #[test]
 fn keyboard_zoom_works_with_a_dialog_open() {
     let mut h = harness();

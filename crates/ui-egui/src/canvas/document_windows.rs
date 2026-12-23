@@ -7,7 +7,6 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, ShellWords, Title, TitleBar, Wrapped};
@@ -818,9 +817,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             {
                 // The commands routed here by the menu bar or a shortcut ordinarily run inside the canvas.
                 // Put them after the app's queued requests so the window can honor the same final command.
-                let chain = CommandChain::default();
-                while let Some((command, _)) = take_around::<ViewCommands>(ui.ctx(), host.canvas_id(), &chain) {
-                    view.request(command);
+                if super::document_display::queue_routed_commands(ui.ctx(), host.canvas_id(), &mut view) {
                     fit_or_fill = asked_fit_or_fill(&view);
                 }
             }
