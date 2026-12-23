@@ -380,4 +380,6 @@ pub fn uuid_from(seed: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod levels_auto_flag_tests;
+#[cfg(test)]
 mod tests;
