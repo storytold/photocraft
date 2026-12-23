@@ -813,10 +813,10 @@ fn a_raw_that_fails_to_open_stays_in_the_filmstrip_with_its_settings() {
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().is_err());
     assert_eq!(app.raw_shelf.len(), 2, "both raws stay in the filmstrip");
     assert!(app.raw.is_some(), "and the dialog stays open");
-    // Cancel still closes every raw in it.
+    // Cancel closes every raw in it; four joined after it opened, has no tile and waits for the next dialog.
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
-    assert!(app.raw_shelf.is_empty());
-    assert_eq!(app.session.documents().len(), 2, "one and three stay open");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["four.dng"]);
+    assert_eq!(app.session.documents().len(), 3, "one and three stay open, four waits");
 }
 
 /// A raw that can't be shown leaves things as they were: the dialog stays on the raw being left,
@@ -2029,4 +2029,26 @@ fn an_identical_packet_does_not_hide_a_skipped_rating_edit() {
     assert_eq!(app.session.documents().len(), docs);
     assert_eq!(describe(&app)["photos"][1]["rating"], json!(2));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw that arrives after the dialog opened has no tile: Done, Open and Cancel leave it for the next dialog.
+#[test]
+fn a_raw_the_dialog_does_not_show_waits_for_the_next_dialog() {
+    for action in ["done", "commit", "cancel"] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        app.open_bytes("late.dng", &dng).unwrap();
+        let mut request = serde_json::Map::new();
+        request.insert(action.into(), json!(true));
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": request})).unwrap().unwrap();
+        // Done's reply lands on a later frame.
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["late.dng"], "{action}");
+        let late = app.raw_shelf[0].raw.document;
+        assert!(document_index(&app, late).is_some(), "{action}: its document stays open");
+    }
 }

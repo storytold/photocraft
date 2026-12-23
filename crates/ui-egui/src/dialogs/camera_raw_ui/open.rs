@@ -596,13 +596,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 }
 
 /// Cancel: closes the dialog; for the open-time dialog also the documents it was opening (every
-/// raw in its filmstrip).
+/// raw in its filmstrip). A raw that joined after it opened keeps waiting, and gets the next dialog.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
+    let shown = super::filmstrip::dialog_raws(app);
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
-        let mut opening: Vec<_> = std::mem::take(&mut app.raw_shelf).into_iter().map(|h| h.raw.document).collect();
-        opening.push(raw.document);
-        for id in opening {
+        app.raw_shelf.retain(|h| !shown.contains(&h.raw.document));
+        for id in shown {
             if let Some(index) = document_index(app, id) {
                 app.session.close(index);
             }

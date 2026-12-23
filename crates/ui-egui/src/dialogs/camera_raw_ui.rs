@@ -593,6 +593,9 @@ pub(crate) struct RawSession {
     pub(crate) target: Target,
     /// Set for the open-time dialog ([`Target::OpenRaw`]).
     pub(crate) raw_open: Option<RawOpen>,
+    /// How many tiles the open-time dialog's filmstrip got: the first places of the shelf. Kept here, as the workspace
+    /// is already gone when a Cancel is acted on.
+    pub(crate) tiles: usize,
     /// Settings when the dialog opened (stored settings of an edited smart filter): what OK validates against.
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.

@@ -389,9 +389,16 @@ fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw
     Some(p)
 }
 
+/// The raws the open-time dialog holds: those of its tiles' places in the shelf, and the one it shows. A raw that
+/// joined the shelf after the dialog opened has no tile and is not one of them. Empty without that dialog.
+pub(super) fn dialog_raws(app: &PhotocraftApp) -> Vec<photocraft_doc::DocId> {
+    let Some(session) = app.raw.as_ref().filter(|s| s.target == Target::OpenRaw) else { return Vec::new() };
+    app.raw_shelf.iter().take(session.tiles).map(|h| &h.raw).chain(session.raw_open.as_ref()).map(|r| r.document).collect()
+}
+
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
 /// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
-/// filmstrip has; a raw queued after the dialog opened has no tile and opens as well. The raws not
+/// filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog. The raws not
 /// selected close, as Cancel closes them, once every selected open is accepted; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
@@ -407,7 +414,8 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .filter(|(at, h)| *at < tiles && !places.contains(at) && h.raw.document != raw.document)
         .map(|(_, h)| h.raw.document)
         .collect();
-    let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
+    let others: Vec<photocraft_doc::DocId> =
+        app.raw_shelf.iter().take(tiles).map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
     let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
         // Only a shown raw that opened gives Apply Previous Settings its settings.
         super::open::remember_on_success(app, &params, &v);
@@ -537,10 +545,12 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
 }
 
 /// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash. A raw
-/// whose edits, rating or label can't be saved stays in RAW Develop.
+/// whose edits, rating or label can't be saved stays in RAW Develop. One that joined the shelf after the dialog opened
+/// has no tile: it is left for the next dialog.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
     use super::sidecar::{Stored, store_sidecar};
-    let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
+    let tiles = hosted(app).map_or(usize::MAX, |shown| shown.workspace().filmstrip().len());
+    let others = app.raw_shelf.iter().take(tiles).filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
@@ -626,7 +636,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
     app.ui.status_error = saved_before_trash.is_empty() && !stored.contains(&Stored::Unchanged) && stored.contains(&Stored::Skipped);
-    app.raw_shelf.clear();
+    app.raw_shelf.retain(|held| !raws.iter().any(|(raw, _, _)| raw.document == held.raw.document));
     for (raw, _, _) in &raws {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);

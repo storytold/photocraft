@@ -770,7 +770,8 @@ Raw's `crs:` settings) into the open-time dialog, and Open writes changed settin
 sidecar another application wrote (a notice says it was kept), or for a control or MCP request.
 Done does not rewrite a sidecar that already holds what it would write. It keeps the dialog open when an edit,
 rating or label can't be saved, also for a marked raw whose move to the trash fails. A file that is not verified to be the one the dialog opened is never
-moved to the trash.
+moved to the trash. Done, Open and Cancel act only on the photos the dialog shows; a raw that
+arrives after it opened waits for the next dialog.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
