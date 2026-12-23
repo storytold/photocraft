@@ -39,3 +39,37 @@ fn a_scaled_selection_lands_on_whole_pixels_with_hard_edges() {
         }
     }
 }
+
+/// A smart object that can't be drawn from its source moves its cached image, whose enlarged edges
+/// stay as soft as a placed smart object's; the hard edges are measured for pixel layers only.
+#[test]
+fn an_enlarged_smart_object_that_cannot_render_keeps_its_soft_edges() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("Test pattern", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let made = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    s.edit("Add a filter that cannot render", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.interpolation = Some(Interp::Bilinear);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
+    // The left edge lands on 10 * 1.75 + 0.25 = 17.75: a quarter of column 17 is covered.
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [1.75, 0, 0, 1, 0.25, 0]})).unwrap();
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("smart") };
+    let edge = sm.cache.as_ref().unwrap().rgba(17, 15)[3];
+    assert!(edge > 0.1 && edge < 0.9, "the edge column's alpha is {edge}");
+}

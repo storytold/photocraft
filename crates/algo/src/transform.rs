@@ -224,6 +224,12 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
+/// [`warp_surface`] for a smart object's cached image, moved because its source can't be drawn. Which
+/// scales have hard edges is only measured for pixel layers, so here only 8-bit reductions do (#25183).
+pub fn warp_smart_cache(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::SmartCache)
+}
+
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
 /// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
 /// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
@@ -742,6 +748,9 @@ enum WarpMode {
     /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
     /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
     Transform { canvas: Option<Rect> },
+    /// A smart object's cached image standing in for its source: Free Transform's sampling, with
+    /// hard scale edges only for an 8-bit reduction.
+    SmartCache,
     /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
     /// pre-reduction repeats the canvas edge (#18072).
     Crop { method: Resample, canvas: Option<Rect> },
@@ -900,6 +909,7 @@ fn warp(
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let (crop_method, canvas) = match mode {
         WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::SmartCache => (None, None),
         WarpMode::Crop { method, canvas } => (Some(method), canvas),
     };
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
@@ -961,7 +971,13 @@ fn warp(
     // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
     // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A deep box
     // too thin to round to a pixel (not measured) keeps its faint pixels rather than vanishing.
-    let hard_scale_edges = canvas.is_none()
+    let eight_bit = fmt.sample == photocraft_color::SampleType::U8;
+    let hard_edged = match mode {
+        WarpMode::SmartCache => eight_bit && sx <= 1.0 && sy <= 1.0,
+        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (eight_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
+    };
+    let hard_scale_edges = hard_edged
+        && canvas.is_none()
         && crop_method.is_none()
         && !crop_bilinear
         && crop_keys.is_none()
@@ -976,9 +992,7 @@ fn warp(
         && h.0[8].is_finite()
         && sx > 0.0
         && sy > 0.0
-        && (sx != 1.0 || sy != 1.0)
-        && (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels)
-        && (fmt.sample == photocraft_color::SampleType::U8 || rounded_bounds(&given).is_some_and(|b| !b.is_empty()));
+        && (sx != 1.0 || sy != 1.0);
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
