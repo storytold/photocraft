@@ -432,6 +432,10 @@ fn workspace_group(key: &str) -> Group<String> {
     Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
 
+/// The style panels, one group at the foot of the column of icons (#27594). They floated in the layouts saved before,
+/// so they are not among [`LEGACY_GROUPS`].
+pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
+
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
@@ -441,8 +445,9 @@ fn full_layout() -> Layout<String> {
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
     let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
-    let icons =
-        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
+    let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
+    let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -452,6 +457,7 @@ fn full_layout() -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
