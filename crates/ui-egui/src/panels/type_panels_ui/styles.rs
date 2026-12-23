@@ -41,10 +41,19 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
+    // Styles deleted while several rows were selected no longer count as selected (#27582).
+    if !paragraph && selection.items.len() > 1 {
+        selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
+        if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
+            selection.lead = selection.items.last().copied();
+            selection.anchor = selection.lead;
+        }
+    }
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
+        .pick_several(!paragraph)
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();

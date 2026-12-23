@@ -1,0 +1,178 @@
+//! #27582: Ctrl+click selects several rows of the Character Styles panel, and Delete removes them together.
+
+use std::sync::Arc;
+
+use craft::settings::testing::MemoryFiles;
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::{LayerContent, LayerId, TextLayer};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+const TRASH: &str = "Delete style";
+
+/// The selected type layer "Hello World", the styles "Loud", "Quiet" and "Plain" of `panel`, and `panel` in a window of
+/// its own.
+fn harness(panel: &str) -> (AppHarness, u64) {
+    let files = Arc::new(MemoryFiles::new());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
+    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = app.run("type.create", json!({"text": "Hello World", "x": 20, "y": 120, "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    let kind = panel.trim_end_matches('s');
+    for (name, size) in [("Loud", 40), ("Quiet", 8), ("Plain", 12)] {
+        app.run(&format!("type.{kind}.new"), json!({"name": name, "attrs": {"size": size}, "fromSelection": false})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.panel.float", json!({"panel": panel})).unwrap();
+    // It lies under the panel and would take a click meant for a row.
+    app.ui.panels.context_task_bar = false;
+    let mut h = app_harness(app);
+    h.run_steps(8);
+    (h, layer)
+}
+
+fn names(h: &AppHarness) -> Vec<String> {
+    h.state().session.active().unwrap().doc.text_styles.character.iter().map(|d| d.name.clone()).collect()
+}
+
+fn text(h: &AppHarness, layer: u64) -> TextLayer {
+    match &h.state().session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+        LayerContent::Text(t) => t.clone(),
+        other => panic!("not type: {other:?}"),
+    }
+}
+
+/// The id of the character style the text uses.
+fn in_use(h: &AppHarness, layer: u64) -> Option<u32> {
+    text(h, layer).char_runs()[0].style.style_sheet
+}
+
+/// Clicks the row `name` with `mods` held, too late to be the second click of a double click.
+fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.step();
+    h.input_mut().time = None;
+    let row = h.get_by_role_and_label(Role::ListBoxOption, name);
+    if mods.is_none() {
+        row.click()
+    } else {
+        row.click_modifiers(mods)
+    }
+    h.run_steps(6);
+}
+
+/// The names of the selected rows, in list order.
+fn picked(h: &AppHarness) -> Vec<String> {
+    h.get_all_by_role(Role::ListBoxOption)
+        .filter(|row| row.accesskit_node().is_selected() == Some(true))
+        .filter_map(|row| row.accesskit_node().label())
+        .collect()
+}
+
+fn enabled(h: &AppHarness, role: Role, name: &str) -> bool {
+    !h.get_by_role_and_label(role, name).accesskit_node().is_disabled()
+}
+
+/// Deletes with the footer button, or the Delete key, and agrees where the panel asks first (#27579).
+fn delete(h: &mut AppHarness, by_key: bool) {
+    if by_key {
+        h.key_press(Key::Delete);
+    } else {
+        h.get_by_role_and_label(Role::Button, TRASH).click();
+    }
+    h.run_steps(6);
+    if h.state().dialog_open() {
+        h.key_press(Key::Enter);
+        h.run_steps(6);
+        assert!(!h.state().dialog_open(), "one question for all of them");
+    }
+}
+
+#[test]
+fn ctrl_click_selects_both_rows_and_applies_nothing_until_a_plain_click() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, layer) = harness("characterStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    let loud = in_use(&h, layer);
+    assert!(loud.is_some(), "a click applies the style");
+    let state = |h: &AppHarness| (h.state().session.active().unwrap().history.entries(), text(h, layer));
+    let before = state(&h);
+    click_row(&mut h, "Plain", Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["Loud", "Plain"]);
+    assert!(state(&h) == before, "nothing applied, no history state");
+
+    click_row(&mut h, "Quiet", Modifiers::NONE);
+    assert_eq!(picked(&h), ["Quiet"]);
+    assert!(in_use(&h, layer).is_some_and(|id| Some(id) != loud), "and applies as a click does");
+}
+
+#[test]
+fn several_rows_leave_only_delete_in_the_footer_and_the_panel_menu() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyles");
+    for several in [false, true] {
+        click_row(&mut h, "Loud", Modifiers::NONE);
+        if several {
+            click_row(&mut h, "Plain", Modifiers::COMMAND);
+        }
+        for name in ["Create new style (from the selected type)", "Redefine style by current selection", "Duplicate style", "Style Options…"] {
+            assert_eq!(enabled(&h, Role::Button, name), !several, "{name}, several {several}");
+        }
+        assert!(enabled(&h, Role::Button, TRASH));
+        h.get_by_role_and_label(Role::TabPanel, "Character Styles").get_by_role_and_label(Role::Button, "Panel Menu").click();
+        h.run_steps(12);
+        for name in ["New Style", "Redefine Style", "Duplicate Style", "Style Options…"] {
+            assert_eq!(enabled(&h, Role::MenuItem, name), !several, "menu {name}, several {several}");
+        }
+        assert!(enabled(&h, Role::MenuItem, "Delete Style"));
+        h.key_press(Key::Escape);
+        h.run_steps(12);
+    }
+}
+
+#[test]
+fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for by_key in [false, true] {
+        let (mut h, layer) = harness("characterStyles");
+        click_row(&mut h, "Loud", Modifiers::NONE);
+        let before = text(&h, layer).char_runs()[0].style.clone();
+        click_row(&mut h, "None", Modifiers::COMMAND);
+        click_row(&mut h, "Plain", Modifiers::COMMAND);
+        assert_eq!(picked(&h).len(), 3);
+        delete(&mut h, by_key);
+        assert_eq!(names(&h), ["Quiet"], "by key {by_key}");
+        assert_eq!(h.query_all_by_role(Role::ListBoxOption).count(), 2, "None stays in the list");
+        let after = text(&h, layer).char_runs()[0].style.clone();
+        assert_eq!(after, photocraft_doc::text::CharStyle { style_sheet: None, ..before });
+        // The deleted rows no longer count: the panel is back to at most one row.
+        assert!(h.state().ui.type_panels.style_selection[0].items.len() < 2);
+        assert!(enabled(&h, Role::Button, "Create new style (from the selected type)"), "by key {by_key}");
+    }
+}
+
+#[test]
+fn shift_click_selects_no_range() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    click_row(&mut h, "Plain", Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["Plain"]);
+}
+
+#[test]
+fn the_paragraph_styles_panel_still_selects_one_row() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("paragraphStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    click_row(&mut h, "Plain", Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["Plain"]);
+    assert!(enabled(&h, Role::Button, "Duplicate style"));
+}
