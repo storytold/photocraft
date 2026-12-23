@@ -8,11 +8,8 @@ use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 
 const COMMAND: &str = "layer.smartObjects.convertToLinked";
 
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("pc-convert-to-linked-history-{name}-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("pc-convert-to-linked-history-{name}-")).tempdir().unwrap()
 }
 
 /// A document whose active layer is an embedded smart object.
@@ -40,9 +37,8 @@ fn convert_to_linked_is_one_state_named_convert_smart_object_to_linked() {
     let dir = temp_dir("one");
     let mut s = embedded_smart_object();
     let states = history(&s).0;
-    s.execute(COMMAND, json!({"path": dir.join("linked.pcraft").to_str().unwrap()})).unwrap();
+    s.execute(COMMAND, json!({"path": dir.path().join("linked.pcraft").to_str().unwrap()})).unwrap();
     assert_eq!(history(&s), (states + 1, Some("Convert Smart Object to Linked".to_owned())));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -50,10 +46,9 @@ fn the_menu_label_is_unchanged_and_a_recorded_step_replays() {
     assert_eq!(super::specs().into_iter().find(|c| c.id == COMMAND).unwrap().label, "Convert to Linked…");
     let dir = temp_dir("replay");
     let mut s = embedded_smart_object();
-    let step = ActionStep::new(COMMAND, json!({"path": dir.join("replayed.pcraft").to_str().unwrap()}));
+    let step = ActionStep::new(COMMAND, json!({"path": dir.path().join("replayed.pcraft").to_str().unwrap()}));
     s.actions_mut().list.push(Action::new("Link it", vec![step])).unwrap();
     let played = s.execute("actions.play", json!({"action": "Link it"})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
-    assert!(dir.join("replayed.pcraft").exists(), "the step wrote the linked file");
-    std::fs::remove_dir_all(&dir).ok();
+    assert!(dir.path().join("replayed.pcraft").exists(), "the step wrote the linked file");
 }
