@@ -72,6 +72,9 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 /// The decimals of Gaussian Blur's Radius: its smallest radius is 0.1 px.
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
+/// Filter › Noise › Dust & Scratches: its Radius and Threshold are whole numbers (#29540).
+const DUST_AND_SCRATCHES: &str = "filter.noise.dustAndScratches";
+
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 
@@ -475,6 +478,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    // Dust & Scratches' own dialog only: its New Filter Layer variant shares these rows but keeps its values (#29540).
+    let own_dust_and_scratches = command == DUST_AND_SCRATCHES;
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -605,6 +610,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
+            }
+            // Dust & Scratches' Radius and Threshold are whole numbers, as their fields show: a drag must not keep a
+            // fraction the field hides (#29540).
+            if own_dust_and_scratches && matches!(p.key.as_str(), "radius" | "threshold") {
+                p = p.decimals(0);
             }
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
@@ -1497,6 +1507,16 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("flatten".into(), json!(false));
     }
     apply_match_color_selection_params(command, fields, &mut map);
+    // Dust & Scratches' Radius and Threshold are sent as the whole numbers their fields show, also for a fraction
+    // remembered before the sliders took whole numbers (#29540). Keyed on the command itself, not its New Filter
+    // Layer variant.
+    if command == DUST_AND_SCRATCHES {
+        for key in ["radius", "threshold"] {
+            if let Some(value) = map.get(key).and_then(Value::as_f64) {
+                map.insert(key.to_owned(), json!(value.round() as i64));
+            }
+        }
+    }
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
