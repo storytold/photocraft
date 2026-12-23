@@ -1508,6 +1508,9 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
                 let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
                 let (mut app, id) = masked_layer_without_pixels(kind);
                 app.ui.mask_target = mask_target;
+                // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
+                app.sync_mask_targets();
+                app.session.tools.background = [1.0; 4];
                 app.ui.tool = tool;
                 let steps = app.session.active().unwrap().history.past_len();
                 let mask =
