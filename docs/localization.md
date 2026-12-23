@@ -36,6 +36,10 @@ the commit in `craft-i18n.rev`; without it PhotoCraft builds and runs in English
 | Srpski (latinica) | `sr-latn` | one / few / other (teens use other) |
 | Bosanski | `bs` | one / few / other (teens use other) |
 | हिन्दी | `hi` | one (0 and 1) / other |
+| ગુજરાતી | `gu` | one (0 and 1) / other |
+| ಕನ್ನಡ | `kn` | one (0 and 1) / other |
+| മലയാളം | `ml` | one / other |
+| ଓଡ଼ିଆ | `or` | one / other |
 | Svenska | `sv` | one / other |
 | Suomi | `fi` | one / other (partitive after every count but 1) |
 | Dansk | `da` | one / other |

@@ -102,7 +102,7 @@ because engine messages are still English. Detail: [localization-parity](docs/lo
 | English | `en` | 100% | full |
 | Simplified Chinese | `zh-hans` | 100% | partial |
 | Spanish | `es` | 100% | partial |
-| Hindi | `hi` | 0% | none |
+| Hindi | `hi` | 99.7% (3,348 of today's 3,357 keys, not the former 1,608; 2026-12-24) | partial |
 | Arabic | `ar` | 0% (RTL shell only) | none |
 | French | `fr` | 100% | partial |
 | Portuguese (Brazil) | `pt-br` | 100% | partial |
@@ -112,7 +112,7 @@ because engine messages are still English. Detail: [localization-parity](docs/lo
 | Korean | `ko` | 100% | partial |
 | Vietnamese | `vi` | 0% | none |
 
-Also shipped: Traditional Chinese, Russian (every dynamic label, [notes](docs/localization-ru.md)), Ukrainian, Czech, Polish, Greek, Dutch, Italian (8).
+Also shipped: Traditional Chinese, Russian (every dynamic label, [notes](docs/localization-ru.md)), Ukrainian, Czech, Polish, Greek, Dutch, Italian (8); Gujarati, Kannada, Malayalam and Odia (2026-12-24).
 
 ## Upcoming
 

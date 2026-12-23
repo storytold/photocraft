@@ -89,7 +89,7 @@ pub struct LangInfo {
 pub use craft::i18n::Direction as Dir;
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 35;
+const LANGUAGE_COUNT: usize = 39;
 
 /// The registry. English first: it is the fallback and the source language. Plural forms follow
 /// each language's CLDR rules (the craft-i18n crate).
@@ -134,6 +134,11 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "th", complete_menus: true },
     // Hindi; `hi`, `hi-IN` locales resolve here.
     LangInfo { code: "hi", complete_menus: false },
+    // Gujarati, Kannada, Malayalam and Odia; their regional tags (`gu-IN`, `kn_IN.UTF-8`) resolve here.
+    LangInfo { code: "gu", complete_menus: false },
+    LangInfo { code: "kn", complete_menus: false },
+    LangInfo { code: "ml", complete_menus: false },
+    LangInfo { code: "or", complete_menus: false },
     // Arabic (Modern Standard); `ar-SA`, `ar-EG` and the other regional locales resolve here. The
     // chrome mirrors right to left (`Lang::dir`), and egui lays each label out right to left.
     LangInfo { code: "ar", complete_menus: true },

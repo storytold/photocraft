@@ -19,6 +19,25 @@ fn hindi_tags_resolve() {
     assert_eq!(Lang::from_pref("HI"), hi);
 }
 
+/// Gujarati, Kannada, Malayalam and Odia: regional tags resolve, and neighbouring languages don't.
+#[test]
+fn indian_language_tags_resolve() {
+    if !needs_catalogs() {
+        return;
+    }
+    for (code, name) in [("gu", "ગુજરાતી"), ("kn", "ಕನ್ನಡ"), ("ml", "മലയാളം"), ("or", "ଓଡ଼ିଆ")] {
+        let expected = lang(code);
+        assert_eq!(expected.name(), name);
+        for tag in [code.to_owned(), code.to_uppercase(), format!("{code}-IN"), format!("{code}_IN.UTF-8")] {
+            assert_eq!(lang_from_tag(&tag), Some(expected), "{tag}");
+            assert_eq!(Lang::from_pref(&tag), expected, "{tag}");
+        }
+    }
+    // Konkani and Punjabi have no catalog of their own.
+    assert_eq!(lang_from_tag("kok-IN"), None);
+    assert_eq!(lang_from_tag("pa-IN"), None);
+}
+
 #[test]
 fn georgian_tags_resolve() {
     if !needs_catalogs() {
@@ -373,10 +392,12 @@ fn counts_pick_the_same_plural_form_as_before() {
         ("es", 2, &[0, 1, 3, 1_000_000], &[1, 0, 1, 1]),
         ("it", 2, &[0, 1, 3, 1_000_000], &[1, 0, 1, 1]),
         ("hi", 2, &[0, 1, 2, 5, 21], &[0, 0, 1, 1, 1]),
+        ("gu", 2, &[0, 1, 2, 5, 21], &[0, 0, 1, 1, 1]),
+        ("kn", 2, &[0, 1, 2, 5, 21], &[0, 0, 1, 1, 1]),
         ("ja", 1, &[0, 1, 5], &[0, 0, 0]),
         ("th", 1, &[0, 1, 5], &[0, 0, 0]),
     ];
-    let one_other = ["sv", "fi", "da", "nb", "de", "nl", "el", "az", "ta", "ur"];
+    let one_other = ["sv", "fi", "da", "nb", "de", "nl", "el", "az", "ta", "ur", "ml", "or"];
     let one_other_cases = one_other.map(|code| (code, 2, &[0, 1, 2, 21, 1_000_000][..], &[1, 0, 1, 1, 1][..]));
     for &(code, forms, counts, expected) in cases.iter().chain(one_other_cases.iter()) {
         let row: String = (0..forms).map(|i| format!("{{n}} f{i}")).collect::<Vec<_>>().join("|");

@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-11-08 · **Last updated:** 2026-11-08 · **Change:** minor (the catalogs moved to storytold/craft-i18n and are measured with `cargo xtask i18n-report`; Serbian is `sr-latn`; coverage re-measured on the merged tree, 2,449 keys; Arabic 92.1%; 35 registered languages; Hindi partial; Georgian, Azerbaijani, Hebrew, Romanian, Tamil, Thai and Urdu measured; previously minor: Swedish, Finnish, Danish and Norwegian Bokmål UI catalogs) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-11-08 · **Last updated:** 2026-12-24 · **Change:** minor (Hindi re-measured at 99.7%; Gujarati, Kannada, Malayalam and Odia added, 39 registered languages; the other languages keep their 2026-11-08 numbers; previously minor: the catalogs moved to storytold/craft-i18n and are measured with `cargo xtask i18n-report`; Serbian is `sr-latn`; coverage re-measured on the merged tree, 2,449 keys; Arabic 92.1%; 35 registered languages; Hindi partial; Georgian, Azerbaijani, Hebrew, Romanian, Tamil, Thai and Urdu measured; previously minor: Swedish, Finnish, Danish and Norwegian Bokmål UI catalogs) · **Target:** Adobe Photoshop 2026
 
 Per-language status of PhotoCraft's UI. How catalogs work and how to add one:
 [`localization.md`](localization.md). Language notes: [Korean](localization-ko.md), [Spanish](localization-es.md),
@@ -26,7 +26,7 @@ composer, and its text engine handles RTL, Devanagari and Indic scripts.
 **Summary.** 1 of the 12 key languages at 100% of measured keys (English), 10 at 92.1–93.7%
 (Arabic at 92.1%, 194 keys in English; Simplified Chinese, Spanish, French, Portuguese (Brazil), Indonesian, Japanese,
 German, Korean, Vietnamese at 93.3–93.7%, 155–164 keys each still show in English; status `partial` also
-because of the engine messages), Hindi partial (400 of 2,449, 16.3%), plus the other shipped languages below. Weighted by
+because of the engine messages), Hindi at 99.7% of the larger 2026-12-24 key set (3,348 of 3,357), plus the other shipped languages below. Weighted by
 speakers, ~55% ready. Remaining: 90–143 h, plus native-speaker review (recorded only for Italian,
 2026-10-12).
 
@@ -37,7 +37,7 @@ speakers, ~55% ready. Remaining: 90–143 h, plus native-speaker review (recorde
 | English | `en` | 2,449 / 2,449 (100%) | source | all | Latin | – | full | 0 h |
 | Simplified Chinese | `zh-hans` | 2,285 / 2,449 (93.3%) | 3,188 | dialogs, tooltips yes; engine messages English | CJK fonts (lazy loader), IME preedit/commit, vertical type | no | partial | 8–12 h |
 | Spanish | `es` | 2,293 / 2,449 (93.6%) | 4,430 | as above; complete dynamic UI key set | Latin | no | partial | 6–10 h |
-| Hindi | `hi` | 400 / 2,449 (16.3%) | 629 | Top menus, toolbox tools, Camera Raw, dialogs, plurals | Devanagari shaping in the text engine (parley/HarfRust); no Devanagari fallback font (TYPE-218-3) | no | partial | 15–20 h |
+| Hindi | `hi` | 3,348 / 3,357 (99.7%, 2026-12-24) | 4,473 | menus, dialogs, tooltips yes; engine messages English | Devanagari shaping in the text engine (parley/HarfRust) and the UI; labels that start with Latin letters ("CSS …") join wrongly until the egui fix ([egui#143](https://github.com/storytold/egui/pull/143)) | no (AI-assisted, listed as drafts) | partial | 6–10 h |
 | Arabic | `ar` | 2,255 / 2,449 (92.1%) | 3,487 | as above; combined from the community catalogs with one term per concept | Arabic shaping and bidi in the UI (egui 0.37) and the text engine, Arabic fallback font; RTL shell layout but not inside panels (DIST-220-4), paragraph direction buttons but no visual RTL caret (TYPE-218-2 partial) | no | partial | 15–25 h |
 | French | `fr` | 2,292 / 2,449 (93.6%) | 4,517 | as above | Latin | no | partial | 6–10 h |
 | Portuguese (Brazil) | `pt-br` | 2,294 / 2,449 (93.7%) | 4,411 | as above | Latin; every `pt` locale uses it | no | partial | 6–10 h |
@@ -49,7 +49,7 @@ speakers, ~55% ready. Remaining: 90–143 h, plus native-speaker review (recorde
 
 ## Other shipped languages
 
-23 more registered languages (35 with English), measured 2026-11-08, status `partial` for the same reason. Swedish, Finnish, Danish and Norwegian Bokmål miss 178 of the 2,449 measured keys, Bosnian 183, Georgian 176; the other eleven below miss 155–164:
+27 more registered languages (39 with English). 23 of them were measured 2026-11-08, status `partial` for the same reason. Swedish, Finnish, Danish and Norwegian Bokmål miss 178 of the 2,449 measured keys, Bosnian 183, Georgian 176; the other eleven below miss 155–164:
 Traditional Chinese `zh-hant` (3,143 rows), Russian `ru` (4,580; also every dynamic label the
 other catalogs translate, [notes](localization-ru.md)), Ukrainian `uk` (4,122), Czech `cs` (4,205),
 Polish `pl` (4,108), Greek `el` (4,216), Dutch `nl` (4,290), Hungarian `hu` (4,438), Italian `it` (4,580;
@@ -68,11 +68,20 @@ rule, and Cyrillic `bs` locales read it too. It is AI-assisted, shares its wordi
 storytold/craft-i18n `locales/bs/`, and has not had a native-speaker review yet.
 
 Azerbaijani `az` (Latin script, 2,269 of 2,449 measured keys) brought the runtime registry to 29 languages including
-English when it landed; it now has 35. Its catalog has 4,623 entries, including the initial dynamic-label key union, current OpenType menus and five frame labels
+English when it landed; it now has 39. Its catalog has 4,623 entries, including the initial dynamic-label key union, current OpenType menus and five frame labels
 and 32 plural messages. It uses one/other integer forms, with singular counted nouns.
 Complete menu keys, regional locale matching and English fallback are covered by tests.
 Native-speaker review remains pending; validation results and limits are recorded in the
 [language notes](localization-az.md). Readiness estimates and G13 remain unchanged.
+
+Gujarati `gu` (4,319 rows), Malayalam `ml` (4,319) and Odia `or` (4,319) were added 2026-12-24, each with
+3,344 of the 3,357 keys measured that day (99.6%); eight of the 13 they lack are names and units such as
+GitHub and RGB. Kannada `kn` (4,320 rows) has 2,840 (84.6%): shared words such as OK and Cancel show in English
+until craft-i18n has a Kannada shared catalog
+([craft-i18n#291](https://github.com/storytold/craft-i18n/pull/291)). All four are AI-assisted, listed as drafts
+in craft-i18n, and not reviewed by a native speaker. As in Hindi, a label that starts with Latin letters joins
+its Indic letters wrongly until [egui#143](https://github.com/storytold/egui/pull/143). On the web they use the
+served fonts for `Gujr`, `Knda`, `Mlym` and `Orya`.
 
 Hebrew `he`, Romanian `ro` and Urdu `ur` are measured at 2,334 of 2,449 keys (95.3%), Thai `th` at 2,211 (90.3%) and Tamil `ta` at 2,133 (87.1%).
 
@@ -131,3 +140,4 @@ engine localization or native review is complete.
 | 2026-11-07 | minor | Re-measured the merged tree with `cargo xtask i18n-coverage`: 2,428 keys; Arabic 2,252 (92.8%); Simplified Chinese, Spanish, French, Portuguese (Brazil), Indonesian, Japanese, German, Korean and Vietnamese at 2,282–2,291 (137–146 keys still in English); Hindi 398; Georgian 2,271; Hebrew, Romanian and Urdu 2,332, Thai 2,209, Tamil 2,131; catalog rows recounted |
 | 2026-11-08 | minor | Re-measured the tree merged with main using `cargo xtask i18n-coverage`: 2,431 keys; Arabic 2,252 (92.6%); Simplified Chinese, Spanish, French, Portuguese (Brazil), Indonesian, Japanese, German, Korean and Vietnamese at 2,282–2,291 (140–149 keys still in English); Hindi 399; Georgian 2,270; Azerbaijani 2,266; Hebrew, Romanian and Urdu 2,331, Thai 2,208, Tamil 2,130; 35 registered languages; catalog rows recounted |
 | 2026-11-08 | minor | Re-measured again after merging current main using `cargo xtask i18n-coverage`: 2,449 keys; Arabic 2,255 (92.1%); Simplified Chinese, Spanish, French, Portuguese (Brazil), Indonesian, Japanese, German, Korean and Vietnamese at 2,285–2,294 (155–164 keys still in English); Hindi 400; Georgian 2,273; Azerbaijani 2,269; Hebrew, Romanian and Urdu 2,334, Thai 2,211, Tamil 2,133; catalog rows unchanged |
+| 2026-12-24 | minor | Registered Gujarati, Kannada, Malayalam and Odia (39 languages) and measured them and Hindi with `cargo xtask i18n-report` at craft-i18n `3cce58e1`: 3,357 keys; Hindi 3,348; Gujarati, Malayalam and Odia 3,344 each; Kannada 2,840; other languages not re-measured |
