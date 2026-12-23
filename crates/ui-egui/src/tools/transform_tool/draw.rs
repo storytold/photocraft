@@ -640,7 +640,7 @@ pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
 /// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
 /// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
-/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides is always enabled here.
 pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
     let mut entries: Vec<Entry<TransformChoice>> = t
         .session
@@ -651,13 +651,13 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
                 choice @ (TransformChoice::SplitWarpHorizontally
                 | TransformChoice::SplitWarpVertically
                 | TransformChoice::SplitWarpCrosswise
-                | TransformChoice::RemoveWarpSplit),
+                | TransformChoice::RemoveWarpSplit
+                | TransformChoice::ToggleGuides),
             ) => {
-                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                // The session greys Remove Warp Split and Toggle Guides always; Edit › Transform's rules decide.
                 let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
                 entry.enabled(enabled)
             }
-            Some(TransformChoice::ToggleGuides) => entry.enabled(false),
             _ => entry,
         })
         .collect();
@@ -689,6 +689,7 @@ fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
         TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
         TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
         TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        TransformChoice::ToggleGuides => Some("edit.transform.toggleWarpGuides"),
         _ => None,
     }
 }

@@ -1414,6 +1414,12 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             crate::transform_tool::begin_warp(app, ctx)?;
             Ok(transform_reply(app))
         })()),
+        "edit.transform.toggleWarpGuides" => Some(if app.ui.transform.as_ref().is_some_and(|transform| transform.session.warp().is_some()) {
+            app.ui.tool_options.warp_guides.toggle();
+            Ok(json!({"showGuides": app.ui.tool_options.warp_guides.show}))
+        } else {
+            Err("Toggle Guides needs an open Warp".into())
+        }),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"

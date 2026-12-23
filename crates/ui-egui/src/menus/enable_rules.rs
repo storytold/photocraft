@@ -337,6 +337,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
     }
+    // Toggle Guides only changes how the open Warp grid is drawn, so no layer rule applies to it (#28970).
+    if id == "edit.transform.toggleWarpGuides" {
+        return !app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some());
+    }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
