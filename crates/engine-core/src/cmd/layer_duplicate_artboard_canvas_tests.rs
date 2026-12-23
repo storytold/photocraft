@@ -155,3 +155,85 @@ fn a_board_without_room_is_refused() {
     assert!(s.execute("layer.copyToDocument", p).is_err());
     assert_eq!(state(&s), before);
 }
+
+/// A hidden layer inside a visible group beside the board shows nothing, so it doesn't count either.
+#[test]
+fn a_hidden_layer_in_a_group_there_does_not_count() {
+    let (mut s, ids) = session(&[[40, 220, 80, 60]], (1000, 600));
+    board(&mut s, [0, 0, 200, 150]);
+    let loose = pixels(&mut s, None, Rect::from_xywh(980, 580, 10, 10));
+    s.edit("group", |doc, _| {
+        let mut hidden = doc.remove(loose).unwrap();
+        hidden.visible = false;
+        doc.layers.push(Layer::group("Group", vec![hidden]));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(duplicate(&mut s, &ids, json!({})), ((1000, 600), vec![[300, 45, 80, 60]]));
+}
+
+/// The type record a PSD export writes keeps the size the copy has at the destination's resolution.
+#[test]
+fn type_on_the_artboard_is_stored_at_the_destinations_resolution() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 700, "height": 700, "resolution": 72, "background": "transparent"})).unwrap();
+    let source = board(&mut s, [300, 100, 200, 150]);
+    let text = LayerId(s.execute("type.create", json!({"text": "H", "size": 24, "x": 320, "y": 150})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("onto the board", |doc, _| {
+        let layer = doc.remove(text).unwrap();
+        doc.layer_mut(source).and_then(Layer::children_mut).unwrap().push(layer);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 400, "height": 300, "resolution": 300, "background": "transparent"})).unwrap();
+    s.execute("layer.copyToDocument", json!({"source": 0, "document": 1, "layers": [source.0], "centerOutside": true})).unwrap();
+    let doc = &s.documents()[1].doc;
+    let copy = doc.layer(doc.artboards()[0].0).unwrap().children().unwrap().iter().find_map(|l| match &l.content {
+        LayerContent::Text(t) => Some(t),
+        _ => None,
+    });
+    let copy = copy.unwrap();
+    let stored = photocraft_text::psd::text_layer_from_tysh(copy.psd_raw.as_deref().unwrap(), 300.0).unwrap();
+    assert!(
+        (stored.runs[0].style.size_pt - copy.runs[0].style.size_pt).abs() < 0.01,
+        "{} pt, not {}",
+        stored.runs[0].style.size_pt,
+        copy.runs[0].style.size_pt
+    );
+}
+
+/// Past the largest canvas or the coordinates a board can move in there is no place that shows it: refused, and the
+/// destination stays as it is.
+#[test]
+fn an_artboard_the_canvas_can_not_reach_is_refused() {
+    for x in [299_800, 1_073_741_700] {
+        let (mut s, ids) = session(&[[x, 0, 100, 100]], (400, 300));
+        let p = json!({"source": 0, "document": 1, "layers": [ids[0].0], "centerOutside": true});
+        assert!(s.execute("layer.copyToDocument", p).is_err(), "{x}");
+        let doc = &s.documents()[1].doc;
+        assert_eq!((doc.size.width, doc.size.height, doc.artboards().len()), (400, 300, 0), "{x}");
+    }
+}
+
+/// The place was chosen beside what the destination held as the copy began: with an artboard there by the time it lands,
+/// the copy fails instead of landing on top of it.
+#[test]
+fn a_copy_does_not_land_on_an_artboard_added_meanwhile() {
+    let (mut s, ids) = session(&[[300, 100, 200, 150]], (400, 300));
+    s.set_active(0);
+    let p = json!({"source": 0, "document": 1, "layers": [ids[0].0], "centerOutside": true});
+    let crate::jobs::Started::Job(id) = s.start("layer.copyToDocument", p).unwrap() else { panic!("expected a background job") };
+    s.set_active(1);
+    board(&mut s, [600, 100, 200, 150]);
+    let started = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    let crate::jobs::JobOutcome::Failed(why) = &event.outcome else { panic!("the copy landed: {:?}", event.outcome) };
+    assert!(why.contains("changed while the layers were copied"), "{why}");
+    assert_eq!(s.documents()[1].doc.artboards().len(), 1);
+}

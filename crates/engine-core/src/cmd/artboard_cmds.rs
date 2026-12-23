@@ -224,6 +224,19 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     Ok(fit_canvas(doc))
 }
 
+/// What `l` shows, for [`duplicate_shifts`]: a group's hidden layers don't count, as a hidden layer beside it doesn't.
+/// Fill and adjustment layers have no extent of their own.
+fn shown_extent(l: &Layer) -> Option<Rect> {
+    match &l.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
+        LayerContent::Group(g) => {
+            let r = crate::layer_copy_cmds::shown_children(&g.children).filter_map(shown_extent).fold(Rect::EMPTY, |a, b| a.union(&b));
+            (!r.is_empty()).then_some(r)
+        }
+        _ => crate::layer_multi_cmds::layer_bounds(l),
+    }
+}
+
 /// How far each of `boards`, the rectangles of artboards duplicated from another document, moves to its place in `dest`,
 /// as measured in the reference application (#28103). In a document without artboards each lands a [`GAP`] right of
 /// where it was in the source, at the same height. In one with artboards they keep their places relative to each other
@@ -231,12 +244,7 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
 /// vertically. The Background doesn't count: it fills the canvas (not measured outside a board).
 pub(crate) fn duplicate_shifts(dest: &Document, boards: &[Rect]) -> Result<Vec<(i32, i32)>> {
     let no_room = |_| EngineError::Other("no room for the copied artboards in the destination document".into());
-    let there = dest
-        .layers
-        .iter()
-        .filter(|l| l.visible && l.artboard().is_none() && !dest.is_background(l.id))
-        .filter(|l| !matches!(l.content, LayerContent::Fill(_) | LayerContent::Adjustment(_)))
-        .filter_map(crate::layer_multi_cmds::layer_bounds);
+    let there = crate::layer_copy_cmds::shown_children(&dest.layers).filter(|l| l.artboard().is_none() && !dest.is_background(l.id)).filter_map(shown_extent);
     let mut there_boards = dest.artboards().into_iter().map(|b| b.2.rect).peekable();
     // In i64: a board can lie at either end of the coordinates (#931).
     let gap = i64::from(GAP);

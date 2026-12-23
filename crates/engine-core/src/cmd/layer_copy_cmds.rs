@@ -182,7 +182,7 @@ impl<'a> Shown<'a> {
 /// to a base. Hidden layers are skipped, and a clipped layer shows only within its base's alpha,
 /// which the base's own measure already covers, or nothing over a hidden base. Over a fill or an
 /// adjustment layer, which has no ink of its own measured here, a clipped layer counts as its own.
-fn shown_children(children: &[Layer]) -> impl Iterator<Item = &Layer> {
+pub(crate) fn shown_children(children: &[Layer]) -> impl Iterator<Item = &Layer> {
     let mut base: Option<&Layer> = None;
     children.iter().filter(move |c| {
         let shows = match base.filter(|_| c.clipped) {
@@ -410,9 +410,13 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
 /// as it did. Fails before one would leave the coordinates a layer can have.
 fn shift_boards(copies: &mut Document, destination: &Document, shifts: &[(i32, i32)]) -> Result<()> {
     let mut one = Document::new("", copies.size, copies.mode, copies.depth);
+    // The move rebuilds each type layer's PSD record at this resolution: the destination's, which the copies have by now.
+    one.resolution_dpi = copies.resolution_dpi;
+    // Past this the move would cut the board's rectangle but not its pixels.
+    let inside = |v: i32, d: i32| v.checked_add(d).is_some_and(|m| (i32::MIN / 2..=i32::MAX / 2).contains(&m));
     for (layer, &(dx, dy)) in std::mem::take(&mut copies.layers).into_iter().zip(shifts) {
         let rect = layer.artboard().map_or(Rect::EMPTY, |b| b.rect);
-        if rect.x0.checked_add(dx).is_none() || rect.x1.checked_add(dx).is_none() || rect.y0.checked_add(dy).is_none() || rect.y1.checked_add(dy).is_none() {
+        if !(inside(rect.x0, dx) && inside(rect.x1, dx) && inside(rect.y0, dy) && inside(rect.y1, dy)) {
             return Err(bad("the copied artboard would land outside the coordinates a layer can have"));
         }
         one.layers.push(layer);
@@ -727,10 +731,14 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // (not measured), a drag and an explicit placement keep the one above.
     let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
     let boards: Option<Vec<Rect>> = copies.layers.iter().map(|l| l.artboard().map(|b| b.rect)).collect();
-    let shifts = match boards {
-        Some(boards) if center_outside && !placed_by_params => Some(crate::artboard_cmds::duplicate_shifts(&ddoc, &boards)?),
+    let beside = match boards {
+        Some(boards) if center_outside && !placed_by_params => {
+            let shifts = crate::artboard_cmds::duplicate_shifts(&ddoc, &boards)?;
+            Some(BoardsBeside { boards, shifts })
+        }
         _ => None,
     };
+    let shifts = beside.as_ref().map(|b| b.shifts.clone());
     let (dx, dy) = shifts.as_ref().and_then(|s| s.first().copied()).unwrap_or((dx, dy));
     let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).
@@ -754,8 +762,16 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(copies)
         },
-        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, activate, center_outside),
+        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, activate, center_outside, beside),
     )
+}
+
+/// Artboards placed beside what the destination held as the copy began (#28103).
+struct BoardsBeside {
+    /// Their rectangles in the source.
+    boards: Vec<Rect>,
+    /// How far each one moved from there.
+    shifts: Vec<(i32, i32)>,
 }
 
 /// The second half of [`copy_to_document`], once the copies are converted and placed: insert them
@@ -773,6 +789,7 @@ fn land_copies(
     board: Option<(LayerId, Rect)>,
     activate: bool,
     duplicated: bool,
+    beside: Option<BoardsBeside>,
 ) -> Result<Value> {
     // The documents may have moved in the tab list while the job ran: find them again by id.
     let find = |s: &Session, id: photocraft_doc::DocId| s.documents().iter().position(|d| d.doc.id == id);
@@ -783,6 +800,13 @@ fn land_copies(
     // its mode, bit depth or profile changed meanwhile.
     if (live.mode, live.depth, &live.icc_profile) != (ddoc.mode, ddoc.depth, &ddoc.icc_profile) {
         return Err(bad("the destination's mode, bit depth or colour profile changed while the layers were copied; copy them again"));
+    }
+    // Artboards were moved to their place beside what the destination held then: with other artboards or layers there now
+    // they could land on top of them.
+    if let Some(b) = &beside
+        && crate::artboard_cmds::duplicate_shifts(live, &b.boards).ok().as_ref() != Some(&b.shifts)
+    {
+        return Err(bad("the destination's artboards or layers changed while the layers were copied; copy them again"));
     }
     // Type takes the destination's resolution and styles as they are now: either may have
     // changed while the job ran, and a style id taken from the job's snapshot could already be
@@ -860,13 +884,19 @@ fn land_copies(
         *active = above;
         // Copied groups keep their own depth: repeated copies would otherwise nest without end.
         crate::layer_multi_cmds::check_group_depth(doc, "Copy Layers")?;
-        // An artboard past the canvas grows it, or the part beyond would not show (#28103): one dragged here just enough,
-        // as one moved with the Move tool.
+        // An artboard past the canvas grows it, or the part beyond would not show (#28103): Duplicate Layer by whole canvas
+        // steps, wherever it put the artboard, and a drag just enough, as a move with the Move tool.
         let grown = match (brings_board, duplicated) {
             (false, _) => (0, 0),
             (true, true) => crate::artboard_cmds::fit_canvas_for_duplicated_boards(doc),
             (true, false) => crate::artboard_cmds::fit_canvas(doc),
         };
+        // The canvas stops at its largest size: refuse rather than land an artboard beside it, out of sight.
+        let canvas = doc.bounds();
+        let shows = |id: &LayerId| doc.layer(*id).and_then(Layer::artboard).is_none_or(|b| canvas.contains_rect(&b.rect));
+        if beside.is_some() && !new.iter().all(shows) {
+            return Err(bad("the destination's canvas can't grow enough to hold the copied artboards"));
+        }
         Ok((new, grown))
     });
     // Nothing changed: the source stays the active document, or with `activate` false the
