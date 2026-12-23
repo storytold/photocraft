@@ -184,6 +184,32 @@ fn transparent_pixels_are_not_measured() {
     assert_eq!(same.read_region(area), one.read_region(area));
 }
 
+/// Auto Contrast measures the three channels together, as Image > Auto Contrast does: the range of a single colour is that
+/// of its channels. A grey has none and stays.
+#[test]
+fn auto_contrast_stretches_a_single_colour_like_the_menu_command() {
+    let filter = filter_from_item(&saved_with_auto(&["autoContrast"]));
+    let area = Rect::new(0, 0, 30, 10);
+    for (colour, wanted) in [([200, 100, 50], [255, 85, 0]), ([120; 3], [120; 3])] {
+        let [r, g, b] = colour.map(|v| v as f32 / 255.0);
+        let mut source = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        source.fill_rect(area, &[r, g, b, 1.0]);
+        let out = crate::filters::apply_filter_to_surface(&filter.command, &filter.params, &source, area, None, area).unwrap().expect("the filter runs");
+        let px = out.pixel(5, 5);
+        assert_eq!([0, 1, 2].map(|c| (px[c] * 255.0).round() as i32), wanted, "{colour:?}");
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 30, "height": 10, "background": "transparent"})).unwrap();
+    s.edit("one colour", |doc, _| {
+        doc.layers[0].surface_mut().unwrap().fill_rect(area, &[200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.autoContrast", json!({})).unwrap();
+    let px = s.active().unwrap().doc.layers[0].surface().unwrap().pixel(5, 5);
+    assert_eq!([0, 1, 2].map(|c| (px[c] * 255.0).round() as i32), [255, 85, 0], "the menu command");
+}
+
 #[test]
 fn a_flag_photocraft_cannot_compute_keeps_the_stored_picture_and_says_so() {
     let mut s = opened(8, &["autoMachineLearning", "autoFaces"], &auto_picture(8, "image.autoContrast"));

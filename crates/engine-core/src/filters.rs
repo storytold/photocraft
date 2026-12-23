@@ -241,7 +241,8 @@ pub(crate) fn apply_filter_to_surface_in(
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
         return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
     }
-    // Levels saved with Auto (from a PSD): measured again on what the filter gets, as the Image menu does.
+    // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
+    // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
     if let Some(kind) = auto_levels_kind(id) {
         return auto_levels(kind, surf, bounds, &ctl).map(Some);
     }

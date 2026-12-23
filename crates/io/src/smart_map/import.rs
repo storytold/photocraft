@@ -319,7 +319,8 @@ fn auto_flags(entry: &Descriptor) -> Vec<&'static str> {
 }
 
 /// A Levels filter's command and parameters. `None`, which keeps the filter as the file has it, for Auto settings
-/// PhotoCraft can't compute: read as values they would be a Levels that changes nothing.
+/// PhotoCraft can't compute: read as values they would be a Levels that changes nothing. So does a key beside the flags
+/// that PhotoCraft doesn't know, which the Auto command has no place for.
 fn levels_filter(f: &Descriptor) -> Option<(&'static str, J)> {
     let entries = adjustment_list(f)?;
     if entries.iter().all(|entry| auto_flags(entry).is_empty()) {
@@ -327,7 +328,7 @@ fn levels_filter(f: &Descriptor) -> Option<(&'static str, J)> {
     }
     let [entry] = entries[..] else { return None };
     let [flag] = auto_flags(entry)[..] else { return None };
-    if !channel_key(entry)?.is_empty() {
+    if !channel_key(entry)?.is_empty() || entry.items.iter().any(|(k, _)| !k.is("Chnl") && !AUTO_FLAGS.iter().any(|flag| k.is(flag))) {
         return None;
     }
     AUTO_COMMANDS.iter().find(|(name, _)| *name == flag).map(|(_, command)| (*command, json!({})))

@@ -79,6 +79,20 @@ fn auto_flags_photocraft_cannot_compute_stay_as_the_file_has_them() {
     }
 }
 
+/// The Auto command has no place for another key, so the filter that holds one is kept whole.
+#[test]
+fn an_auto_flag_beside_a_key_photocraft_does_not_know_stays_as_the_file_has_it() {
+    for flag in ["auto", "autoContrast"] {
+        let mut auto = entry(b"Cmps", &[flag], None);
+        let Value::Descriptor(d) = &mut auto else { panic!("an entry is an object") };
+        *d = d.clone().with("notKnownHere", Value::Double(0.5));
+        let item = levels_item(vec![auto]);
+        let f = filter_from_item(&item);
+        assert_eq!(f.command, UNSUPPORTED_FILTER, "{flag}");
+        assert_eq!(item_for_filter(&f).unwrap(), item, "{flag}: saving again writes the same entry");
+    }
+}
+
 #[test]
 fn levels_with_values_load_as_before() {
     let plain = filter_from_item(&levels_item(vec![entry(b"Cmps", &[], Some((12, 240))), entry(b"Grn ", &[], Some((5, 250)))]));
