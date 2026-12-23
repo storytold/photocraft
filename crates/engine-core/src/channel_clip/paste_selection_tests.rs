@@ -43,7 +43,8 @@ fn a_colour_channel_pasted_into_an_alpha_channel_is_selected_without_the_empty_a
         let mut s = session(depth);
         copy_all(&mut s, json!({"channel": "red"}));
         run(&mut s, "channel.new", json!({"fill": "white"}));
-        run(&mut s, "select.rect", json!({"x": 1, "y": 1, "width": 50, "height": 30}));
+        // Centred on the square, so the paste keeps its place.
+        run(&mut s, "select.rect", json!({"x": 5, "y": 5, "width": 50, "height": 30}));
         let before = selected(&s);
         run(&mut s, "edit.paste", json!({}));
         assert_eq!(selected(&s), Some(SQUARE), "depth {depth}");

@@ -6,6 +6,7 @@
 //!   active layer, instead of making a new layer. The other channels and the layer's transparency
 //!   stay as they are. Pasting into an alpha channel, a layer mask or the Quick Mask goes through
 //!   [`crate::edit_cmds::paste_to_target`].
+//! - An active selection centres either paste ([`crate::edit_cmds::channel_paste_offset`]).
 //! - Either paste leaves the pasted pixels selected ([`pasted_selection`]). A layer's empty area is
 //!   not part of the copied channel, so it is neither pasted nor selected (#29072).
 //! - Cut with a colour channel targeted copies that channel and fills the cut area of that channel
@@ -130,7 +131,7 @@ pub(crate) fn paste(s: &mut Session, p: &Value, k: usize, in_place: bool, limit:
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let id = d.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-    let (dx, dy) = crate::edit_cmds::paste_offset(&clip, d.doc.id, canvas, p, in_place);
+    let (dx, dy) = crate::edit_cmds::channel_paste_offset(&clip, &d.doc, p, in_place);
     let src = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
     let pasted = pasted_selection(&src, area)?;
@@ -189,6 +190,10 @@ mod tests;
 #[cfg(test)]
 #[path = "channel_clip/paste_selection_tests.rs"]
 mod paste_selection_tests;
+
+#[cfg(test)]
+#[path = "channel_clip/paste_centre_tests.rs"]
+mod paste_centre_tests;
 
 pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -262,7 +267,7 @@ pub(crate) fn paste_colors(
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = crate::commands::layer_param(s, p)?;
-    let (dx, dy) = crate::edit_cmds::paste_offset(&clip, st.doc.id, st.doc.bounds(), p, in_place);
+    let (dx, dy) = crate::edit_cmds::channel_paste_offset(&clip, &st.doc, p, in_place);
     let source = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = source.content_bounds().intersect(&st.doc.bounds());
     let pasted = pasted_selection(&source, area)?;
