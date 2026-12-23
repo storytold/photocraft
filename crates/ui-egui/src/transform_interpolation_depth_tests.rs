@@ -1,4 +1,4 @@
-//! #17881: on a 32-bit RGB document Free Transform's Interpolation menu lists Bicubic, Smoother and Sharper greyed, and a stored Bicubic shows
+//! #17881: on a 32-bit RGB or Grayscale document Free Transform's Interpolation menu lists Bicubic, Smoother and Sharper greyed, and a stored Bicubic shows
 //! and commits as Bilinear without being overwritten: the next 8-bit document shows Bicubic again. A choice picked on a
 //! 32-bit document is kept for the next document. At 8 and 16 bit nothing changes.
 
@@ -17,11 +17,15 @@ const ENTRIES: [&str; 6] = ["Nearest Neighbor", "Bilinear", "Bicubic", "Bicubic 
 
 /// A document of `depth` bits with a filled pixel layer, the stored interpolation `stored`, in the desktop shell.
 fn harness(depth: u32, stored: Option<Interpolation>) -> AppHarness {
+    harness_in("rgb", depth, stored)
+}
+
+fn harness_in(mode: &'static str, depth: u32, stored: Option<Interpolation>) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.ui.tool_options.transform.interpolation = stored;
-        new_pixel_document(&mut app, depth);
+        new_document_in(&mut app, mode, depth);
         app
     });
     h.run_steps(4);
@@ -29,7 +33,11 @@ fn harness(depth: u32, stored: Option<Interpolation>) -> AppHarness {
 }
 
 fn new_pixel_document(app: &mut PhotocraftApp, depth: u32) {
-    app.run("file.new", json!({"width": 400, "height": 300, "depth": depth})).unwrap();
+    new_document_in(app, "rgb", depth);
+}
+
+fn new_document_in(app: &mut PhotocraftApp, mode: &str, depth: u32) {
+    app.run("file.new", json!({"width": 400, "height": 300, "mode": mode, "depth": depth})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
 }
@@ -59,19 +67,44 @@ fn entries_enabled(h: &mut AppHarness) -> Vec<(String, bool)> {
 
 #[test]
 fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
-    for depth in [8, 16, 32] {
-        let mut h = harness(depth, Some(Interpolation::Bicubic));
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("gray", 16), ("gray", 32)] {
+        let mut h = harness_in(mode, depth, Some(Interpolation::Bicubic));
         open(&mut h);
         let limited = depth == 32;
         let expected = if limited { Interpolation::Bilinear } else { Interpolation::Bicubic };
-        assert_eq!(session_interpolation(&h), expected, "the box opens with the depth's interpolation at {depth} bit");
-        assert_eq!(shown(&h).as_deref(), Some(if limited { "Bilinear" } else { "Bicubic" }), "the menu shows it at {depth} bit");
+        assert_eq!(session_interpolation(&h), expected, "the box opens with the depth's interpolation at {depth} bit {mode}");
+        assert_eq!(shown(&h).as_deref(), Some(if limited { "Bilinear" } else { "Bicubic" }), "the menu shows it at {depth} bit {mode}");
         let enabled = entries_enabled(&mut h);
         for (label, on) in &enabled {
-            assert_eq!(*on, !(limited && ["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())), "{label} at {depth} bit: {enabled:?}");
+            assert_eq!(
+                *on,
+                !(limited && ["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())),
+                "{label} at {depth} bit {mode}: {enabled:?}"
+            );
         }
-        assert_eq!(h.state().ui.tool_options.transform.interpolation, Some(Interpolation::Bicubic), "opening stores nothing at {depth} bit");
+        assert_eq!(h.state().ui.tool_options.transform.interpolation, Some(Interpolation::Bicubic), "opening stores nothing at {depth} bit {mode}");
     }
+}
+
+/// The engine samples a targeted layer mask or alpha channel by the depth's rule even under a shape layer, which keeps
+/// every entry when its own content moves: the box over the channel opens on Bilinear and greys Bicubic.
+#[test]
+fn a_targeted_alpha_channel_under_a_shape_layer_follows_the_depth_rule() {
+    let mut h = harness_in("gray", 32, Some(Interpolation::Bicubic));
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#808080"})).unwrap();
+    h.run_steps(2);
+    open(&mut h);
+    assert_eq!(session_interpolation(&h), Interpolation::Bicubic, "the shape layer itself keeps Bicubic");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(2);
+
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    h.run_steps(2);
+    open(&mut h);
+    assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.target.is_some()), "the box is over the channel");
+    assert_eq!(session_interpolation(&h), Interpolation::Bilinear, "the channel opens on Bilinear");
+    assert!(entries_enabled(&mut h).iter().all(|(label, on)| *on == !["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())));
 }
 
 #[test]
