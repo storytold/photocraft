@@ -161,6 +161,8 @@ mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
+mod split_names_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 #[cfg(test)]
