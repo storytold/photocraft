@@ -209,6 +209,17 @@ fn create_mask_stays_greyed_on_an_indexed_background() {
     assert_eq!(history(&h), before, "the greyed icon does nothing");
 }
 
+/// A Background with Lock All would refuse the command, so its icon stays greyed.
+#[test]
+fn create_mask_stays_greyed_on_a_background_with_lock_all() {
+    let mut h = harness();
+    run(&mut h, "layer.lockLayers", json!({"all": true}));
+    assert!(h.state().session.active().unwrap().doc.background().is_some_and(|l| l.locks.all), "the Background has Lock All");
+    let before = history(&h);
+    click(&mut h, "Create mask from selection");
+    assert_eq!(history(&h), before, "the greyed icon does nothing");
+}
+
 #[test]
 fn bar_follows_the_selection_and_a_new_one_drops_a_moved_place() {
     let mut h = harness();

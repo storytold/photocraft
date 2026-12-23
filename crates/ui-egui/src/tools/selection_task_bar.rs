@@ -61,12 +61,13 @@ const MASK: &str = "layer.layerMask.revealSelection";
 
 /// Whether Create mask from selection is live although the Layer menu greys its row: the Background is the one selected
 /// layer. The command turns it into Layer 0 with the mask (#29027), as the Layers panel's mask button does. Not in the
-/// modes that have no layers to mask.
+/// modes that have no layers to mask, nor with Lock All on it: the command refuses a locked layer before it converts it.
 fn masks_background(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [layer] = st.selected_layers() else { return false };
     st.active_layer == Some(*layer)
         && st.doc.is_background(*layer)
+        && !st.doc.effective_locks(*layer).all
         && !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
         && app.session.is_enabled(MASK)
         && !crate::crop_ui::blocks(app, MASK)
