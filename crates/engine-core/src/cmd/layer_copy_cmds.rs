@@ -516,14 +516,15 @@ fn mask_bounds(layer: &Layer, linked: bool) -> Rect {
     layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l, linked)))
 }
 
-/// Moves the unlinked masks of `layers` and their children, which [`translate_copies`] leaves in place.
-fn shift_unlinked_masks(layers: &mut [Layer], dx: i32, dy: i32) {
+/// Moves the unlinked masks of `layers` and their children, which [`translate_copies`] leaves in place, by whole pixels.
+/// The caller has checked that pixel masks fit; a path takes any move exactly.
+fn shift_unlinked_masks(layers: &mut [Layer], dx: f64, dy: f64) {
     for l in layers {
         if let Some(m) = l.mask.as_mut().filter(|m| !m.linked) {
-            m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx, dy);
+            m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx as i32, dy as i32);
         }
         if let Some(m) = l.vector_mask.as_mut().filter(|m| !m.linked) {
-            m.path = m.path.transform(&photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
+            m.path = m.path.transform(&photocraft_geom::Affine::translate(dx, dy));
         }
         if let Some(children) = l.children_mut() {
             shift_unlinked_masks(children, dx, dy);
@@ -760,8 +761,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             ctx.progress(0.5, "Placing layers");
             translate_copies(&mut copies, &work_dest, dx, dy);
             if (ox, oy) != (0, 0) {
-                // Fits: checked above.
-                shift_unlinked_masks(&mut copies.layers, ox.saturating_neg(), oy.saturating_neg());
+                shift_unlinked_masks(&mut copies.layers, mx, my);
             }
             Ok(copies)
         },
