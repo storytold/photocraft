@@ -32,7 +32,7 @@ fn halftone(radius: Value) -> (Vec<f32>, f64) {
 #[test]
 fn a_radius_outside_the_range_or_with_a_fraction_runs_as_the_closest_allowed_one() {
     assert_ne!(halftone(json!(4)).0, halftone(json!(9)).0, "the radius shows in the pixels");
-    for (given, used) in [(json!(0), 4), (json!(3), 4), (json!(128), 127), (json!(200), 127), (json!(8.7), 9)] {
+    for (given, used) in [(json!(0), 4), (json!(3), 4), (json!(128), 127), (json!(200), 127), (json!(8.7), 9), (json!(8.4999999), 8)] {
         let (pixels, reported) = halftone(given.clone());
         assert_eq!(reported, f64::from(used), "{given}");
         assert!(pixels == halftone(json!(used)).0, "{given} gives the pixels of {used}");
