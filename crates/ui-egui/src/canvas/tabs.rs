@@ -10,7 +10,7 @@ use egui::{Pos2, Response};
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 
-use super::document_windows::{activate_view, close_view, front_key, view_of, views_of};
+use super::document_windows::{activate_view, active_key, close_view, front_key, view_of, views_of};
 use super::{PhotocraftApp, fmt_zoom, mode_label};
 use crate::file_open::DropTo;
 use crate::state::ViewKey;
@@ -25,18 +25,34 @@ pub(crate) enum DocTab {
     Opening(JobId),
 }
 
-/// The tab menu while it is open: the view it was asked for and where it hangs. It names the view, not its place on
-/// the strip, so a reorder while the menu is open cannot point it at another tab.
+/// The main strip's menu while it is open: the view it was asked for and where it hangs. It names the view, not its
+/// place on the strip, so a reorder while the menu is open cannot point it at another tab.
 #[derive(Clone, Debug, Default)]
-struct TabMenu(Option<(ViewKey, Pos2)>);
+struct TabMenu {
+    asked: Option<(ViewKey, Pos2)>,
+    /// What the right click was on.
+    on: MenuOn,
+    /// Whether the last press of the secondary button went down on the strip.
+    pressed_here: bool,
+}
+
+/// What a right click on a strip was on: it decides which rows of [`tab_context_items`] the menu shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MenuOn {
+    /// A tab: every row, for that tab's view.
+    #[default]
+    Tab,
+    /// The empty part of the main window's bar (#27776): the rows for the bar as a whole, for the active view.
+    EmptyBar,
+}
 
 /// The index of document `id` in the session's document list.
 pub(crate) fn document_index(app: &PhotocraftApp, id: DocId) -> Option<usize> {
     app.session.documents().iter().position(|st| st.doc.id == id)
 }
 
-/// The body of the canvas panel's tabs region: the strip, what the user did on it, and the tab menu a right click
-/// asked for.
+/// The body of the canvas panel's tabs region: the strip, what the user did on it, and the menu a right click on a tab
+/// or on the empty part of the bar asked for.
 pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
     let ctx = ui.ctx().clone();
     let out = tabs(app, ui);
@@ -45,12 +61,34 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     if response.rect.is_positive() {
         app.dock_drop_rect = Some(response.rect);
     }
-    let mut menu = cx.keep::<TabMenu>().0;
-    if let Some(asked) = apply(app, &ctx, out) {
-        menu = Some(asked);
+    let mut menu = cx.keep::<TabMenu>().clone();
+    // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas) and ends
+    // over the bar asks for no menu.
+    if let Some(at) = secondary_press(&ctx) {
+        menu.pressed_here = response.rect.contains(at);
     }
-    tab_menu(app, ui, &mut menu, &response);
-    cx.keep::<TabMenu>().0 = menu;
+    let empty = out.empty_context_release.filter(|_| menu.pressed_here);
+    if let Some(asked) = apply(app, &ctx, out) {
+        menu.asked = Some(asked);
+        menu.on = MenuOn::Tab;
+    } else if let Some(at) = empty
+        && let Some(key) = active_key(app).filter(|&key| !view_floats(app, key))
+    {
+        menu.asked = Some((key, at));
+        menu.on = MenuOn::EmptyBar;
+    }
+    tab_menu(app, ui, &mut menu.asked, menu.on, &response);
+    *cx.keep::<TabMenu>() = menu;
+}
+
+/// Where the secondary button last went down in this pass's input.
+fn secondary_press(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        })
+    })
 }
 
 /// The tab strip: a tab per docked view, in document order (a document's views side by side), then one per file
@@ -108,7 +146,7 @@ pub(super) fn apply_pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: Docume
     if let Some(asked) = apply(app, &ctx, out) {
         menu = Some(asked);
     }
-    tab_menu(app, ui, &mut menu, &response);
+    tab_menu(app, ui, &mut menu, MenuOn::Tab, &response);
     ctx.data_mut(|data| {
         if menu.is_some() {
             data.insert_temp(menu_key, menu);
@@ -240,9 +278,10 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
     }
 }
 
-/// The tab menu for the document a right click (or the menu key) named, at the place the request gave. It closes
-/// when an entry runs, when it is dismissed and when its document is gone. `menu` is the strip's open menu.
-fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewKey, Pos2)>, strip: &Response) {
+/// The menu for the document a right click (or the menu key) named, at the place the request gave, with the rows for
+/// what the click was `on`. It closes when an entry runs, when it is dismissed and when its document is gone. `menu` is
+/// the strip's open menu.
+fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewKey, Pos2)>, on: MenuOn, strip: &Response) {
     let Some((key, at)) = *menu else { return };
     let id = key.doc;
     // The menu goes with its view: a closed view's menu would name another view of the document, or the document.
@@ -254,15 +293,22 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     let has_path = app.session.documents()[index].path.is_some();
     let items = tab_context_items(id, index, count, view_count(app), has_path);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
-    for (row, (label, _, _, enabled)) in items.iter().enumerate() {
-        entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
-        if TAB_MENU_SEPARATORS_AFTER.contains(&row) {
-            entries.push(Entry::separator());
+    let mut separate = false;
+    for (row, (label, command, _, enabled)) in items.iter().enumerate() {
+        if on == MenuOn::Tab || !TAB_ONLY_COMMANDS.contains(command) {
+            if std::mem::take(&mut separate) {
+                entries.push(Entry::separator());
+            }
+            entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
         }
+        separate |= TAB_MENU_SEPARATORS_AFTER.contains(&row);
     }
+    let name = match on {
+        MenuOn::Tab => tl!("Document Tab"),
+        MenuOn::EmptyBar => tl!("Documents"),
+    };
     let mut open = true;
-    let picked =
-        Menu::new(tl!("Document Tab")).opened_by(strip, Trigger::Manual).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
+    let picked = Menu::new(name).opened_by(strip, Trigger::Manual).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
     if !open || picked.is_some() {
         *menu = None;
     }
@@ -301,6 +347,9 @@ pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
 /// after Open Document…, as in the reference (#11403).
 pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
+
+/// The rows about one tab, which the menu on the empty part of the bar leaves out (#27776).
+const TAB_ONLY_COMMANDS: [&str; 2] = ["window.arrange.floatInWindow", "file.revealInFinder"];
 
 pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bool);
 
