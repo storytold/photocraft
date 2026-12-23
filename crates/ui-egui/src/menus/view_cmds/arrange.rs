@@ -237,7 +237,12 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
+        // The active document's window ends the cascade, opened last and on top; the others keep their order (#28371).
+        if let Some(front) = app.session.active_index().and_then(|idx| front_key(app, idx)) {
+            app.ui.document_windows.floating.sort_by_key(|(group, _)| group.documents.contains(&front));
+        }
         place_windows(app, FLOAT_ALL_STEP, true, |_| true);
+        crate::canvas::document_windows::keep_active_while_opening(app);
     }
     if matches!(command, ArrangeCommands::FloatInWindow) {
         show_last_tab(app);
