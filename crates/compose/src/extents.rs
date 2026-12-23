@@ -487,6 +487,16 @@ pub fn soft_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_colo
     trim_to_painted(r, |strip| shape.render(format, strip).content_bounds())
 }
 
+/// The pixels a shape's path covers within `canvas`, whatever its stroke, fill, Density and Feather
+/// add or leave out: the frame the same shape has with a plain fill and no stroke. The path is
+/// taken where Align Edges draws it.
+pub fn shape_path_frame(sh: &photocraft_doc::ShapeLayer, canvas: Rect) -> Option<Rect> {
+    let path = photocraft_vector::align_edges::aligned_path(sh, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| sh.path.clone());
+    let fill = Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
+    let plain = photocraft_doc::ShapeLayer { path, fill, ..Default::default() };
+    soft_shape_frame(&plain, photocraft_color::PixelFormat::RGBA8, canvas)
+}
+
 /// `r` shrunk to the pixels `painted` reports (the painted bounds within a strip of `r`, empty if
 /// none), looking in from each edge through strips that double in thickness: a few renders per
 /// edge however wide the empty margin (a subtracted or intersected subpath can leave most of the
