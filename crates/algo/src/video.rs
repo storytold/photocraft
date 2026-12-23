@@ -9,7 +9,9 @@ use crate::image::Image;
 
 /// De-Interlace: removes one field (odd = lines 1, 3, 5… counted from the
 /// bounds' top, i.e. even offsets) and rebuilds it from the neighbouring
-/// kept lines by duplication or (premultiplied) interpolation.
+/// kept lines by duplication or (premultiplied) interpolation. Duplication
+/// fills an odd line from the line below it (a last line without one stays)
+/// and an even line from the line above it.
 pub(crate) fn deinterlace(src: &Image, out: Rect, ctx: &Ctx, eliminate_even: bool, interpolate: bool) -> Vec<f32> {
     let n = src.ch;
     let b = ctx.bounds;
@@ -29,6 +31,8 @@ pub(crate) fn deinterlace(src: &Image, out: Rect, ctx: &Ctx, eliminate_even: boo
         let below = (y + 1 < b.y1).then_some(y + 1);
         let (rows, cnt) = match (interpolate, above, below) {
             (true, Some(a), Some(c)) => ([a, c], 2),
+            (false, _, Some(c)) if odd_line => ([c, c], 1),
+            (false, ..) if odd_line => continue,
             (_, Some(a), _) => ([a, a], 1),
             (_, None, Some(c)) => ([c, c], 1),
             _ => continue,
@@ -124,7 +128,7 @@ mod tests {
             let src = rows(depth, b, &pixels);
             let before = src.read_region(b);
             for (eliminate_even, interpolate, neighbours) in [
-                (false, false, [(1, 1), (1, 1), (1, 1), (3, 3), (3, 3)]),
+                (false, false, [(1, 1), (1, 1), (3, 3), (3, 3), (4, 4)]),
                 (false, true, [(1, 1), (1, 1), (1, 3), (3, 3), (3, 3)]),
                 (true, false, [(0, 0), (0, 0), (2, 2), (2, 2), (4, 4)]),
                 (true, true, [(0, 0), (0, 2), (2, 2), (2, 4), (4, 4)]),
