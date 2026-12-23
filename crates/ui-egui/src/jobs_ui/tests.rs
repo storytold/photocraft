@@ -1304,6 +1304,44 @@ fn a_free_transform_commit_runs_in_the_background_and_keeps_its_preview() {
     assert_eq!((moved.x0, moved.y0, moved.x1, moved.y1), (160, 0, 320, 120));
 }
 
+/// A copy of a turned, warped smart object, Warp mode, then OK with nothing touched: the job finds nothing changed, so
+/// there is no step to fold the copy into. It stays its own step, and the step before it stays too (#27072).
+#[test]
+fn an_untouched_background_warp_of_a_copy_keeps_the_steps_before_it() {
+    let mut h = app_harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"rotate": 30})).unwrap();
+    let st = app.session.active().unwrap();
+    let r = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+    let mut mesh = photocraft_geom::warp::BezierMesh::identity(b, 1, 1);
+    mesh.points[5][0] += 20.0;
+    app.session.execute("edit.transform.warp", json!({"rect": b, "warp": photocraft_geom::warp::Warp::custom(mesh, b)})).unwrap();
+    app.sync_views();
+    let steps = app.session.active().unwrap().history.entries();
+
+    crate::transform_tool::begin_copy(app, &ctx).unwrap();
+    crate::transform_tool::begin_warp(app, &ctx).unwrap();
+    let t = Instant::now();
+    while h.state().ui.transform.as_ref().is_none_or(|t| t.session.warp().is_none()) && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    crate::transform_tool::commit(h.state_mut());
+    assert!(crate::transform_tool::committing(h.state()).is_some(), "the commit runs as a job");
+    let t = Instant::now();
+    while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the session ends with the job");
+    let now = app.session.active().unwrap().history.entries();
+    assert_eq!(now[..steps.len()], steps, "nothing before the copy is lost");
+    assert_eq!(now.len(), steps.len() + 1, "the copy is its own step");
+}
+
 #[test]
 fn esc_cancels_a_background_free_transform_commit() {
     let mut h = app_harness();

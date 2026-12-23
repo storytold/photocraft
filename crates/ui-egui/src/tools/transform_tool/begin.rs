@@ -1172,10 +1172,10 @@ fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp, flat: Option<BezierMe
 
 /// A smart object's stored warp as the session edits it. One flat in the document opens untouched, and has something
 /// for a later flat warp to remove only when it is not flat over the source too.
-fn stored_session_warp(layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
+fn stored_session_warp(doc: &Document, layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
-    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_doc_space(layer)?, false).stored();
+    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_to_edit(doc, layer)?, false).stored();
     if !warp.warp.is_identity() {
         return Some(warp.replacing_stored());
     }
@@ -1273,8 +1273,18 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(stored_session_warp));
-    let stored_flat = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_flat_doc_space));
+    // Only an untouched box edits the stored warp.
+    let stored = app.session.active().filter(|_| untouched);
+    let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
+    let existing = stored.and_then(|d| {
+        let layer = d.doc.layer(LayerId(layer))?;
+        // A linked source is found from the document's folder, as the commit finds it.
+        photocraft_engine::smart_cmds::with_source_context(d.path.as_deref(), authorize, || stored_session_warp(&d.doc, layer))
+    });
+    let stored_flat = existing.as_ref().and_then(|w| {
+        let layer = app.session.active()?.doc.layer(LayerId(layer))?;
+        photocraft_engine::warp_cmds::smart_flat_to_edit(layer, &w.warp)
+    });
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     // So may a video layer's, whose pixels can reach past the canvas its box frames (#27189).
