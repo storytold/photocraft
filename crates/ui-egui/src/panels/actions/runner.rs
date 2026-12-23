@@ -213,6 +213,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
+    if id == "filter.other.custom" {
+        add_custom_defaults(&mut values);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -227,6 +230,20 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         form.set_field("center", FieldValue::Point(center));
     }
     Ok(dialog)
+}
+
+/// A Custom step runs on the command's default for each setting it leaves out, so its editor shows that
+/// default rather than the last-used value (#27890).
+fn add_custom_defaults(values: &mut Value) {
+    if values.is_null() {
+        *values = json!({});
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    let mut identity = [0; 25];
+    identity[12] = 1;
+    for (key, value) in [("kernel", json!(identity)), ("scale", json!(1)), ("offset", json!(0))] {
+        object.entry(key).or_insert(value);
+    }
 }
 
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`

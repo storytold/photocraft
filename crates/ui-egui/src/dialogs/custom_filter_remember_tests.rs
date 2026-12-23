@@ -94,3 +94,20 @@ fn a_saved_matrix_of_the_wrong_size_is_ignored_and_a_smart_filter_keeps_its_own(
     h.run_steps(4);
     assert_eq!(sent(&h, id)[CUSTOM_KERNEL], matrix());
 }
+
+#[test]
+fn a_recorded_step_opens_on_the_defaults_for_what_it_leaves_out() {
+    let mut h = launch();
+    let (id, fresh) = open_custom(&mut h);
+    edit(&mut h, id);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), CUSTOM_FILTER, &json!({})).unwrap();
+    h.run_steps(4);
+    let opened = sent(&h, id);
+    for key in [CUSTOM_KERNEL, "scale", "offset"] {
+        assert_eq!(opened[key], fresh[key], "{key}");
+    }
+}
