@@ -19,6 +19,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod expand_history_name_tests;
+#[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
 mod wand_group_target_tests;
@@ -703,7 +705,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     };
     let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
     let label = match op {
-        "expand" => "Expand Selection",
+        "expand" => "Expand",
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
