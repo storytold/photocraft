@@ -229,16 +229,14 @@ fn tip_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_p
     Some(closed_path(rings.iter().map(|ring| ring.iter().map(place))))
 }
 
-/// The smooth outline of the aliased tip of `brush`, in radius units: the half-covered contour, where an aliased dab
-/// turns a pixel on. `None` for a tip whose cell says it all (a square tip, a round one that is not flattened) and for a
+/// The smooth outline of the aliased tip of `brush`, in radius units. `None` for a tip whose cell says it all (a square tip, a round one that is not flattened) and for a
 /// picture with nothing to trace.
 fn aliased_shape(brush: &BrushSettings) -> Option<Vec<Vec<[f32; 2]>>> {
     let disc = matches!(*brush.tip, TipShape::Round) && photocraft_paint::outline::effective_roundness(brush) >= 1.0;
     if brush.square || disc {
         return None;
     }
-    // An aliased round tip is filled to its nominal edge, however soft the brush is set.
-    photocraft_paint::outline::tip_outline(&BrushSettings { hardness: 1.0, ..brush.clone() }, false)
+    photocraft_paint::outline::aliased_tip_outline(brush)
 }
 
 /// `rings` as one path of closed lines.

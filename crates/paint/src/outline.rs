@@ -107,6 +107,25 @@ pub fn aliased_outline(b: &BrushSettings, format: Option<PixelFormat>) -> Option
     pixel_rings(&cov, rect)
 }
 
+/// The smooth outline of the aliased (Pencil) tip of `b`, in radius units like [`tip_outline`]'s: where
+/// a dab turns a pixel on, for a cursor that does not show the pixels themselves. That is a picture's
+/// half-covered contour and a round tip's nominal edge, however soft the brush is set.
+pub fn aliased_tip_outline(b: &BrushSettings) -> Option<Vec<Vec<[f32; 2]>>> {
+    let mut rings = tip_outline(b, matches!(*b.tip, TipShape::Round))?;
+    if let Some(t) = b.tip.bitmap() {
+        // trace() measures from texel centres, the renderer's sampler from texel edges: half a texel
+        // apart, which is pixels on an enlarged tip. The shift turns, flattens and flips with the tip.
+        let half = 1.0 / t.width.max(t.height) as f32;
+        let (u, v) = (if b.flip_x { -half } else { half }, effective_roundness(b) * if b.flip_y { half } else { -half });
+        let (sn, cs) = b.angle.to_radians().sin_cos();
+        let (dx, dy) = (u * cs - v * sn, -(u * sn + v * cs));
+        for p in rings.iter_mut().flatten() {
+            *p = [p[0] + dx, p[1] + dy];
+        }
+    }
+    Some(rings)
+}
+
 /// The boundary of the pixels of `rect` that `cov` (row-major) covers, as the rings
 /// [`aliased_outline`] describes: one corner per turn, so collinear edges make one side.
 fn pixel_rings(cov: &[f32], rect: Rect) -> Option<Vec<Vec<[i32; 2]>>> {
