@@ -8,6 +8,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -95,7 +96,7 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
     vec![
-        plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))),
+        plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))).choice_submits_on_enter(true),
         Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false)),
     ]
 }
@@ -171,7 +172,12 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
+        let dialog = ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields));
+        if key == "path.stroke" {
+            dialog.shaped(|dialog| dialog.initial_focus(Initial::Control))
+        } else {
+            dialog.opens_on_field(key == "edit.defineCustomShape")
+        }
     });
 }
 
