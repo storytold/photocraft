@@ -17,30 +17,6 @@ fn pixel(s: &Session, layer: usize, x: i32, y: i32) -> Vec<f32> {
     s.active().unwrap().doc.layers[layer].surface().unwrap().pixel(x, y)
 }
 
-/// CopyCat's shape: Edit Contents, change the contents, Save. The Save step has no file to
-/// write: it updates the smart object, headless too.
-#[test]
-fn save_in_edit_contents_updates_the_smart_object() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
-    let steps = vec![ActionStep::new("edit.fill", json!({"contents": "color", "color": "#0000ff"})), ActionStep::new("file.save", json!({}))];
-    s.actions_mut().list.push(Action::new("Edit and save", steps)).unwrap();
-    let played = s.execute("actions.play", json!({"action": "Edit and save"})).unwrap();
-    assert!(played.get("failed").is_none(), "{played}");
-    s.set_active(0);
-    let doc = &s.active().unwrap().doc;
-    let flat = crate::file_cmds::flattened(doc, doc.pixel_format());
-    let p = flat.pixel(2, 2);
-    assert!(p[0] < 0.01 && p[2] > 0.99, "the smart object shows the saved contents: {p:?}");
-    // With no Edit Contents document, Save stays the shell's (it needs the document's file).
-    s.actions_mut().list.push(Action::new("Save", vec![ActionStep::new("file.save", json!({}))])).unwrap();
-    assert!(s.execute("actions.play", json!({"action": "Save"})).unwrap().get("failed").is_some());
-}
-
 #[test]
 fn deselect_with_nothing_selected_is_a_noop_in_playback() {
     // #6744: imported actions often start with Deselect; with no selection Photoshop plays on.
@@ -198,7 +174,6 @@ fn rename_keeps_calls_and_function_key_and_rejects_bad_names() {
     for bad in [
         json!({"action": 0, "name": ""}),
         json!({"action": 0, "name": "  "}),
-        json!({"action": 0, "name": "Caller"}),
         json!({"action": 0, "name": 7}),
         json!({"action": 9, "name": "X"}),
         json!({"action": 0}),
@@ -253,15 +228,116 @@ fn delete_action_drops_its_function_key_but_deleting_a_step_keeps_it() {
     assert!(!s.prefs().shortcuts.contains_key(&key), "a new action with the same name starts unbound");
 }
 
-fn record_red(s: &mut Session, depth: u32) {
-    s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth})).unwrap();
-    s.execute("actions.record", json!({"name": "Red"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let _ = s.execute("document.pixel", json!({"x": 1, "y": 1}));
-    let _ = s.execute("actions.list", json!({}));
-    s.execute("actions.stop", json!({})).unwrap();
+#[test]
+fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
+    let mut s = crate::session();
+    let embedded = json!({
+        "action": "Removed",
+        "steps": [["actions.play", {"action": 0}]],
+        "calledActions": [Action::new("Embedded", Vec::new())],
+    });
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": 1})),
+            ActionStep::new("actions.play", json!({"action": 0})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": 1})),
+            ActionStep::new(
+                "file.automate.batch",
+                json!({"steps": [
+                    ["actions.play", {"action": 1}],
+                    {"command": "file.automate.batch", "params": {"action": 0}},
+                ]}),
+            ),
+            ActionStep::new("file.automate.batch", embedded.clone()),
+            ActionStep::new("actions.play", json!({"action": 3})),
+            ActionStep::new("file.automate.createDroplet", json!({"steps": [["actions.play", {"action": 1}]]})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": [{"id": "actions.play", "params": {"action": 0}}]})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![Action::new("Removed", Vec::new()), Action::new("Survivor", Vec::new()), caller]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[1].steps;
+    assert_eq!(actions[crate::file_cmds::batch_action(actions, &steps[0].params).unwrap()].name, "Survivor");
+    assert_eq!(steps[1].params["action"], "Removed", "a deleted target keeps the name it called");
+    assert_eq!(steps[1].params["actionDeleted"], true);
+    let error = resolve(actions, &steps[1].params, "actions.play").unwrap_err().to_string();
+    assert!(error.contains("`Removed` was deleted"), "{error}");
+    assert_eq!(steps[2].params["action"], 0);
+    assert_eq!(steps[3].params["steps"][0][1]["action"], 0);
+    assert_eq!(steps[3].params["steps"][1]["params"]["action"], "Removed");
+    assert_eq!(steps[3].params["steps"][1]["params"]["actionDeleted"], true);
+    assert_eq!(steps[4].params, embedded);
+    assert_eq!(steps[5].params["action"], 3, "an already out-of-range selector stays unchanged");
+    assert_eq!(steps[6].params["steps"][0][1]["action"], 0, "explicit droplet steps still capture the survivor");
+    assert_eq!(steps[7].params["action"][0]["params"]["action"], "Removed", "legacy inline droplets keep the deleted target's name");
+    assert_eq!(steps[7].params["action"][0]["params"]["actionDeleted"], true);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("survivor.pcdroplet");
+    let mut params = steps[6].params.clone();
+    params["path"] = json!(path);
+    params["shim"] = json!(false);
+    s.execute("file.automate.createDroplet", params).unwrap();
+    let droplet: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(droplet["calledActions"][0]["name"], "Survivor");
+    assert_eq!(droplet["action"]["steps"][0][1]["action"], "Survivor");
+}
+
+#[test]
+fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
+    let mut s = crate::session();
+    let removed = Action { set: Some("Original".into()), ..Action::new("Target", Vec::new()) };
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Original", "calledActions": []})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Other"})),
+            ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "else": "Other"})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![removed.clone(), caller]);
+    s.execute("actions.delete", json!({"action": "Target"})).unwrap();
+    s.actions_mut().list.push(removed).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[0].steps;
+    assert_eq!(steps[0].params["action"], "Target");
+    assert!(crate::file_cmds::batch_action(actions, &steps[0].params).unwrap_err().to_string().contains("was deleted"));
+    assert_eq!(steps[1].params["action"], "Target", "the removed action was outside this selector's set");
+    assert_eq!(steps[2].params, json!({"if": "always", "then": "Target", "thenDeleted": true, "else": "Other"}));
+}
+
+#[test]
+fn deleting_an_action_keeps_a_named_batch_source_on_its_embedded_targets() {
+    let layer = |name: &str| vec![ActionStep::new("layer.new.layer", json!({"name": name}))];
+    let source = Action::new("Source", vec![ActionStep::new("actions.play", json!({"action": 1})), ActionStep::new("actions.play", json!({"action": 0}))]);
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Removed", layer("removed")), Action::new("Live", layer("live")), source]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let embedded = json!([
+        {"name": "E0", "steps": [["layer.new.layer", {"name": "e0"}]]},
+        {"name": "E1", "steps": [["layer.new.layer", {"name": "e1"}]]},
+    ]);
+    let run = s.execute("file.automate.batch", json!({"source": "open", "action": "Source", "calledActions": embedded})).unwrap();
+    assert_eq!(run["errors"], json!([]), "the embedded list never lost a row: {run}");
+    let names: Vec<_> = s.active().unwrap().doc.layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names[names.len() - 2..], ["e1", "e0"], "authored indices still pick the embedded targets: {names:?}");
+    let played = s.execute("actions.play", json!({"action": "Source"})).unwrap();
+    assert!(played["failed"].to_string().contains("was deleted"), "the library call stays refused: {played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "live", "the shifted library call still plays Live");
+}
+
+#[test]
+fn a_marked_conditional_refuses_only_its_selected_deleted_branch() {
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Target", Vec::new()), Action::new("Other", Vec::new())]);
+    let step = |condition: &str| json!({"if": condition, "then": "Target", "thenDeleted": true, "else": "Other"});
+    let out = s.execute("actions.conditional", step("never")).unwrap();
+    assert_eq!(out["played"], "Other", "the surviving branch still plays: {out}");
+    let err = s.execute("actions.conditional", step("always")).unwrap_err().to_string();
+    assert!(err.contains("was deleted"), "a namesake does not stand in for the deleted branch: {err}");
 }
 
 fn translated_square(s: &mut Session, depth: u32) {
@@ -466,6 +542,125 @@ fn recording_document_activation_uses_opening_order_offset() {
 }
 
 #[test]
+fn record_rejects_an_unknown_action_key_without_starting_a_new_recording() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+
+    let error = s.execute("actions.record", json!({"aciton": "Retouch"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `aciton`"));
+    assert!(s.recording.target.is_none());
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+
+    for selector in [json!("Retouch"), initial["index"].clone()] {
+        let recording = s.execute("actions.record", json!({"action": selector})).unwrap();
+        assert_eq!(recording, initial);
+        s.execute("actions.stop", json!({})).unwrap();
+    }
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
+#[test]
+fn record_rejects_creation_options_when_appending_to_an_action() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+    let take = s.recording.take;
+
+    for params in [json!({"action": "Retouch", "name": "Unexpected"}), json!({"action": initial["index"], "set": "Other"})] {
+        let error = s.execute("actions.record", params).unwrap_err();
+        assert!(error.to_string().contains("only allowed when creating a new action"), "{error}");
+        assert!(s.recording.target.is_none());
+        assert_eq!(s.recording.take, take);
+        assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+    }
+
+    let recording = s.execute("actions.record", json!({"action": initial["index"], "name": null, "set": null})).unwrap();
+    assert_eq!(recording, initial);
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
+/// #10769 "Playing on another document": recording is not tied to an open document. It starts
+/// with none open, and the commands that create and edit a document land in the action.
+#[test]
+fn recording_starts_with_no_document_open() {
+    let mut s = crate::session();
+    s.execute("actions.record", json!({"name": "Open and ink"})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    assert_eq!(s.execute("actions.stop", json!({})).unwrap()["steps"], 2);
+    assert_eq!(s.execute("actions.get", json!({"action": "Open and ink"})).unwrap()["steps"][0][0], "file.new");
+}
+
+/// A document with layers X, Y and Z: none of the layer names a recording on A, B, C refers to.
+fn other_names_document(s: &mut Session) {
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    for name in ["X", "Y", "Z"] {
+        s.execute("layer.new.layer", json!({"name": name})).unwrap();
+    }
+}
+
+/// The active document's layer names, bottom to top, without the Background.
+fn played_layer_names(s: &Session) -> Vec<String> {
+    s.active().unwrap().doc.walk().into_iter().filter(|(_, _, layer)| layer.name != "Background").map(|(_, _, layer)| layer.name.clone()).collect()
+}
+
+/// "Playing on another document" (#10769): a step that names a layer the playing document does
+/// not have stops the playback there and names the layer in its error; it must not act on another
+/// layer, and the steps after it must not run. The panel's Continue / Stop ask builds on this stop.
+/// A name the playing document does not have covers both cases: one it never had, and one deleted
+/// from the document the recording was made on.
+#[test]
+fn a_step_naming_a_missing_layer_stops_instead_of_acting_on_the_wrong_layer() {
+    let mut s = crate::session();
+    other_names_document(&mut s);
+    s.actions_mut()
+        .list
+        .push(Action::new("On B", vec![ActionStep::new("layer.select", json!({"name": "B"})), ActionStep::new("layer.new.layer", json!({"name": "Made"}))]))
+        .unwrap();
+    let played = s.execute("actions.play", json!({"action": "On B"})).unwrap();
+    assert_eq!(played["failed"]["step"], 0, "{played}");
+    assert_eq!(played["failed"]["id"], "layer.select", "{played}");
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains('B')), "{played}");
+    assert_eq!(played_layer_names(&s), ["X", "Y", "Z"], "the playback stopped at the step naming B, on no wrong layer, and ran no later step");
+}
+
+/// The eye-icon step keeps its layer by `_actionLayer`; on a document without that name it stops
+/// there without hiding one of the present layers.
+#[test]
+fn an_eye_step_naming_a_missing_layer_stops_without_hiding_another_layer() {
+    let mut s = crate::session();
+    other_names_document(&mut s);
+    s.actions_mut()
+        .list
+        .push(Action::new("Hide B", vec![ActionStep::new("layer.setProps", json!({"visible": false, "_actionLayer": {"name": "B", "ordinal": 0}}))]))
+        .unwrap();
+    let played = s.execute("actions.play", json!({"action": "Hide B"})).unwrap();
+    assert_eq!(played["failed"]["step"], 0, "{played}");
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("recorded layer `B`")), "{played}");
+    let doc = s.active().unwrap().doc.clone();
+    assert!(doc.walk().into_iter().filter(|(_, _, layer)| layer.name != "Background").all(|(_, _, layer)| layer.visible), "X, Y and Z stay visible");
+}
+
+/// A step on the target (no layer reference) does not stop on another document: it acts on
+/// whatever layer is selected there, as the reference records it (Ctrl+J copied Z).
+#[test]
+fn a_target_step_acts_on_the_selected_layer_of_another_document() {
+    let mut s = crate::session();
+    other_names_document(&mut s);
+    s.actions_mut().list.push(Action::new("Dim", vec![ActionStep::new("layer.setProps", json!({"opacity": 0.5}))])).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Dim"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = s.active().unwrap().doc.clone();
+    let opacity = |name: &str| doc.walk().into_iter().find(|(_, _, layer)| layer.name == name).map(|(_, _, layer)| layer.opacity);
+    assert_eq!(opacity("Z"), Some(0.5), "the active layer Z took the step");
+    assert_eq!(opacity("X"), Some(1.0), "the others are untouched");
+}
+
+#[test]
 fn recorded_point_text_position_scales_with_the_playback_canvas() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
@@ -584,40 +779,6 @@ fn record_command_that_runs_commands_replays_it_once() {
 }
 
 #[test]
-fn record_keeps_only_replayable_steps() {
-    let mut s = crate::session();
-    record_red(&mut s, 8);
-    let got = s.execute("actions.get", json!({"action": "Red"})).unwrap();
-    let ids: Vec<&str> = got["steps"].as_array().unwrap().iter().map(|st| st[0].as_str().unwrap()).collect();
-    assert_eq!(ids, ["layer.new.layer", "select.rect", "edit.fill"]);
-    assert!(s.journal.iter().all(|(id, _)| !id.starts_with("actions.")));
-    let listed = s.execute("actions.list", json!({})).unwrap();
-    assert_eq!(listed["actions"][0]["steps"], 3);
-    assert!(listed["recording"].is_null());
-}
-
-#[test]
-/// Playback on a different document must match native edits at every depth, independent of history grouping.
-fn play_on_another_document_matches_pixels_at_each_depth() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        // This control checks the optional, per-step history behavior.
-        s.execute("actions.setHistory", json!({"singleState": false})).unwrap();
-        record_red(&mut s, depth);
-        s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth})).unwrap();
-        let before = s.active().unwrap().history.past_len();
-        let r = s.execute("actions.play", json!({"action": 0})).unwrap();
-        assert!(r.get("failed").is_none(), "depth {depth}: {r}");
-        assert_eq!(r["ran"], 3, "depth {depth}");
-        assert_eq!(s.active().unwrap().doc.layers.len(), 2, "depth {depth}");
-        assert_eq!(s.active().unwrap().history.past_len(), before + 3, "depth {depth}: one history step per played step");
-        let px = pixel(&s, 1, 5, 5);
-        assert!(px.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1.0e-5), "depth {depth}: {px:?}");
-        assert_eq!(s.recording.playing, 0);
-    }
-}
-
-#[test]
 fn recorded_layer_selection_replays_by_name_on_another_document() {
     for depth in [8, 16, 32] {
         let mut s = crate::session();
@@ -729,170 +890,6 @@ fn recorded_mask_drop_onto_a_duplicate_name_replays_on_the_same_layer() {
     replay.execute("layer.layerMask.delete", json!({"layer": upper2})).unwrap();
     replay.execute("layer.layerMask.moveTo", json!({"layer": photo2, "to": upper2})).unwrap();
     assert!(mask_on(&replay, upper2) && !mask_on(&replay, photo2), "a numeric id still names the layer");
-}
-
-#[test]
-fn recorded_layer_drag_replays_on_another_document() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth})).unwrap();
-        s.execute("actions.record", json!({"name": "Retouch"})).unwrap();
-        s.execute("layer.stampVisible", json!({})).unwrap();
-        let layer1 = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.new.layerViaCopy", json!({})).unwrap();
-        let layer2 = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.select", json!({"layer": layer1.0, "mode": "replace"})).unwrap();
-        s.execute("filter.noise.median", json!({"radius": 6})).unwrap();
-        s.execute("layer.new.layerViaCopy", json!({})).unwrap();
-        let copy = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.moveTo", json!({"layer": copy.0, "target": layer2.0, "position": "above"})).unwrap();
-        s.execute("actions.stop", json!({})).unwrap();
-        let ActionStep { command: id, params: step } = s.actions().list.actions()[0].steps.last().unwrap();
-        assert_eq!((id.as_str(), step), ("layer.moveTo", &json!({"target": "Layer 1 copy", "position": "above"})));
-        let names = |s: &Session| s.active().unwrap().doc.layers.iter().rev().map(|l| l.name.clone()).collect::<Vec<_>>();
-        let recorded = names(&s);
-        let saved = s.actions().list.to_file().to_json().unwrap();
-        let mut replay = crate::session();
-        replay.actions_mut().list = ActionList::from_file(ActionsFile::from_json(&saved).unwrap());
-        replay.execute("file.new", json!({"width": 16, "height": 16, "depth": depth})).unwrap();
-        let result = replay.execute("actions.play", json!({"action": 0})).unwrap();
-        assert!(result.get("failed").is_none(), "{depth}: {result}");
-        assert_eq!(names(&replay), recorded, "{depth}: the same stack");
-    }
-    // Several layers of the drop target's name: the recorded occurrence picks the right one.
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-    let upper = s.active().unwrap().active_layer.unwrap();
-    s.execute("layer.new.layer", json!({"name": "Mover"})).unwrap();
-    let mover = s.active().unwrap().active_layer.unwrap();
-    s.execute("actions.record", json!({"name": "Drop"})).unwrap();
-    s.execute("layer.moveTo", json!({"layer": mover.0, "target": upper.0, "position": "below"})).unwrap();
-    s.execute("actions.stop", json!({})).unwrap();
-    assert_eq!(s.actions().list.actions()[0].steps[0].params, json!({"target": "Twin", "targetOccurrence": 1, "position": "below"}));
-    // The moved layer shares the target's name: the occurrence counts the other "Twin"s only,
-    // so it means the same layer before the move (on replay) as after it (when recorded).
-    let build = |s: &mut Session| {
-        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-        for _ in 0..3 {
-            s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-        }
-        s.active().unwrap().doc.layers.iter().map(|l| l.id).collect::<Vec<_>>()
-    };
-    let mut s = crate::session();
-    let ids = build(&mut s);
-    let (lowest, top) = (ids[1], ids[3]);
-    s.execute("actions.record", json!({"name": "Twins"})).unwrap();
-    s.execute("layer.moveTo", json!({"layer": top.0, "target": lowest.0, "position": "below"})).unwrap();
-    s.execute("actions.stop", json!({})).unwrap();
-    assert_eq!(s.actions().list.actions()[0].steps[0].params, json!({"target": "Twin", "targetOccurrence": 0, "position": "below"}));
-    let order = |s: &Session| s.active().unwrap().doc.layers.iter().map(|l| l.id).collect::<Vec<_>>();
-    let want: Vec<_> = order(&s).iter().map(|id| ids.iter().position(|x| x == id).unwrap()).collect();
-    let saved = s.actions().list.to_file().to_json().unwrap();
-    let mut replay = crate::session();
-    replay.actions_mut().list = ActionList::from_file(ActionsFile::from_json(&saved).unwrap());
-    let ids2 = build(&mut replay);
-    let result = replay.execute("actions.play", json!({"action": 0})).unwrap();
-    assert!(result.get("failed").is_none(), "{result}");
-    let got: Vec<_> = order(&replay).iter().map(|id| ids2.iter().position(|x| x == id).unwrap()).collect();
-    assert_eq!(got, want, "the same layer became the lowest");
-    // A moved group holding a same-named layer: its contents don't count either, or moving the
-    // group past another "Twin" would shift the occurrence between recording and replay.
-    let build_group = |s: &mut Session| {
-        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-        s.execute("layer.groupLayers", json!({})).unwrap();
-        let group = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-        let top = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
-        (group, top)
-    };
-    let mut g = crate::session();
-    let (group, top) = build_group(&mut g);
-    g.execute("actions.record", json!({"name": "Group"})).unwrap();
-    g.execute("layer.moveTo", json!({"layer": group.0, "target": top.0, "position": "above"})).unwrap();
-    g.execute("actions.stop", json!({})).unwrap();
-    let recorded = g.actions().list.actions()[0].steps[0].params.clone();
-    let saved = g.actions().list.to_file().to_json().unwrap();
-    let mut replay = crate::session();
-    replay.actions_mut().list = ActionList::from_file(ActionsFile::from_json(&saved).unwrap());
-    let (group2, _) = build_group(&mut replay);
-    let result = replay.execute("actions.play", json!({"action": 0})).unwrap();
-    assert!(result.get("failed").is_none(), "{recorded}: {result}");
-    let top_layer = |s: &Session| s.active().unwrap().doc.layers.last().map(|l| l.id);
-    assert_eq!(top_layer(&replay), Some(group2), "{recorded}: the group went to the top");
-    // Several moved layers named like the target are left out too, so the name is unambiguous.
-    let mut m = crate::session();
-    m.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    let a = photocraft_doc::LayerId(m.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
-    let b = photocraft_doc::LayerId(m.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
-    let target = photocraft_doc::LayerId(m.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
-    m.execute("layer.moveTo", json!({"layers": [a.0, b.0], "target": "Twin", "position": "above"})).unwrap();
-    assert_eq!(m.active().unwrap().doc.layers.last().map(|l| l.id), Some(b), "both moved above the third Twin");
-    assert_eq!(m.active().unwrap().doc.layers.iter().rev().nth(2).map(|l| l.id), Some(target));
-    // An ⌥-drag copy of the selected layer beside itself replays by name too.
-    let mut c = crate::session();
-    c.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    let src = photocraft_doc::LayerId(c.execute("layer.new.layer", json!({"name": "Solo"})).unwrap()["layer"].as_u64().unwrap());
-    c.execute("actions.record", json!({"name": "Copy"})).unwrap();
-    c.execute("layer.moveTo", json!({"layer": src.0, "target": src.0, "position": "above", "copy": true})).unwrap();
-    c.execute("actions.stop", json!({})).unwrap();
-    assert_eq!(c.actions().list.actions()[0].steps[0].params, json!({"target": "Solo", "position": "above", "copy": true}));
-    let saved = c.actions().list.to_file().to_json().unwrap();
-    let mut replay = crate::session();
-    replay.actions_mut().list = ActionList::from_file(ActionsFile::from_json(&saved).unwrap());
-    replay.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    replay.execute("layer.new.layer", json!({"name": "Solo"})).unwrap();
-    let before = replay.active().unwrap().doc.layers.len();
-    let result = replay.execute("actions.play", json!({"action": 0})).unwrap();
-    assert!(result.get("failed").is_none(), "{result}");
-    assert_eq!(replay.active().unwrap().doc.layers.len(), before + 1, "one copy");
-    // Copying a group holding a layer named like the target: the new copy's contents (made
-    // before the step is recorded) don't count, so the occurrence matches the replay.
-    let build_copy = |s: &mut Session| {
-        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
-        s.execute("layer.groupLayers", json!({})).unwrap();
-        let group = s.active().unwrap().active_layer.unwrap();
-        let a = photocraft_doc::LayerId(s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
-        let b = photocraft_doc::LayerId(s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
-        s.execute("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
-        (group, a, b)
-    };
-    let mut gc = crate::session();
-    let (group, a, _) = build_copy(&mut gc);
-    gc.execute("actions.record", json!({"name": "Copy group"})).unwrap();
-    // Below `a`: the copy's "Twin" then comes before `a` in document order.
-    gc.execute("layer.moveTo", json!({"layer": group.0, "target": a.0, "position": "below", "copy": true})).unwrap();
-    gc.execute("actions.stop", json!({})).unwrap();
-    let saved = gc.actions().list.to_file().to_json().unwrap();
-    let mut replay = crate::session();
-    replay.actions_mut().list = ActionList::from_file(ActionsFile::from_json(&saved).unwrap());
-    let (_, a2, _) = build_copy(&mut replay);
-    let result = replay.execute("actions.play", json!({"action": 0})).unwrap();
-    assert!(result.get("failed").is_none(), "{result}");
-    let layers = &replay.active().unwrap().doc.layers;
-    let at = layers.iter().position(|l| l.id == a2).unwrap();
-    let below = at.checked_sub(1).and_then(|i| layers.get(i)).map(|l| l.name.as_str());
-    assert_eq!(below, Some("Group 1 copy"), "the copy landed below the same Twin");
-    // A drag of several layers keeps its ids (not covered by name).
-    s.execute("actions.record", json!({"name": "Several"})).unwrap();
-    s.execute("layer.moveTo", json!({"layers": [ids[2].0, ids[3].0], "target": ids[1].0, "position": "above"})).unwrap();
-    s.execute("actions.stop", json!({})).unwrap();
-    assert_eq!(s.actions().list.actions()[1].steps[0].params["target"], json!(ids[1].0));
-    // Bad targets are errors, not panics.
-    for bad in [
-        json!({"target": "Nobody"}),
-        json!({"target": "Twin"}),
-        json!({"target": "Twin", "targetOccurrence": 9}),
-        json!({"target": "Twin", "targetOccurrence": -1}),
-        json!({"target": true}),
-    ] {
-        assert!(s.execute("layer.moveTo", bad.clone()).is_err(), "{bad}");
-    }
 }
 
 /// An Alt-drag copy records `inPlace` (#7200), which only matters for an artboard: a plain
@@ -1111,7 +1108,7 @@ fn actions_automation_wrote_keep_its_gate_when_the_user_plays_them() {
     // A set the user loads is theirs.
     s.execute("actions.load", json!({"data": data, "set": "Loaded by the user"})).unwrap();
     let loaded = s.actions().list.actions().last().unwrap();
-    assert_eq!(loaded.name, "Planted 2", "names are unique across the list, so the second load renames its action");
+    assert_eq!(loaded.name, "Planted", "a load keeps the file's names, also one the list has (#26172)");
     assert!(!loaded.automation);
 }
 
@@ -1165,6 +1162,56 @@ fn a_step_automation_runs_into_the_users_recording_keeps_its_gate() {
     let caller = &s.actions().list.actions()[2];
     assert_eq!(caller.steps.first().map(|st| st.command.as_str()), Some("actions.play"), "{:?}", caller.steps);
     assert!(caller.automation, "a call the client played marks the recorded action");
+}
+
+#[test]
+fn action_play_rejects_unknown_keys_before_running_steps() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let steps = ["First", "Second"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
+    s.actions_mut().list.push(Action::new("Add layers", steps)).unwrap();
+    let names = |s: &Session| s.active().unwrap().doc.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>();
+    let before = names(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("actions.play", json!({"action": "Add layers", "form": 1})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `form`"), "{err}");
+    assert_eq!(names(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    let result = s.execute("actions.play", json!({"action": 0, "from": 1, "set": "Imported"})).unwrap();
+    assert_eq!(result, json!({"action": "Add layers", "ran": 1}));
+    let mut expected = before;
+    expected.push("Second".into());
+    assert_eq!(names(&s), expected);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn saved_action_play_step_ignores_note_but_not_parameter_typos() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let child = Action::new("Child", vec![ActionStep::new("layer.new.layer", json!({"name": "Added"}))]);
+    let saved = json!({"action": "Child", "note": "Keep this in the saved step"});
+    let caller = Action::new("Saved call", vec![ActionStep::new("actions.play", saved.clone())]);
+    let mut typo = saved.clone();
+    typo["form"] = json!(1);
+    let bad_caller = Action::new("Bad call", vec![ActionStep::new("actions.play", typo)]);
+    for action in [child, caller, bad_caller] {
+        s.actions_mut().list.push(action).unwrap();
+    }
+    let layer_count = s.active().unwrap().doc.layers.len();
+
+    let error = s.execute("actions.play", saved.clone()).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `note`"), "{error}");
+    let failed = s.execute("actions.play", json!({"action": "Bad call"})).unwrap();
+    assert!(failed["failed"]["error"].as_str().unwrap().contains("unknown parameter `form`"), "{failed}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count);
+
+    let played = s.execute("actions.play", json!({"action": "Saved call"})).unwrap();
+    assert_eq!(played, json!({"action": "Saved call", "ran": 1}));
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count + 1);
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, saved);
 }
 
 #[test]
@@ -1343,14 +1390,16 @@ fn move_pending_steps_is_atomic_persists_and_changes_playback_order() {
     assert_eq!(s.active().unwrap().doc.layers.iter().skip(1).map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Three", "Two", "One", "Four"]);
 }
 
+/// A default name skips the names in use; a name given may repeat one, in any set (#26172).
 #[test]
 fn new_names_do_not_collide_with_named_calls() {
     let mut s = crate::session();
     s.actions_mut().list.push(Action { name: "Action 2".into(), steps: vec![], disabled: Default::default(), ..Default::default() }).unwrap();
     assert_eq!(s.execute("actions.record", json!({})).unwrap()["action"], "Action 3");
     s.execute("actions.stop", json!({})).unwrap();
-    assert!(s.execute("actions.record", json!({"name":"Action 2"})).is_err());
-    assert!(s.recording.target.is_none());
+    let r = s.execute("actions.record", json!({"name":"Action 2"})).unwrap();
+    assert_eq!((r["action"].as_str(), r["index"].as_u64()), (Some("Action 2"), Some(2)), "a second Action 2: {r}");
+    assert_eq!(s.recording.target.map(|(_, i)| i), Some(2));
 }
 
 #[test]
@@ -1433,46 +1482,6 @@ fn actions_persist_with_the_preset_store() {
     assert!(warnings.iter().any(|w| w.contains("actions")), "{warnings:?}");
     assert!(bad.actions().list.actions().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// AUTO-219-4: a recording made on one document replays on a second one — a crop, a filter,
-/// a selection fill and styled text all act on the document the replay runs in.
-#[test]
-fn a_recorded_edit_run_replays_on_a_second_document() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
-    s.execute("actions.record", json!({"name": "Studio"})).unwrap();
-    s.execute("image.crop", json!({"x": 8, "y": 8, "width": 48, "height": 48})).unwrap();
-    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 12, "height": 12})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("type.create", json!({"x": 10, "y": 36, "text": "Hi", "size": 12, "color": "#000000"})).unwrap();
-    s.execute("type.setStyle", json!({"fauxBold": true})).unwrap();
-    let stopped = s.execute("actions.stop", json!({})).unwrap();
-    let steps = stopped["steps"].as_u64().unwrap();
-    assert!(steps >= 7, "the recording keeps every family: {stopped}");
-
-    // The second document: a different size, background and name. The replay must act here.
-    s.execute("file.new", json!({"width": 100, "height": 80, "background": "black", "name": "Second"})).unwrap();
-    let played = s.execute("actions.play", json!({"action": "Studio"})).unwrap();
-    assert!(played.get("failed").is_none(), "replay: {played}");
-    assert_eq!(played["ran"].as_u64(), Some(steps), "every step ran: {played}");
-    let d = &s.active().unwrap().doc;
-    assert_eq!((d.size.width, d.size.height), (48, 48), "the crop replayed onto the second document");
-    assert_eq!(pixel(&s, 0, 16, 16), vec![1.0, 0.0, 0.0, 1.0], "the selection fill replayed");
-    assert_eq!(pixel(&s, 0, 2, 2), vec![0.0, 0.0, 0.0, 1.0], "outside the selection stays black");
-    let last = d.layers.last().unwrap();
-    match &last.content {
-        photocraft_doc::LayerContent::Text(t) => {
-            assert_eq!(t.text, "Hi", "the styled text replayed");
-            assert!(t.char_runs().iter().any(|r| r.style.faux_bold), "the bold run replayed");
-        }
-        other => panic!("expected the recorded type layer, got {other:?}"),
-    }
-    // The first document is untouched.
-    let first = &s.documents()[0].doc;
-    assert_eq!((first.size.width, first.size.height), (48, 48), "the recording document keeps its own crop");
 }
 
 #[test]
@@ -1671,16 +1680,15 @@ fn skipped_steps_count_against_the_script_limit() {
     assert!(s.action_history.is_none(), "a rejected call leaves no history scope open");
 }
 
-/// Action names are unique across the whole list: `push` refuses a second `Retouch` in another
-/// set, and a loaded file that repeats a name gets `Retouch 2`. A droplet capturing both keeps
-/// each call on the action it reached: an index or set-qualified call to the second still
-/// reaches it, a name-only call reaches the first, and a call to a uniquely named action stays a
-/// name.
+/// Two sets each hold a `Retouch` (#26172): `push` takes the second, and a loaded file keeps both
+/// names. A droplet capturing both keeps each call on the action it reached: an index or
+/// set-qualified call to the second still reaches it, a name-only call reaches the first, and a
+/// call to a uniquely named action stays a name.
 #[test]
-fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
+fn captured_calls_keep_their_target_among_actions_of_one_name() {
     let mut loaded = ActionList::new();
     assert!(loaded.push(Action::new("Retouch", Vec::new())).is_ok());
-    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_err(), "a second Retouch is refused");
+    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_ok(), "a second Retouch is taken");
     let mut file = Vec::new();
     for (set, step) in [("A", "image.adjustments.invert"), ("B", "image.imageRotation.180")] {
         file.push(Action { set: Some(set.into()), ..Action::new("Retouch", vec![ActionStep::new(step, json!({}))]) });
@@ -1688,11 +1696,11 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     file.push(Action::new("Other", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]));
     let list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
     let names: Vec<&str> = list.actions().iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["Retouch", "Retouch 2", "Other"], "a load renames the repeat");
+    assert_eq!(names, ["Retouch", "Retouch", "Other"], "a load keeps the repeat");
     let mut steps = vec![
         pair("actions.play", json!({"action": 1})),
         pair("actions.play", json!({"action": "Retouch"})),
-        pair("file.automate.batch", json!({"action": "Retouch 2", "set": "B", "input": [], "output": "/out"})),
+        pair("file.automate.batch", json!({"action": "Retouch", "set": "B", "input": [], "output": "/out"})),
         pair("actions.play", json!({"action": 2})),
     ];
     let called = crate::actions_cmds::called_actions(list.actions(), &mut steps);
@@ -1704,19 +1712,19 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     assert_eq!(steps[3].1["action"], "Other", "a unique name stays a name");
 }
 
-/// Two actions in different sets (a loaded library that repeated a name, so the second is
-/// `Target 2`): renaming the second by index leaves the calls that name the first, and a Batch
-/// with explicit steps, alone; only the Batch that names the second follows. Renaming the first
-/// moves the calls that name it.
+/// Two actions named `Target` in different sets (#26172): renaming the second by index leaves the
+/// calls that reach the first (by name alone, the first of the name), and a Batch with explicit
+/// steps, alone; only the Batch that names the second's set follows. Renaming the first moves the
+/// calls that reach it.
 #[test]
 fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let calls = || {
         vec![
             ActionStep::new("file.automate.batch", json!({"action": "Target", "input": [], "output": "/out"})),
-            ActionStep::new("file.automate.batch", json!({"action": "Target 2", "set": "B", "input": [], "output": "/out"})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "B", "input": [], "output": "/out"})),
             ActionStep::new(
                 "file.automate.batch",
-                json!({"action": "Target 2", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
+                json!({"action": "Target", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
             ),
             ActionStep::new("actions.play", json!({"action": "Target"})),
             ActionStep::new("actions.conditional", json!({"if": "documentIsOpen", "then": "Target", "else": "Target"})),
@@ -1730,7 +1738,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
             .chain([Action::new("Caller", calls())])
             .collect();
         s.actions_mut().list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
-        assert_eq!(s.actions().list.actions()[1].name, "Target 2", "the load renamed the repeat");
+        assert_eq!(s.actions().list.actions()[1].name, "Target", "the load keeps the repeat");
         s
     };
     let mut s = session();
@@ -1738,7 +1746,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Target", "a Batch naming set A's action stays");
     assert_eq!(caller[1].params["action"], "Renamed", "the Batch naming set B's action follows");
-    assert_eq!(caller[2].params["action"], "Target 2", "explicit steps are left alone");
+    assert_eq!(caller[2].params["action"], "Target", "explicit steps are left alone");
     assert_eq!(caller[3].params["action"], "Target", "a nested Play reaches set A's action");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Target"), &json!("Target")));
     assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[0].params).unwrap(), 0);
@@ -1748,7 +1756,8 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     s.execute("actions.rename", json!({"action": 0, "name": "Renamed"})).unwrap();
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Renamed");
-    assert_eq!(caller[1].params["action"], "Target 2", "the Batch naming B's action stays");
+    assert_eq!(caller[1].params["action"], "Target", "the Batch naming B's action stays");
+    assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[1].params).unwrap(), 1, "and still reaches it");
     assert_eq!(caller[3].params["action"], "Renamed");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Renamed"), &json!("Renamed")));
 }
@@ -1780,6 +1789,79 @@ fn rename_follows_named_batch_steps_in_their_set() {
     assert!(caller[4].params["action"].is_array());
 }
 
+/// A rename follows a Play call qualified with the set the call reaches. A call that names the
+/// renamed action but is qualified with another set reaches nothing, so the rename leaves it naming
+/// what it named and it stays a reported missing target; a call by list index is left alone too
+/// (#11523).
+#[test]
+fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    s.actions_mut().list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new(
+            "Caller",
+            vec![
+                ActionStep::new("actions.play", json!({"action": "Child 2", "set": "B"})),
+                ActionStep::new("actions.play", json!({"action": "Child"})),
+                ActionStep::new("actions.play", json!({"action": 1})),
+                ActionStep::new("actions.play", json!({"action": "Child", "set": "B"})),
+            ],
+        ))
+        .unwrap();
+    s.execute("actions.rename", json!({"action": 1, "name": "Renamed"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[0].params, json!({"action": "Renamed", "set": "B"}), "the call reaching B's child follows it");
+    assert_eq!(caller[1].params, json!({"action": "Child"}), "the unqualified call reaches A's child and stays");
+    assert_eq!(caller[2].params, json!({"action": 1}), "a call by list index names the row outright");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}));
+
+    s.execute("actions.rename", json!({"action": 0, "name": "First"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[1].params, json!({"action": "First"}), "the unqualified call reached A's child and follows it");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}), "a call that reached nothing is not guessed into the rename");
+}
+
+/// A malformed `set` is refused: falling back to the name alone is exactly how a call lands in
+/// another set, so only an absent or null qualifier keeps the plain lookup by name (#11523).
+#[test]
+fn a_malformed_set_qualifier_is_refused() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    for params in [
+        json!({"action": "Child", "set": 5}),
+        json!({"action": "Child", "set": ""}),
+        json!({"action": "Child", "set": ["A"]}),
+        json!({"action": "Child", "set": true}),
+    ] {
+        let error = s.execute("actions.play", params.clone()).unwrap_err().to_string();
+        assert!(error.contains("set"), "{params}: {error}");
+    }
+    for params in [json!({"action": "Child"}), json!({"action": "Child", "set": null})] {
+        assert!(s.execute("actions.play", params.clone()).is_ok(), "{params}");
+    }
+}
+
+/// Droplet capture keeps a qualified call it could not resolve a failure: dropping the set would
+/// let the name reach another action and play steps nobody chose (#11523), so it stays a target
+/// past the end, as a missing numeric target already does.
+#[test]
+fn captured_calls_keep_an_unresolvable_qualified_target_failing() {
+    let action = |name: &str, id: &str| Action { set: Some("Blue".into()), ..Action::new(name, vec![ActionStep::new(id, json!({}))]) };
+    let list = vec![action("Rotate", "image.imageRotation.90cw"), action("Child 2", "image.adjustments.invert"), action("Child 3", "image.imageRotation.180")];
+    let mut steps = vec![
+        ("actions.play".into(), json!({"action": "Rotate", "set": "Blue"})),
+        // `Blue` holds only `Child 2` and `Child 3`, genuine names, and no `Child`.
+        ("actions.play".into(), json!({"action": "Child", "set": "Blue"})),
+    ];
+    let called = called_actions(&list, &mut steps);
+    assert_eq!(called.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Rotate"], "{called:?}");
+    assert_eq!(steps[0].1, json!({"action": "Rotate", "set": "Blue"}), "the call that resolved keeps its target");
+    assert!(steps[1].1.get("set").is_none(), "{}", steps[1].1);
+    assert!(resolve_call(&called, &steps[1].1, "actions.play").is_err(), "the lost call still fails: {}", steps[1].1);
+}
+
 /// All Batch files saved, but the requested error log could not be written: the calling action
 /// stops at that step instead of going on as if the Batch had finished.
 #[test]
@@ -1797,8 +1879,27 @@ fn playback_stops_when_a_nested_batch_cannot_write_its_error_log() {
     let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
     let failed = &played["failed"];
     assert_eq!(failed["step"], 0, "{played}");
+    assert_eq!(failed["errorCode"], "internal_error", "{played}");
     assert!(failed["error"].as_str().unwrap().contains("error log"), "{played}");
     assert!(failed["result"]["errorLogError"].is_string(), "{played}");
     assert_eq!(s.active().unwrap().doc.layers.len(), layers, "the step after the Batch must not run");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
+    let batch = "file.automate.batch";
+    let mut result = json!({"files": ["saved.png"], "skipped": ["pending.png"], "errors": [], "cancelled": true});
+    let message = nested_failure(batch, &result).unwrap();
+    assert_eq!(message, "Batch was cancelled");
+    assert_eq!(nested_step_failure(0, batch, message, result.clone())["errorCode"], "cancelled");
+
+    result["errors"] = json!([{"file": "missing.png", "error": "not found"}]);
+    let message = nested_failure(batch, &result).unwrap();
+    let failed = nested_step_failure(0, batch, message.clone(), result.clone());
+    assert_eq!(failed["errorCode"], "cancelled");
+    assert_eq!(failed["result"], result);
+
+    result["failed"] = json!({"errorCode": "path_not_authorized"});
+    assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
 }

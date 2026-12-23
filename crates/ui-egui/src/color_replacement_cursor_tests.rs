@@ -23,9 +23,9 @@ fn other_brush_tools_follow_the_preference() {
     }
     for show_crosshair in [false, true] {
         for option in [false, true] {
-            // The Background Eraser keeps its hotspot, as before; Quick Selection never has one.
+            // Quick Selection leaves the centre clear for the Alt badge.
             assert!(brush_tip_centre(Tool::BackgroundEraser, option, show_crosshair));
-            assert!(!brush_tip_centre(Tool::QuickSelection, option, show_crosshair));
+            assert_eq!(brush_tip_centre(Tool::QuickSelection, option, show_crosshair), show_crosshair && !option);
         }
     }
 }

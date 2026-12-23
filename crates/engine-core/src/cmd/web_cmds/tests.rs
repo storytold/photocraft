@@ -1,4 +1,5 @@
 use super::*;
+use crate::color_cmds::ColorExt;
 use photocraft_doc::{Layer, LayerContent};
 
 fn tmp(name: &str) -> String {
@@ -210,13 +211,18 @@ fn platform_writer_failure_stops_export_and_preserves_saved_settings() {
     assert_eq!(s.file_menu.last_web.as_ref(), Some(&saved));
 }
 
+// Float-depth regression tests still exercise the encoder below the command's availability rule.
+fn save_for_web_at_any_depth(s: &mut Session, params: Value) -> Result<Value> {
+    if s.active().unwrap().doc.depth == SampleType::F32 { save_for_web(s, &params) } else { s.execute("file.export.saveForWebLegacy", params) }
+}
+
 #[test]
 fn estimates_every_format_at_every_depth() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let mut sizes = Vec::new();
         for f in ["gif", "png8", "png24", "jpeg", "wbmp", "webp"] {
-            let r = s.execute("file.export.saveForWebLegacy", json!({"format": f, "colors": 16})).unwrap();
+            let r = save_for_web_at_any_depth(&mut s, json!({"format": f, "colors": 16})).unwrap();
             assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(64), Some(48)), "{f}");
             assert!(r["bytes"].as_u64().unwrap() > 20, "{f}");
             if f == "gif" || f == "png8" {
@@ -313,6 +319,21 @@ fn jpeg_quality_progressive_and_metadata() {
     assert!(decode(&lo).meta.xmp.is_none());
 }
 
+/// Save for Web PNG-24 writes `pHYs` only with metadata, as before #10105 made the PNG encoder
+/// write it whenever the resolution is known.
+#[test]
+fn png24_writes_the_resolution_only_with_metadata() {
+    let dir = tmp("png24_resolution");
+    let mut s = session(8);
+    s.execute("file.fileInfo", json!({"copyright": "© Example"})).unwrap();
+    for (metadata, phys) in [("none", false), ("copyright", true), ("all", true)] {
+        let path = format!("{dir}/{metadata}.png");
+        s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "path": path, "metadata": metadata})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.windows(4).any(|w| w == b"pHYs"), phys, "{metadata}");
+    }
+}
+
 /// WebP (#2415, #6391): lossy at the chosen quality or lossless, keeping translucency unless
 /// transparency is off, with the chosen metadata and an optional colour profile.
 #[test]
@@ -368,6 +389,146 @@ fn webp_too_large_is_an_error() {
         let r = s.execute("file.export.saveForWebLegacy", json!({"format": "webp", "lossless": lossless, "width": 20000, "height": 2}));
         assert!(r.is_err(), "lossless {lossless}: {r:?}");
     }
+}
+
+/// Check that an oversized selected slice causes zero writes, a valid selected subset
+/// still exports, and slices at the exact codec dimension limit are accepted.
+#[test]
+fn selected_slice_format_limits_are_checked_before_any_write() {
+    for (format, lossless, limit) in [("webp", false, 16_383_u32), ("webp", true, 16_384), ("gif", false, 65_535), ("jpeg", false, 65_535)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": limit + 2, "height": 1})).unwrap();
+        s.execute("slice.new", json!({"rect": [0, 0, 1, 1], "name": "small"})).unwrap();
+        let wide = s.execute("slice.new", json!({"rect": [1, 0, limit + 1, 1], "name": "wide"})).unwrap()["slice"].clone();
+        let mut params = json!({"format": format, "lossless": lossless, "dir": "downloads", "html": false});
+        for mode in ["all", "user", "selected"] {
+            params["slices"] = json!(mode);
+            if mode == "selected" {
+                params["numbers"] = json!([1, 2]);
+            }
+            let mut writes = 0;
+            let result = save_for_web_with_writer(&mut s, &params, &mut |_, _| {
+                writes += 1;
+                Ok(())
+            });
+            assert!(result.is_err(), "{format}/{lossless}/{mode}: the wide slice exceeds its codec limit");
+            assert_eq!(writes, 0, "{format}/{lossless}/{mode}: refuse before writing the small slice");
+            assert!(s.file_menu.last_web.is_none());
+        }
+        params["numbers"] = json!([1]);
+        let mut sizes = Vec::new();
+        save_for_web_with_writer(&mut s, &params, &mut |_, bytes| {
+            sizes.push(photocraft_codecs::decode(bytes).unwrap().dimensions());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sizes, [(1, 1)], "unselected oversized slices do not reject a valid export");
+
+        s.execute("slice.set", json!({"slice": wide, "rect": [1, 0, limit, 1]})).unwrap();
+        params["numbers"] = json!([2]);
+        sizes.clear();
+        save_for_web_with_writer(&mut s, &params, &mut |_, bytes| {
+            if format == "webp" && lossless {
+                // image-webp 0.2.4 misreads valid 16,384-pixel VP8L dimensions as zero.
+                // Extended WebP puts VP8X and optional metadata before the VP8L image chunk.
+                assert_eq!(bytes.get(..4), Some(b"RIFF".as_slice()));
+                assert_eq!(bytes.get(8..12), Some(b"WEBP".as_slice()));
+                let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                assert_eq!(riff_size + 8, bytes.len());
+                let mut at = 12usize;
+                let mut dimensions = None;
+                while at + 8 <= bytes.len() {
+                    let tag = &bytes[at..at + 4];
+                    let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+                    let start = at + 8;
+                    let end = start.checked_add(size).expect("chunk size");
+                    let body = bytes.get(start..end).expect("complete WebP chunk");
+                    if tag == b"VP8L" {
+                        assert_eq!(body.first(), Some(&0x2f));
+                        let header = u32::from_le_bytes(body[1..5].try_into().unwrap());
+                        assert!(dimensions.replace(((header & 0x3fff) + 1, ((header >> 14) & 0x3fff) + 1)).is_none());
+                    }
+                    at = end.checked_add(size & 1).expect("chunk padding");
+                    assert!(at <= bytes.len(), "truncated WebP padding");
+                }
+                assert_eq!(at, bytes.len(), "trailing partial WebP chunk");
+                sizes.push(dimensions.expect("lossless VP8L image chunk"));
+            } else {
+                sizes.push(photocraft_codecs::decode(bytes).unwrap().dimensions());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sizes, [(limit, 1)], "{format}/{lossless}: the exact codec boundary remains valid");
+    }
+}
+
+/// Slice limits use the resized, canvas-clipped bounds on both axes, before any file is written.
+#[test]
+fn selected_slice_format_limits_use_scaled_and_clipped_bounds() {
+    let mut params = json!({
+        "format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2],
+        "width": 16_384, "height": 1, "resample": "nearest",
+    });
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32_768, "height": 1})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 2, 1], "name": "small"})).unwrap();
+    let wide = s.execute("slice.new", json!({"rect": [2, 0, 32_766, 1], "name": "wide"})).unwrap()["slice"].clone();
+    // Slice Options can store an overhang. The visible 32,766 pixels scale to the exact limit.
+    s.execute("slice.set", json!({"slice": wide, "rect": [2, 0, 32_768, 1]})).unwrap();
+    let mut writes = Vec::new();
+    save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
+        writes.push((path.to_owned(), photocraft_codecs::decode(bytes).unwrap().dimensions()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(writes, [("downloads/images/small.webp".to_owned(), (1, 1)), ("downloads/images/wide.webp".to_owned(), (16_383, 1))]);
+    assert_eq!(s.file_menu.last_web.as_ref(), Some(&params));
+
+    // Scale the second slice beyond one limit while the other dimension stays valid.
+    for (axis, [source_width, source_height], [width, height], oversized) in
+        [("width", [8_193, 1], [16_386, 1], [1, 0, 8_192, 1]), ("height", [1, 8_193], [1, 16_386], [0, 1, 1, 8_192])]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": source_width, "height": source_height})).unwrap();
+        s.execute("slice.new", json!({"rect": [0, 0, 1, 1], "name": "small"})).unwrap();
+        s.execute("slice.new", json!({"rect": oversized, "name": "oversized"})).unwrap();
+        params["width"] = json!(width);
+        params["height"] = json!(height);
+        let mut writes = 0;
+        let err = save_for_web_with_writer(&mut s, &params, &mut |_, _| {
+            writes += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("Image slice 2 exceeds the 16383x16383 limit for webp"), "{axis}: {err}");
+        assert_eq!(writes, 0, "{axis}: refuse before writing the small slice");
+        assert!(s.file_menu.last_web.is_none());
+        assert!(!s.prefs().dialogs.contains_key("file.export.saveForWebLegacy"));
+    }
+}
+
+/// A selected lossy WebP slice at the exact height limit still exports after clipping and scaling.
+#[test]
+fn selected_slice_lossy_webp_height_limit_is_accepted_after_scaling_and_clipping() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1, "height": 32_768})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 1, 2], "name": "small"})).unwrap();
+    let tall = s.execute("slice.new", json!({"rect": [0, 2, 1, 32_766], "name": "tall"})).unwrap()["slice"].clone();
+    // The stored overhang clips to 32,766 visible pixels, then scales to exactly 16,383.
+    s.execute("slice.set", json!({"slice": tall, "rect": [0, 2, 1, 32_768]})).unwrap();
+    let params = json!({
+        "format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2],
+        "width": 1, "height": 16_384, "resample": "nearest",
+    });
+    let mut writes = Vec::new();
+    save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
+        writes.push((path.to_owned(), photocraft_codecs::decode(bytes).unwrap().dimensions()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(writes, [("downloads/images/small.webp".to_owned(), (1, 1)), ("downloads/images/tall.webp".to_owned(), (1, 16_383))]);
+    assert_eq!(s.file_menu.last_web.as_ref(), Some(&params));
 }
 
 #[test]
@@ -552,12 +713,14 @@ fn export_preferences_drive_quick_export() {
     let r = s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "jpegQuality": 40, "quickExportLocation": "sameFolder"})).unwrap();
     assert_eq!(r["values"]["quickExportFormat"], "jpg");
     assert!(s.execute("file.export.exportPreferences", json!({"quickExportFormat": "bmp"})).is_err());
-    // Unsaved document: a path is needed.
-    assert!(s.execute("file.export.quickExport", json!({})).is_err());
+    // The assets folder location (#13794): an unsaved document goes into `<Documents>-assets`
+    // (a scratch Documents folder in the engine's tests), a saved one into `<name>-assets`.
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert!(r["path"].as_str().unwrap().contains("Documents-assets"), "{r}");
     s.active_mut().unwrap().path = Some(format!("{dir}/web.psd"));
     let r = s.execute("file.export.quickExport", json!({})).unwrap();
-    assert_eq!(r["path"], json!(format!("{dir}/web.jpg")));
-    assert_eq!(decode(&format!("{dir}/web.jpg")).dimensions(), (64, 48));
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/web-assets/web.jpg")));
+    assert_eq!(decode(&format!("{dir}/web-assets/web.jpg")).dimensions(), (64, 48));
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "gif"})).unwrap();
     let r = s.execute("file.export.quickExport", json!({"path": format!("{dir}/x.gif")})).unwrap();
     assert_eq!(r["format"], "gif");
@@ -565,9 +728,9 @@ fn export_preferences_drive_quick_export() {
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
-/// #6599: with Location = Same Folder, a document opened from `photo.png` would be exported over
-/// `photo.png` itself. Without a `path` that is refused and the file is left alone; named
-/// explicitly (the save dialog's answer) it is written.
+/// #6599: a document opened from `photo.png` is never exported over `photo.png` without being
+/// asked. Since #13794 the location writes into `photo-assets/`, so the file is left alone and
+/// the export goes there; named explicitly (the save dialog's answer) the file itself is written.
 #[test]
 fn quick_export_never_replaces_the_documents_own_file_unasked() {
     let dir = tmp("quick_own_file");
@@ -576,21 +739,13 @@ fn quick_export_never_replaces_the_documents_own_file_unasked() {
     let own = format!("{dir}/photo.png");
     std::fs::write(&own, b"original").unwrap();
     s.active_mut().unwrap().path = Some(own.clone());
-    assert_eq!(quick_export_target(&s), Some(own.clone()));
-    assert!(quick_export_target_is_own_file(&s));
-    let e = s.execute("file.export.quickExport", json!({})).unwrap_err().to_string();
-    assert!(e.contains("own file"), "{e}");
+    assert_eq!(quick_export_target(&s).as_deref().map(std::path::Path::new), Some(std::path::Path::new(&format!("{dir}/photo-assets/photo.png"))));
+    assert!(!quick_export_target_is_own_file(&s));
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/photo-assets/photo.png")));
     assert_eq!(std::fs::read(&own).unwrap(), b"original", "the source is untouched");
     s.execute("file.export.quickExport", json!({"path": own})).unwrap();
     assert_eq!(decode(&own).dimensions(), (64, 48));
-    // Another format, or a PSD's earlier export beside it, is still written without asking.
-    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg"})).unwrap();
-    assert!(!quick_export_target_is_own_file(&s));
-    assert_eq!(s.execute("file.export.quickExport", json!({})).unwrap()["path"], json!(format!("{dir}/photo.jpg")));
-    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png"})).unwrap();
-    s.active_mut().unwrap().path = Some(format!("{dir}/photo.psd"));
-    assert!(!quick_export_target_is_own_file(&s));
-    assert_eq!(s.execute("file.export.quickExport", json!({})).unwrap()["path"], json!(own));
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
@@ -788,6 +943,30 @@ fn image_assets_are_generated_now_and_on_save() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("icon@2x.png")]);
     assert_eq!(decode(&files[0]).dimensions(), (128, 80));
+}
+
+#[test]
+fn image_assets_refuse_a_layer_name_that_asks_for_thousands_of_files() {
+    let dir = tmp("asset-flood");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[0].id;
+    d.layer_mut(id).unwrap().name = (0..5000).map(|i| format!("a{i}.png")).collect::<Vec<_>>().join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn image_assets_count_a_repeated_file_name_once_against_the_cap() {
+    let dir = tmp("asset-repeats");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[1].id;
+    d.layer_mut(id).unwrap().name = vec!["a.png"; 5000].join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert_eq!(files.len(), 1, "the distinct file is written");
+    assert!(!errors.is_empty() && errors.iter().all(|e| e.to_string().contains("already writes")), "the repeats are reported");
 }
 
 /// A Save Document script that closes an earlier clean tab (#11121): the asset generation that
@@ -1294,6 +1473,8 @@ fn save_for_web_all_writes_the_photos_exif() {
 fn save_for_web_webp_all_keeps_an_exif_only_photos_exif() {
     let dir = tmp("webp_exif");
     let mut s = session(8);
+    // The source photo is EXIF-only, not a new document carrying its starting XMP.
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     s.edit("exif", |doc, _| {
         doc.metadata.exif = Some(std::sync::Arc::new(camera_exif()));
         Ok(())
@@ -1325,8 +1506,10 @@ fn quick_export_all_writes_the_photos_exif() {
         let r = s.execute("file.export.quickExport", json!({"path": path})).unwrap();
         (std::fs::read(&path).unwrap(), r)
     };
+    // Quick Export has no All any more (#13788): an earlier `all` is Copyright and Contact Info,
+    // which writes no EXIF. Save for Web keeps its All (`web_exif_that_does_not_fit…`).
     let (all, r) = export(&mut s, "all");
-    assert_eq!(photocraft_algo::exif::read(&exif_app1(&all).expect("EXIF")).make.as_deref(), Some("TestMake"));
+    assert_eq!(exif_app1(&all), None);
     assert_eq!(r["warnings"], json!([]));
     assert_eq!(exif_app1(&export(&mut s, "copyright").0), None);
     assert_eq!(exif_app1(&export(&mut s, "none").0), None);
@@ -1344,9 +1527,10 @@ fn web_exif_that_does_not_fit_is_reported_and_bad_exif_is_harmless() {
     let r = s.execute("file.export.saveForWebLegacy", json!({"format": "jpeg", "metadata": "all", "path": path})).unwrap();
     assert_eq!(exif_app1(&std::fs::read(&path).unwrap()), None);
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("EXIF (70000 bytes)")), "{r}");
+    // Quick Export writes no EXIF since #13788 (an earlier `all` is Copyright and Contact Info).
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "metadata": "all"})).unwrap();
     let r = s.execute("file.export.quickExport", json!({"path": format!("{dir}/quick.jpg")})).unwrap();
-    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("EXIF")), "{r}");
+    assert_eq!(r["warnings"], json!([]), "{r}");
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 
     for cut in [3, 9, 40, 100] {
@@ -1371,8 +1555,8 @@ fn quick_export_exr_preserves_linear_hdr_and_alpha() {
         s.execute("file.export.exportPreferences", json!({"quickExportFormat": "exr", "quickExportLocation": "sameFolder", "convertToSrgb": convert})).unwrap();
         let result = s.execute("file.export.quickExport", json!({})).unwrap();
         assert_eq!(result["format"], "exr");
-        let path = format!("{dir}/source.exr");
-        assert_eq!(result["path"], path);
+        let path = format!("{dir}/source-assets/source.exr");
+        assert_eq!(std::path::Path::new(result["path"].as_str().unwrap()), std::path::Path::new(&path));
         assert_eq!(result["bytes"].as_u64(), Some(std::fs::metadata(&path).unwrap().len()));
         let decoded = decode(&path);
         assert_eq!(decoded.sample_type(), SampleType::F32);
@@ -1382,11 +1566,14 @@ fn quick_export_exr_preserves_linear_hdr_and_alpha() {
         }
         assert_eq!(actual.len(), samples.len());
     }
-    // The format preference must never silently overwrite the source EXR.
+    // The format preference must never silently overwrite the source EXR: the export goes into
+    // its assets folder (#13794).
     let own = format!("{dir}/source.exr");
+    std::fs::copy(format!("{dir}/source-assets/source.exr"), &own).unwrap();
     s.active_mut().unwrap().path = Some(own.clone());
     let before = std::fs::read(&own).unwrap();
-    assert!(s.execute("file.export.quickExport", json!({})).is_err());
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/source-assets/source.exr")));
     assert_eq!(std::fs::read(&own).unwrap(), before);
     s.execute("file.export.quickExport", json!({"path": format!("{dir}/explicit.exr")})).unwrap();
     assert_eq!(decode(&format!("{dir}/explicit.exr")).dimensions(), (2, 1));
@@ -1408,6 +1595,87 @@ fn embed_color_profile_tags_an_untagged_document_srgb() {
         s.execute("file.export.saveForWebLegacy", json!({"format": format, "embedIcc": false, "path": off})).unwrap();
         assert_eq!(profile(&off), None, "{format}");
     }
+}
+
+/// The writer API runs outside `Session::execute`: the session's gate must still reach the
+/// temporary session that resizes the document, so a linked file it refuses is not re-read.
+#[test]
+fn platform_writer_resizes_under_the_sessions_source_policy() {
+    fn deny_png_paths(_: &str, p: &Value) -> Result<()> {
+        match p.get("path").and_then(Value::as_str) {
+            Some(path) if path.ends_with("art.png") => Err(other(format!("source path refused: {path}"))),
+            _ => Ok(()),
+        }
+    }
+    let dir = tmp("writer_policy");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 64, "height": 48, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "background": "#ffffff"})).unwrap();
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    // The file changes to blue after it was placed: a resize that re-reads it would show blue.
+    let mut blue = crate::session();
+    blue.execute("file.new", json!({"width": 64, "height": 48, "background": "#0000ff"})).unwrap();
+    crate::file_cmds::save_doc(&blue.active().unwrap().doc, &link, None).unwrap();
+    s.authorize = Some(deny_png_paths);
+    let params = json!({"format": "png24", "path": "small.png", "width": 32});
+    let mut output = Vec::new();
+    save_for_web_with_writer(&mut s, &params, &mut |_, bytes| {
+        output.extend_from_slice(bytes);
+        Ok(())
+    })
+    .unwrap();
+    let img = photocraft_codecs::decode(&output).unwrap().convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    let i = (12 * 32 + 16) * 4;
+    assert_ne!(&img.data()[i..i + 3], &[0, 0, 255], "the refused file must not be re-read into the export");
+}
+
+#[test]
+fn refused_oversized_html_export_leaves_the_document_and_floating_selection_alone() {
+    let mut s = session(8);
+    // A regular grid of more than 1,024 slices (as Divide Slice makes) still has few table cells
+    // and exports cleanly.
+    let grid = (0..48i32)
+        .flat_map(|y| {
+            (0..32i32).map(move |x| photocraft_doc::Slice {
+                id: (y * 32 + x) as u32 + 1,
+                rect: Rect::new(x * 2, y, x * 2 + 2, y + 1),
+                kind: SliceKind::NoImage,
+                ..Default::default()
+            })
+        })
+        .collect();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).slices.list = grid;
+    let ok_dir = tmp("grid-html");
+    let res = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": ok_dir, "html": true})).unwrap();
+    assert_eq!(res["slices"].as_u64(), Some(1536));
+
+    // 1,001 staggered 1×1 slices on a 2002×2002 canvas create 2,003 distinct x and y edges
+    // (2,002 × 2,002 = 4,008,004 table cells > MAX_HTML_TABLE_CELLS) and are refused before the
+    // floating move is committed.
+    let dir = tmp("oversized-html");
+    {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.size = photocraft_geom::Size::new(2002, 2002);
+        doc.slices.list = (0..1001i32)
+            .map(|i| photocraft_doc::Slice { id: i as u32 + 1, rect: Rect::new(2 * i, 2 * i, 2 * i + 1, 2 * i + 1), ..Default::default() })
+            .collect();
+    }
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 32})).unwrap();
+    let (doc, label, revision) = {
+        let d = s.active().unwrap();
+        (d.doc.clone(), d.history.undo_label().map(str::to_string), d.revision)
+    };
+    let err = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": dir, "html": true})).unwrap_err();
+    assert!(err.to_string().contains("exceeds the"), "{err}");
+    let d = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &d.doc), "the floating move was never committed");
+    assert_eq!(d.history.undo_label().map(str::to_string), label);
+    assert_eq!(d.revision, revision);
+    assert!(crate::float_cmds::floating(d).is_some(), "the piece is still floating");
 }
 
 /// Quick Export as WebP goes through the regular exporter, which embeds a document's XMP and
@@ -1615,4 +1883,128 @@ fn a_whole_image_path_with_slice_numbers_is_refused() {
     let whole = format!("{out}/whole.png");
     s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "path": whole, "numbers": [1]})).unwrap();
     assert_eq!(decode(&whole).dimensions(), (64, 48));
+}
+
+/// #17199: preserving document colours embeds their working interpretation; explicitly
+/// converting for the web still names sRGB, and disabling embedding still omits ICC.
+#[test]
+fn save_for_web_embeds_the_working_rgb_only_when_preserving_document_colours() {
+    let mut s = session(8);
+    s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
+    let expected = s.color().working(photocraft_color::ColorMode::Rgb).to_bytes();
+    assert_ne!(expected, craft_cms::Builtin::Srgb.profile().to_bytes());
+    let original = s.active().unwrap().doc.clone();
+    let samples = photocraft_compose::flatten(&original).px.to_vec();
+    let dir = tmp("working-profile-17199");
+    let preserved = format!("{dir}/preserved.png");
+    s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "convertToSrgb": false, "embedIcc": true, "path": preserved})).unwrap();
+    let preserved = decode(&preserved);
+    assert_eq!(preserved.icc.as_deref(), Some(expected.as_slice()));
+    let off = format!("{dir}/off.png");
+    s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "convertToSrgb": false, "embedIcc": false, "path": off})).unwrap();
+    let off = decode(&off);
+    assert!(off.icc.is_none());
+    assert_eq!(off.data(), preserved.data(), "embedding describes the same samples");
+    let converted = format!("{dir}/srgb.png");
+    s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "convertToSrgb": true, "embedIcc": true, "path": converted})).unwrap();
+    assert_eq!(
+        decode(&converted).icc.as_deref(),
+        Some(craft_cms::Builtin::Srgb.profile().to_bytes().as_slice()),
+        "an explicit web conversion keeps its sRGB destination tag"
+    );
+    assert_eq!(s.active().unwrap().doc.icc_profile, original.icc_profile);
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px.to_vec(), samples);
+    // An export may be authorized while a stored working-profile path is not. The inherited
+    // job gate must run before resolving that path, including APIs without Session::execute.
+    fn deny_profile_path(id: &str, params: &Value) -> crate::Result<()> {
+        if id == "edit.profileInfo" && params.get("profile").and_then(Value::as_str).is_some_and(|p| p.ends_with("blocked-working.icc")) {
+            return Err(EngineError::Other("denied working ICC read 17199".into()));
+        }
+        Ok(())
+    }
+    let profile_dir = tempfile::tempdir().unwrap();
+    let profile_path = profile_dir.path().join("blocked-working.icc");
+    std::fs::write(&profile_path, expected.as_slice()).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": profile_path.to_string_lossy()})).unwrap();
+    let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
+
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let document = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+
+    let blocked = format!("{dir}/blocked.png");
+    let error = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "convertToSrgb": false, "embedIcc": true, "path": blocked})).unwrap_err();
+    assert!(error.to_string().contains("denied working ICC read 17199"));
+    assert!(!std::path::Path::new(&blocked).exists());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a denied profile read leaves the move floating");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &document));
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history, "no History step is added");
+
+    let mut writes = 0;
+    let error = save_for_web_with_writer(&mut s, &json!({"format": "png24", "convertToSrgb": false, "embedIcc": true, "path": blocked}), &mut |_, _| {
+        writes += 1;
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("denied working ICC read 17199"));
+    assert_eq!(writes, 0);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a denied profile read leaves the move floating");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &document));
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history, "no History step is added");
+}
+
+/// #17199: Quick WebP's regular encoder embeds by default, so a non-converting export
+/// needs the same working-space interpretation even though Quick Export has no ICC toggle.
+#[test]
+fn quick_webp_without_conversion_embeds_the_untagged_working_rgb() {
+    let mut s = session(8);
+    s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
+    let expected = s.color().working(photocraft_color::ColorMode::Rgb).to_bytes();
+    assert_ne!(expected, craft_cms::Builtin::Srgb.profile().to_bytes());
+    let original = s.active().unwrap().doc.clone();
+    let samples = photocraft_compose::flatten(&original).px.to_vec();
+    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "convertToSrgb": false, "webpLossless": true, "metadata": "none"})).unwrap();
+    let path = format!("{}/working.webp", tmp("quick-working-profile-17199"));
+    s.execute("file.export.quickExport", json!({"path": path})).unwrap();
+    assert_eq!(decode(&path).icc.as_deref(), Some(expected.as_slice()));
+    assert_eq!(s.active().unwrap().doc.icc_profile, original.icc_profile);
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px.to_vec(), samples);
+    s.execute("prefs.reset", json!({"path": "export"})).unwrap();
+    // An export may be authorized while a stored working-profile path is not. The inherited
+    // job gate must run before resolving that path, including APIs without Session::execute.
+    fn deny_profile_path(id: &str, params: &Value) -> crate::Result<()> {
+        if id == "edit.profileInfo" && params.get("profile").and_then(Value::as_str).is_some_and(|p| p.ends_with("blocked-working.icc")) {
+            return Err(EngineError::Other("denied working ICC read 17199".into()));
+        }
+        Ok(())
+    }
+    let profile_dir = tempfile::tempdir().unwrap();
+    let profile_path = profile_dir.path().join("blocked-working.icc");
+    std::fs::write(&profile_path, expected.as_slice()).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": profile_path.to_string_lossy()})).unwrap();
+    let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
+
+    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "convertToSrgb": false, "webpLossless": true})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let document = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+
+    let blocked = format!("{}/blocked.webp", tmp("quick-blocked-profile-17199"));
+    let error = s.execute("file.export.quickExport", json!({"path": blocked})).unwrap_err();
+    assert!(error.to_string().contains("denied working ICC read 17199"));
+    assert!(!std::path::Path::new(&blocked).exists());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a denied profile read leaves the move floating");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &document));
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history, "no History step is added");
 }

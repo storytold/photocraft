@@ -64,7 +64,9 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
         ps.styles.extend(styles);
         ps.shapes.extend(shapes);
         ps.pattern_groups.extend(pattern_groups);
-        ps.tool_presets.extend(tool_presets);
+        for preset in tool_presets {
+            crate::presets::tools::insert(&mut ps.tool_presets, preset, ps.tool_presets_sorted);
+        }
         presets_changed(s);
     }
     let mut counts = serde_json::Map::new();

@@ -7,7 +7,7 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -157,7 +157,46 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.strikethrough = Some(style.strikethrough);
     values.opentype = opentype;
     values.language = style.language.clone();
+    values.digits = Some(digit_name(style.digits).to_string());
+    values.axes = stored_axes(style);
     values
+}
+
+/// The variable-font axis values `style` stores, as the axis controls take them (#12658): without them the sliders and
+/// the instance list show the font's defaults once the edit ends, as if the settings had been undone. `None` when the
+/// style sets no axis, so the sliders show what the style's weight and italic draw.
+fn stored_axes(style: &CharStyle) -> Option<Vec<([u8; 4], f32)>> {
+    let axes: Vec<([u8; 4], f32)> = style.variations.iter().filter(|v| v.value.is_finite()).filter_map(|v| Some((axis_tag(&v.axis)?, v.value))).collect();
+    (!axes.is_empty()).then_some(axes)
+}
+
+/// A stored axis name as a 4-byte tag: the axis commands store tags with their trailing spaces trimmed, so a shorter
+/// name is padded back with spaces. `None` for an empty or longer name.
+fn axis_tag(axis: &str) -> Option<[u8; 4]> {
+    let bytes = axis.as_bytes();
+    let mut tag = [b' '; 4];
+    tag.get_mut(..bytes.len()).filter(|_| !bytes.is_empty())?.copy_from_slice(bytes);
+    Some(tag)
+}
+
+/// The engine's `digits` name of a digit style.
+pub(crate) fn digit_name(d: Digits) -> &'static str {
+    match d {
+        Digits::AsTyped => "asTyped",
+        Digits::Western => "western",
+        Digits::Contextual => "contextual",
+        Digits::Devanagari => "devanagari",
+        Digits::Bengali => "bengali",
+        Digits::Gurmukhi => "gurmukhi",
+        Digits::Gujarati => "gujarati",
+        Digits::Odia => "odia",
+        Digits::Tamil => "tamil",
+        Digits::Telugu => "telugu",
+        Digits::Kannada => "kannada",
+        Digits::Malayalam => "malayalam",
+        Digits::ArabicIndic => "arabicIndic",
+        Digits::Persian => "persian",
+    }
 }
 
 /// The values the Paragraph controls show for `style`.

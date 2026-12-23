@@ -56,7 +56,8 @@ fn card_width(width: f32) -> f32 {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::start_screen(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    rect(&h, "card-6.png").width()
+    // A card is named for the file without its extension, then its age and type.
+    h.query_all_by_label_contains("card-6, ").next().expect("card-6 is shown").rect().width()
 }
 
 /// #16172: the recent cards keep one size, as many to a row as fit, as before the framework move; they do not grow

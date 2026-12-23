@@ -14,7 +14,7 @@ pub fn selected(s: &Session) -> Vec<LayerId> {
 
 /// The layers a layer command acts on: the `layer` param when given, else every selected layer
 /// (bottom-to-top), else the active layer. A single layer behaves exactly as before.
-pub(crate) fn targets(s: &Session, p: &serde_json::Value) -> Result<Vec<LayerId>> {
+pub fn targets(s: &Session, p: &serde_json::Value) -> Result<Vec<LayerId>> {
     if p.get("layer").is_some() {
         return Ok(vec![crate::commands::layer_param(s, p)?]);
     }
@@ -41,7 +41,7 @@ pub(crate) fn mask_targets(s: &Session, p: &serde_json::Value) -> Result<Vec<Lay
 
 /// Ids in `ids` that have no ancestor also in `ids` (a selected group already carries its
 /// selected children), bottom-to-top.
-pub(crate) fn top_level(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
+pub fn top_level(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
     doc.layers.index().roots(ids)
 }
 
@@ -343,9 +343,13 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"selected": selected(s).iter().map(|l| l.0).collect::<Vec<_>>()}))
 }
 
+/// Select › All Layers: every layer but the Background, or those of them the Layers panel lists while its filter is on
+/// ([`Session::listed_layers`], #27747).
 pub(super) fn select_all_layers(s: &mut Session) -> Result<Value> {
+    let listed = s.listed_layers.take();
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| !d.doc.is_background(l.id)).map(|(_, _, l)| l.id).collect();
+    let takes = |id: LayerId| !d.doc.is_background(id) && listed.as_ref().is_none_or(|listed| listed.contains(&id));
+    let ids: Vec<LayerId> = d.doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| takes(*id)).collect();
     if ids.is_empty() {
         return Err(EngineError::Other("there are no layers to select".into()));
     }

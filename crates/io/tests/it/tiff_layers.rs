@@ -20,8 +20,7 @@ fn tags(bytes: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     (r.map(<[u8]>::to_vec), l.map(<[u8]>::to_vec))
 }
 
-fn roundtrip(doc: &Document) -> Document {
-    let r = tiff(doc, true);
+fn import_checked_layered_tiff(doc: &Document, r: &ExportResult) -> Document {
     let (resources, layers) = tags(&r.bytes);
     let layers = layers.expect("layer data");
     assert!(resources.is_some_and(|r| !r.is_empty()), "image resources");
@@ -53,7 +52,7 @@ macro_rules! rt_case {
         #[test]
         fn $name() {
             let d = gen_doc($mode, $depth, $f);
-            let back = roundtrip(&d);
+            let back = import_checked_layered_tiff(&d, &tiff(&d, true));
             assert_docs_eq(&expected(&d), &back);
         }
     };
@@ -77,10 +76,10 @@ fn tiff_and_psd_open_as_the_same_document() {
         let d = gen_doc(mode, depth, Features::ALL);
         let psd = export(&d, "x.psd", &ExportOptions::default()).unwrap();
         let from_psd = import("x.psd", &psd.bytes).unwrap().document;
-        let from_tif = roundtrip(&d);
+        let tif = tiff(&d, true);
+        let from_tif = import_checked_layered_tiff(&d, &tif);
         assert_docs_eq(&expected(&from_psd), &from_tif);
         // The composite the TIFF carries is what the document looks like.
-        let tif = tiff(&d, true);
         let flat = import(
             "flat.tif",
             &photocraft_codecs::encode(&photocraft_codecs::decode(&tif.bytes).unwrap(), photocraft_codecs::Format::Tiff, &Default::default()).unwrap(),

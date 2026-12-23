@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix="photocraft-package-docs-") as temporary
     fixture.mkdir()
     # Keep the real scripts, metadata, icons and document bytes. Only replace the binary
     # build and AppImage download/tool boundary; no real tool or runtime is downloaded.
-    for name in ("packaging", "assets/app-icon/hicolor", "docs/mcp.md", "docs/control-protocol.md", "Cargo.toml", "README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "COPYRIGHT", "NOTICE", "ATTRIBUTION.md"):
+    for name in ("packaging", "assets/app-icon/hicolor", "assets/app-icon/photocraft-nightly.png", "docs/mcp.md", "docs/control-protocol.md", "Cargo.toml", "README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "COPYRIGHT", "NOTICE", "ATTRIBUTION.md"):
         source, destination = root / name, fixture / name
         if not source.exists():
             continue
@@ -74,7 +74,8 @@ verify_appimagetool_override() { return 1; }
     for key in ("CROSS_TARGET", "CROSS_COMPILE", "EMULATOR", "APPIMAGETOOL", "CRAFT_FONTS_DIR"):
         env.pop(key, None)
     env.update(CARGO_TARGET_DIR=str(target), DIST=str(temp / "dist"), CROSS_ARCH="x86_64", PHOTOCRAFT_BUILD_DATE="2026-01-01")
-    run(["bash", "packaging/linux/package.sh", "--skip-build", "--formats", "tar appimage"], fixture, env)
+    package = ["bash", "packaging/linux/package.sh", "--skip-build", "--formats"]
+    run([*package, "tar appimage"], fixture, env)
     assert_docs(target / "linux-package/root/usr/share/doc/photocraft")
     assert_docs(target / "linux-package/PhotoCraft.AppDir/usr/share/doc/photocraft")
     archives = list((temp / "dist").glob("*.tar.gz"))
@@ -86,6 +87,21 @@ verify_appimagetool_override() { return 1; }
     assert_docs(bundle / "share/doc/photocraft")
     assert (bundle / "bin/photocraft-cli").read_text() == binary
     print("PASS: FHS stage, tarball and AppDir retain both protocol documents")
+
+    # Exercise the launcher actually installed by Nightly staging. Give the CLI a distinct
+    # response so forwarding --cli to the GUI cannot satisfy this test.
+    (target / "release/photocraft-cli").write_text('#!/bin/sh\nprintf "%s:%s\\n" "$PHOTOCRAFT_CONFIG_DIR" "$1"\n')
+    env.pop("PHOTOCRAFT_CONFIG_DIR", None)
+    env["XDG_DATA_HOME"] = str(temp / "nightly settings")
+    run([*package, "appimage"], fixture, dict(env, PHOTOCRAFT_BUILD_CHANNEL="nightly-v1"))
+    launcher = target / "linux-package/PhotoCraft.AppDir/AppRun"
+    sibling = launcher.parent / "usr/bin/photocraft"
+    assert sibling.is_symlink() and sibling.resolve() == launcher.resolve(), sibling
+    assert sibling.with_name("photocraft-nightly-bin").read_text() == binary
+    result = subprocess.run([str(launcher), "--cli", "--version"], env=env, text=True, capture_output=True, check=True)
+    assert result.stdout.strip() == f'{env["XDG_DATA_HOME"]}/photocraft-nightly:--version', result
+    assert not result.stderr, result.stderr
+    print("PASS: nightly AppImage routes --cli through the isolated settings path")
 
     # The source manifest must request both packages; a missing -p photocraft-cli leaves
     # no CLI for its real install command to copy. Do not seed its build with staged bins.
@@ -120,4 +136,51 @@ for index, arg in enumerate(args[:-1]):
         assert cli.read_text() == binary, f"changed CLI bytes in {suffix}"
         assert_docs(app / "share/doc/photocraft")
         print(f"PASS: Flatpak {suffix} build commands install the CLI and both protocol documents")
+
+    # Nightly mode (PHOTOCRAFT_BUILD_CHANNEL=nightly-v1) must namespace AppImage desktop/icon IDs
+    # to ai.storyteller.photocraft.nightly-v1 (matching LaunchIdentity::NightlyV1) and route launches
+    # through the --launch-profile nightly-v1 bootstrap while preserving protocol documents.
+    nightly_dist = temp / "dist-nightly"
+    arg_dump_binary = (
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$@\"\n"
+    )
+    for name in ("photocraft", "photocraft-cli"):
+        path = target / "release" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(arg_dump_binary if name == "photocraft" else binary)
+        path.chmod(0o755)
+    nightly_env = {
+        **env,
+        "DIST": str(nightly_dist),
+        "PHOTOCRAFT_BUILD_CHANNEL": "nightly-v1",
+        "PHOTOCRAFT_VERSION": "0.24.0-nightly.20260101.1.1.gaaaaaaaaaaaa",
+    }
+    run(["bash", "packaging/linux/package.sh", "--skip-build", "--formats", "tar appimage"], fixture, nightly_env)
+    nightly_appdir = target / "linux-package/PhotoCraft.AppDir"
+    assert (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").is_file()
+    assert not (nightly_appdir / "ai.storyteller.photocraft.desktop").exists()
+    assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1\n" in (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").read_text()
+    launch_out = subprocess.run(
+        [str(nightly_appdir / "AppRun"), "sample.psd"],
+        env={**nightly_env, "HOME": str(temp), "XDG_DATA_HOME": str(temp / "xdg-data"), "PHOTOCRAFT_NO_DESKTOP_INTEGRATION": "1"},
+        text=True, capture_output=True, check=True,
+    ).stdout.splitlines()
+    assert launch_out == ["--launch-profile", "nightly-v1", "--profile-root", str(temp / "xdg-data/photocraft-nightly"), "--", "sample.psd"], launch_out
+    assert_docs(nightly_appdir / "usr/share/doc/photocraft")
+    print("PASS: Nightly package.sh namespaces AppImage to ai.storyteller.photocraft.nightly-v1 and bootstraps nightly-v1 profile")
+    # Inspect the real native package staging without invoking the packager.
+    nfpm = tools / "nfpm"
+    nfpm.write_text("#!/bin/sh\nexit 0\n")
+    nfpm.chmod(0o755)
+    run(["bash", "packaging/linux/package.sh", "--skip-build", "--formats", "deb"], fixture, nightly_env)
+    native = target / "linux-package/nfpm-root/usr"
+    desktop = native / "share/applications/ai.storyteller.photocraft.nightly-v1.desktop"
+    entry = desktop.read_text().splitlines()
+    assert "Exec=photocraft-nightly %F" in entry, entry
+    assert "TryExec=photocraft-nightly" in entry, entry
+    assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1" in entry, entry
+    assert not (native / "share/applications/ai.storyteller.photocraft.desktop").exists()
+    assert (native / "bin/photocraft-nightly").is_file()
+    print("PASS: Nightly native package desktop launches the isolated nightly executable")
 PY

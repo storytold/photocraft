@@ -23,6 +23,48 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// One action on [`ActionRecording::playback_stack`]: its name, and its row (index in the playable
+/// list and set) where known, so an action calling another of the same name (another set's, or
+/// another row of its own set) is not taken for a loop (#26172).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybackFrame {
+    /// The action's name (the playback's history label comes from the outermost one).
+    pub name: String,
+    /// The index in [`ActionState::playable`](crate::actions_cmds::ActionState::playable) and the set.
+    pub row: Option<(usize, Option<String>)>,
+}
+
+impl PlaybackFrame {
+    /// The frame of the action at `index` of the playable list.
+    pub fn of(index: usize, action: &craft::automation::actions::Action) -> Self {
+        Self { name: action.name.clone(), row: Some((index, action.set.clone())) }
+    }
+
+    /// Whether `self` and `other` are the same action: the same row of the same name, or the same
+    /// name where either row is unknown.
+    pub fn same(&self, other: &PlaybackFrame) -> bool {
+        self.name == other.name && (self.row.is_none() || other.row.is_none() || self.row == other.row)
+    }
+}
+
+impl From<&str> for PlaybackFrame {
+    fn from(name: &str) -> Self {
+        Self { name: name.to_owned(), row: None }
+    }
+}
+
+impl From<String> for PlaybackFrame {
+    fn from(name: String) -> Self {
+        Self { name, row: None }
+    }
+}
+
+impl PartialEq<&str> for PlaybackFrame {
+    fn eq(&self, other: &&str) -> bool {
+        self.name == *other
+    }
+}
+
 /// Action recording and playback state ([`Session::recording`]): what the pipeline reads to
 /// journal steps into a recording, and the depth and step counters that bound playback, batches
 /// and scripts.
@@ -37,8 +79,8 @@ pub struct ActionRecording {
     pub take: u64,
     /// Nesting depth of `actions.play`, bounded by the playback stack limit.
     pub playing: u8,
-    /// Active action names, for cycle detection in engine and desktop playback.
-    pub playback_stack: Vec<String>,
+    /// Active actions, for cycle detection in engine and desktop playback.
+    pub playback_stack: Vec<PlaybackFrame>,
     /// Number of steps executed by the current top-level playback tree.
     pub playback_steps: u64,
     /// Set for a batch nested in a played action or another batch: the playback counter it carries
@@ -51,6 +93,14 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// Set while the Image Processor plays an action: it writes the files itself, so a Save step of any action
+    /// played inside is skipped.
+    pub skip_saves: bool,
+    /// The journal entries of each script file run through File › Scripts › Browse… while recording (#13849), from
+    /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
+    /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
+    /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
+    pub script_files: Vec<(usize, Option<usize>)>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.
@@ -70,11 +120,16 @@ impl Before {
             None => Self::default(),
         }
     }
+
+    /// Whether the command left the active document as it was: the same document, unedited.
+    pub(crate) fn kept(&self, s: &Session) -> bool {
+        matches!((&self.doc, s.active()), (Some(doc), Some(st)) if Arc::ptr_eq(doc, &st.doc))
+    }
 }
 
 /// Commands whose explicit `layer` names source content rather than a default target.
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "layer.vectorMask.moveTo")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).
@@ -85,7 +140,28 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
+    // The Liquify workspace captures its target when it opens, "pixels" included. A step on plain
+    // pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if id == "filter.liquify"
+        && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("target");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
+    if id == crate::perspective_crop_cmds::CMD
+        && s.recording.target.is_some()
+        && params.get("center").is_none_or(Value::is_null)
+        && params.get(crate::atn_cmds::CROP_SOURCE).is_none()
+        && let Some(object) = params.as_object_mut()
+    {
+        let sized = ["width", "height"].into_iter().all(|key| object.get(key).is_some_and(|value| !value.is_null()));
+        // Free-size and one-sided crops derive their proportions from the source document's
+        // optical centre, so replay must retain it even when one side was specified. Fully sized
+        // crops do not need it for replay, but ATN requires it.
+        let key = if sized { crate::atn_cmds::CROP_EXPORT_CENTER } else { "center" };
+        object.insert(key.into(), json!(crate::perspective_crop_cmds::document_center(doc)));
+    }
     if id == "type.create" && s.recording.target.is_some() && params.get("box").is_none() && doc.size.width > 0 && doc.size.height > 0 {
         let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
         let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
@@ -101,8 +177,11 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
             object.insert("yPercent".into(), serde_json::json!(y_percent));
         }
     }
-    if id == "layer.layerMask.moveTo" {
+    if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
+    }
+    if id == "layer.renameLayer" {
+        portable_rename_layers(doc, &before.selected, &mut params);
     }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
@@ -118,6 +197,33 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// Record the selection when the ordered list represents the whole selection. Otherwise keep the
+/// explicit targets and their order, using the names before the rename changed them.
+fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Value) {
+    let Some(layers @ Value::Array(_)) = params.get_mut("layers") else { return };
+    let Some(list) = layers.as_array() else { return };
+    let top_down = crate::layer_multi_cmds::layers_top_down(doc, selected);
+    if !top_down.is_empty() && list.len() == top_down.len() && list.iter().zip(top_down).all(|(value, id)| value.as_u64() == Some(id.0)) {
+        *layers = json!("selected");
+        return;
+    }
+
+    let names = crate::layer_multi_cmds::rename_name_index(doc);
+    let portable = list
+        .iter()
+        .map(|value| {
+            let Some(id) = value.as_u64().map(LayerId) else { return value.clone() };
+            let Some(layer) = doc.layer(id) else { return value.clone() };
+            let Some(matching) = names.get(layer.name.as_str()) else { return value.clone() };
+            if matching.len() == 1 {
+                return json!(layer.name);
+            }
+            matching.iter().position(|&found| found == id).map_or_else(|| value.clone(), |occurrence| json!({"name": layer.name, "occurrence": occurrence}))
+        })
+        .collect();
+    *layers = Value::Array(portable);
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of
@@ -192,6 +298,10 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     }
     let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     lo.insert("text".into(), Value::String(text));
+    let at = s.journal.len().saturating_sub(1);
+    if let Some(st) = s.active_mut() {
+        st.type_steps.folded_into(at);
+    }
     Keystroke::Folded
 }
 
@@ -210,6 +320,15 @@ pub fn replayable(id: &str) -> bool {
             // every script edit twice (#3057).
             && !matches!(id, "edit.transform.again" | "edit.transform.againCopy" | "file.scripts.browse")
             && (shell_view_command(id) || shell_save_command(id) || crate::commands::find(id).is_some_and(|c| c.journal)))
+}
+
+/// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
+/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
+/// writes a file, so that call is recorded.
+pub fn keeps_nothing(id: &str, params: &Value) -> bool {
+    id == "edit.toolbar"
+        && params.get("apply").and_then(Value::as_bool) == Some(false)
+        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop

@@ -6,7 +6,7 @@ use photocraft_doc::vector::Subpath;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 
@@ -30,9 +30,11 @@ fn app(zoom: f32) -> Box<PhotocraftApp> {
 fn circle(app: &mut PhotocraftApp, off: [f64; 2]) -> Subpath {
     let mods = Modifiers::NONE;
     tool_event(app, ToolEvent::Down { x: 700.0, y: 300.0, pressure: 1.0 }, mods);
+    let steady_view = testing::view(app).expect("the press shows a settled canvas");
     for i in 1..60 {
         let a = std::f64::consts::TAU * f64::from(i) / 60.0;
-        tool_event(app, ToolEvent::Move { x: 600.0 + 100.0 * a.cos(), y: 300.0 + 100.0 * a.sin(), pressure: 1.0 }, mods);
+        testing::move_to_in_shown_view(app, [600.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin()], mods);
+        assert_eq!(testing::view(app), Some(steady_view), "the canvas view stays fixed during the stroke");
     }
     let [x, y] = [700.0 + off[0], 300.0 + off[1]];
     tool_event(app, ToolEvent::Move { x, y, pressure: 1.0 }, mods);
@@ -45,14 +47,23 @@ fn circle(app: &mut PhotocraftApp, off: [f64; 2]) -> Subpath {
 /// The measured cases at 100 %: within ±3 px on each axis (a square) closes, 4 px off does not.
 #[test]
 fn at_100_percent_a_release_within_3_px_on_each_axis_closes_the_circle() {
-    for off in [[0.0, 0.0], [3.0, 0.0], [0.0, -3.0], [3.0, 3.0], [-3.0, 3.0]] {
-        let mut app = app(1.0);
-        let n = app.session.active().unwrap().history.past_len();
-        assert!(circle(&mut app, off).closed, "released {off:?} off the start closes");
-        assert_eq!(app.session.active().unwrap().history.past_len(), n + 1);
-    }
-    for off in [[4.0, 0.0], [0.0, 4.0], [5.0, 0.0], [4.0, 4.0], [5.0, 3.0], [-4.0, 0.0]] {
-        assert!(!circle(&mut app(1.0), off).closed, "released {off:?} off the start stays open");
+    let mut app = app(1.0);
+    let start = app.session.active().unwrap();
+    assert!(start.doc.work_path.is_none());
+    let steps = start.history.past_len();
+    let inside = [[0.0, 0.0], [3.0, 0.0], [0.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
+    let outside = [[4.0, 0.0], [0.0, 4.0], [5.0, 0.0], [4.0, 4.0], [5.0, 3.0], [-4.0, 0.0]];
+
+    for (closed, offsets) in [(true, inside.as_slice()), (false, outside.as_slice())] {
+        for &off in offsets {
+            assert_eq!(circle(&mut app, off).closed, closed, "released {off:?} off the start");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+            assert!(app.session.undo());
+
+            let restored = app.session.active().unwrap();
+            assert!(restored.doc.work_path.is_none(), "{off:?}: undo restores the empty canvas path");
+            assert_eq!(restored.history.past_len(), steps);
+        }
     }
 }
 

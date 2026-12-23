@@ -66,13 +66,12 @@ fn same_stops(a: &Fill, b: &Fill) -> bool {
 }
 
 /// The Gradient tab for `fill`: presets (recent first), stops, style, angle, scale, reverse, dither
-/// and align. Returns the edited gradient, `None` while nothing changed this pass.
-pub(crate) fn editor(ui: &mut egui::Ui, fill: &Fill, gradients: &mut ShapeGradients, state: Bind<PresetState<GradientRef>>) -> Option<Fill> {
-    let Fill::Gradient { .. } = fill else { return None };
+/// and align. Returns the edited gradient and the requested colour stop, when present.
+pub(crate) fn editor(ui: &mut egui::Ui, fill: &Fill, gradients: &mut ShapeGradients, state: Bind<PresetState<GradientRef>>) -> (Option<Fill>, Option<usize>) {
+    let Fill::Gradient { .. } = fill else { return (None, None) };
     let before = stops::fill_value(fill);
-    let mut value = stops::fill_value(fill);
+    let mut value = before.clone();
     let recent: Vec<_> = gradients.recent.iter().map(|f| stops::fill_value(f).stops).collect();
-    // PLAN: the editor's `color_requested` and `screen_pick` are not routed: the stop colour opens in the editor's own popover.
-    let _ = GradientFillEditor::new(tl!("Gradient"), Bind::bound(&mut value), &gradients.groups, state).recent(&recent).show(ui);
-    (value != before).then(|| stops::apply_value(fill, &value))
+    let out = GradientFillEditor::new(tl!("Gradient"), Bind::bound(&mut value), &gradients.groups, state).recent(&recent).show(ui);
+    ((value != before).then(|| stops::apply_value(fill, &value)), out.color_requested.map(|request| request.index))
 }

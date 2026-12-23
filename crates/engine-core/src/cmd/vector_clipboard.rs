@@ -208,7 +208,7 @@ pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
             .find(|name| !destination.paths.iter().any(|p| &p.name == name))
             .ok_or_else(|| bad("no free path name"))?;
         s.edit("Paste Path", |doc, _| {
-            doc.paths.push(NamedPath { name: name.clone(), path, psd_raw: None });
+            doc.paths.push(NamedPath { name: name.clone(), path, psd_raw: None, symmetry: None });
             Ok(())
         })?;
         return Ok(json!({"as":"path","path":name,"offset":[dx,dy],"warnings":warnings}));

@@ -679,18 +679,21 @@ fn chisel_fields_do_not_depend_on_the_threads() {
     }
     maps.push(patchy);
     maps.push(aa_bar(64, 64, 40.0, 220.0, 30.0));
+    let edges = |s: &SharpEdges| s.pixels.iter().map(|p| (p.at, p.cov.to_bits(), p.edge.offset.to_bits(), p.edge.normal.map(f32::to_bits))).collect::<Vec<_>>();
+    let reaches = [3.0f32, 12.0];
     for (k, m) in maps.iter().enumerate() {
-        for reach in [3.0f32, 12.0] {
-            let one = with_threads(1, || (sharp_edges(m), distance_field_of(m, reach)));
-            // 2 threads give groups of several units with a short last one, 16 one unit a group: the two ways `par_units` splits work (#15652).
-            for threads in [2, 16] {
-                let many = with_threads(threads, || (sharp_edges(m), distance_field_of(m, reach)));
-                assert_eq!(one.0.slot, many.0.slot, "map {k} sharp slots on {threads} threads");
-                let edges = |s: &SharpEdges| {
-                    s.pixels.iter().map(|p| (p.at, p.cov.to_bits(), p.edge.offset.to_bits(), p.edge.normal.map(f32::to_bits))).collect::<Vec<_>>()
-                };
-                assert_eq!(edges(&one.0), edges(&many.0), "map {k} sharp edges on {threads} threads");
-                for (a, b) in one.1.iter().zip(&many.1) {
+        // Sharp-edge extraction has no reach parameter. The distance fields still use both reaches.
+        let one_edges = with_threads(1, || sharp_edges(m));
+        let one_edge_bits = edges(&one_edges);
+        let one_fields = reaches.map(|reach| with_threads(1, || distance_field_of(m, reach)));
+        // 2 threads give groups of several units with a short last one, 16 one unit a group: the two ways par_units splits work (#15652).
+        for threads in [2, 16] {
+            let many_edges = with_threads(threads, || sharp_edges(m));
+            assert_eq!(one_edges.slot, many_edges.slot, "map {k} sharp slots on {threads} threads");
+            assert_eq!(one_edge_bits, edges(&many_edges), "map {k} sharp edges on {threads} threads");
+            for (reach, one) in reaches.into_iter().zip(&one_fields) {
+                let many = with_threads(threads, || distance_field_of(m, reach));
+                for (a, b) in one.iter().zip(&many) {
                     assert_eq!(bits(a), bits(b), "map {k}, reach {reach} on {threads} threads");
                 }
             }
@@ -855,6 +858,7 @@ fn bevel_contour_and_texture_shape_the_height() {
     assert!(mid > flat + 0.5, "{mid} vs {flat}");
 }
 
+/// Through an inner glow's table: an outer Softer Edge glow takes `softer_edge_lut` (#15871).
 #[test]
 fn glow_range_stretches_the_contour() {
     let mut g = Glow {
@@ -870,10 +874,10 @@ fn glow_range_stretches_the_contour() {
         noise: 0.0,
         source: GlowSource::Edge,
     };
-    let l = glow_lut(&g).unwrap();
+    let l = glow_lut(&g, true).unwrap();
     assert!((lut_at(&l, 0.25) - 0.5).abs() < 1e-3 && (lut_at(&l, 0.75) - 1.0).abs() < 1e-6);
     g.range = 1.0;
-    assert!(glow_lut(&g).is_none());
+    assert!(glow_lut(&g, true).is_none());
 }
 
 /// Photoshop 27.11, measured on a 128 px square (Normal, black, 100 %, Range 50 %): a precise
@@ -1003,8 +1007,8 @@ fn flat_contour_outer_glow_is_a_solid_band_with_one_soft_pixel() {
     let n = 60;
     let at = |m: &Map, x: usize| m.v[30 * n + x];
     // Precise, with the square's left column half covered: its edge sits mid-pixel, so the
-    // pixels out from it are 1.5, 2.5, 3.5, 4.5, 5.5 px (centre to centre) from the shape, and
-    // the reach (size + 1 = 5) ends half-way across the 4.5 px one.
+    // pixels out from it are 1.5, 2.5, 3.5, 4.5, 5.5 px (centre to centre) from the shape. The
+    // 4.5 px one has coverage 0.05, which the 0.12 knee (#15006) paints at 5/12.
     let mut shape = square_20_40();
     for y in 20..40 {
         shape.v[y * n + 19] = 0.5;
@@ -1013,80 +1017,106 @@ fn flat_contour_outer_glow_is_a_solid_band_with_one_soft_pixel() {
     for x in 16..=19 {
         assert!(at(&m, x) > 0.999, "precise, solid band at x {x}: {}", at(&m, x));
     }
-    assert!((at(&m, 15) - 0.5).abs() < 0.05, "precise, the soft outer pixel: {}", at(&m, 15));
+    assert!((at(&m, 15) - 5.0 / 12.0).abs() < 0.01, "precise, the soft outer pixel: {}", at(&m, 15));
     assert!(at(&m, 14) == 0.0 && at(&m, 0) == 0.0, "precise, beyond the reach: {} {}", at(&m, 14), at(&m, 0));
     // Precise, pixel-aligned edge: the pixels out from it are 1..5 px (centre to centre) from the
-    // shape and the reach ends at the 5 px one's centre, so the band is solid through Size (x 16,
-    // 4 px out, 1.0) and the next pixel (x 15) is beyond it. Point-sampled, as the measured Linear
-    // falloff is: an area-averaged falloff would leave x 15 half covered (the reach ends 4.5 px
-    // past the shape's edge, half-way across it), not 0.84.
+    // shape and the reach ends at the 5 px one's centre. Photoshop's x 16 (4 px out, coverage
+    // 0.1) reads 213 of 255 (#15006), and x 15 is beyond the reach.
     let shape = square_20_40();
     let m = glow_map(&shape, &contour_glow(GlowTechnique::Precise, 4.0, &FLAT), false, (0, 0));
-    for x in 16..20 {
+    for x in 17..20 {
         assert!(at(&m, x) > 0.999, "precise aligned, solid band at x {x}: {}", at(&m, x));
     }
+    assert!((at(&m, 16) * 255.0 - 213.0).abs() <= 1.0, "precise aligned, the soft outer pixel: {}", at(&m, 16));
     assert!(at(&m, 15) == 0.0, "precise aligned, beyond the reach: {}", at(&m, 15));
-    // Softer, size 4: the tent's last tap (1/64, at x 16) is above what one opaque pixel gives one
-    // pixel inside its reach (t[3]·t[0] ≈ 0.0137), so a straight edge is solid through its reach.
+    // Softer, size 4 (#15006): the reference application reads 255, 255, 133 out from the shape,
+    // then nothing at 4 px out. The tent's last tap (1/64, at x 16) is the even width's floor and
+    // paints nothing; x 17 (5/64) is soft.
     let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, 4.0, &FLAT), false, (0, 0));
-    for x in 16..20 {
+    for x in 18..20 {
         assert!(at(&m, x) > 0.999, "softer, solid band at x {x}: {}", at(&m, x));
     }
-    assert!(at(&m, 15) == 0.0 && at(&m, 0) == 0.0, "softer, beyond the reach: {} {}", at(&m, 15), at(&m, 0));
-    // Softer, size 2: the last tap (1/16, at x 18) is below that (0.25·0.375), so the outermost
-    // pixel is soft: 383 table steps to full, 0.0625 · 4095 / 383 ≈ 0.668.
+    assert!((at(&m, 17) * 255.0 - 133.0).abs() <= 2.0, "softer, the soft outer pixel: {}", at(&m, 17));
+    assert!(at(&m, 16) == 0.0 && at(&m, 0) == 0.0, "softer, beyond the reach: {} {}", at(&m, 16), at(&m, 0));
+    // Softer, size 2: the reference application paints one solid pixel. The last tap (1/16, at
+    // x 18) is the floor and paints nothing.
     let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, 2.0, &FLAT), false, (0, 0));
     assert!(at(&m, 19) > 0.999, "softer size 2, solid band: {}", at(&m, 19));
-    assert!((at(&m, 18) - 0.668).abs() < 0.01, "softer size 2, the soft outer pixel: {}", at(&m, 18));
-    assert!(at(&m, 17) == 0.0, "softer size 2, beyond the reach: {}", at(&m, 17));
+    assert!(at(&m, 18) == 0.0 && at(&m, 17) == 0.0, "softer size 2, beyond the reach: {} {}", at(&m, 18), at(&m, 17));
 }
 
-/// #11361 review: a feature narrow in both axes has far less Softer coverage at a given distance
-/// than a straight edge. Read through the straight edge's tail (`e = w·√(2v)`), a single pixel's
-/// flat-contour glow was dimmed 2 px inside its reach at size 4 (0.94, 0.66, then 0.33 at the
-/// last pixel) and from about 5 px inside at size 10. The edge now reaches full strength at the
-/// coverage a single opaque pixel gives one pixel inside its reach, so along its row and column
-/// only the outermost pixel is soft.
+/// #11361 review, revisited by #15006: a feature narrow in both axes has far less Softer coverage
+/// at a given distance than a straight edge, and the reference application paints a single
+/// pixel's flat-contour glow faint (#11651, Range 50 %: Size 4 `100, 66, 33` out from the dot,
+/// Size 10 `19 ... 4, 2`), not solid. On the straight edge's knee the dot's glow stays at or under
+/// the measured row (ours is fainter still: the even-width floor the straight edge needs takes
+/// more off a dot), fades outwards and ends within the reach. At Size 2 the knee is capped so the
+/// pixel next to the dot paints the measured 255, and that pixel dims steadily to Size 3's 157 at
+/// the Sizes between.
 #[test]
-fn softer_flat_contour_keeps_a_single_pixel_solid_inside_its_reach() {
+fn softer_flat_contour_keeps_a_single_pixel_faint() {
     let n = 60;
     let mut shape = Map::new(n, n, 0.0);
     shape.v[30 * n + 30] = 1.0;
-    // (size, reach R in pixels, the outermost pixel's value t[R]·t[0] / knee).
-    // Size 4: t = [7/32, 3/16, 1/8, 1/16, 1/64], knee floor(4095·t[3]·t[0]) = 55 steps.
-    // Size 10: box [.05, .1 ×9, .05], t[0] = .095, t[9] = .01, t[10] = .0025, knee 3 steps.
-    for (size, reach, last) in [(4.0f32, 4usize, 0.2545f32), (10.0, 10, 0.3243)] {
+    let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, 2.0, &FLAT), false, (0, 0));
+    for (x, y) in [(31, 30), (29, 30), (30, 31), (30, 29)] {
+        let v = m.v[y * n + x];
+        assert!(v > 0.999, "size 2: ({x}, {y}), next to the dot, paints {v}");
+    }
+    assert_eq!(m.v[30 * n + 33], 0.0, "size 2: beyond the reach");
+    // Below Size 2 the pixel next to the dot keeps painting in full too (the base tree did).
+    for size in [1.1f32, 1.25, 1.5, 1.75, 1.9, 1.99] {
         let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
-        for d in 0..reach {
-            for (x, y) in [(30 + d, 30), (30 - d, 30), (30, 30 + d), (30, 30 - d)] {
-                let v = m.v[y * n + x];
-                assert!(v > 0.999, "size {size}: ({x}, {y}), {d} px out, paints {v}");
-            }
+        let v = m.v[30 * n + 31];
+        assert!(v * 255.0 >= 254.0, "size {size}: next to the dot paints {}", v * 255.0);
+    }
+    let mut inner = m.v[30 * n + 31];
+    for size in [2.2f32, 2.5, 2.75, 2.9, 3.0] {
+        let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
+        let v = m.v[30 * n + 31];
+        assert!(v < inner && v * 255.0 >= 154.0, "size {size}: next to the dot paints {}, after {} at the Size below", v * 255.0, inner * 255.0);
+        inner = v;
+    }
+    assert!((inner * 255.0 - 157.0).abs() <= 3.0, "size 3: next to the dot paints {}", inner * 255.0);
+    // (size, reach R in pixels, the brightest measured pixel next to the dot, of 255).
+    for (size, reach, brightest) in [(4.0f32, 4usize, 100.0f32), (10.0, 10, 19.0)] {
+        let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
+        let row = |d: usize| m.v[30 * n + 30 + d];
+        assert!(row(1) > 0.0, "size {size}: the pixel next to the dot paints nothing");
+        for d in 1..=reach {
+            let v = row(d);
+            assert!(v * 255.0 <= brightest + 3.0, "size {size}: {d} px out paints {}, brighter than the reference's {brightest}", v * 255.0);
+            assert!(v <= row(d - 1) + 1e-6, "size {size}: {d} px out paints {v}, more than one pixel further in");
+            assert!((m.v[(30 + d) * n + 30] - v).abs() < 1e-6, "size {size}: {d} px out, the column differs from the row");
         }
-        let v = m.v[30 * n + 30 + reach];
-        assert!((v - last).abs() < 0.01, "size {size}: the outermost pixel paints {v}, not {last}");
-        assert_eq!(m.v[30 * n + 31 + reach], 0.0, "size {size}: beyond the reach");
+        assert_eq!(row(reach + 1), 0.0, "size {size}: beyond the reach");
     }
 }
 
-/// #11361 review: the table is linear from entry 0 up to a knee on a table entry, so the GPU's and
-/// CPU's linear interpolation paint the model's value at any coverage, the first step
-/// `(0, 1/4095]` included (a large Softer glow's outermost pixel has coverage there).
+/// #11361 review: the table is 0 up to a floor on an entry (entry 0 for Precise; the even-width
+/// tent's last tap for Softer, #15006), then linear up to a knee on an entry, so the GPU's and
+/// CPU's linear interpolation paint the model's value at any coverage, the first step past the
+/// floor included (a large Softer glow's outermost pixel has coverage there).
 #[test]
 fn flat_contour_glow_table_is_linear_up_to_a_knee_on_an_entry() {
     for t in [GlowTechnique::Precise, GlowTechnique::Softer] {
         for size in [1.0f32, 2.0, 4.0, 7.5, 10.0, 60.0, 512.0] {
             let Some(f) = glow_paint_lut(&contour_glow(t, size, &FLAT), false) else { panic!("a flat contour has a table") };
             assert_eq!(f[0], 0.0);
-            let steps = 1.0 / f[1];
+            // The floor: the last entry that paints nothing before the ramp.
+            let floor = f.iter().position(|v| *v > 0.0).map_or(0, |k| k - 1);
+            if t == GlowTechnique::Precise {
+                assert_eq!(floor, 0, "Precise has no floor (size {size})");
+            }
+            let steps = 1.0 / f[floor + 1];
             assert!(steps >= 1.0 && (steps - steps.round()).abs() < 1e-3, "{t:?} size {size}: the knee at {steps} steps");
             for (k, v) in f.iter().enumerate() {
-                let want = (k as f32 / steps.round()).min(1.0);
+                let want = (k.saturating_sub(floor) as f32 / steps.round()).min(1.0);
                 assert!((v - want).abs() < 1e-5, "{t:?} size {size}: entry {k} is {v}, not {want}");
             }
-            // Between entries (here inside the first step) the interpolation is the model.
+            // Between entries (here inside the first step past the floor) the interpolation is the model.
             for frac in [0.1f32, 0.5, 0.9] {
-                let v = frac / 4095.0;
+                let v = (floor as f32 + frac) / 4095.0;
                 let want = (frac / steps.round()).min(1.0);
                 assert!((lut_at(&f, v) - want).abs() < 1e-5, "{t:?} size {size}: coverage {v}");
             }
@@ -1109,14 +1139,14 @@ fn glow_paint_lut_leaves_linear_and_inner_glows_alone() {
         for size in [1.0f32, 4.0, 10.0, 60.0] {
             for range in [0.5f32, 1.0] {
                 let linear = Glow { contour: Contour::Linear, range, ..contour_glow(t, size, &FLAT) };
-                assert_eq!(glow_paint_lut(&linear, false), glow_lut(&linear), "{t:?} {size} {range}");
+                assert_eq!(glow_paint_lut(&linear, false), glow_lut(&linear, false), "{t:?} {size} {range}");
                 let straight = Glow { range, ..contour_glow(t, size, &[(0.0, 0.0), (1.0, 1.0)]) };
-                let (Some(a), Some(b)) = (glow_paint_lut(&straight, false), glow_lut(&straight)) else { panic!("custom contours have a table") };
+                let (Some(a), Some(b)) = (glow_paint_lut(&straight, false), glow_lut(&straight, false)) else { panic!("custom contours have a table") };
                 assert_eq!(a.len(), 4096);
                 let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
                 assert!(worst < 1e-5, "{t:?} size {size} range {range}: a straight contour moved by {worst}");
                 let flat = Glow { range, ..contour_glow(t, size, &FLAT) };
-                assert_eq!(glow_paint_lut(&flat, true), glow_lut(&flat), "inner glows keep their transfer");
+                assert_eq!(glow_paint_lut(&flat, true), glow_lut(&flat, true), "inner glows keep their transfer");
                 let Some(f) = glow_paint_lut(&flat, false) else { panic!("a flat contour has a table") };
                 assert_eq!(f[0], 0.0, "coverage 0 paints nothing");
                 assert!((f[4095] - 1.0).abs() < 1e-6);
@@ -1322,6 +1352,29 @@ fn shifting_by_hostile_distances_does_not_overflow() {
     }
 }
 
+/// The edge coverage an unfilled outline's outside stroke is measured against is geometric
+/// (#9659): a line drawn at 40 % opacity covers its edge pixels by the same share as an opaque
+/// one, because each pixel is taken relative to its neighbourhood's maximum, not to full opacity.
+#[test]
+fn local_coverage_of_a_faded_line_is_that_of_an_opaque_one() {
+    use super::distance::{INSIDE_EPS, local_coverage};
+    for deg in [0.0, 17.0, 45.0, 80.0] {
+        let opaque = aa_bar(60, 40, deg, 40.0, 5.0);
+        for opacity in [0.4_f32, 0.8] {
+            let faded = Map { w: opaque.w, h: opaque.h, v: opaque.v.iter().map(|a| a * opacity).collect() };
+            let (want, got) = (local_coverage(&opaque), local_coverage(&faded));
+            for (i, (w, g)) in want.v.iter().zip(&got.v).enumerate() {
+                // A pixel the fade takes under the "inside" threshold counts as outside: it is
+                // too faint to carry an estimate either way.
+                if opaque.v[i] * opacity <= INSIDE_EPS {
+                    continue;
+                }
+                assert!((w - g).abs() < 1e-4, "bar at {deg} deg, opacity {opacity}: pixel ({}, {}) is {g}, opaque {w}", i % opaque.w, i / opaque.w);
+            }
+        }
+    }
+}
+
 /// A plane with no pixels but a huge other dimension must not size scratch from it.
 #[test]
 fn an_empty_distance_transform_allocates_nothing() {
@@ -1342,6 +1395,7 @@ fn an_inside_stroke_emboss_counts_as_an_interior_blend() {
             position,
             paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::BLACK),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let layer = |effects: Vec<Effect>| {
@@ -1357,9 +1411,11 @@ fn an_inside_stroke_emboss_counts_as_an_interior_blend() {
     assert!(!super::composite::blends_inside(&layer(vec![emboss])));
 }
 
-/// #8639 review, measured in the reference application: Stroke Emboss bevels the union of every
-/// enabled Stroke (a 4 px stroke listed over a 10 px one shades the whole 10 px band), and a
-/// stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #8639 review, measured in the reference application: Stroke Emboss bevels the band of every
+/// enabled Stroke, and a stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #24006: strokes wholly outside emboss outward from the shape's own edge (an Outer Bevel of the
+/// shape masked to the band), so the highlight sits within the bevel's reach of the shape edge
+/// (here Size 5: lit 3 px out, gone 5 px out), whatever the band's width beyond that.
 #[test]
 fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
     let stroke = |size: f32, position: StrokePosition, opacity: f32| {
@@ -1369,6 +1425,7 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
             position,
             paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::BLACK),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let emboss = Effect::BevelEmboss(bevel_of(BevelStyle::StrokeEmboss, BevelTechnique::Smooth));
@@ -1380,13 +1437,14 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
         let m = build_maps(&l, square(60, 20, 40).v, Rect::new(0, 0, 60, 60), &GlobalLight::default(), &no_tex());
         (m.per[n - 1].clone(), m.bevel_paint[n - 1])
     };
-    // 7 px above the shape: inside the 10 px band only; the bevel (light from the top) lights it.
-    let lit = |m: &[Map]| m[0].v[13 * 60 + 30];
+    // 3 px above the shape (y 17; the shape's top is y 20): within the bevel's reach, lit from the top.
+    let lit = |m: &[Map]| m[0].v[17 * 60 + 30];
     let (two, paint) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), stroke(10.0, StrokePosition::Outside, 1.0), emboss.clone()]);
     assert!(lit(&two) > 0.1, "{}", lit(&two));
     assert_eq!(paint, BevelPaint::Both);
+    assert_eq!(two[0].v[13 * 60 + 30], 0.0, "7 px out is past the bevel's reach, band or no band");
     let (thin, _) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), emboss.clone()]);
-    assert_eq!(lit(&thin), 0.0);
+    assert_eq!(lit(&thin), lit(&two), "the 4 px band already covers the bevel's reach");
     let (clear, _) = maps(vec![stroke(10.0, StrokePosition::Outside, 0.0), emboss.clone()]);
     assert!(lit(&clear) > 0.1, "{}", lit(&clear));
     // Inside only when every stroke is.
@@ -1394,4 +1452,183 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
     assert_eq!(inside, BevelPaint::Inner);
     let (_, mixed) = maps(vec![stroke(4.0, StrokePosition::Inside, 1.0), stroke(6.0, StrokePosition::Outside, 1.0), emboss]);
     assert_eq!(mixed, BevelPaint::Both);
+}
+
+/// #23867: a premerged layer (`effects::premerges_layer`) over a partly transparent backdrop
+/// already incorporates the backdrop's alpha; the final merge must not count it a second time.
+#[test]
+fn premerged_layer_over_partial_alpha_backdrop_matches_without_effects() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let make_doc = |blend: BlendMode, with_shadow: bool| {
+        let mut doc = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        // Grey raster backdrop at 50 % alpha.
+        let mut bg = Surface::new(fmt);
+        bg.write_region(Rect::new(0, 0, 40, 40), &vec![0.5f32; 40 * 40 * 4]);
+        doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+        // Top layer: Fill 50 %, red 20x20 square in the centre.
+        let mut fg = Surface::new(fmt);
+        let mut px = Vec::with_capacity(20 * 20 * 4);
+        for _ in 0..20 * 20 {
+            px.extend_from_slice(&[0.8, 0.2, 0.1, 1.0]);
+        }
+        fg.write_region(Rect::new(10, 10, 30, 30), &px);
+        let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+        layer.blend = blend;
+        layer.fill_opacity = 0.5;
+        if with_shadow {
+            layer.effects.items.push(Effect::DropShadow(Shadow {
+                common: photocraft_doc::FxCommon::new(BlendMode::Multiply, 0.75),
+                color: Color::BLACK,
+                angle: 120.0,
+                use_global_light: false,
+                distance: 6.0,
+                spread: 0.0,
+                size: 2.0,
+                contour: Contour::Linear,
+                anti_alias: false,
+                noise: 0.0,
+                knocks_out: true,
+            }));
+        }
+        doc.layers.push(layer);
+        doc
+    };
+
+    // Multiply: all four channels match with and without the drop shadow.
+    let plain = crate::render(&make_doc(BlendMode::Multiply, false), Rect::new(0, 0, 40, 40));
+    let with_fx = crate::render(&make_doc(BlendMode::Multiply, true), Rect::new(0, 0, 40, 40));
+    let (p0, p1) = (plain.get(20, 20), with_fx.get(20, 20));
+    for c in 0..4 {
+        assert!((p0[c] - p1[c]).abs() < 1e-4, "Multiply channel {c} inside fill: without fx {p0:?}, with fx {p1:?}");
+    }
+    assert!((p1[3] - 0.75).abs() < 1e-2, "expected ~0.75 alpha, not double-counted ~0.875: {p1:?}");
+
+    // Difference (the issue's example): alpha stays ~0.751 instead of double-counting to ~0.876.
+    let diff_plain = crate::render(&make_doc(BlendMode::Difference, false), Rect::new(0, 0, 40, 40));
+    let diff_fx = crate::render(&make_doc(BlendMode::Difference, true), Rect::new(0, 0, 40, 40));
+    let (d0, d1) = (diff_plain.get(20, 20), diff_fx.get(20, 20));
+    assert!((d0[3] - d1[3]).abs() < 1e-4, "Difference alpha inside fill: without fx {d0:?}, with fx {d1:?}");
+}
+
+/// #23867: Normal layer with Fill 0 % and a 50 % Multiply Color Overlay over a half-transparent
+/// backdrop (premerged because of `blends_inside`) ends at 0.75 alpha instead of double-counting
+/// the backdrop to 0.875.
+#[test]
+fn premerged_normal_layer_with_blending_interior_effect_preserves_backdrop_alpha() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let mut doc = Document::new("t", Size::new(24, 24), ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut bg = Surface::new(fmt);
+    bg.write_region(Rect::new(0, 0, 24, 24), &vec![0.5f32; 24 * 24 * 4]);
+    doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(fmt);
+    let mut px = Vec::with_capacity(12 * 12 * 4);
+    for _ in 0..12 * 12 {
+        px.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+    }
+    fg.write_region(Rect::new(6, 6, 18, 18), &px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.fill_opacity = 0.0;
+    layer.effects.items.push(Effect::ColorOverlay { common: photocraft_doc::FxCommon::new(BlendMode::Multiply, 0.5), color: Color::rgb(1.0, 0.5, 0.0) });
+    assert!(premerges_layer(&layer));
+    doc.layers.push(layer);
+
+    let out = crate::render(&doc, Rect::new(0, 0, 24, 24));
+    let p = out.get(12, 12);
+    assert!((p[3] - 0.75).abs() < 1e-2, "expected ~0.75 alpha, not double-counted ~0.875: {p:?}");
+}
+
+/// #23867: a translucent Normal Inside stroke on a premerged layer knocks out the layer inside its
+/// band while preserving the backdrop beneath it instead of dropping the backdrop's alpha.
+#[test]
+fn premerged_layer_translucent_inside_stroke_preserves_backdrop() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, FxCommon, FxPaint, Layer, LayerContent, StrokeFx, StrokePosition};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    for bg_alpha in [1.0f32, 0.5f32] {
+        let mut doc = Document::new("t", Size::new(24, 24), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        let mut bg = Surface::new(fmt);
+        let mut bg_px = Vec::with_capacity(24 * 24 * 4);
+        for _ in 0..24 * 24 {
+            bg_px.extend_from_slice(&[0.0, 1.0, 0.0, bg_alpha]);
+        }
+        bg.write_region(Rect::new(0, 0, 24, 24), &bg_px);
+        doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+        let mut fg = Surface::new(fmt);
+        let mut fg_px = Vec::with_capacity(12 * 12 * 4);
+        for _ in 0..12 * 12 {
+            fg_px.extend_from_slice(&[0.0, 0.0, 1.0, 1.0]);
+        }
+        fg.write_region(Rect::new(6, 6, 18, 18), &fg_px);
+        let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+        layer.blend = BlendMode::Multiply;
+        layer.effects.items.push(Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 0.2),
+            fill: Default::default(),
+            size: 4.0,
+            position: StrokePosition::Inside,
+            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+            overprint: false,
+        }));
+        assert!(premerges_layer(&layer));
+        doc.layers.push(layer);
+
+        let out = crate::render(&doc, Rect::new(0, 0, 24, 24));
+        // (7, 12) lies inside the 4 px inside stroke band (1 px from the left edge at x = 6).
+        let p = out.get(7, 12);
+        let expected = crate::psblend::composite(BlendMode::Normal, [0.0, 1.0, 0.0, bg_alpha], [1.0, 0.0, 0.0, 0.2], 1.0);
+        for c in 0..4 {
+            assert!((p[c] - expected[c]).abs() < 1e-2, "bg_alpha={bg_alpha} channel {c}: got {p:?}, expected {expected:?}");
+        }
+    }
+}
+
+/// #23867: in a Lab document, premerged coverage mixing blends edge pixels in CIELAB rather than sRGB.
+#[test]
+fn premerged_layer_in_lab_document_mixes_edge_coverage_in_cielab() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Fill, FxCommon, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let mut doc = Document::new("t", Size::new(16, 16), ColorMode::Lab, SampleType::U8);
+    let fmt = doc.pixel_format();
+    doc.layers.push(Layer::new("bg", LayerContent::Fill(Fill::Solid(Color::rgb(1.0, 0.0, 0.0)))));
+
+    let mut fg = Surface::new(fmt);
+    let mut fg_px = Vec::with_capacity(8 * 8 * 4);
+    for _ in 0..8 * 8 {
+        fg_px.extend_from_slice(&[1.0, 0.5, 0.5, 0.5]);
+    }
+    fg.write_region(Rect::new(4, 4, 12, 12), &fg_px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.blend = BlendMode::Multiply;
+    layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 1.0, 0.0) });
+    assert!(premerges_layer(&layer));
+    doc.layers.push(layer);
+
+    let out = crate::render(&doc, Rect::new(0, 0, 16, 16));
+    let p = out.get(8, 8);
+    let la = photocraft_color::convert::srgb_to_lab([1.0, 0.0, 0.0]);
+    let lb = photocraft_color::convert::srgb_to_lab([0.0, 1.0, 0.0]);
+    let expected = photocraft_color::convert::lab_to_srgb([0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1]), 0.5 * (la[2] + lb[2])]);
+    for c in 0..3 {
+        assert!((p[c] - expected[c]).abs() < 2e-2, "Lab edge channel {c}: got {p:?}, expected {expected:?}");
+    }
+    assert!((p[3] - 1.0).abs() < 1e-3, "Lab edge alpha: got {p:?}");
 }

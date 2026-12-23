@@ -17,7 +17,7 @@ fn print_fields(app: &mut PhotocraftApp, id: DialogId) -> &mut DialogFields {
 }
 
 /// Sets each member of the object `values` as the dialog's field of that name.
-fn set_fields(app: &mut PhotocraftApp, id: DialogId, values: Value) {
+pub(super) fn set_fields(app: &mut PhotocraftApp, id: DialogId, values: Value) {
     let fields = print_fields(app, id);
     for (key, value) in values.as_object().expect("an object") {
         fields.set(key.clone(), serde_json::from_value::<FieldValue>(value.clone()).expect("a field value"));
@@ -30,12 +30,28 @@ fn app() -> (Box<PhotocraftApp>, DialogId) {
 
 /// The Print dialog opened after a print that kept `paper` as its paper (what `file.print` remembers).
 fn app_remembering(paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
+    app_with_document(json!({"width": 120, "height": 80, "name": "Custom paper"}), paper)
+}
+
+/// The Print dialog over a new document made with the `file.new` params `document`, opened after a print that kept
+/// `paper` as its paper.
+pub(super) fn app_with_document(document: Value, paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
+    app_with_document_configured(document, paper, |_| {})
+}
+
+/// Print fixtures that type decimal numbers use a fixed number region.
+pub(super) fn app_with_document_in_en_us(document: Value, paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
+    app_with_document_configured(document, paper, |app| app.use_en_us_number_region_in_raw_ui())
+}
+
+fn app_with_document_configured(document: Value, paper: Option<Value>, configure: impl FnOnce(&mut PhotocraftApp)) -> (Box<PhotocraftApp>, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    configure(&mut app);
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() = Some(std::sync::Arc::new(|| {
         vec![craft::print::Printer { name: "Test native printer".into(), default: true, two_sided: None, description: String::new() }]
     }));
-    app.run("file.new", json!({"width": 120, "height": 80, "name": "Custom paper"})).unwrap();
+    app.run("file.new", document).unwrap();
     if let Some(paper) = paper {
         app.session.file_menu.last_print = Some(json!({ "paper": paper }));
     }
@@ -47,7 +63,7 @@ fn app_remembering(paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
 }
 
 /// No test in this binary asks the system spooler for its printers.
-fn assert_no_system_listing() {
+pub(super) fn assert_no_system_listing() {
     assert_eq!(photocraft_engine::print_cmds::system_printer_listings(), 0, "a test asked the system spooler for its printers");
 }
 
@@ -58,7 +74,7 @@ fn show(ui: &mut egui::Ui, app: &mut Box<PhotocraftApp>) {
     super::take(app, &ctx);
 }
 
-fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     harness_at_scale(app, 1.0)
 }
 
@@ -77,7 +93,7 @@ fn harness_at_scale(app: Box<PhotocraftApp>, pixels_per_point: f32) -> Harness<'
     h
 }
 
-fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
+pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     if let Some(node) = h.query_by_label(label) {
         node.click();
     } else {
@@ -86,32 +102,33 @@ fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.run_steps(3);
 }
 
-/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row near
-/// the end is not in the access tree until the wheel has brought it into view.
-fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
+enum PaperMenuDirection {
+    TowardEarlierSizes,
+    TowardLaterSizes,
+}
+
+/// The dropdown virtualizes its rows. Wheel toward the wanted option in the print catalog order
+/// until its access node is visible, then choose it through the actual popup.
+fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, direction: PaperMenuDirection) {
+    let lines = match direction {
+        PaperMenuDirection::TowardEarlierSizes => 3.0,
+        PaperMenuDirection::TowardLaterSizes => -3.0,
+    };
     for _ in 0..40 {
         if h.query_by_label(label).is_some() {
-            return;
+            break;
         }
         let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
         h.hover_at(list.center());
         h.event(Event::MouseWheel {
             source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -3.0),
+            delta: vec2(0.0, lines),
             phase: egui::TouchPhase::Move,
             modifiers: Modifiers::NONE,
         });
         h.run_steps(2);
     }
-    panic!("the row {label} never came into view");
-}
-
-/// Chooses an option from the open paper menu. The Japanese presets made the list longer than
-/// the dropdown shows, so it scrolls (and reopens where it was left): bring the row into view
-/// before clicking it.
-fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    reveal(h, label);
     h.get_by_label(label).click();
     h.run_steps(3);
 }
@@ -121,7 +138,7 @@ fn shown(h: &Harness<'_, Box<PhotocraftApp>>, text: &str) -> bool {
     h.query_all_by_label(text).next().is_some() || h.query_all_by_value(text).next().is_some()
 }
 
-fn enter_length(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, value: &str) {
+pub(super) fn enter_length(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, value: &str) {
     // The caption is a separate Label node with the same text; use the accessible SpinButton.
     let pos = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).rect().center();
     h.event(Event::PointerMoved(pos));
@@ -136,23 +153,31 @@ fn enter_length(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, value: &st
     h.run_steps(3);
 }
 
-fn fields(h: &Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> Map<String, Value> {
+pub(super) fn fields(h: &Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> Map<String, Value> {
     let open = h.state().framework.dialogs.open_dialogs();
     open.into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|v| v.as_object().cloned()).expect("the Print dialog's values")
 }
 
+/// Private (0700 whatever the umask) and unpredictable: the PDF writer follows symlinks.
+fn private_tempdir() -> tempfile::TempDir {
+    let builder = &mut tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
+    builder.tempdir().unwrap()
+}
+
 #[test]
 fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
-    let (mut app, id) = app();
-    let output = std::env::temp_dir().join(format!("pc-custom-paper-{}.pdf", std::process::id()));
+    let (mut app, id) = app_with_document_in_en_us(json!({"width": 120, "height": 80, "name": "Custom paper"}), None);
+    let tmp = private_tempdir();
+    let output = tmp.path().join("custom-paper.pdf");
     set_fields(&mut app, id, json!({"output": output.to_string_lossy(), "dryRun": true}));
     let mut h = harness(app);
     // The paper control has no label of its own: it shows the chosen preset's display name
     // ("Letter", "A4", …), while the dialog stores the engine key ("letter", "a4", …).
     click(&mut h, "Letter");
     assert!(shown(&h, "A4"), "the real preset menu must be open");
-    reveal(&mut h, "Custom");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], json!([612.0, 792.0]), "Custom starts at the current preset dimensions");
     click(&mut h, "Centimeters");
     click(&mut h, "Inches");
@@ -161,11 +186,11 @@ fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
     let edited = fields(&h, id);
     assert_eq!(edited["paper"], json!([522.0, 666.0]), "the engine takes points, not the displayed units");
     click(&mut h, "Custom");
-    choose_paper(&mut h, "A4");
+    choose_paper(&mut h, "A4", PaperMenuDirection::TowardEarlierSizes);
     assert_eq!(fields(&h, id)["paper"], "a4");
     assert!(!shown(&h, "Paper Width"));
     click(&mut h, "A4");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], edited["paper"], "returning from a preset restores the custom dimensions");
     click(&mut h, "Inches");
     click(&mut h, "Millimeters");
@@ -203,7 +228,7 @@ fn japanese_postcard_preset_is_chosen_from_the_paper_menu() {
     let mut h = harness(app);
     click(&mut h, "Letter");
     assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper menu must list the Japanese postcard");
-    choose_paper(&mut h, "はがき (100 × 148 mm)");
+    choose_paper(&mut h, "はがき (100 × 148 mm)", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], "postcard", "the preset is stored by its engine name");
     assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper control must show the chosen preset");
     assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
@@ -235,12 +260,13 @@ fn remembered_paper_alias_selects_the_canonical_preset() {
 #[test]
 fn invalid_custom_paper_is_rejected_without_printing_or_changing_the_document() {
     let (mut app, id) = app();
-    let output = std::env::temp_dir().join(format!("pc-invalid-custom-paper-{}.pdf", std::process::id()));
+    let tmp = private_tempdir();
+    let output = tmp.path().join("invalid-custom-paper.pdf");
     set_fields(&mut app, id, json!({"output": output.to_string_lossy()}));
     let before = app.session.active().unwrap().doc.clone();
     let mut h = harness(app);
     click(&mut h, "Letter");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     enter_length(&mut h, "Paper Width", "0");
     let edited = fields(&h, id);
     assert!(photocraft_engine::print_cmds::layout(&h.state().session.active().unwrap().doc, &Value::Object(edited), "file.print").is_err());

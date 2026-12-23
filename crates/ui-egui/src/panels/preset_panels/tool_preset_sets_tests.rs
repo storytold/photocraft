@@ -1,0 +1,226 @@
+//! #17820: the Tool Presets panel menu's preset sets. Reset and the bundled and saved sets ask OK / Cancel / Append and
+//! then whether to save first; Save Tool Presets… writes every preset and lists the file by name; Load appends; Replace
+//! asks to save and then loads in place of the list; a broken file is refused in an alert and changes nothing.
+// The scripted file service and real files are the desktop's.
+#![cfg(not(target_arch = "wasm32"))]
+
+use craft::host::{Picked, ScriptedFiles};
+use craft::ui::runtime::commands::CommandRef;
+use photocraft_engine::presets::tools::{builtin, print_size_set, type_set};
+use serde_json::json;
+use std::sync::Arc;
+
+use super::*;
+use crate::Services;
+use crate::dialogs::alerts;
+use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion};
+
+fn mine() -> Vec<ToolPreset> {
+    [("Mine brush", "brush"), ("Mine crop", "crop")]
+        .map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({"toolOptions": {"x": name}}) })
+        .into()
+}
+
+/// An app whose tool presets are [`mine`], with a held file service and a writer that really writes.
+fn app(files: &Arc<ScriptedFiles>) -> Box<PhotocraftApp> {
+    let services = Services {
+        files: Some(files.clone()),
+        write: Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.session.presets_mut().tool_presets = mine();
+    app
+}
+
+fn presets(app: &PhotocraftApp) -> Vec<ToolPreset> {
+    app.session.presets().tool_presets.clone()
+}
+
+/// Picks a row of the panel menu, as the dock does.
+fn pick(app: &mut PhotocraftApp, command: CommandRef) {
+    let ctx = app.ctx().clone();
+    assert!(tool_presets_run(app, &ctx, &command), "{command:?} is a Tool Presets menu command");
+}
+
+/// Answers the open question tagged `T` with `choice` ("proceed", "alternate" or "cancel").
+fn answer<T: std::any::Any>(app: &mut PhotocraftApp, choice: &str) {
+    let ctx = app.ctx().clone();
+    let id = alerts::prompt_tagged::<T>(app).unwrap_or_else(|| panic!("the {} question is open", std::any::type_name::<T>()));
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!(choice)).unwrap();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+/// The user answers the open file dialog with `picked`.
+fn choose(app: &mut PhotocraftApp, files: &ScriptedFiles, picked: Picked) {
+    files.answer(picked).expect("a file dialog is open");
+    app.poll_file_dialog();
+}
+
+/// The labels of the menu's rows, a separator as "-".
+fn row_labels(app: &PhotocraftApp) -> Vec<String> {
+    tool_presets_rows(app)
+        .into_iter()
+        .map(|row| match row {
+            PanelRow::Command(c) => tool_presets_title(ToolPresetsCommand::from_ref(&c).unwrap()).to_owned(),
+            PanelRow::Labelled(label, _) => label.as_str().to_owned(),
+            PanelRow::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_set_entries_follow_the_preset_manager_and_saved_sets_come_last_by_name() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    let rows = row_labels(&app);
+    let at = rows.iter().position(|r| r == "Preset Manager…").unwrap();
+    assert_eq!(
+        rows[at..],
+        [
+            "Preset Manager…",
+            "-",
+            "Reset Tool Presets…",
+            "Load Tool Presets…",
+            "Save Tool Presets…",
+            "Replace Tool Presets…",
+            "-",
+            "Convert to Brush Preset",
+            "Convert All to Brush Presets…",
+            "-",
+            "Print Size Presets",
+            "Type Size Presets"
+        ]
+        .map(String::from),
+        "no saved sets yet: the bundled sets end the menu"
+    );
+    for path in ["/sets/b set.pcpresets", "/sets/A set.pcpresets"] {
+        app.run("tool.presets.save", json!({"path": path, "listOnly": true})).unwrap();
+    }
+    let rows = row_labels(&app);
+    assert_eq!(rows[rows.len() - 4..], ["Type Size Presets", "-", "A set", "b set"].map(String::from), "each saved set by its file name, by name");
+    // The options bar's picker cannot name a saved set: its gear menu ends with the bundled sets.
+    let entries = tool_presets_menu_entries(&app);
+    assert_eq!(entries.last().and_then(|e| e.value()), Some(&ToolPresetsCommand::TypeSet), "{entries:?}");
+}
+
+#[test]
+fn reset_asks_to_replace_and_then_to_save_first() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+
+    pick(&mut app, ToolPresetsCommand::ResetPresets.into());
+    answer::<ReplaceQuestion>(&mut app, "cancel");
+    assert_eq!(presets(&app), mine(), "Cancel leaves the list");
+
+    pick(&mut app, ToolPresetsCommand::ResetPresets.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "cancel");
+    assert_eq!(presets(&app), mine(), "Cancel in the save question leaves the list too");
+
+    pick(&mut app, ToolPresetsCommand::ResetPresets.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "alternate");
+    assert_eq!(presets(&app), builtin(), "OK, then No: the defaults");
+
+    let mut app = self::app(&files);
+    pick(&mut app, ToolPresetsCommand::ResetPresets.into());
+    answer::<ReplaceQuestion>(&mut app, "alternate");
+    assert!(alerts::prompt_tagged::<SaveQuestion>(&app).is_none(), "Append asks nothing more");
+    let after = presets(&app);
+    assert_eq!(after[..mine().len()], mine()[..], "Append keeps the list");
+    assert_eq!(after.len(), mine().len() + builtin().len(), "and adds the defaults after it");
+}
+
+#[test]
+fn yes_saves_every_preset_lists_the_file_and_then_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Before reset.pcpresets").to_string_lossy().into_owned();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    // Current Tool Only hides the crop preset; the file still gets it.
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    remember_current_tool_only(&mut app, true);
+
+    pick(&mut app, ToolPresetsCommand::PrintSizeSet.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "proceed");
+    let asked = files.requests().pop().expect("Yes opens the save dialog");
+    assert_eq!(asked.file_name.as_deref(), Some(SUGGESTED_FILE), "{asked:?}");
+    assert_eq!(presets(&app), mine(), "nothing is replaced before the file is written");
+    choose(&mut app, &files, Picked::Paths(vec![path.clone().into()]));
+
+    assert_eq!(presets(&app), print_size_set(), "once saved, the set takes the list's place");
+    assert_eq!(photocraft_engine::presets::tools::saved_sets(&app.session), [("Before reset".to_string(), path.clone())]);
+    let mut other = photocraft_engine::Session::new();
+    other.execute("tool.presets.load", json!({"path": path, "mode": "replace"})).unwrap();
+    assert_eq!(other.presets().tool_presets, mine(), "the file holds every preset, the hidden one too");
+
+    // The saved set's row loads it back: Append adds it after the set.
+    let row = tool_presets_rows(&app)
+        .into_iter()
+        .find_map(|row| match row {
+            PanelRow::Labelled(label, command) if label.as_str() == "Before reset" => Some(command),
+            _ => None,
+        })
+        .expect("the saved set is listed at once");
+    pick(&mut app, row);
+    answer::<ReplaceQuestion>(&mut app, "alternate");
+    assert_eq!(presets(&app), [print_size_set(), mine()].concat());
+}
+
+#[test]
+fn a_cancelled_save_dialog_replaces_nothing() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    pick(&mut app, ToolPresetsCommand::TypeSet.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "proceed");
+    choose(&mut app, &files, Picked::Cancelled);
+    assert_eq!(presets(&app), mine());
+
+    pick(&mut app, ToolPresetsCommand::TypeSet.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "alternate");
+    assert_eq!(presets(&app), type_set());
+}
+
+#[test]
+fn load_appends_and_a_broken_file_is_refused_in_an_alert() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    let file = app.run("tool.presets.save", json!({})).unwrap();
+    let bytes = photocraft_engine::paint::tile::b64_decode(file["data"].as_str().unwrap()).unwrap();
+
+    pick(&mut app, ToolPresetsCommand::LoadPresets.into());
+    choose(&mut app, &files, Picked::Contents(vec![("/sets/Broken.pcpresets".into(), b"not a preset file".to_vec())]));
+    assert_eq!(alerts::alerts(&app).len(), 1, "a broken file is refused in an alert");
+    assert_eq!(presets(&app), mine(), "and changes nothing");
+    let ctx = app.ctx().clone();
+    for id in alerts::alerts(&app) {
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    }
+
+    pick(&mut app, ToolPresetsCommand::LoadPresets.into());
+    assert!(alerts::prompt_tagged::<ReplaceQuestion>(&app).is_none() && alerts::prompt_tagged::<SaveQuestion>(&app).is_none(), "Load asks nothing");
+    choose(&mut app, &files, Picked::Contents(vec![("/sets/Mine.pcpresets".into(), bytes.clone())]));
+    assert_eq!(presets(&app).len(), 2 * mine().len(), "Load appends, duplicates too");
+    assert_eq!(presets(&app)[..mine().len()], mine()[..]);
+}
+
+#[test]
+fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    let mut other = photocraft_engine::Session::new();
+    let file = other.execute("tool.presets.save", json!({})).unwrap();
+    let bytes = photocraft_engine::paint::tile::b64_decode(file["data"].as_str().unwrap()).unwrap();
+
+    pick(&mut app, ToolPresetsCommand::ReplacePresets.into());
+    assert!(alerts::prompt_tagged::<ReplaceQuestion>(&app).is_none(), "Replace asks no OK / Append question");
+    answer::<SaveQuestion>(&mut app, "alternate");
+    assert_eq!(presets(&app), mine(), "nothing changes before a file is chosen");
+    choose(&mut app, &files, Picked::Contents(vec![("/sets/Defaults.pcpresets".into(), bytes)]));
+    assert_eq!(presets(&app), builtin(), "the file's presets take the list's place");
+}

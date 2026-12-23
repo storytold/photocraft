@@ -128,3 +128,31 @@ fn dissolve_preview_is_what_ok_applies() {
     s.execute("edit.fade", p).unwrap();
     assert!(layer_pixels(&preview, &s).0 == active_pixels(&s).0, "the preview is what OK applies");
 }
+
+/// History States = 1 keeps no past row, yet Fade still blends the step back towards the state before it,
+/// named for the step, as with more states.
+#[test]
+fn fade_works_at_history_states_one() {
+    let p = json!({"opacity": 50, "mode": "normal"});
+    let mut reference = blocks_session(8);
+    reference.execute("image.adjustments.invert", json!({})).unwrap();
+    reference.execute("edit.fade", p.clone()).unwrap();
+
+    let mut s = blocks_session(8);
+    let (base, _) = active_pixels(&s);
+    s.active_mut().unwrap().history.max_states = 1;
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), 0, "limit 1 keeps only the current state");
+    let (top, _) = active_pixels(&s);
+    assert!(can_fade(&s).is_ok(), "Fade is available right after the step: {:?}", can_fade(&s));
+    assert_eq!(crate::cmd::edit_menu_cmds::fade_menu_label(&s), "Fade Invert…");
+    s.execute("edit.fade", p.clone()).unwrap();
+    let (faded, _) = active_pixels(&s);
+    assert!(faded != base && faded != top, "the step is blended halfway back");
+    assert!(faded == active_pixels(&reference).0, "the same blend as with more states");
+    assert_eq!(s.active().unwrap().history.undo_label().or(Some(s.active().unwrap().history.current_label())), Some("Fade Invert"));
+
+    // Fading again replaces the Fade: the blend is from the step's result again.
+    s.execute("edit.fade", json!({"opacity": 50, "mode": "normal"})).unwrap();
+    assert!(active_pixels(&s).0 == faded, "fading again blends the step's result, not the Fade's");
+}

@@ -115,6 +115,14 @@ impl GpuMemo {
     }
 }
 
+/// When a GPU compositor failure is remembered, as RFC 3339. Read from `web_time`, because `std::time::SystemTime::now`
+/// panics in the web build, and a compositor can fail there too. A clock before 1970 gives the epoch.
+pub fn timestamp_now() -> String {
+    let since_epoch = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
+    let secs = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX);
+    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, since_epoch.subsec_nanos()).unwrap_or_default().to_rfc3339()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

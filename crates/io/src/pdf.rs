@@ -5,8 +5,12 @@
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::Document;
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
 
 use crate::{ExportResult, IoError};
+
+const ARTBOARD_EXPORT_BUDGET: u64 = 1 << 30;
 
 mod shapes;
 mod text;
@@ -85,7 +89,7 @@ fn plates_of(doc: &Document, rect: photocraft_geom::Rect) -> Vec<SpotPlate> {
 fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
     enum Candidate<'a> {
         Ops(Vec<ContentOp>),
-        Text(text::PreparedText<'a>),
+        Text(Box<text::PreparedText<'a>>),
     }
     let mut candidates = Vec::new();
     if doc.icc_profile.is_none() {
@@ -124,7 +128,7 @@ fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFo
                     if repertoire.len() > 255 {
                         break;
                     }
-                    Candidate::Text(prepared)
+                    Candidate::Text(Box::new(prepared))
                 }
                 _ => break,
             };
@@ -176,6 +180,29 @@ pub fn export(doc: &Document, spot_plates: bool, ctl: &photocraft_raster::Interr
 /// PDF writer;
 /// without plates it is written as it is, and nothing when there is none.
 pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl: &photocraft_raster::Interrupt) -> std::result::Result<ExportResult, IoError> {
+    export_with_icc(doc, spot_plates, doc_xmp, true, ctl)
+}
+
+/// [`export_with`] with control over embedding the document profile in the page images.
+/// The document's profile remains available to the compositor even when it is not embedded.
+pub(crate) fn export_with_icc(
+    doc: &Document,
+    spot_plates: bool,
+    doc_xmp: Option<&str>,
+    embed_icc: bool,
+    ctl: &photocraft_raster::Interrupt,
+) -> std::result::Result<ExportResult, IoError> {
+    export_with_artboard_budget(doc, spot_plates, doc_xmp, embed_icc, ctl, ARTBOARD_EXPORT_BUDGET)
+}
+
+fn export_with_artboard_budget(
+    doc: &Document,
+    spot_plates: bool,
+    doc_xmp: Option<&str>,
+    embed_icc: bool,
+    ctl: &photocraft_raster::Interrupt,
+    artboard_budget: u64,
+) -> std::result::Result<ExportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let (w, h) = (usize::try_from(doc.size.width).unwrap_or(0), usize::try_from(doc.size.height).unwrap_or(0));
     if w == 0 || h == 0 {
@@ -203,17 +230,25 @@ pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let paper = if doc.mode == ColorMode::Cmyk { 0.0 } else { 1.0 };
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let icc = doc.icc_profile.as_ref().map(|p| p.to_vec());
+    let icc = doc.icc_profile.as_ref().filter(|_| embed_icc).map(|p| p.to_vec());
     let plate_count = if spot_plates { plate_channels(doc).count() } else { 0 };
     // Straight alpha, composited here over paper: white in RGB/Gray (1 = full light), zero ink
     // in CMYK (0 = paper).
-    let image_of = |values: &[f32], rect: photocraft_geom::Rect, device: usize| {
+    let image_of = |surface: &Surface, rect: Rect, device: usize| {
         let mut data = Vec::with_capacity((rect.width() as usize * rect.height() as usize).saturating_mul(device));
-        for px in values.chunks(n) {
-            let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
-            for v in px.iter().take(device) {
-                data.push(to8(v * a + paper * (1.0 - a)));
+        // Read one band of tile rows at a time so the page needs no full-size float copy.
+        let mut values = Vec::new();
+        let mut y = rect.y0;
+        while y < rect.y1 {
+            let band = Rect::new(rect.x0, y, rect.x1, y.saturating_add(TILE_SIZE).min(rect.y1));
+            surface.read_region_into(band, &mut values);
+            for px in values.chunks(n) {
+                let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                for v in px.iter().take(device) {
+                    data.push(to8(v * a + paper * (1.0 - a)));
+                }
             }
+            y = band.y1;
         }
         PrintImage { width: rect.width(), height: rect.height(), channels: device, data, icc: icc.clone() }
     };
@@ -229,7 +264,6 @@ pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl
     let artboards = doc.artboards();
     let (pages, vectors, selection_font) = if !artboards.is_empty() {
         // Every page's encoded pixels are kept until the PDF is assembled; bound that peak.
-        const MAX_PDF_EXPORT_BYTES: u64 = 1 << 30;
         let page_pixels: u64 = artboards.iter().fold(0u64, |bytes, (_, _, a)| bytes.saturating_add(rect_pixels(a.rect)));
         // A page keeps `device` bytes a pixel for its composite and one a pixel for each plate.
         let retained = page_pixels.saturating_mul((device.unwrap_or(0) + plate_count) as u64);
@@ -238,7 +272,7 @@ pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl
         let largest = artboards.iter().map(|(_, _, a)| rect_pixels(a.rect)).max().unwrap_or(0);
         let temporary = largest.saturating_mul(n as u64).saturating_mul(4).saturating_mul(2);
         let estimate = retained.saturating_add(temporary);
-        if estimate > MAX_PDF_EXPORT_BYTES {
+        if estimate > artboard_budget {
             return Err(IoError::Unsupported(format!(
                 "PDF export would need about {} MB for {} artboards; export them in smaller batches",
                 estimate >> 20,
@@ -268,7 +302,7 @@ pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl
                 one.layers.push(group);
                 // Render only this artboard's rect; the surface never holds the whole document.
                 let surface = photocraft_compose::composite_to_surface(&one, rect, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-                image_of(&surface.read_region(rect), rect, device)
+                image_of(&surface, rect, device)
             });
             pages.push(page_of(image, rect, Some((*name).to_string())));
         }
@@ -293,7 +327,7 @@ pub fn export_with(doc: &Document, spot_plates: bool, doc_xmp: Option<&str>, ctl
                 }
             }
             let surface = photocraft_compose::flatten_to_surface(&backdrop, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-            image_of(&surface.read_region(canvas), canvas, device)
+            image_of(&surface, canvas, device)
         });
         // The vector layers, bottom to top, in the document's pixel space (y down), over the
         // image and under the plates.

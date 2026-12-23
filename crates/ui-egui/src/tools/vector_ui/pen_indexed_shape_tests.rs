@@ -194,7 +194,7 @@ fn make_shape_with_the_pen_in_an_indexed_document_alerts_and_changes_nothing() {
 // ---------------------------------------------------------------------------------------------
 // Done when 3: Path mode still works in an Indexed Color document
 
-/// Drawing the path in Path mode is not refused: one Work Path, one History step, no alert.
+/// Drawing the path in Path mode is not refused: the Work Path with one subpath, one step per click, no alert.
 #[test]
 fn the_pen_still_draws_a_work_path_in_an_indexed_document() {
     let mut h = indexed_bar(Tool::Pen);
@@ -204,7 +204,8 @@ fn the_pen_still_draws_a_work_path_in_an_indexed_document() {
     assert_eq!(drawn.subpaths.len(), 1);
     assert_eq!(drawn.subpaths[0].knots.len(), 4);
     assert!(drawn.subpaths[0].closed, "the click back on the first anchor closed it");
-    assert_eq!(steps(&h), before + 1, "one History step");
+    // #12890: the square's four corners and its closing click are five steps, not one for the finished path.
+    assert_eq!(steps(&h), before + 5, "one History step per click");
     assert!(alerts(h.state()).is_empty(), "no alert for drawing a path");
     assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Path);
 }
@@ -257,15 +258,13 @@ fn make_shape_still_turns_a_work_path_into_a_shape_layer_in_rgb() {
 // ---------------------------------------------------------------------------------------------
 // Not measured cases keep today's behaviour: the other pens and the other tools
 
-/// The Freeform Pen and the Curvature Pen in Indexed Color were not measured: Shape is still chosen
-/// in the dropdown they share with the Pen.
+/// The Curvature Pen in Indexed Color was not measured: Shape is still chosen in the dropdown it
+/// shares with the Pen. The Freeform Pen stays in Path mode there (#12840).
 #[test]
 fn another_pen_still_chooses_shape_in_an_indexed_document() {
-    for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-        let mut h = indexed_bar(tool);
-        pick_mode(&mut h, "Shape");
-        assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape, "{tool:?}: not measured, today's behaviour");
-    }
+    let mut h = indexed_bar(Tool::CurvaturePen);
+    pick_mode(&mut h, "Shape");
+    assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape, "not measured, today's behaviour");
 }
 
 /// Make: Shape with the Curvature Pen and with the Rectangle tool in an Indexed Color document still

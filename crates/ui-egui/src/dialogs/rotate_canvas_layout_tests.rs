@@ -143,11 +143,8 @@ fn a_scrub_of_the_angle_label_moves_the_angle() {
     assert_eq!((left * 100.0).round() / 100.0, left, "two decimals at most");
 }
 
-/// The reference application moves the angle 1° a point of drag on its label (30° and 50 px give 80°), while the arrow
-/// keys move it by hundredths. The framework's number field scrubs by its key step, so this waits for a scrub step of
-/// its own in craft's `NumberField`.
+/// Dragging the Angle label moves it 1° per point, independently of the arrow keys' hundredth-degree step.
 #[test]
-#[ignore = "needs a scrub step apart from the arrow-key step in craft's NumberField"]
 fn a_50_point_scrub_of_the_angle_label_turns_30_into_80() {
     let (mut h, id) = dialog();
     set_angle(&mut h, id, 30.0);

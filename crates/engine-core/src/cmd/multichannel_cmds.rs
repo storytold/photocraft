@@ -1,9 +1,10 @@
 //! Image › Mode › Multichannel, and conversions out of it.
 //!
-//! A Multichannel document has no layers: its image is a set of ink channels, kept as spot
-//! channels in [`Document::channels`] (value = ink density, 1 = solid; the compositor prints them
-//! over white, see `photocraft_compose::multichannel`). Like Photoshop the conversion flattens and
-//! turns each colour channel into an ink:
+//! A Multichannel document's image is a set of ink channels, kept as spot channels in
+//! [`Document::channels`] (value = ink density, 1 = solid; the compositor prints them over white,
+//! see `photocraft_compose::multichannel`). The conversion retains a locked Background row with
+//! no pixels of its own, so it does not cover those inks. Like Photoshop the conversion flattens
+//! and turns each colour channel into an ink:
 //!
 //! * RGB → Cyan, Magenta, Yellow (the red, green and blue data read as ink: density = 1 − value);
 //! * CMYK → Cyan, Magenta, Yellow, Black (the plates as they are);
@@ -120,9 +121,12 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 }
 
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
+    // The conversion changes the Channels view (every ink's eye comes on, every ink is targeted); undo brings back the view it started from.
+    let view_before = crate::channel_cmds::view_before_step(s);
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);
     };
+    let target_before = view.0;
     let names = s.edit("Multichannel", |doc, active| {
         // Every ink is built as dense planes over the whole canvas (the flattened image, its
         // colour planes, the inverted densities and each clamped channel), however few tiles
@@ -151,9 +155,14 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
             channels.push(ch);
         }
         doc.channels = channels;
-        doc.layers.clear();
-        *active = None;
         doc.mode = ColorMode::Multichannel;
+        // The image stays in its channels. An opaque layer would cover the compositor's ink
+        // backdrop, so the Background row uses a sparse, transparent surface at this depth.
+        let mut background = Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        *active = Some(background.id);
+        doc.layers = vec![background].into();
         doc.quick_mask = None;
         doc.color_table = None;
         doc.duotone = None;
@@ -163,6 +172,33 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     // The alpha channels moved behind the inks.
     let map: Vec<Option<usize>> = (0..old).map(|i| Some(i + names.len())).collect();
     remap_view(s, view, &map);
+    // The inks are the image now: as the reference leaves it after Image › Mode › Multichannel,
+    // every ink has its eye on (#19850). A targeted alpha channel stays targeted (#7002); when the
+    // composite was the target, which has no row there, every ink is the target instead.
+    // The alpha channels behind the inks keep the eyes `remap_view` gave them.
+    if let Some(st) = s.active_mut() {
+        for i in 0..names.len() {
+            st.channel_view.set_alpha_visible(i, true);
+        }
+        // The composite was the target: every ink is, as every colour channel is in RGB.
+        // `remap_view` already folded a colour-channel target into the composite, so this reads
+        // the target from before the conversion: a colour channel stays one ink, the one at its
+        // index, and only the composite fans out to every ink.
+        match (target_before, st.channel_view.target) {
+            (ChannelTarget::Color(k), ChannelTarget::Composite) if k < names.len() => st.channel_view.target = ChannelTarget::Alpha(k),
+            (_, ChannelTarget::Composite) => {
+                st.channel_view.target = ChannelTarget::Alpha(0);
+                st.channel_view.all_inks = true;
+            }
+            _ => {}
+        }
+        crate::channel_cmds::fix_view(st);
+    }
+    // The eyes, target and `all_inks` above are set after the edit, so redo needs them kept too.
+    let after = s.active().map(|st| Box::new(st.channel_view.clone()));
+    if let Some(after) = after {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 
@@ -199,7 +235,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         return Err(EngineError::NoDocument);
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
-    let how = s.edit("Mode Change", |doc, active| {
+    let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
@@ -259,6 +295,72 @@ pub fn ink_names(doc: &Document) -> Vec<String> {
     doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.name.clone()).collect()
 }
 
+/// The ink (spot) channels of a Multichannel image, in order, to write into.
+pub fn inks_mut(doc: &mut Document) -> impl Iterator<Item = &mut Surface> {
+    doc.channels.iter_mut().filter(|c| c.spot.is_some()).map(|c| &mut c.surface)
+}
+
+/// The ink channels (indices into [`Document::channels`]) that a Type commit fills in a
+/// Multichannel document (#17919), or `None` when the commit keeps today's behaviour: the document
+/// must be an 8-bit Multichannel image with no Quick Mask, whose only layers besides the working
+/// type layer `besides` are the empty Background row, and whose targeted channel is the composite
+/// (every ink is active) or one ink. A layer mask, a colour channel or a plain alpha channel as the
+/// target, and 16- or 32-bit documents, are not measured.
+pub fn active_inks(st: &crate::DocState, besides: Option<photocraft_doc::LayerId>) -> Option<Vec<usize>> {
+    let doc = &st.doc;
+    if doc.mode != ColorMode::Multichannel || doc.depth != photocraft_color::SampleType::U8 || doc.quick_mask.is_some() {
+        return None;
+    }
+    let only_background = doc.layers.iter().filter(|l| Some(l.id) != besides).all(|l| {
+        doc.is_background(l.id)
+            && l.surface().is_some_and(|surface| {
+                surface.format() == doc.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            })
+    });
+    if !only_background {
+        return None;
+    }
+    let inks: Vec<usize> = doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    match st.channel_view.target {
+        ChannelTarget::Composite if !inks.is_empty() => Some(inks),
+        ChannelTarget::Alpha(i) if inks.contains(&i) && st.channel_view.all_inks => Some(inks),
+        ChannelTarget::Alpha(i) if inks.contains(&i) => Some(vec![i]),
+        _ => None,
+    }
+}
+
+/// Prints `coverage` (0..=1 over `area`, row by row) as 100 % ink into the ink channels `inks`:
+/// each pixel's density moves towards solid by its coverage, times the selection's own coverage
+/// when `clip` is given, so an existing selection clips the fill. The part of `area` off the canvas
+/// has no ink to print on and is left out.
+pub fn fill_inks_with_coverage(doc: &mut Document, inks: &[usize], coverage: &[f32], area: photocraft_geom::Rect, clip: Option<&Surface>) {
+    let canvas = area.intersect(&doc.bounds());
+    if canvas.is_empty() || coverage.len() != area.width() as usize * area.height() as usize {
+        return;
+    }
+    let width = area.width() as usize;
+    let (cw, ch) = (canvas.width() as usize, canvas.height() as usize);
+    let mut alpha = Vec::with_capacity(cw * ch);
+    for y in canvas.y0..canvas.y1 {
+        let row = (y - area.y0) as usize * width;
+        for x in canvas.x0..canvas.x1 {
+            let c = coverage[row + (x - area.x0) as usize];
+            alpha.push(c * clip.map_or(1.0, |m| m.sample_channel(x, y, 0)));
+        }
+    }
+    for &i in inks {
+        let Some(channel) = doc.channels.get_mut(i) else { continue };
+        let surface = &mut channel.surface;
+        let mut density = surface.read_region(canvas);
+        for (d, a) in density.iter_mut().zip(&alpha) {
+            *d += (1.0 - *d) * a.clamp(0.0, 1.0);
+        }
+        surface.write_region(canvas, &density);
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "image.mode.multichannel",
@@ -274,3 +376,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "multichannel_background_tests.rs"]
+mod background_tests;

@@ -1,4 +1,6 @@
 use photocraft_color::SampleType;
+use photocraft_engine::brush_cmds::LiveStrokeExt;
+use photocraft_engine::retouch_cmds::LiveRetouchExt;
 use photocraft_engine::{Session, brush_cmds::LiveStroke, channel_cmds::ChannelTarget, color_channels};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -102,14 +104,19 @@ fn adjustments_filters_and_drawing_preserve_other_encoded_components() {
     let mut cases: Vec<_> = commands.iter().enumerate().map(|(c, (cmd, p))| (modes[c % 3], depths[(c + c / 3) % 3], *cmd, p.clone())).collect();
     cases.push(("rgb", 32, "paint.colorReplacement", commands[17].1.clone()));
     cases.push(("cmyk", 8, "paint.artHistoryBrush", commands[20].1.clone()));
+    cases.push(("rgb", 8, "paint.backgroundEraser", commands.iter().find(|(c, _)| *c == "paint.backgroundEraser").unwrap().1.clone()));
     for (mode, depth, cmd, p) in &cases {
         let (mode, depth) = (*mode, *depth);
         let mut s = setup(mode, depth);
         subset(&mut s);
         let before = surface(&s);
         // Color Replacement refuses 32-bit RGB (#11923), the Art History Brush every depth
-        // but 8 bits (#12637), as the reference application does.
-        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32) || (*cmd == "paint.artHistoryBrush" && depth != 8) {
+        // but 8 bits (#12637), the Background Eraser 32 bits (#11912) and a partial colour-channel
+        // target in RGB (#18096), as the reference application does.
+        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32)
+            || (*cmd == "paint.artHistoryBrush" && depth != 8)
+            || (*cmd == "paint.backgroundEraser" && (depth == 32 || mode == "rgb"))
+        {
             assert!(s.execute(cmd, p.clone()).is_err(), "{mode} {depth} {cmd} is refused");
             assert_eq!(surface(&s), before, "{mode} {depth} {cmd}: nothing changed");
             continue;
@@ -239,6 +246,16 @@ fn unsupported_geometric_edits_and_camera_raw_fail_before_modification() {
 }
 
 #[test]
+fn absolute_placement_is_refused_on_several_colour_channels() {
+    let mut s = setup("rgb", 8);
+    subset(&mut s);
+    let before = surface(&s);
+    assert!(!s.is_enabled("layer.setPosition"));
+    assert!(s.execute("layer.setPosition", json!({"x": 2, "y": 3})).is_err());
+    assert_eq!(surface(&s), before);
+}
+
+#[test]
 fn native_float_payloads_survive_unselected_component_restoration() {
     // Exercise the low-level helper directly with raw HDR, signed zero and NaN payloads.
     let fmt = photocraft_color::PixelFormat::RGBA32F;
@@ -329,7 +346,9 @@ fn explicit_layer_restriction_protects_the_layer_actually_edited() {
 }
 
 #[test]
-fn background_eraser_on_an_opaque_background_edits_only_selected_channels() {
+fn background_eraser_refuses_a_partial_channel_target_on_an_opaque_background() {
+    // A channel target short of the composite refuses the tool (#18096), the opaque Background
+    // included: the preview and the command both fail and nothing is written.
     for depth in [8, 16, 32] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width":32,"height":24,"depth":depth})).unwrap();
@@ -337,15 +356,16 @@ fn background_eraser_on_an_opaque_background_edits_only_selected_channels() {
         subset(&mut s);
         let before = surface(&s);
         let id = s.active().unwrap().active_layer.unwrap();
+        let steps = s.active().unwrap().history.past_len();
         let p = json!({"points":[[12,12]],"size":12,"hardness":1,"tolerance":100});
-        let live = photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).unwrap();
-        let shown = live.doc.layer(id).unwrap().surface().unwrap().clone();
-        s.execute("paint.backgroundEraser", p).unwrap();
-        let after = surface(&s);
-        unchanged(&before, &after);
-        assert!(before != after, "depth {depth}");
-        assert!(shown == after, "preview depth {depth}");
-        assert_eq!(before.format(), after.format());
+        assert!(photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).is_err(), "preview depth {depth}");
+        let err = s.execute("paint.backgroundEraser", p).unwrap_err().to_string();
+        // A 32-bit document is refused for its depth (#11912) before its target is looked at.
+        let expected = if depth == 32 { photocraft_engine::eraser_cmds::BACKGROUND_ERASER_32BIT_ERROR } else { "target channels do not cover the composite" };
+        assert!(err.contains(expected), "depth {depth}: {err}");
+        assert!(before == surface(&s), "depth {depth}: nothing erased");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "depth {depth}: no History step");
+        assert_eq!(before.format(), surface(&s).format());
         assert!(s.active().unwrap().doc.is_background(id));
     }
 }
@@ -694,11 +714,14 @@ fn first_single_channel_retouch_preview_preserves_every_other_sample() {
         s.execute("channel.target", json!({"channel":{"color":0}})).unwrap();
         let before = surface(&s);
         let p = json!({"points":[[6,7,1],[23,15,0.7]],"size":9,"color":"#ffffff","tolerance":100});
-        let live = if cmd == "paint.colorReplacement" {
-            photocraft_engine::brush_cmds::live_color_replacement(&s, &p).unwrap()
-        } else {
-            photocraft_engine::retouch_cmds::LiveDab::begin(&s, cmd, &p).unwrap()
-        };
+        // Color Replacement refuses one colour channel, preview and commit alike (#17783).
+        if cmd == "paint.colorReplacement" {
+            assert!(photocraft_engine::brush_cmds::live_color_replacement(&s, &p).is_err());
+            assert!(s.execute(cmd, p).is_err());
+            assert_eq!(surface(&s), before);
+            continue;
+        }
+        let live = photocraft_engine::retouch_cmds::LiveDab::begin(&s, cmd, &p).unwrap();
         let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
         for y in 0..24 {
             for x in 0..32 {
@@ -707,9 +730,7 @@ fn first_single_channel_retouch_preview_preserves_every_other_sample() {
                 }
             }
         }
-        if cmd != "paint.colorReplacement" {
-            s.offer_live_dab(live).unwrap();
-        }
+        s.offer_live_dab(live).unwrap();
         s.execute(cmd, p).unwrap();
     }
 }
@@ -917,18 +938,23 @@ fn rgb_component_exposure_uses_the_document_transfer_at_all_depths() {
 }
 
 #[test]
-fn color_replacement_live_preview_forwards_explicit_component_and_pixel_targets() {
-    for target in [json!({"colors":[1]}), json!("pixels")] {
-        // 16-bit: Color Replacement refuses 32-bit RGB (#11923).
-        let mut s = flat_rgb_at(16);
-        subset(&mut s);
-        let params = json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"mode":"luminosity","color":"#ffffff","seed":42,"target":target});
-        let live = photocraft_engine::brush_cmds::live_color_replacement(&s, &params).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        let preview = live.doc.layer(id).unwrap().surface().unwrap().clone();
-        s.execute("paint.colorReplacement", params).unwrap();
-        assert_eq!(surface(&s), preview);
-    }
+fn color_replacement_live_preview_forwards_pixel_targets_and_refuses_single_components() {
+    // 16-bit: Color Replacement refuses 32-bit RGB (#11923).
+    let mut s = flat_rgb_at(16);
+    subset(&mut s);
+    let params = |target| json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"mode":"luminosity","color":"#ffffff","seed":42,"target":target});
+    // One colour component is refused, preview and commit alike (#17783).
+    let one = params(json!({"colors":[1]}));
+    let before = surface(&s);
+    assert!(photocraft_engine::brush_cmds::live_color_replacement(&s, &one).is_err());
+    assert!(s.execute("paint.colorReplacement", one).is_err());
+    assert_eq!(surface(&s), before);
+    let pixels = params(json!("pixels"));
+    let live = photocraft_engine::brush_cmds::live_color_replacement(&s, &pixels).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let preview = live.doc.layer(id).unwrap().surface().unwrap().clone();
+    s.execute("paint.colorReplacement", pixels).unwrap();
+    assert_eq!(surface(&s), preview);
 }
 
 #[test]
@@ -1027,11 +1053,14 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("image.adjustments.shadowsHighlights", json!({"shadowAmount":50})),
         ("filter.lensCorrection", json!({"distortion":20})),
         ("paint.magicEraser", json!({"x":10,"y":10,"tolerance":255})),
-        ("paint.backgroundEraser", json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100})),
+        // The Background Eraser refuses a partial colour-channel target (#18096); it resolves a
+        // named layer with the composite in its own test below.
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        let mut s = setup("rgb", 32);
+        // A 32-bit document refuses the Background Eraser (#11912) and Shadows/Highlights (#26564):
+        // they are checked at 16 bits.
+        let mut s = setup("rgb", if matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights") { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);
@@ -1047,6 +1076,22 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         unchanged(&before, changed);
         assert!(&before != changed, "{command} must change the named layer");
     }
+}
+
+#[test]
+fn the_background_eraser_resolves_a_named_layer_on_the_composite() {
+    // A 32-bit document refuses the Background Eraser (#11912): it is checked at 16 bits.
+    let mut s = setup("rgb", 16);
+    let id = s.active().unwrap().active_layer.unwrap();
+    let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let before = surface(&s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color":"#333333"})).unwrap();
+    let active = surface(&s);
+    s.execute("paint.backgroundEraser", json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"layer":name})).unwrap();
+    assert!(surface(&s) == active, "the active layer is untouched");
+    let changed = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert!(&before != changed, "the named layer is edited");
 }
 
 #[test]

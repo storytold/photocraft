@@ -13,11 +13,19 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The comp footer and row actions act on: the panel selection if still valid, else the last
-/// applied comp.
+/// The comp footer and row actions act on: the panel selection if it was made on this document and is still
+/// valid, else the last applied comp. Comp ids are numbered per document, so a selection made on another one
+/// is not this document's.
 pub fn target(app: &PhotocraftApp) -> Option<u32> {
     let doc = &app.session.active()?.doc;
-    app.ui.layer_comp_selected.filter(|id| doc.comp(*id).is_some()).or(doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()))
+    let selected = app.ui.layer_comp_selected.filter(|_| app.ui.layer_comp_selected_doc == Some(doc.id));
+    selected.filter(|id| doc.comp(*id).is_some()).or(doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()))
+}
+
+/// Selects `comp` (or nothing) in the Layer Comps panel, for the active document.
+pub fn select(app: &mut PhotocraftApp, comp: Option<u32>) {
+    app.ui.layer_comp_selected_doc = app.session.active().map(|st| st.doc.id);
+    app.ui.layer_comp_selected = comp;
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -101,7 +109,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let events = panel.show(ui).events;
     if selected != shown {
-        app.ui.layer_comp_selected = selected.map(|id| id as u32);
+        select(app, selected.map(|id| id as u32));
     }
 
     for event in events {
@@ -112,11 +120,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     run(app, "layerComp.restoreLastDocumentState", json!({}));
                 }
             }
-            LayerCompsEvent::Select(id) => app.ui.layer_comp_selected = Some(id as u32),
+            LayerCompsEvent::Select(id) => select(app, Some(id as u32)),
             LayerCompsEvent::Apply(comp) => run(app, "layerComp.apply", json!({ "comp": comp })),
             LayerCompsEvent::Rename { comp, name, .. } => run(app, "layerComp.rename", json!({ "comp": comp, "name": name })),
             LayerCompsEvent::Reorder { comp, index, .. } => {
-                app.ui.layer_comp_selected = Some(comp as u32);
+                select(app, Some(comp as u32));
                 run(app, "layerComp.reorder", json!({ "comp": comp, "index": index }));
             }
             LayerCompsEvent::SetOption { comps, option, edit, .. } => {
@@ -130,10 +138,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));
-                app.ui.layer_comp_selected = app.session.active().and_then(|d| d.doc.last_applied_comp);
+                let last = app.session.active().and_then(|d| d.doc.last_applied_comp);
+                select(app, last);
             }
             LayerCompsEvent::Delete(comp) => run(app, "layerComp.delete", json!({ "comp": comp })),
             _ => {}
         }
     }
 }
+
+#[cfg(test)]
+#[path = "comps_panel_height_tests.rs"]
+mod comps_panel_height_tests;

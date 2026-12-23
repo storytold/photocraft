@@ -7,7 +7,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 /// Build native-depth colour pixels and three independent gray targets with contrasting samples.
-fn session(mode: ColorMode, depth: SampleType) -> Session {
+fn gray_fixture(mode: ColorMode, depth: SampleType) -> Document {
     let mut doc = Document::new("Target picker", Size::new(32, 32), mode, depth);
     let mut pixels = Surface::new(PixelFormat::new(mode, depth, true));
     let mut values = vec![0.0; mode.color_channels() + 1];
@@ -17,17 +17,25 @@ fn session(mode: ColorMode, depth: SampleType) -> Session {
     gray.fill_rect(doc.bounds(), &[0.25]);
     let mut layer = Layer::new("Pixels", LayerContent::Raster(pixels));
     layer.mask = Some(LayerMask { surface: gray.clone(), ..LayerMask::reveal_all() });
-    let id = layer.id;
     doc.layers.push(layer);
     let mut alpha = AlphaChannel::new("Spot ink", gray.clone());
     alpha.spot = Some((Color::rgb(0.2, 0.4, 0.6), 0.8));
     doc.channels.push(alpha);
     doc.quick_mask = Some(AlphaChannel::new("Quick Mask", gray));
+    doc
+}
+
+fn session_for(doc: Document, target: ChannelTarget) -> Session {
+    let layer = doc.layers[0].id;
     let mut s = Session::new();
     s.add_document(doc, None);
-    s.select_layer(id).unwrap();
-    s.active_mut().unwrap().channel_view.target = ChannelTarget::Color(0);
+    s.select_layer(layer).unwrap();
+    s.active_mut().unwrap().channel_view.target = target;
     s
+}
+
+fn session(mode: ColorMode, depth: SampleType) -> Session {
+    session_for(gray_fixture(mode, depth), ChannelTarget::Color(0))
 }
 
 /// Read the explicitly addressed gray plane for before/after pixel comparisons.
@@ -240,27 +248,19 @@ fn gray_tone_records_do_not_leak_from_rgb_channels() {
                 .enumerate()
         {
             let depth = [SampleType::U8, SampleType::U16, SampleType::F32][(mi + ti) % 3];
+            // Each style starts from the same sampled planes in its own clean and contaminated sessions.
+            let mut before = gray_fixture(mode, depth);
+            let patch = Rect::from_xywh(4, 4, 1, 1);
+            before.layers[0].mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
+            before.channels[0].surface.fill_rect(patch, &[0.125]);
+            before.quick_mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
+
             // Each style runs one (sampled, explicit) pair, rotating with (2 * mode + target + style): every style sees
             // all four flag pairs across the cases, and at every depth it sees both sampled and both explicit values.
             for (si, style) in ["levels", "points", "pencil"].into_iter().enumerate() {
                 let (sampled, explicit) = [(false, false), (false, true), (true, false), (true, true)][(2 * mi + ti + si) % 4];
-                let mut clean = session(mode, depth);
-                clean.active_mut().unwrap().channel_view.target = panel;
-                clean
-                    .edit("Vary gray samples", |doc, _| {
-                        let patch = Rect::from_xywh(4, 4, 1, 1);
-                        doc.layers[0].mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
-                        doc.channels[0].surface.fill_rect(patch, &[0.125]);
-                        doc.quick_mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
-                        Ok(())
-                    })
-                    .unwrap();
-                let before = clean.active().unwrap().doc.clone();
-                let layer = clean.active().unwrap().active_layer.unwrap();
-                let mut dirty = Session::new();
-                dirty.add_document((*before).clone(), None);
-                dirty.select_layer(layer).unwrap();
-                dirty.active_mut().unwrap().channel_view.target = panel;
+                let mut clean = session_for(before.clone(), panel);
+                let mut dirty = session_for(before.clone(), panel);
                 let kind = if style == "levels" { "levels" } else { "curves" };
                 let mut params = if kind == "levels" { json!({"gamma":2}) } else { json!({"points":[[0,255],[255,0]],"pencil":style == "pencil"}) };
                 if explicit {

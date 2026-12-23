@@ -704,3 +704,30 @@ fn an_unchanged_lab_tone_shift_preserves_native_cmyk_samples() {
         assert_eq!(raw(&s), before, "an unchanged tone operation must not re-separate CMYK, depth {depth}");
     }
 }
+
+/// A recorded one-stop Gradient Map loads and plays in the direct and the legacy form, and the
+/// direct form saves its recorded descriptor back unchanged (#14704).
+#[test]
+fn a_recorded_one_stop_gradient_map_loads_and_plays() {
+    let mut direct = gradient();
+    list(object(&mut direct, "Grad"), "Clrs").truncate(1);
+    let D::Descriptor(stop) = &mut list(object(&mut direct, "Grad"), "Clrs")[0] else { panic!("stop") };
+    stop.items[2].1 = D::Integer(1536);
+    object(stop, "Clr ").items[1].1 = D::Double(255.0);
+    object(stop, "Clr ").items[2].1 = D::Double(0.0);
+    let legacy = Descriptor::new("GdMp").with("Grad", D::Descriptor(object(&mut direct.clone(), "Grad").clone()));
+    for (event, descriptor) in [(*b"GrMp", direct), (*b"GdMp", legacy)] {
+        let mut s = Session::new();
+        let loaded = s.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&bytes(event, descriptor.clone()))})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+        s.execute("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+        play(&mut s);
+        let state = s.active().unwrap();
+        assert_eq!(state.doc.layers[0].surface().unwrap().pixel(0, 0), [0.0, 1.0, 0.0, 1.0], "{}", String::from_utf8_lossy(&event));
+        if event == *b"GrMp" {
+            let item = saved(&s);
+            assert_eq!(item.event, AtnEvent::Code(event));
+            assert_eq!(item.descriptor, Some(descriptor));
+        }
+    }
+}

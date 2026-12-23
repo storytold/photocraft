@@ -22,6 +22,12 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
             app.run("layer.smartObjects.convertToSmartObject", json!({})).map(|_| ())
         }
         Kind::Fill => app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).map(|_| ()),
+        Kind::Generative => {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+            make_generative(&mut app);
+            Ok(())
+        }
     }
     .unwrap();
     // A new fill layer targets its mask (Photoshop); painting its content means targeting the
@@ -30,6 +36,29 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
     app.sync_mask_targets();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
     app
+}
+
+/// Makes the active layer a generative layer showing its first variation, as Generative Fill's
+/// result lands (no command makes one without the AI service): its pixels and an inverted copy.
+pub(super) fn make_generative(app: &mut PhotocraftApp) {
+    use photocraft_engine::EngineError;
+    app.session
+        .edit("Generative Fill", |doc, active| {
+            let id = active.ok_or(EngineError::NoDocument)?;
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let shown = l.surface().cloned().ok_or(EngineError::NoLayer(id))?;
+            let mut other = shown.clone();
+            other.map_color(|v| 1.0 - v);
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a green field", vec![shown, other])));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Whether the active layer keeps generative variations.
+pub(super) fn generative(app: &PhotocraftApp) -> bool {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().generative.is_some()
 }
 
 pub(super) fn active_content(app: &PhotocraftApp) -> &'static str {
@@ -91,6 +120,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(past(&app), before, "nothing happens until the answer");
             answer(&mut app, id);
             assert_eq!(active_content(&app), "Pixel");
+            assert!(!generative(&app), "{kind:?}/{tool:?}: a rasterized layer keeps no variations");
             assert_eq!(past(&app), before + 1, "{kind:?}/{tool:?}: rasterize only, the held click is not replayed");
             // The held click left no paint; the next click paints.
             let st = app.session.active().unwrap();
@@ -104,6 +134,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(active_content(&app), "Pixel");
             app.session.undo();
             assert_eq!(active_content(&app), kind_name(kind));
+            assert_eq!(generative(&app), kind == Kind::Generative, "{kind:?}/{tool:?}: undo brings the variations back");
         }
     }
 }
@@ -114,6 +145,8 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::Shape => "Shape",
         Kind::SmartObject => "Smart Object",
         Kind::Fill => "Fill",
+        // A generative layer is a pixel layer that keeps its variations: `generative` tells them apart.
+        Kind::Generative => "Pixel",
     }
 }
 
@@ -181,6 +214,61 @@ fn a_stale_prompt_fails_gracefully() {
     answer(&mut app, id);
     assert!(app.ui.status_error, "OK reports why nothing happened: {}", app.ui.status);
     assert_eq!(past(&app), before);
+}
+
+/// Review round: the prompt names its layer by number, and a document read back from a file keeps the
+/// layer ids stored in it, so two open documents can hold the same number. A brush press in one
+/// document whose question is answered while another document is active writes in neither of them.
+#[test]
+fn a_document_switch_while_the_prompt_is_up_rasterizes_nothing() {
+    let mut app = app_with(Kind::Type);
+    app.ui.tool = Tool::Brush;
+    let mine = app.session.active_index().unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    click(&mut app, 30.0, 20.0);
+    let id = prompt(&app).expect("the press opened the prompt");
+    // A second document made from the bytes of the first: its layers keep the ids stored in the file,
+    // so the same number names a Type layer there too, and that layer is active there.
+    let bytes = photocraft_format::save_to_bytes(&app.session.active().unwrap().doc, &Default::default()).unwrap();
+    let twin = photocraft_format::load_from_bytes(&bytes).unwrap();
+    assert_eq!(twin.layer(text).map(|l| l.content.kind_name()), Some("Type"), "both documents hold a Type layer {}", text.0);
+    app.session.add_document(twin, None);
+    let other = app.session.active_index().unwrap();
+    assert_ne!(other, mine, "the second document is the active one now");
+    assert_eq!(app.session.documents()[other].active_layer, Some(text), "the other document's active layer carries the same id");
+    let (before_other, before_mine) = (app.session.documents()[other].revision, app.session.documents()[mine].revision);
+    answer(&mut app, id);
+    assert!(app.ui.status_error, "OK says why nothing ran: {}", app.ui.status);
+    // Both documents are read live, after the answer.
+    assert_eq!(app.session.documents()[other].revision, before_other, "no history step in the document that is active now");
+    assert_eq!(app.session.documents()[other].doc.layer(text).unwrap().content.kind_name(), "Type", "its Type layer stays editable");
+    assert_eq!(app.session.documents()[mine].revision, before_mine, "the document the question was about is untouched");
+    assert_eq!(app.session.documents()[mine].doc.layer(text).unwrap().content.kind_name(), "Type", "and keeps its text");
+}
+
+/// The Filter menu's prompt keeps its question inside the document it was opened for for the same
+/// reason: OK would otherwise rasterize or convert a same-id layer of another open document and run
+/// the filter on that one.
+#[test]
+fn the_filter_prompt_refuses_a_document_that_is_no_longer_active() {
+    let mut app = app_with(Kind::Type);
+    let mine = app.session.active_index().unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    menu(&mut app, BLUR).unwrap();
+    let id = prompt(&app).expect("the filter asks first");
+    let bytes = photocraft_format::save_to_bytes(&app.session.active().unwrap().doc, &Default::default()).unwrap();
+    let twin = photocraft_format::load_from_bytes(&bytes).unwrap();
+    assert_eq!(twin.layer(text).map(|l| l.content.kind_name()), Some("Type"), "both documents hold a Type layer {}", text.0);
+    app.session.add_document(twin, None);
+    let other = app.session.active_index().unwrap();
+    let (before_other, before_mine) = (app.session.documents()[other].revision, app.session.documents()[mine].revision);
+    answer(&mut app, id);
+    assert!(app.ui.status_error, "OK says why nothing ran: {}", app.ui.status);
+    assert_eq!(app.session.documents()[other].revision, before_other, "no history step in the document that is active now");
+    assert_eq!(app.session.documents()[other].doc.layer(text).unwrap().content.kind_name(), "Type", "its Type layer stays editable");
+    assert!(filter_dialog(&app, BLUR).is_none(), "Gaussian Blur did not open on the other document");
+    assert_eq!(app.session.documents()[mine].revision, before_mine, "the document the question was about is untouched");
+    assert_eq!(app.session.documents()[mine].doc.layer(text).unwrap().content.kind_name(), "Type", "and keeps its text");
 }
 
 #[test]
@@ -358,15 +446,17 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
 /// prompt (Flame, Tree, Picture Frame already run on a type layer: they render on a new layer).
 #[test]
 fn every_filter_live_on_pixels_asks_on_a_type_layer() {
-    let ids: Vec<&str> = crate::menu_catalog::CATALOG.iter().filter(|e| e.3.starts_with("filter.")).map(|e| e.3).collect();
+    // Read command availability on the pristine type layer before turning it into the pixel control.
     let mut pixels = app_with(Kind::Type);
+    let ids: Vec<&str> =
+        crate::menu_catalog::CATALOG.iter().map(|entry| entry.3).filter(|id| id.starts_with("filter.") && !pixels.session.is_enabled(id)).collect();
     pixels.run("layer.rasterize.type", json!({})).unwrap();
     let mut asked = 0;
     for id in ids {
-        let mut app = app_with(Kind::Type);
-        if !crate::menus::is_enabled(&pixels, id) || app.session.is_enabled(id) {
+        if !crate::menus::is_enabled(&pixels, id) {
             continue;
         }
+        let mut app = app_with(Kind::Type);
         assert!(crate::menus::is_enabled(&app, id), "{id}");
         menu(&mut app, id).unwrap();
         let d = prompt(&app).unwrap_or_else(|| panic!("{id}: no prompt"));
@@ -376,4 +466,41 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
         asked += 1;
     }
     assert!(asked > 40, "{asked} filters");
+}
+
+/// CodeRabbit on #10469: with a type layer's mask targeted in the Layers panel, filters edit the
+/// mask, so none asks to rasterize the text. Gaussian Blur opens on the mask; Liquify and Camera
+/// Raw, whose dialogs preview the layer's pixels, stay greyed. Targeting the type layer itself
+/// brings the prompt back.
+#[test]
+fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
+    use photocraft_engine::{distort_cmds::LIQUIFY, lens_cmds::RAW};
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert!(app.layer_mask_targeted());
+    for id in [LIQUIFY, RAW, BLUR] {
+        assert!(filter_needs(&app, id).is_none(), "{id}: no rasterize prompt on the mask");
+    }
+    for id in [LIQUIFY, RAW] {
+        assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on a type layer's mask");
+        let _ = menu(&mut app, id);
+        assert!(prompt(&app).is_none(), "{id}: no prompt from the menu either");
+    }
+    assert!(crate::menus::is_enabled(&app, BLUR));
+    menu(&mut app, BLUR).unwrap();
+    let blur = filter_dialog(&app, BLUR);
+    assert!(prompt(&app).is_none() && blur.is_some(), "Gaussian Blur opens on the mask");
+    assert_eq!(active_content(&app), "Type");
+    // The type layer's own pixels: the prompt is offered again.
+    assert!(blur.is_some_and(|id| app.framework.dialogs.cancel_by_id(&ctx, id)));
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    for id in [LIQUIFY, RAW, BLUR] {
+        assert!(filter_needs(&app, id).is_some(), "{id}: the type layer asks to rasterize");
+        assert!(crate::menus::is_enabled(&app, id), "{id}: live on the type layer");
+    }
 }

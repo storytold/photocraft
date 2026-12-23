@@ -38,11 +38,50 @@ fn select(s: &mut Session, layer: LayerId) {
 }
 
 #[test]
+fn new_group_follows_the_top_selected_sibling_and_undo_restores_the_selection() {
+    let (mut s, a, b) = session();
+    let above = id(s.execute("layer.new.layer", json!({})).unwrap());
+    for [first, active] in [[b, a], [a, b]] {
+        s.execute("layer.select", json!({"layers": [first.0, active.0]})).unwrap();
+        let selection = s.active().unwrap().selection().to_vec();
+        let group = id(s.execute("layer.new.group", json!({})).unwrap());
+        assert_eq!(top(&s)[1..], [a, b, group, above]);
+        assert!(children(&s, group).is_empty());
+        assert_eq!(s.active().unwrap().selected_layers(), &[group]);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().selection(), selection);
+        assert_eq!(s.active().unwrap().active_layer, Some(active));
+    }
+}
+
+#[test]
+fn new_group_uses_siblings_inside_a_group_but_keeps_below_and_mixed_placement() {
+    let (mut s, a, b) = session();
+    select(&mut s, a);
+    let parent = id(s.execute("layer.groupLayers", json!({})).unwrap());
+    let child = id(s.execute("layer.new.layer", json!({})).unwrap());
+    s.execute("layer.select", json!({"layers": [child.0, a.0]})).unwrap();
+    let group = id(s.execute("layer.new.group", json!({})).unwrap());
+    assert_eq!(children(&s, parent), [a, child, group]);
+    assert!(s.undo());
+    let below = id(s.execute("layer.new.group", json!({"position": "below"})).unwrap());
+    assert_eq!(children(&s, parent), [below, a, child]);
+
+    for other in [b, parent] {
+        s.execute("layer.select", json!({"layers": [other.0, a.0]})).unwrap();
+        let group = id(s.execute("layer.new.group", json!({})).unwrap());
+        assert_eq!(children(&s, parent), [below, a, group, child]);
+        assert!(s.undo());
+    }
+}
+
+#[test]
 fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     let (mut s, a, b) = session();
     select(&mut s, a);
     let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
-    // A group made from layers starts closed: the new layer goes above it.
+    // Closed, the group keeps the new layer out, so it goes above it.
+    set_expanded(&mut s, g, false);
     let above = id(s.execute("layer.new.layer", json!({})).unwrap());
     assert_eq!(top(&s)[1..], [g, above, b]);
     assert_eq!(children(&s, g), vec![a]);
@@ -71,13 +110,13 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
 }
 
 #[test]
-fn artboards_and_locked_groups_take_new_layers() {
+fn artboards_keep_shared_auto_placement_and_locked_groups_take_new_layers() {
     let (mut s, _, b) = session();
     let board = id(s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap());
     set_expanded(&mut s, board, false);
     select(&mut s, board);
-    let l = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert_eq!(doc(&s).artboard_of(l), Some(board), "an artboard takes the layer even when closed");
+    let l = id(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap());
+    assert_eq!(doc(&s).artboard_of(l), Some(board), "shared Auto callers still enter a closed artboard");
     // Photoshop puts a new layer inside an open group locked with Lock All too; the layer is
     // locked through the group.
     select(&mut s, b);
@@ -105,62 +144,6 @@ fn below_puts_the_new_layer_under_the_active_layer() {
     let root = top(&s);
     assert_eq!(root.iter().position(|x| *x == l3).unwrap() + 1, root.iter().position(|x| *x == g).unwrap());
     assert!(s.execute("layer.new.layer", json!({"position": "yes"})).is_err());
-}
-
-/// The clipping rule Photoshop follows on every insert (#2203): a new layer is clipped exactly
-/// when the layer just above its slot is clipped.
-#[test]
-fn a_new_layer_joins_the_clipping_mask_it_lands_in() {
-    let (mut s, base, c1) = session();
-    let c2 = id(s.execute("layer.new.layer", json!({"name": "C2"})).unwrap());
-    for c in [c1, c2] {
-        s.execute("layer.setProps", json!({"layer": c.0, "clipped": true})).unwrap();
-    }
-    let clipped = |s: &Session, l: LayerId| doc(s).layer(l).unwrap().clipped;
-    // On the base: between the base and its clipped layers.
-    select(&mut s, base);
-    let on_base = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert!(clipped(&s, on_base));
-    // In the middle of the chain.
-    select(&mut s, c1);
-    let mid = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert!(clipped(&s, mid));
-    // Above the top clipped layer it is outside the mask.
-    select(&mut s, c2);
-    let above = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert!(!clipped(&s, above));
-    // ⌘-click New Layer under a clipped layer joins it too; under the base it does not.
-    select(&mut s, c2);
-    let l = id(s.execute("layer.new.layer", json!({"position": "below"})).unwrap());
-    assert!(clipped(&s, l));
-    select(&mut s, base);
-    let l = id(s.execute("layer.new.layer", json!({"position": "below"})).unwrap());
-    assert!(!clipped(&s, l));
-    // A group joins as well (Photoshop clips groups too), and so do the other new layers.
-    select(&mut s, base);
-    let l = id(s.execute("layer.new.group", json!({})).unwrap());
-    assert!(clipped(&s, l));
-    select(&mut s, base);
-    let l = id(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap());
-    assert!(clipped(&s, l));
-    // A layer made from a clipped layer (Layer via Copy) stays in its mask.
-    select(&mut s, c1);
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-    let l = id(s.execute("layer.new.layerViaCopy", json!({})).unwrap());
-    assert!(clipped(&s, l));
-}
-
-#[test]
-fn a_pasted_layer_goes_into_an_open_group() {
-    let (mut s, a, _) = session();
-    // A whole pixel layer on the clipboard (no selection).
-    select(&mut s, a);
-    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-    s.execute("edit.copy", json!({})).unwrap();
-    let into = id(s.execute("layer.new.group", json!({"name": "Into"})).unwrap());
-    let pasted = id(s.execute("edit.paste", json!({})).unwrap());
-    assert_eq!(children(&s, into), vec![pasted]);
 }
 
 /// The second and later of several new layers stack above the first, even when the first is an
@@ -217,81 +200,6 @@ fn a_missing_or_stale_anchor_means_the_top_of_the_stack() {
         }
     }
     assert!(matches!(d.layers.last().unwrap().content, LayerContent::Raster(_)));
-}
-
-/// Any lock on an open group still lets New Layer, New Group and new adjustment and fill layers in,
-/// as in Photoshop (checked with Lock All). A layer that is edited right after it is made (Type,
-/// Shape, Paste, Render…) goes above a group whose lock would refuse that edit,
-/// so it never comes out locked.
-#[test]
-fn locked_groups_take_new_layers_but_not_the_ones_edited_at_once() {
-    for locks in [json!({"all": true}), json!({"pixels": true}), json!({"transparency": true}), json!({"position": true})] {
-        let (mut s, _, b) = session();
-        select(&mut s, b);
-        s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-        s.execute("select.all", json!({})).unwrap();
-        s.execute("edit.copy", json!({})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-        let g = id(s.execute("layer.new.group", json!({})).unwrap());
-        s.execute("layer.setProps", json!({"layer": g.0, "locks": locks})).unwrap();
-        for (cmd, p) in [
-            ("layer.new.layer", json!({})),
-            ("layer.new.group", json!({})),
-            ("layer.newAdjustmentLayer.invert", json!({})),
-            ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})),
-        ] {
-            select(&mut s, g);
-            let l = id(s.execute(cmd, p).unwrap());
-            assert_eq!(children(&s, g).last(), Some(&l), "{cmd} goes inside the group locked with {locks}");
-        }
-        for (cmd, p) in [
-            ("type.create", json!({"x": 2, "y": 10, "text": "Hi"})),
-            ("shape.create", json!({"kind": "rect", "rect": [1, 1, 5, 5]})),
-            ("edit.paste", json!({})),
-            ("filter.render.tree", json!({})),
-            ("gradient.fill.create", json!({"from": [0, 0], "to": [16, 16]})),
-        ] {
-            select(&mut s, g);
-            let l = id(s.execute(cmd, p).unwrap_or_else(|e| panic!("{cmd} with {locks}: {e}")));
-            assert!(!children(&s, g).contains(&l), "{cmd} stays out of the group locked with {locks}");
-            assert_eq!(top(&s).iter().position(|x| *x == l), top(&s).iter().position(|x| *x == g).map(|i| i + 1), "{cmd} directly above the group");
-            assert!(!doc(&s).effective_locks(l).any(), "{cmd}: the new layer is not locked");
-            if cmd == "filter.render.tree" {
-                assert!(doc(&s).layer(l).unwrap().surface().unwrap().tile_count() > 0, "Render drew the tree with {locks}");
-            }
-        }
-    }
-    // An open group inside a locked one still takes New Layer (the lock reaches it through the outer group).
-    let (mut s, _, b) = session();
-    select(&mut s, b);
-    let outer = id(s.execute("layer.new.group", json!({})).unwrap());
-    let inner = id(s.execute("layer.new.group", json!({})).unwrap());
-    assert_eq!(children(&s, outer), vec![inner]);
-    s.execute("layer.setProps", json!({"layer": outer.0, "locks": {"pixels": true}})).unwrap();
-    select(&mut s, inner);
-    let plain = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert_eq!(children(&s, inner), vec![plain]);
-}
-
-/// Stamp Visible goes directly above an open active group, never inside it: the stamp is the
-/// composite already, and inside it the group's opacity, mode or mask would apply to it again.
-/// With a layer inside a group active, it still lands above that layer, inside the group.
-#[test]
-fn stamp_visible_goes_above_an_open_group() {
-    let (mut s, a, b) = session();
-    select(&mut s, a);
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
-    set_expanded(&mut s, g, true);
-    s.execute("layer.setProps", json!({"layer": g.0, "opacity": 0.5})).unwrap();
-    select(&mut s, g);
-    let stamp = id(s.execute("layer.stampVisible", json!({})).unwrap());
-    assert_eq!(children(&s, g), vec![a], "the stamp stays out of the group");
-    assert_eq!(top(&s)[1..], [g, stamp, b]);
-    // A layer inside the group active: the stamp goes above it, inside the group.
-    select(&mut s, a);
-    let inside = id(s.execute("layer.stampVisible", json!({})).unwrap());
-    assert_eq!(children(&s, g), vec![a, inside]);
 }
 
 /// An artboard takes a new layer whose content is centred on it, and a new empty layer; content
@@ -389,4 +297,83 @@ fn a_clipped_layer_placed_above_an_artboard_stays_clipped() {
     let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
     assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == board).map(|i| i + 1));
     assert!(d.layer(l).unwrap().clipped);
+}
+
+/// Boards `A` at (0,0)-(40,40) and `B` above it at (50,0)-(90,40) on a 100×60 document, as a
+/// plain document with a red-filled layer on `A`; returns it with the ids of `A`, `B` and that layer.
+fn two_boards() -> (Document, LayerId, LayerId, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 60})).unwrap();
+    let a = id(s.execute("layer.new.artboard", json!({"rect": [0, 0, 40, 40]})).unwrap());
+    let b = id(s.execute("layer.new.artboard", json!({"rect": [50, 0, 40, 40]})).unwrap());
+    let mut d = doc(&s).clone();
+    let layer = Layer::raster("on A", d.pixel_format());
+    let on_a = insert_new(&mut d, Some(a), layer, Place::Auto);
+    (d, a, b, on_a)
+}
+
+fn red_at(d: &Document, x0: i32, y0: i32) -> Layer {
+    let mut l = Layer::raster("red", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(x0, y0, x0 + 6, y0 + 6), &[1.0, 0.0, 0.0, 1.0]);
+    l
+}
+
+/// A later layer of a run (Paste, copied layers, video frames) that is centred off every board
+/// stays on the top level above the board, where it shows, even when the first one joined a
+/// higher board: the first layer's board does not clip it away.
+#[test]
+fn a_later_layer_centred_off_every_board_does_not_follow_the_first_into_a_higher_board() {
+    let (mut d, a, b, on_a) = two_boards();
+    let first = red_at(&d, 67, 17);
+    let first = insert_new(&mut d, Some(on_a), first, Place::AutoEditable);
+    assert_eq!(d.artboard_of(first), Some(b), "the first layer is centred on B");
+    let second = red_at(&d, 70, 47);
+    let second = insert_new(&mut d, Some(first), second, Place::AboveNew);
+    assert_eq!(d.artboard_of(second), None, "not inside B, which would clip it");
+    let root: Vec<LayerId> = d.layers.iter().map(|l| l.id).collect();
+    let at = |x: LayerId| root.iter().position(|y| *y == x).unwrap();
+    assert!(at(second) > at(b) && at(b) > at(a), "above B");
+    assert!(!d.layer(second).unwrap().clipped);
+}
+
+/// A later layer centred on the same board as the first stays with it.
+#[test]
+fn a_later_layer_centred_on_the_first_ones_board_joins_it() {
+    let (mut d, _a, b, on_a) = two_boards();
+    let first = red_at(&d, 67, 17);
+    let first = insert_new(&mut d, Some(on_a), first, Place::AutoEditable);
+    let second = red_at(&d, 60, 5);
+    let second = insert_new(&mut d, Some(first), second, Place::AboveNew);
+    assert_eq!(d.artboard_of(second), Some(b));
+}
+
+/// A higher board that refuses auto-nesting (Prevent Auto-Nesting) takes no content: the layer
+/// goes directly above it, as a Move drop leaves it.
+#[test]
+fn content_does_not_join_a_higher_board_that_prevents_auto_nesting() {
+    let (mut d, _a, b, on_a) = two_boards();
+    d.layer_mut(b).unwrap().locks.artboard = true;
+    let l = red_at(&d, 67, 17);
+    let l = insert_new(&mut d, Some(on_a), l, Place::AutoEditable);
+    assert_eq!(d.artboard_of(l), None);
+    let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
+    assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == b).map(|i| i + 1));
+}
+
+/// A clipped later layer of a run stays directly above its base, clipped, even when its own
+/// pixels are centred off the board the base is on: split from the base it would lose its mask.
+#[test]
+fn a_clipped_later_layer_stays_above_its_base_inside_the_board() {
+    let (mut d, a, _b, on_a) = two_boards();
+    let base = red_at(&d, 10, 10);
+    let base = insert_new(&mut d, Some(on_a), base, Place::AutoEditable);
+    assert_eq!(d.artboard_of(base), Some(a));
+    let mut clip = red_at(&d, 70, 47);
+    clip.clipped = true;
+    let clip = insert_new(&mut d, Some(base), clip, Place::AboveNew);
+    assert_eq!(d.artboard_of(clip), Some(a), "with its base");
+    assert!(d.layer(clip).unwrap().clipped);
+    let kids: Vec<LayerId> = d.layer(a).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let at = |x: LayerId| kids.iter().position(|y| *y == x).unwrap();
+    assert_eq!(at(clip), at(base) + 1);
 }

@@ -49,6 +49,7 @@ fn artboard_exports_refuse_unreadable_scratch_tiles() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
     }
 
+    session.execute("layerComp.new", json!({"name": "One"})).unwrap();
     // Force every tile to disk, then damage only this test's scratch file. The session's memory
     // worker refreshes the budget from the preferences every two seconds; a refresh between
     // `configure` and `settle` would leave tiles resident, so set the one-byte budget again until
@@ -74,6 +75,13 @@ fn artboard_exports_refuse_unreadable_scratch_tiles() {
         assert!(r.is_err(), "{format} wrote a board with unreadable tiles: {r:?}");
     }
     assert!(session.execute("file.export.artboardsToPdf", json!({"path": pdf})).is_err(), "Artboards to PDF wrote unreadable tiles");
+    // Layer Comps to Files' PNG-8 type flattens each comp itself, outside the checked pipeline.
+    let comps_out = out.join("comps");
+    let comps_dir = comps_out.to_string_lossy().into_owned();
+    let r = session.execute("file.export.layerCompsToFiles", json!({"dir": comps_dir, "format": "png8"}));
+    assert!(r.is_err(), "Layer Comps to Files wrote a PNG-8 with unreadable tiles: {r:?}");
+    let written: Vec<_> = std::fs::read_dir(&comps_out).into_iter().flatten().map(|e| e.unwrap().path()).collect();
+    assert!(written.is_empty(), "{written:?}");
     let written: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).collect();
     assert!(written.is_empty(), "{written:?}");
 

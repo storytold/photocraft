@@ -113,6 +113,74 @@ fn native_preview_supplies_unfiltered_pixels_for_psd_smart_filter_masks() {
     assert_eq!(smart(&back).smart_filters.len(), 1);
 }
 
+/// White coverage may be implicit, but a disabled or linked filter mask must retain its switches.
+#[test]
+fn smart_filter_mask_switches_survive_white_and_nonwhite_psd_resaves() {
+    for extension in ["psd", "psb", "tif"] {
+        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for nonwhite in [false, true] {
+                for (enabled, linked) in [(true, false), (false, false), (true, true), (false, true)] {
+                    let mut doc = Document::new("mask switches", Size::new(8, 6), ColorMode::Rgb, sample);
+                    let mut cache = Surface::new(doc.pixel_format());
+                    cache.fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+                    let mut sm = SmartObject::new(
+                        SmartSource::Embedded { file_name: "source.svg".into(), bytes: Arc::new(SVG.to_vec()) },
+                        Affine::IDENTITY,
+                        Some(cache),
+                    );
+                    sm.smart_filters.push(photocraft_doc::SmartFilter {
+                        command: "filter.blur.gaussianBlur".into(),
+                        params: serde_json::json!({"radius": 1.0}),
+                        blend: photocraft_color::BlendMode::Normal,
+                        opacity: 1.0,
+                        visible: true,
+                    });
+                    let mut mask = photocraft_doc::LayerMask::reveal_all();
+                    mask.enabled = enabled;
+                    mask.linked = linked;
+                    if nonwhite {
+                        mask.surface.fill_rect(photocraft_geom::Rect::new(2, 2, 4, 4), &[0.0]);
+                    }
+                    sm.filter_mask = Some(mask);
+                    doc.layers.push(Layer::new("smart", LayerContent::Smart(sm)));
+                    for save in 0..2 {
+                        let output = export(&doc, extension, &ExportOptions { tiff_layers: true, ..Default::default() }).unwrap();
+                        let (records, globals) = if extension == "tif" {
+                            let (_, data) = photocraft_codecs::tiff_photoshop_tags(&output.bytes);
+                            let (isd, warnings) = craft_psd::tiff::ImageSourceData::from_bytes(data.unwrap()).unwrap();
+                            assert!(warnings.is_empty(), "{warnings:?}");
+                            (isd.layer_info.unwrap().layers, isd.global_blocks)
+                        } else {
+                            let file = PsdFile::from_bytes(&output.bytes).unwrap();
+                            (file.layers().to_vec(), file.global_blocks)
+                        };
+                        let placed = smart_map::parse_sold(&records[0].block(b"SoLd").unwrap().data).unwrap();
+                        let stack = placed.stack.unwrap();
+                        assert_eq!((stack.mask_enabled, stack.mask_linked), (enabled, linked), "{extension} {sample:?} save {save}");
+                        let effects = globals.iter().find(|block| &block.key == b"FEid").unwrap();
+                        let effects = craft_psd::filter_effects::FilterEffects::parse(&effects.data).unwrap();
+                        let decoded = smart_map::mask_from_item(&effects.items[0], sample, &stack).unwrap();
+                        assert_eq!(decoded.is_some(), nonwhite, "the public decoder keeps all-white masks implicit");
+                        doc = import(extension, &output.bytes).unwrap().document;
+                        let got = smart(&doc).filter_mask.as_ref();
+                        if !nonwhite && enabled && !linked {
+                            assert!(got.is_none(), "default white mask remains implicit");
+                        } else {
+                            let got = got.expect("filter mask switches were lost on reopen");
+                            assert_eq!((got.enabled, got.linked), (enabled, linked));
+                            assert_eq!(got.surface.sample_channel(2, 2, 0), if nonwhite { 0.0 } else { 1.0 });
+                            assert_eq!(got.surface.sample_channel(0, 0, 0), 1.0);
+                            if !nonwhite {
+                                assert_eq!(got.surface.tile_count(), 0, "white masks remain tile-sparse");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn one_hundred_shared_native_instances_keep_source_bytes_and_preview_through_psd_resaves() {
     let mut doc = fixture("Artwork.ai", PDF);
@@ -122,16 +190,25 @@ fn one_hundred_shared_native_instances_keep_source_bytes_and_preview_through_psd
     }
     let check = |bytes: &[u8]| {
         let back = import("shared.psd", bytes).unwrap().document;
+        let expected_preview = smart(&doc).vector_preview.clone();
+        let expected_transform = smart(&doc).transform;
         assert_eq!(back.layers.len(), 100);
         let file = PsdFile::from_bytes(bytes).unwrap();
         assert!(file.layers().iter().all(|layer| layer.block(&vector_preview::PSD_KEY).is_some()));
+        let mut shared_source_path = None;
         for layer in &back.layers {
             let LayerContent::Smart(sm) = &layer.content else { panic!("native vector was rasterized") };
-            assert_eq!(sm.vector_preview, smart(&doc).vector_preview);
-            assert_eq!(sm.transform, smart(&doc).transform);
+            assert_eq!(sm.vector_preview, expected_preview);
+            assert_eq!(sm.transform, expected_transform);
             let SmartSource::Linked { path } = &sm.source else { panic!("expected PSD embedded-table source") };
-            assert_eq!(linked::embedded_payload(&back.metadata, path).unwrap(), ("Artwork.ai".to_string(), PDF));
+            if let Some(shared_path) = shared_source_path {
+                assert_eq!(path, shared_path, "all instances retain the shared source identity");
+            } else {
+                shared_source_path = Some(path.as_str());
+            }
         }
+        let (file_name, source_bytes) = linked::embedded_payload(&back.metadata, shared_source_path.unwrap()).unwrap();
+        assert_eq!((file_name.as_str(), source_bytes), ("Artwork.ai", PDF));
         back
     };
     let back = check(&export(&doc, "psd", &Default::default()).unwrap().bytes);

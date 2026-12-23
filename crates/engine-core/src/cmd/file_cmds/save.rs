@@ -1,5 +1,7 @@
+use photocraft_raster::Interrupt;
+
 use super::paths::{same_file, write_file};
-use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json, str_param};
+use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, check_flattenable, f64_param, flattened, json};
 
 /// Whether saving `doc` as a TIFF writes Photoshop layer data (anything beyond a lone
 /// Background layer). The UI asks before such a save when the "ask before saving layered TIFF"
@@ -12,11 +14,14 @@ pub fn tiff_would_write_layers(doc: &Document) -> bool {
 /// bits, DPX bits, DDS compression and mipmaps, PSD previews, the PSD merged image and the
 /// `.pcraft` full-size composite.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SaveOpts {
+pub struct SaveOpts {
     /// Photoshop's 0–12 JPEG scale.
     pub quality: Option<f64>,
     /// JPEG Options › Format Options (`"jpegFormat"`); unset, Baseline ("Standard").
     pub jpeg_format: Option<photocraft_codecs::JpegFormat>,
+    /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
+    /// unset, the codec's default (2x2).
+    pub jpeg_chroma_subsampling: Option<bool>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
@@ -64,6 +69,7 @@ impl Default for SaveOpts {
         SaveOpts {
             quality: None,
             jpeg_format: None,
+            jpeg_chroma_subsampling: None,
             tiff_layers: false,
             tga_bits: None,
             bmp_bits: None,
@@ -91,11 +97,12 @@ impl SaveOpts {
     /// Maximize Compatibility checkbox both start on); `maximizeCompatibility` decides the merged
     /// image for this save instead. The `.pcraft` full-size composite comes from
     /// `pcraftFullComposite`, or without it from the File Handling preference.
-    pub(crate) fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
+    pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         let file_handling = &s.prefs().file_handling;
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
+            jpeg_chroma_subsampling: None,
             tiff_layers: p.get("tiffLayers").and_then(Value::as_bool).unwrap_or(false),
             tga_bits: tga_bits_param(p, cmd)?,
             bmp_bits: None,
@@ -242,7 +249,7 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_str()
-                .and_then(photocraft_io::DdsCompression::from_name)
+                .and_then(photocraft_io::dds_compression)
                 .ok_or_else(|| bad(format!("`ddsCompression` must be \"none\", \"bc1\", \"bc2\" or \"bc3\", got {v}")))?,
         ),
     };
@@ -258,6 +265,11 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 
 /// Encodes `doc` for `path`'s extension.
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
+    encode_with_interrupt(doc, path, save, &Interrupt::NONE)
+}
+
+/// The same save options with cooperative cancellation while the encoder prepares the output.
+pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<SaveOpts>, ctl: &Interrupt<'_>) -> Result<(Vec<u8>, Vec<String>)> {
     crate::allocation::checkpoint("saving document")?;
     let save = save.into();
     let mut opts = photocraft_io::ExportOptions {
@@ -301,10 +313,16 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
     }
-    photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    if let Some(on) = save.jpeg_chroma_subsampling {
+        opts.encode.jpeg_chroma_subsampling = on;
+    }
+    photocraft_io::export_with(doc, path, &opts, ctl).map(|r| (r.bytes, r.warnings)).map_err(|e| match e {
+        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
+        error => EngineError::Other(format!("{path}: {error}")),
+    })
 }
 
-pub(crate) fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {
+pub fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {
     let (bytes, warnings) = encode(doc, path, save)?;
     write_file(path, &bytes)?;
     Ok(warnings)
@@ -317,9 +335,37 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
     Ok(warnings)
 }
 
+/// The file a Save a Copy recorded as a `folder` and an `extension` writes: the document's own
+/// name ("Untitled" for one with none) in that folder, as a recorded Save As does (#5305, #17197).
+fn copy_path_in_folder(d: &crate::DocState, p: &Value) -> Result<String> {
+    const CMD: &str = "file.saveACopy";
+    let (Some(folder), Some(ext)) = (p.get("folder").and_then(Value::as_str), p.get("extension").and_then(Value::as_str).filter(|e| !e.is_empty())) else {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "missing `path`, or a `folder` and an `extension`".into() });
+    };
+    let source = d.path.as_deref().unwrap_or(&d.doc.name);
+    let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+    let name = format!("{}.{ext}", stem.as_deref().unwrap_or("Untitled"));
+    Ok(if folder.is_empty() { name } else { std::path::Path::new(folder).join(name).to_string_lossy().into_owned() })
+}
+
+/// Flattens `doc`, a Save a Copy without its layers, to one layer; the desktop app's replay of the step does it too.
+/// Refused before it starts when its canvas doesn't fit in memory: in the browser a failed allocation loses the
+/// open document.
+pub fn flatten_copy(doc: &mut Document) -> Result<()> {
+    let fmt = doc.pixel_format();
+    check_flattenable(doc, "file.saveACopy")?;
+    crate::memory_gate::ensure_for_save("flatten the copy", crate::memory_gate::flatten_need(doc))?;
+    let px = flattened(doc, fmt);
+    doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+    Ok(())
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let path = match p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        Some(path) => path.to_string(),
+        None => copy_path_in_folder(d, p)?,
+    };
     // A copy over the document's own file replaces it, and a flat or lossy format can't be
     // undone, so it takes an explicit `overwrite` (#7437). The desktop dialog writes through the
     // shell, after the OS has confirmed the replace.
@@ -329,13 +375,28 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
+    // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = s.active_index() {
+        s.own_mask_overlay(index);
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = (*d.doc).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
-        let fmt = doc.pixel_format();
-        let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
-        doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+        flatten_copy(&mut doc)?;
     }
-    let warnings = save_doc(&doc, &path, SaveOpts::from_params(s, p, "file.saveACopy")?)?;
+    let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
+    // them (#19865). Only the copy changes; the open document stays as it is.
+    let alpha_channels = match p.get("alphaChannels") {
+        None | Some(Value::Null) => true,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
+    };
+    if !alpha_channels {
+        photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
+    }
+    let warnings = save_doc(&doc, &path, opts)?;
     Ok(json!({"path": path, "warnings": warnings}))
 }

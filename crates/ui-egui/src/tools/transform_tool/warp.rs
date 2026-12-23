@@ -1,4 +1,5 @@
 use craft::behavior::EditEvents;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 
@@ -6,13 +7,74 @@ use super::begin::warps_type;
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::state::SessionWarp;
 
+/// Keeps the widget's point index tied to the knot layout it was picked on.
+#[derive(Default)]
+pub(super) struct GridSelection {
+    knots: Option<(Vec<f64>, Vec<f64>)>,
+    /// Gives the grid fresh widget memory when the old point indices no longer apply.
+    pub(super) generation: u64,
+    pub(super) picked: Option<usize>,
+}
+
+impl GridSelection {
+    fn layout(warp: &SessionWarp) -> Option<(&[f64], &[f64])> {
+        (!warp.on_type && warp.warp.style != WarpStyle::Cylinder).then_some((warp.mesh.us.as_slice(), warp.mesh.vs.as_slice()))
+    }
+
+    fn knots(&self) -> Option<(&[f64], &[f64])> {
+        self.knots.as_ref().map(|(us, vs)| (us.as_slice(), vs.as_slice()))
+    }
+
+    pub(super) fn sync(&mut self, warp: Option<&SessionWarp>) {
+        let layout = warp.and_then(Self::layout);
+        if self.knots() != layout {
+            self.knots = layout.map(|(us, vs)| (us.to_vec(), vs.to_vec()));
+            self.generation += 1;
+            self.picked = None;
+        }
+    }
+
+    fn picked(&self, warp: &SessionWarp) -> Option<usize> {
+        // A menu or control request can arrive before the next canvas pass.
+        if self.knots() != Self::layout(warp) {
+            return None;
+        }
+        self.picked
+    }
+}
+
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer. The one place the warp glue writes the session's warp.
+/// a type layer, whether it replaces a stored warp and the box it was entered from. Over a stored warp that opened flat
+/// ([`SessionWarp::flat_over_stored`]) any other warp is an edit, also a flat one; the opening warp itself, as a
+/// cancelled drag puts back, is none.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
+    write_warp(app, warp, false);
+}
+
+/// [`set_warp`] for Reset: an edit also when the warp opened with the very grid Reset gives, and it stays one through
+/// later warps, such as a cancelled drag's.
+pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
+    write_warp(app, warp, true);
+}
+
+/// The one place the warp glue writes the session's warp.
+fn write_warp(app: &mut PhotocraftApp, warp: Warp, reset: bool) {
     let now = app.nudge_bundle.now;
-    let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
+    let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
+    let opened_flat = current.and_then(|w| w.flat_over_stored.clone());
+    let replaces_stored = match &opened_flat {
+        Some(opening) => reset || *opening != warp,
+        None => current.is_some_and(|w| w.replaces_stored),
+    };
+    let flat_over_stored = opened_flat.filter(|_| !reset);
+    let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
+    let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
     if let Some(t) = app.ui.transform.as_mut() {
-        t.session.apply(TransformEdit::Warp(SessionWarp::new(warp, on_type)), now);
+        let warp = warp.entered_from(t.changed_quad());
+        t.session.apply(TransformEdit::Warp(warp), now);
+        if let Some(pv) = app.transform_preview.as_mut() {
+            pv.warp_grid.sync(t.session.warp());
+        }
     }
 }
 
@@ -57,6 +119,28 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
     }
 }
 
+/// Where a preset style's bend handle sits ([`Warp::bend_handle`]) and how far it moves for one unit of Bend there
+/// (from the bends either side), or `None` for a warp that is no preset (#22370).
+pub(crate) fn bend_handle(w: &Warp) -> Option<(Point, Vec2)> {
+    let at = |bend: f64| Warp { bend, ..w.clone() }.bend_handle().map(|[x, y]| Point::new(x, y));
+    let here = at(w.bend)?;
+    let (lo, hi) = ((w.bend - 1.0).max(-100.0), (w.bend + 1.0).min(100.0));
+    let per_unit = (at(hi)? - at(lo)?) / (hi - lo);
+    per_unit.is_finite().then_some((here, per_unit))
+}
+
+/// Applies the bend handle's edits of this pass: every bend it reports becomes the preset's Bend, the style and its
+/// other values kept, and a cancelled drag puts back the bend it began with. A pass with no events changes nothing.
+pub(crate) fn bend_edit(app: &mut PhotocraftApp, events: &EditEvents<f64>) {
+    for event in events.iter() {
+        let Some(&bend) = event.landed() else { continue };
+        let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
+        if w.style.is_preset() {
+            set_warp(app, Warp { bend, ..w });
+        }
+    }
+}
+
 /// The seven values of `w` when it is a cylinder.
 pub(crate) fn cylinder_values(w: &Warp) -> Option<CylinderValues> {
     if w.style != WarpStyle::Cylinder {
@@ -82,12 +166,47 @@ pub fn edit_session_warp(app: &mut PhotocraftApp, id: &str, params: &serde_json:
     Ok(())
 }
 
-/// Applies a split-warp command to the mesh being edited (at the box centre unless `at`).
+/// Whether the open Warp grid's picked point is an inner anchor, where two split lines cross: the
+/// reference enables Remove Warp Split only then (#12942). No pick, a handle, a corner or an edge
+/// anchor of a split leave it greyed.
+pub fn picked_inner_anchor(app: &PhotocraftApp) -> bool {
+    let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp())) else { return false };
+    let Some(index) = pv.warp_grid.picked(warp) else { return false };
+    // Each patch has three point steps per axis; the points run row by row.
+    let nx = warp.mesh.us.len().saturating_sub(1) * 3 + 1;
+    let ny = warp.mesh.vs.len().saturating_sub(1) * 3 + 1;
+    let (x, y) = (index % nx, index / nx);
+    x.is_multiple_of(3) && y.is_multiple_of(3) && x > 0 && x + 1 < nx && y > 0 && y + 1 < ny
+}
+
+/// Applies a split-warp command to the mesh being edited. Remove can use the grid's picked point
+/// when no explicit `at` is supplied.
 // PLAN: sheet note 8 says a split without `at` arms `pv.split`; the base splits at the box centre and the menu's callers rely on it, and tools-w27 does not name the command-to-`WarpSplit` function arming would need, so this keeps the base rule.
 pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<(), String> {
     let mut p = json!({});
     if let Some(a) = at {
         p["at"] = json!(a);
+    } else if id == "edit.transform.removeWarpSplit"
+        && let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp()))
+        && let Some(picked) = pv.warp_grid.picked(warp)
+    {
+        p["_pickedAnchor"] = json!(picked);
     }
     edit_session_warp(app, id, &p)
+}
+
+/// Whether `warp`, built over the box's frame `rect` and shown through the box at `quad`, is still the flat grid: its
+/// points are those of the flat grid of the same patches over the frame, carried through the box's map.
+pub(super) fn flat_in_box(warp: &Warp, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+    let Some(h) = photocraft_algo::transform::Homography::rect_to_quad(rect, quad) else { return false };
+    let b = warp.bounds;
+    let mesh = warp.to_mesh(1, 1);
+    let over_rect = |s: f64, t: f64| [rect[0] + s * (rect[2] - rect[0]), rect[1] + t * (rect[3] - rect[1])];
+    let flat = BezierMesh::fit(&over_rect, mesh.us.clone(), mesh.vs.clone());
+    let tol = 1e-6 * ((b[2] - b[0]).abs() + (b[3] - b[1]).abs()).max(1.0);
+    mesh.points.len() == flat.points.len()
+        && mesh.points.iter().zip(&flat.points).all(|(p, q)| {
+            let (x, y) = h.apply(q[0], q[1]);
+            (p[0] - x).abs() <= tol && (p[1] - y).abs() <= tol
+        })
 }
