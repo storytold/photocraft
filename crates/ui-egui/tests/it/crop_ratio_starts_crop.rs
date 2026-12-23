@@ -1,0 +1,121 @@
+//! #27078: choosing a ratio or size starts the crop, so Enter applies the fitted frame and a drag inside it moves the
+//! image. One set before the Crop tool was picked only fits the frame: Enter starts that crop, the next Enter applies
+//! it, and another tool changes nothing.
+
+use craft::behavior::geometry::CropBox;
+use craft::draw::ui::crop::{CropLength, CropRatio};
+use craft::ui::runtime::env::UnitKind;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use photocraft_ui_egui::PhotocraftApp;
+use photocraft_ui_egui::control::{ControlRequest, Reply, handle};
+use photocraft_ui_egui::crop_ui::{frame, pending};
+use serde_json::{Value, json};
+
+type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+/// The app with a 400 × 300 document at 72 ppi, before the Crop tool is picked.
+fn harness() -> Harness {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        app.session.prefs.edit(|p| p.interface.language = "en".into());
+        app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72, "background": "white"})).expect("new document");
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+/// Runs one control-channel request, which must succeed, then lets the app draw.
+fn control(h: &mut Harness, method: &str, params: Value) {
+    let ctx = h.ctx.clone();
+    let (req, _rx) = ControlRequest::new(method, params.clone());
+    match handle(h.state_mut(), &ctx, &req) {
+        Reply::Done(v) => assert_eq!(v["ok"], true, "{method} {params}: {v}"),
+        // Input the canvas takes on its next pass: the frames below deliver it.
+        Reply::AfterInput => {}
+        _ => panic!("{method} {params}: not done"),
+    }
+    h.run_steps(6);
+}
+
+fn pick_tool(h: &mut Harness, tool: &str) {
+    control(h, "ui.set", json!({"tool": tool}));
+}
+
+/// Chooses `entry` in the options bar's preset list (the task bar under the frame has the same list).
+fn choose(h: &mut Harness, entry: &str) {
+    let lists = h.get_all_by_role_and_label(Role::ComboBox, "Crop ratio");
+    let list = lists.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's preset list");
+    list.click();
+    h.run_steps(3);
+    h.get_by_label(entry).click();
+    h.run_steps(6);
+}
+
+fn enter(h: &mut Harness) {
+    control(h, "ui.key", json!({"key": "Enter"}));
+}
+
+fn size(h: &Harness) -> (u32, u32) {
+    let size = h.state().session.active().expect("a document").doc.size;
+    (size.width, size.height)
+}
+
+fn shown(h: &Harness) -> CropBox {
+    frame(h.state()).expect("a frame")
+}
+
+#[test]
+fn enter_crops_to_the_ratio_just_chosen() {
+    let mut h = harness();
+    pick_tool(&mut h, "crop");
+    choose(&mut h, "1 : 1 (Square)");
+    assert!(pending(h.state()), "the choice starts the crop");
+    enter(&mut h);
+    assert_eq!(size(&h), (300, 300));
+}
+
+#[test]
+fn a_drag_inside_the_frame_just_fitted_repositions_the_crop() {
+    let mut h = harness();
+    pick_tool(&mut h, "crop");
+    choose(&mut h, "1 : 1 (Square)");
+    let before = shown(&h).rect;
+    let events = json!([
+        {"kind": "down", "x": 200.0, "y": 150.0},
+        {"kind": "move", "x": 230.0, "y": 150.0},
+        {"kind": "up", "x": 230.0, "y": 150.0},
+    ]);
+    control(&mut h, "ui.pointer", json!({"events": events}));
+    let after = shown(&h).rect;
+    assert!((after.width() - before.width()).abs() < 1e-3 && (after.height() - before.height()).abs() < 1e-3, "{before:?} -> {after:?}");
+    assert!(after.x0 < before.x0 - 1.0, "the image moved right under the frame: {before:?} -> {after:?}");
+}
+
+#[test]
+fn a_size_set_before_the_tool_crops_with_enter_and_never_by_picking_another_tool() {
+    let mut h = harness();
+    let crop = &mut h.state_mut().ui.tool_options.crop;
+    crop.ratio = CropRatio::Size;
+    crop.size.width = Some(CropLength::new(2.0, UnitKind::Inches));
+    crop.size.height = Some(CropLength::new(2.0, UnitKind::Inches));
+    crop.size.resolution = "72".into();
+
+    pick_tool(&mut h, "crop");
+    let fitted = shown(&h).rect;
+    assert!((fitted.width() - fitted.height()).abs() < 1e-3, "the size's shape: {fitted:?}");
+    pick_tool(&mut h, "move");
+    assert_eq!(size(&h), (400, 300), "nobody edited the frame");
+
+    pick_tool(&mut h, "crop");
+    enter(&mut h);
+    assert_eq!(size(&h), (400, 300), "the first Enter starts the crop");
+    assert!(pending(h.state()));
+    assert_eq!(shown(&h).rect, fitted);
+    enter(&mut h);
+    assert_eq!(size(&h), (144, 144), "the next one applies it");
+}
