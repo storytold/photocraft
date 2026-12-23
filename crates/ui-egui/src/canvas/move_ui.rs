@@ -559,7 +559,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
         let bounds = if dependent || inks { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
-        let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
+        let too_costly = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
         // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
@@ -574,11 +574,18 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         });
         let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
-            Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
+            Some(clip)
+                if (too_costly || smoother_as_snapshot(app, idx, &doc, bounds, &moving))
+                    && aim == MoveAim::Layer
+                    && !pattern
+                    && snapshot_composites_alike(&doc, &ids, &moving) =>
+            {
                 bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
             }
             _ => None,
         };
+        // Without a snapshot a drag that isn't too costly stays live.
+        let too_big = too_costly || snapshot.is_some();
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
             log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
@@ -670,6 +677,61 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
     let b = bounds.unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
     let area = if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) };
     area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
+}
+
+/// Smallest area (pixels) of the moving layers from which a drag shows a snapshot of them where
+/// that looks the same ([`smoother_as_snapshot`]).
+const SNAPSHOT_AREA_PX: u64 = 6_000_000;
+
+/// Whether a drag of the layers `moving` over `bounds` of document `idx` follows the pointer better
+/// as a snapshot than live, though few layers are redrawn: each live step cuts, converts and
+/// uploads all their tiles again. Stricter than for a drag too costly to show live, as this one can
+/// stay live: nothing that stays put shows above them (the snapshot covers it), nothing in them
+/// depends on what lies below or on a mask that stays put, the canvas shows the plain composite,
+/// and the zoom draws no pixel of the snapshot over more than two of the screen.
+fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
+    use photocraft_doc::{Layer, LayerContent};
+    let Some(b) = bounds else { return false };
+    let on_canvas = b.intersect(&doc.bounds());
+    let zoom = app.ui.views.get(idx).map_or(1.0, |v| v.zoom);
+    if on_canvas.is_empty()
+        || on_canvas.size().area() < SNAPSHOT_AREA_PX
+        || b.width().max(b.height()).div_ceil(SNAPSHOT_SIDE) as f32 * zoom > 2.0
+        || !matches!(doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
+        || doc.depth == photocraft_color::SampleType::F32
+        || !app.session.documents().get(idx).is_some_and(|st| st.channel_view.is_plain(doc))
+    {
+        return false;
+    }
+    // Bottom to top; groups come before what they hold.
+    fn shown<'a>(layers: &'a [Layer], out: &mut Vec<&'a Layer>) {
+        for l in layers.iter().filter(|l| l.visible) {
+            out.push(l);
+            shown(l.children().unwrap_or_default(), out);
+        }
+    }
+    let mut layers = Vec::new();
+    shown(&doc.layers, &mut layers);
+    let mut above = false;
+    layers.into_iter().all(|l| {
+        let moves = moving.contains(&l.id);
+        above |= moves;
+        if !moves && !holds(l, moving) {
+            return !above || photocraft_compose::change_bounds(l, doc.bounds()).is_some_and(|r| r.is_empty());
+        }
+        !matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+            && l.excluded_channels == 0
+            && l.blend_if.is_default()
+            && l.advanced.is_default()
+            && !photocraft_compose::effects::has_effects(l)
+            && l.mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
+            && l.vector_mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
+    })
+}
+
+/// Whether one of `ids` lies inside `l`, at any depth.
+fn holds(l: &photocraft_doc::Layer, ids: &[LayerId]) -> bool {
+    l.children().into_iter().flatten().any(|c| ids.contains(&c.id) || holds(c, ids))
 }
 
 /// Whether a snapshot of the layers `moving` (the move targets `ids` and what they hold) of `doc`,

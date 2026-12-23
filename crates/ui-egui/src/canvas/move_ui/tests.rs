@@ -1495,3 +1495,94 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
 }
+
+/// A 6 MP picture on its own layer over a white background, too few layers for a drag too costly
+/// to show live, zoomed out, the Move tool picked.
+fn large_layer_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 3072, "height": 2048})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    edit_active(&mut app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]));
+    app.ui.views[0].zoom = 0.25;
+    app.ui.tool = Tool::Move;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app
+}
+
+/// Edits the active layer.
+fn edit_active(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    app.session
+        .edit("setup", |doc, a| {
+            f(doc.layer_mut(a.unwrap()).unwrap());
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Adds a layer above the photo, set up by `f`, the photo selected again.
+fn add_above(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let photo = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    edit_active(app, f);
+    app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
+}
+
+/// A large layer follows the pointer as a snapshot in a document of a few layers too, but only
+/// where the snapshot looks as the live drag does; every other such drag stays live, never an
+/// outline.
+// Native only: the web build has no thread to render a snapshot on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
+    let live: [(&str, Setup); 6] = [
+        ("under a layer that stays put", |app| {
+            add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
+        }),
+        ("in Multiply", |app| edit_active(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
+        ("with a channel left out of blending", |app| edit_active(app, |l| l.excluded_channels = 1)),
+        ("with an unlinked mask", |app| {
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.linked = false;
+                l.mask = Some(mask);
+            });
+        }),
+        ("in a group with a mask", |app| {
+            let photo = app.session.active().unwrap().active_layer.unwrap();
+            app.session.execute("layer.groupLayers", json!({})).unwrap();
+            app.session
+                .edit("mask", |doc, _| {
+                    let group = doc.walk().iter().find(|(_, _, l)| l.is_group()).map(|(_, _, l)| l.id).unwrap();
+                    doc.layer_mut(group).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
+                    Ok(())
+                })
+                .unwrap();
+            app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
+        }),
+        ("zoomed in, where the snapshot is soft", |app| app.ui.views[0].zoom = 4.0),
+    ];
+    for (case, setup) in live {
+        let mut app = large_layer_app();
+        setup(&mut app);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        start_costly_drag(&mut app);
+        assert!(!super::snapshot_drag(&app), "{case}: no snapshot");
+        let (shown, _) = super::display_doc(&mut app, 0).unwrap_or_else(|| panic!("{case}: not shown live"));
+        assert!(shown.layer(moving).unwrap().visible, "{case}: the canvas shows the layer itself");
+    }
+
+    // Another drag's snapshot still renders.
+    let held = super::SnapshotSlot::take().expect("no render running");
+    let mut app = large_layer_app();
+    start_costly_drag(&mut app);
+    assert!(!super::snapshot_drag(&app) && super::showing(&app), "live meanwhile");
+    drop(held);
+
+    let mut app = large_layer_app();
+    edit_active(&mut app, |l| l.mask = Some(photocraft_doc::LayerMask::reveal_all()));
+    add_above(&mut app, |_| {});
+    start_costly_drag(&mut app);
+    assert!(super::snapshot_drag(&app), "a linked mask moves along, and the layer above is empty");
+}
