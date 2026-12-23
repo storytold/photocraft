@@ -105,7 +105,7 @@ fn several_artboards_keep_together_beside_others_only() {
 fn one_undo_removes_the_artboard_and_the_growth() {
     let (mut s, ids) = session(&[[300, 100, 200, 150]], (400, 300));
     let top = pixels(&mut s, None, Rect::from_xywh(175, 125, 50, 50));
-    duplicate(&mut s, &ids, json!({}));
+    assert_eq!(duplicate(&mut s, &ids, json!({})).0, (1200, 300));
     let shown = |s: &Session| super::layer_copy_cmds::shown_bounds(s.documents()[1].doc.layer(top).unwrap());
     assert_eq!(shown(&s), Some(Rect::from_xywh(175, 125, 50, 50)), "the layer there keeps its place");
     s.set_active(1);
