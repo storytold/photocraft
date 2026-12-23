@@ -166,7 +166,7 @@ fn a_smart_object_shown_in_a_styled_masked_group_has_no_filters() {
     open_box(&mut app);
     edit(&mut app, |doc| doc.layer_mut(id).unwrap().visible = true);
     follow_edits(&mut app);
-    let shown = preview_points(&mut app, 1.0, &[(31, 85)]);
+    let shown = preview_points(&app, 1.0, &[(31, 85)]);
     let blurred = document_at(&app, 31, 85);
     assert!(shown[0][2] > 250 && shown[0][0] < 5, "the object's edge is sharp: {shown:?}");
     assert!(blurred[0] > 20, "the document's is blurred: {blurred:?}");
