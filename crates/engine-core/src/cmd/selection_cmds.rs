@@ -145,7 +145,7 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
 }
 
 /// What the buffers of a colour region search are for, in its out-of-memory message.
-const REGION_PURPOSE: &str = "finding the similar colours";
+pub const REGION_PURPOSE: &str = "finding the similar colours";
 
 /// Refuses a colour region search over `area` whose buffers the system can't give: an RGBA8 copy, the
 /// marks and the mask, with `extra` bytes a pixel beside them. They are allocated where running out of
