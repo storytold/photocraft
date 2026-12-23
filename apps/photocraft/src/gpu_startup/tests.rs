@@ -978,6 +978,14 @@ fn a_start_ended_while_the_app_waits_is_no_driver_crash() {
             (!text.is_empty()).then(|| Marker::parse(&text))
         };
         let own = Some(crashed("dx12", "dx12"));
+        let wait_until_taken_back = || {
+            for _ in 0..500 {
+                if left() != own {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
 
         // Work within the limit: a crash on another thread is still recorded.
         let work = AppWork::begin(&sentinel, previous, std::time::Duration::from_secs(3600));
@@ -987,18 +995,15 @@ fn a_start_ended_while_the_app_waits_is_no_driver_crash() {
 
         // Past the limit only an earlier start's crash is left, and the paint that follows is watched again.
         let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
-        for _ in 0..500 {
-            if left() != own {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until_taken_back();
         assert_eq!(left().as_ref(), previous);
         drop(work);
         assert_eq!(left(), own);
 
         // The start succeeds during such a wait: nothing is written back.
         let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
         sentinel.lock().unwrap().take().unwrap().finish();
         drop(work);
         assert!(!dir.join(MARKER_FILE).exists());
