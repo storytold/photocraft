@@ -113,3 +113,14 @@ fn a_channel_made_active_while_the_mask_row_goes_scrolls_into_view() {
     run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
     assert!(in_view(&h, &last), "the last channel is in view");
 }
+
+/// Two channels can share a name, so the same active name does not mean the same channel.
+#[test]
+fn a_channel_made_active_under_the_name_of_the_last_one_scrolls_into_view() {
+    let mut h = harness();
+    run(&mut h, "channel.target", json!({"channel": 0}));
+    assert!(in_view(&h, "Alpha 1") && !in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the first channel is active at the top");
+    h.state_mut().run("channel.rename", json!({"channel": CHANNELS - 1, "name": "Alpha 1"})).unwrap();
+    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
+    assert!(in_view(&h, "Alpha 1") && in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the list scrolled to the renamed last channel");
+}
