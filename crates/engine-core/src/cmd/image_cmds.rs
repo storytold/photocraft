@@ -2011,7 +2011,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)} (with one colour, alpha or spot channel targeted, that channel becomes the flat grey picture, every other channel is discarded and the reply names it in `extracted`; target the composite first to convert the picture)"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),

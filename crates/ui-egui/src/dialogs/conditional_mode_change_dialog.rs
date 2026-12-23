@@ -75,6 +75,18 @@ pub(crate) fn open_recorded(app: &mut PhotocraftApp, values: &Value) -> Result<c
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let params = crate::filter_dialog::command_params(COMMAND, &result.fields);
     let record_again = crate::actions::record_again::owns_dialog(app, result.id);
+    // To Grayscale with one channel active discards the rest, so an ordinary OK asks first, as Image › Mode › Grayscale
+    // does (#29064). A playing action and Record Again go on from the reply and are not asked.
+    if !record_again
+        && crate::actions::token_of(app, result.id).is_none()
+        && converts_to_grayscale(app, &params)
+        && let Some(asked) = super::grayscale_mode_prompt::ask_channel(app, Some(params.clone()))
+    {
+        if let Err(error) = asked {
+            crate::notices::error(app, error);
+        }
+        return;
+    }
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
         // An ordinary OK is remembered by `filter_dialog::finish`, before a playing action resumes. Record Again never
         // reaches it and wraps the executed command reply.
@@ -82,6 +94,19 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         Ok(_) => {}
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// Whether `params` convert the active colour document to Grayscale.
+fn converts_to_grayscale(app: &PhotocraftApp, params: &Value) -> bool {
+    use photocraft_doc::ColorMode;
+    let source = match app.session.active().map(|state| state.doc.mode) {
+        Some(ColorMode::Rgb) => "rgb",
+        Some(ColorMode::Cmyk) => "cmyk",
+        Some(ColorMode::Lab) => "lab",
+        Some(ColorMode::Indexed) => "indexed",
+        _ => return false,
+    };
+    params["to"].as_str().is_some_and(|to| norm(to) == "grayscale") && ticked(&params["from"], source)
 }
 
 /// Keeps a run's sources and target in the preferences' dialogs map, when the run converted the document.

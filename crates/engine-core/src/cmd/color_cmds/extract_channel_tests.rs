@@ -151,3 +151,13 @@ fn other_targets_convert_the_whole_picture() {
     });
     assert_eq!(grey(&mask), composite);
 }
+
+/// Conditional Mode Change runs the same command and says which channel it kept.
+#[test]
+fn conditional_mode_change_names_the_channel_it_kept() {
+    let mut s = session("rgb");
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let reply = s.execute("file.automate.conditionalModeChange", json!({"from": "rgb", "to": "grayscale"})).unwrap();
+    assert_eq!(reply["extracted"], "Alpha 1");
+    assert_lone_grey(&s);
+}
