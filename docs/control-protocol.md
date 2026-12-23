@@ -955,9 +955,18 @@ by ID or label, and `onto` is accepted for `anchor`.
   `optionsBar: {enabled, floating, at, gripEnabled}`, `at` being null until the bar was first placed.
 - `ui.dock {operation, …}` takes the shared `ui.dock` operations (`open`, `close`, `activate`,
   `float`, `moveFloating`, `move`, `setStackOpen`, `resizeStack`, `resizeSplit`) or `{action}`.
-- `window.workspace.lock {locked?}` sets Lock Workspace; `window.workspace {name}`,
-  `window.workspace.new {name}`, `window.workspace.delete {name}` and `window.workspace.reset`
-  run the Window › Workspace commands.
+- The Window › Workspace commands:
+  - `window.workspace.select {name}` makes a built-in or saved workspace current.
+  - `window.workspace.newWorkspace {name, keyboardShortcuts?, menus?, toolbar?}` saves the layout under `name`.
+    The three capture flags are `true` or `false` (default `false`). Any other value, or any other field, is an
+    error and nothing is saved.
+  - `window.workspace.deleteWorkspace {name}` deletes a saved workspace other than the current one.
+  - `window.workspace.resetWorkspace` returns the current workspace to its saved layout.
+  - `window.workspace.lockWorkspace` toggles Lock Workspace and replies `{locked}`.
+
+  Without `name`, `newWorkspace` and `deleteWorkspace` open their dialogs. The last four also run as
+  `workspace.new`, `workspace.delete`, `workspace.reset` and `workspace.lock`; those ids always reply `null`
+  and show a refusal only as the status message, so use the ids above to read the result.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.

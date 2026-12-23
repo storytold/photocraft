@@ -440,10 +440,28 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     Ok(if command == WorkspaceCommands::Lock { json!({"locked": app.workspaces.set.locked}) } else { json!({"workspace": app.workspaces.set.current}) })
 }
 
+/// Refuses a New Workspace field it does not know, and a capture flag that is not a boolean.
+fn check_new_params(params: &Value) -> Result<(), String> {
+    for (key, value) in params.as_object().into_iter().flatten() {
+        match key.as_str() {
+            "name" => {}
+            "keyboardShortcuts" | "menus" | "toolbar" if value.is_boolean() => {}
+            "keyboardShortcuts" | "menus" | "toolbar" => return Err(format!("`{key}` must be true or false")),
+            _ => return Err(format!("unknown field `{key}`")),
+        }
+    }
+    Ok(())
+}
+
 /// Runs the workspace command `command` and says what it did; `None` when it is not a workspace command. New and
 /// Delete with a `name` param act on it at once (the control protocol's form); without one they ask.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<Value, String>> {
     let parsed = WorkspaceCommands::from_ref(command)?;
+    if parsed == WorkspaceCommands::New
+        && let Err(message) = check_new_params(&command.params)
+    {
+        return Some(Err(message));
+    }
     let name = command.params.get("name").and_then(Value::as_str).map(str::to_owned);
     let flag = |key: &str| command.params.get(key).and_then(Value::as_bool).unwrap_or(false);
     Some(match (parsed, name) {
@@ -1022,6 +1040,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_automation_params_tests.rs"]
+mod workspace_automation_params_tests;
 
 #[cfg(test)]
 mod tests {
