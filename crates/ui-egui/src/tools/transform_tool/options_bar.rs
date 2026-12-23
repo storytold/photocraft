@@ -13,14 +13,14 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use craft::ui::runtime::overlay;
+use craft::ui::runtime::{focus, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{apply_box, cancel};
 use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
-use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
+use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, escape, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
 
@@ -64,7 +64,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
     let unavailable = depth_unavailable_interpolations(app);
-    let out = {
+    let popup_open = !overlay::open_popups(&ctx).is_empty();
+    let (out, bar_focus) = focus::focus_in_run(&ctx, || {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
             .size_units(&units)
@@ -104,7 +105,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }));
         }
         bar.show(ui)
-    };
+    });
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -149,6 +150,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         apply_box(app);
     } else if out.discard {
         cancel(app);
+    } else if bar_focus.is_some() && !popup_open && crate::window_keys::take_escape(&ctx) {
+        // A focused button or closed list has no use for Escape, so it is the session's, as on the canvas (#29240). A
+        // text field keeps its own, and an open list or popup closes first.
+        escape(app);
     }
 }
 

@@ -1,6 +1,7 @@
 //! #27832: Escape with a Split button of the Warp bar armed ends only the split mode; the warp and its edits stay, and
 //! the next Escape cancels the warp. Driven through the window with pointer and key events.
 
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -102,4 +103,53 @@ fn escape_cancels_a_cylinder_at_once() {
     h.run_steps(4);
     press_escape(&mut h);
     assert!(h.state().ui.transform.is_none());
+}
+
+/// #29240: a bar button that holds the key focus has no use for Escape, so the session gets it.
+#[test]
+fn escape_on_a_focused_bar_button_ends_the_split_then_the_warp() {
+    let mut h = warping();
+    h.get_by_label("Split Warp Vertically").focus();
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(4);
+    assert!(h.get_by_label("Split Warp Vertically").is_focused(), "a key press leaves the focus on the button");
+    escape_ends_the_split_then_the_warp(&mut h);
+}
+
+#[test]
+fn escape_on_a_focused_bar_button_cancels_a_warp_with_no_split() {
+    let mut h = warping();
+    h.get_by_label("Split Warp Vertically").focus();
+    h.run_steps(2);
+    press_escape(&mut h);
+    assert!(h.state().ui.transform.is_none());
+}
+
+/// An open list or popup of the bar, and a field being typed in, take the first Escape.
+#[test]
+fn escape_closes_an_open_list_or_popup_and_leaves_a_field_first() {
+    for (role, label) in [(Role::ComboBox, "Warp"), (Role::Button, "Set warp guide line display options")] {
+        let mut h = warping();
+        let popups = |h: &H| craft::ui::runtime::overlay::open_popups(&h.ctx).len();
+        h.get_by_role_and_label(role, label).focus();
+        h.run_steps(2);
+        h.key_press(Key::Space);
+        h.run_steps(6);
+        assert_eq!(popups(&h), 1, "Space opens {label}");
+        press_escape(&mut h);
+        h.run_steps(10);
+        assert_eq!(popups(&h), 0, "Escape closes {label}");
+        assert!(warp(&h).is_some(), "and keeps the warp");
+        press_escape(&mut h);
+        assert!(h.state().ui.transform.is_none(), "the next Escape cancels the warp from {label}");
+    }
+
+    let mut h = warping();
+    h.get_by_role_and_label(Role::SpinButton, "Bend").focus();
+    h.run_steps(2);
+    h.event(Event::Text("7".into()));
+    h.run_steps(2);
+    press_escape(&mut h);
+    assert!(warp(&h).is_some(), "Escape in a field is the field's");
 }
