@@ -12,15 +12,15 @@ const DOC: [u32; 2] = [200, 120];
 /// The canvas of a new white document at 100 % on a display of `ppp`, in `theme`, with Border set to `border`: what is
 /// painted, and the view it is painted through.
 fn frame(theme: &AppTheme, border: &str, ppp: f32) -> (Vec<ClippedPrimitive>, CanvasView) {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, theme.clone());
+    ctx.set_pixels_per_point(ppp);
+    let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": DOC[0], "height": DOC[1], "background": "white"})).unwrap();
     app.run("prefs.set", json!({"path": "interface.canvasBorder", "value": border})).unwrap();
     app.sync_views();
     app.ui.theme = theme.clone();
     app.ui.extras.rulers = false;
-    let ctx = egui::Context::default();
-    PhotocraftApp::setup_context(&ctx, theme.clone());
-    ctx.set_pixels_per_point(ppp);
     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 600.0));
     let view = View { zoom: 1.0, center: [100.0, 60.0], doc_size: DOC, ..Default::default() };
     let mut shapes = Vec::new();
