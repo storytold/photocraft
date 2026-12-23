@@ -969,12 +969,13 @@ fn warp(
     // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
     // than soft fractional edge coverage, measured for reductions and enlargements at every depth
     // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
-    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A deep box
-    // too thin to round to a pixel (not measured) keeps its faint pixels rather than vanishing.
-    let eight_bit = fmt.sample == photocraft_color::SampleType::U8;
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
+    // too thin to round to a pixel (not measured) keeps its faint pixels rather than vanishing,
+    // except in an 8-bit reduction.
+    let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
     let hard_edged = match mode {
-        WarpMode::SmartCache => eight_bit && sx <= 1.0 && sy <= 1.0,
-        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (eight_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
+        WarpMode::SmartCache => reduced_8_bit,
+        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
     };
     let hard_scale_edges = hard_edged
         && canvas.is_none()

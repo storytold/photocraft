@@ -225,17 +225,26 @@ fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
     }
 }
 
-/// Deep layers reduced to a box that rounds to no pixel keep a trace instead of vanishing.
+/// A line scaled to a box that rounds to no pixel keeps a trace instead of vanishing: reduced on a
+/// deep layer, or thinned while it gets longer at any depth.
 #[test]
-fn a_deep_line_reduced_below_a_pixel_does_not_vanish() {
+fn a_line_scaled_below_a_pixel_does_not_vanish() {
     let line = Rect::new(101, 75, 102, 225);
-    let h = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
-    for format in [PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+    let reduced = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let thinned = Homography([0.3, 0.0, -0.2, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]);
+    let cases = [
+        (PixelFormat::RGBA16, reduced),
+        (PixelFormat::RGBA32F, reduced),
+        (PixelFormat::RGBA8, thinned),
+        (PixelFormat::RGBA16, thinned),
+        (PixelFormat::RGBA32F, thinned),
+    ];
+    for (format, h) in cases {
         let mut src = Surface::new(format);
         src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
         for interp in [Interp::Bilinear, Interp::Bicubic] {
             let warped = warp_surface(&src, line, &h, interp).unwrap();
-            assert!(!warped.content_bounds().is_empty(), "{format:?} {interp:?}");
+            assert!(!warped.content_bounds().is_empty(), "{format:?} {interp:?} {h:?}");
         }
     }
 }
