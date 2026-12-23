@@ -2393,7 +2393,7 @@ dependencies = [
 [[package]]
 name = "craft-proof"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=55b3a920c707957e7d77929d67977eb3ea1bdb27#55b3a920c707957e7d77929d67977eb3ea1bdb27"
+source = "git+https://github.com/storytold/craft-libs?rev=5602f94811c9a3bf23d8c67c20e7b81684374eda#5602f94811c9a3bf23d8c67c20e7b81684374eda"
 dependencies = [
  "log",
  "miniz_oxide 0.9.1",
