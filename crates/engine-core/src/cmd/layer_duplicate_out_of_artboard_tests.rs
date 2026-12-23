@@ -131,14 +131,14 @@ fn drags_explicit_offsets_and_a_new_document_keep_the_canvas_place() {
     assert_eq!(super::layer_copy_cmds::shown_bounds(&doc.layers[0]), Some(at(310, 110, 30)));
 }
 
-/// The move from the artboard's origin takes unlinked masks along, on a layer and on a group, and leaves them unlinked:
-/// the copy shows what the source shows.
+/// The move from the artboard's origin takes unlinked masks along, on a layer, on a group and on a child of a copied
+/// group, and leaves them unlinked: the copy shows what the source shows.
 #[test]
 fn unlinked_masks_keep_their_place_on_the_layer() {
     let Scene { mut s, in_two, .. } = scene(400, 300);
     let shown = Rect::from_xywh(315, 115, 10, 10);
     let group = LayerId(s.execute("layer.groupLayers", json!({"layer": in_two.0})).unwrap()["layer"].as_u64().unwrap());
-    for masked in [in_two, group] {
+    for (masked, copied) in [(in_two, in_two), (group, group), (in_two, group)] {
         s.edit("mask", |doc, _| {
             for id in [in_two, group] {
                 doc.layer_mut(id).unwrap().mask = (id == masked).then(|| {
@@ -151,8 +151,9 @@ fn unlinked_masks_keep_their_place_on_the_layer() {
             Ok(())
         })
         .unwrap();
-        assert_eq!(duplicate(&mut s, &[masked], json!({})), [at(15, 15, 10)]);
-        let copy = s.documents()[1].active_layer.unwrap();
+        assert_eq!(duplicate(&mut s, &[copied], json!({})), [at(15, 15, 10)]);
+        let root = s.documents()[1].active_layer.unwrap();
+        let copy = if masked == copied { root } else { s.documents()[1].doc.layer(root).unwrap().children().unwrap()[0].id };
         assert!(!s.documents()[1].doc.layer(copy).unwrap().mask.as_ref().unwrap().linked);
     }
 }
