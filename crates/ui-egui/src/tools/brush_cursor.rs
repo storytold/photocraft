@@ -203,11 +203,12 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         // Erase to History has the hard rim whatever the tip's hardness, as its command paints.
         rim: if to_history { 1.0 } else { brush.hardness },
         flip: [brush.flip_x, brush.flip_y],
-        square: brush.square,
+        // A stylus eraser's borrowed tip (`Stylus::eraser_tip_params`) leaves the stroke this flag of the tool's own brush.
+        square: app.session.tools.brush.square,
         format,
     };
     if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
-        let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), ..brush.clone() };
+        let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), square: key.square, ..brush.clone() };
         let rings = photocraft_paint::outline::aliased_outline(&brush, format);
         app.aliased_outline = Some(AliasedOutline { key, rings });
     }
