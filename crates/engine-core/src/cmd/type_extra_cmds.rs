@@ -1828,6 +1828,13 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
         ..Default::default()
     };
+    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    Ok(out)
+}
+
+/// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
+/// without a history state: what loading styles does (`label` names the change).
+pub fn add_styles_outside_history(s: &mut Session, label: &str, accepted: &TextStyles) -> Result<()> {
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, run) = (st.doc.id, st.coalesce.clone());
@@ -1840,11 +1847,11 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
         if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
             let mut new = Document::clone(doc);
-            add_new_styles(&mut new.text_styles, &accepted)?;
+            add_new_styles(&mut new.text_styles, accepted)?;
             with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
         }
     }
-    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &accepted))?;
+    s.edit_with(label, false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
         with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
@@ -1852,7 +1859,7 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     }
     crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
-    Ok(out)
+    Ok(())
 }
 
 /// Adds the styles of `from` whose names `to` lacks, under fresh ids.

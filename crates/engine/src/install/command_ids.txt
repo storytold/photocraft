@@ -625,6 +625,7 @@ type.characterStyle.apply
 type.characterStyle.redefine
 type.characterStyle.clearOverride
 type.characterStyle.list
+type.characterStyle.load
 type.paragraphStyle.new
 type.paragraphStyle.duplicate
 type.paragraphStyle.delete
