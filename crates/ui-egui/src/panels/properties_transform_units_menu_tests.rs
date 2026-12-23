@@ -186,3 +186,23 @@ fn no_menu_opens_while_a_transform_box_is_open() {
         assert_eq!(rows(&h).len(), UNITS.len(), "the units menu is back");
     }
 }
+
+/// The section over selected path components has the same menus, and shares the picked units with the layer's.
+#[test]
+fn a_selected_path_component_has_the_units_menu_too() {
+    let mut h = harness(Kind::Pixels);
+    let app = h.state_mut();
+    let square = json!({"closed": true, "knots": [[150, 300], [450, 300], [450, 450], [150, 450]]});
+    app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [square]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.tool = Tool::PathSelection;
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 150.0, y: 400.0, pressure: 1.0 }, Modifiers::NONE);
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Up { x: 150.0, y: 400.0 }, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(close(values(&h), [300.0, 150.0, 150.0, 300.0]), "the component's box: {:?}", values(&h));
+    pick(&mut h, "Y position", "Inches");
+    assert!(close(values(&h), [300.0, 150.0, 150.0, 2.0]), "Y in inches: {:?}", values(&h));
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(4);
+    assert!(close(values(&h), [300.0, 150.0, 150.0, 0.5]), "the layer's Y in inches too: {:?}", values(&h));
+}
