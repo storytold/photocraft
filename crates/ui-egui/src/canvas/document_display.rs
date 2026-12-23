@@ -1037,8 +1037,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
         drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
         drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
-        let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
-        drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
+        if crate::tools::cutout_task_bar::show(app, ui, bar_area) || crate::tools::mask_task_bar::show(app, ui, bar_area) {
+            // Load as selection makes the selection bar eligible inside show; it shares the id and waits a pass (#23457).
+            return;
+        }
     }
     drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
     drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
