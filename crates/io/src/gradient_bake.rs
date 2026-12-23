@@ -229,46 +229,43 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 }
 
 /// [`bake_interpolation_opacity`] for a fill layer (#27126): Smooth with its midpoints halfway fades along the Gradient
-/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Two stops at one place stay a hard
-/// edge. Layer effects and other midpoints were not measured and keep the shared curve.
+/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Every stop keeps its opacity
+/// ([`merge_stops`]). Layer effects and other midpoints were not measured and keep the shared curve.
 pub fn bake_fill_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
     let (stops, mids) = opacity_segments(src)?;
     if !fades_smoothly(interpolation_method(src), &mids) {
         return bake_interpolation_opacity(src);
     }
-    let mut baked = bake_smooth_opacity(stops.clone(), &mids);
-    keep_hard_edges(&mut baked, &stops);
+    let samples = bake_smooth_opacity(stops.clone(), &mids);
+    if constant_opacity(&stops) {
+        return Some(samples);
+    }
+    let mut baked = Vec::with_capacity(samples.len() + stops.len());
+    merge_stops(&mut baked, samples, &stops);
     Some(baked)
 }
 
-/// Puts the hard edges of `stops` (sorted; several stops at one place) back into `baked`, whose samples on either side
-/// would draw each as a short ramp. Adds at most one entry per stop, and goes over both lists once: a file can hold any
-/// number of edges.
-fn keep_hard_edges(baked: &mut Vec<(f32, f32)>, stops: &[(f32, f32)]) {
-    let edges = || {
-        stops.chunk_by(|a, b| a.0 == b.0).filter_map(|together| match *together {
-            [(at, before), .., (_, after)] if before != after => Some((at, clamp_opacity(before), clamp_opacity(after))),
-            _ => None,
-        })
-    };
-    // A sample at an edge gives way to the two sides of the edge.
-    let mut ahead = edges().peekable();
-    baked.retain(|sample| {
-        while ahead.next_if(|edge| edge.0 < sample.0).is_some() {}
-        ahead.peek().is_none_or(|edge| edge.0 != sample.0)
-    });
-    // From the last edge down, so that a sample moves once, straight to its place.
-    let mut samples = baked.len();
-    let mut end = samples + 2 * edges().count();
-    baked.resize(end, (0.0, 0.0));
-    for (at, before, after) in edges().rev() {
-        let below = baked[..samples].partition_point(|sample| sample.0 < at);
-        end -= samples - below;
-        baked.copy_within(below..samples, end);
-        samples = below;
-        end -= 2;
-        baked[end] = (at, before);
-        baked[end + 1] = (at, after);
+/// The GPU canvas leaves a gradient whose stops are nearer to each other than this to the CPU.
+const STOP_STEP: f32 = 1.0 / 4095.0;
+
+/// Puts `samples` of a curve and the `stops` it goes through (both in location order) into `baked` as one list. The samples
+/// alone would lose the opacity of a stop between two of them, and draw several stops at one place, a hard edge, as a short
+/// ramp. A sample within [`STOP_STEP`] of a stop gives way to it. Adds at most one entry per stop, and goes over both lists
+/// once: a file can hold any number of stops.
+fn merge_stops(baked: &mut Vec<(f32, f32)>, samples: impl IntoIterator<Item = (f32, f32)>, stops: &[(f32, f32)]) {
+    let mut places = stops.chunk_by(|a, b| a.0 == b.0).filter_map(|together| Some((*together.first()?, *together.last()?))).peekable();
+    for sample in samples {
+        let mut gives_way = false;
+        while let Some((before, after)) = places.next_if(|(stop, _)| stop.0 - sample.0 < STOP_STEP) {
+            gives_way |= sample.0 - before.0 < STOP_STEP;
+            baked.push((before.0, clamp_opacity(before.1)));
+            if before.1 != after.1 {
+                baked.push((after.0, clamp_opacity(after.1)));
+            }
+        }
+        if !gives_way {
+            baked.push(sample);
+        }
     }
 }
 
@@ -508,9 +505,8 @@ impl PreparedInterpolation {
         }
         self.points.clear();
         self.points.extend(self.opacities.iter().map(|(t, o)| (*t, [smooth_lightness(clamp_opacity(*o)); 3])));
-        self.opacity_output.extend((0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&self.points, &self.mids, smooth_opacity, k)));
-        self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
-        keep_hard_edges(&mut self.opacity_output, &self.opacities);
+        let samples = (0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&self.points, &self.mids, smooth_opacity, k));
+        merge_stops(&mut self.opacity_output, samples, &self.opacities);
     }
 }
 
@@ -1148,9 +1144,9 @@ mod tests {
         }
     }
 
-    /// A file can hold any number of hard edges: each comes back with both of its sides, between the samples around it.
+    /// A file can hold any number of stops: each comes back between the samples around it, a hard edge with both its sides.
     #[test]
-    fn every_hard_edge_of_a_long_list_comes_back_in_its_place() {
+    fn every_stop_of_a_long_list_comes_back_in_its_place() {
         for last in [1, 5, 384, 100_000] {
             // Two stops at every other place, some of them at a sample and some with the same opacity, which is no edge.
             let stops: Vec<(f32, f32)> = (0..=last)
@@ -1161,14 +1157,32 @@ mod tests {
                 })
                 .collect();
             let samples: Vec<(f32, f32)> = (0..=SMOOTH_SAMPLES).map(|k| (k as f32 / SMOOTH_SAMPLES as f32, 0.25)).collect();
-            let edges: Vec<(f32, f32)> = stops.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() == 2 && c[0].1 != c[1].1).flatten().copied().collect();
-            let at_an_edge = |s: &(f32, f32)| edges.binary_search_by(|e| e.0.total_cmp(&s.0)).is_ok();
-            let mut wanted: Vec<(f32, f32)> = samples.iter().copied().filter(|s| !at_an_edge(s)).chain(edges.iter().copied()).collect();
+            let beside_a_stop = |s: &(f32, f32)| {
+                let after = stops.partition_point(|stop| stop.0 < s.0);
+                stops[after.saturating_sub(1)..(after + 1).min(stops.len())].iter().any(|stop| (stop.0 - s.0).abs() < STOP_STEP)
+            };
+            let mut wanted: Vec<(f32, f32)> = samples.iter().copied().filter(|s| !beside_a_stop(s)).collect();
+            for together in stops.chunk_by(|a, b| a.0 == b.0) {
+                let edge = together.len() == 2 && together[0].1 != together[1].1;
+                wanted.extend(&together[..if edge { 2 } else { 1 }]);
+            }
             wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut baked = samples;
-            keep_hard_edges(&mut baked, &stops);
+            let mut baked = Vec::new();
+            merge_stops(&mut baked, samples, &stops);
             assert_eq!(baked.len(), wanted.len(), "{last}");
             assert!(baked == wanted, "{last}");
+        }
+    }
+
+    /// A stop can lie right beside a sample of the curve. Both together would take the gradient off the GPU canvas.
+    #[test]
+    fn a_stop_beside_a_sample_of_the_curve_takes_its_place() {
+        for at in [0.2499, 0.25, 0.2501] {
+            let mut src = prepared_source("smooth", ColorMode::Rgb, 1.0);
+            src.opacity_stops = vec![(0.0, 1.0), (at, 0.4), (1.0, 0.0)];
+            let baked = bake_fill_opacity(&src).unwrap();
+            assert_eq!((baked.len(), baked[24]), (97, (at, 0.4)));
+            assert!(baked.windows(2).all(|w| w[1].0 - w[0].0 >= STOP_STEP), "{at}: {baked:?}");
         }
     }
 

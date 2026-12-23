@@ -533,9 +533,10 @@ pub fn parse_fill(key: &[u8; 4], data: &[u8]) -> Option<Fill> {
     // Only a fill layer's own block, also when a vector mask makes the importer read that layer as a
     // shape. The fills and strokes shapes store themselves (`vscg`, `vstk`) share the descriptor, and
     // their Smooth transparency is not measured (#27126).
+    // The shared ramp can miss a narrow transparent band and come back as opaque, so its own stops tell.
     if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut fill
-        && !opacity_stops.is_empty()
         && let Some(baked) = crate::gradient_bake::bake_fill_opacity(src)
+        && baked.iter().any(|o| o.1 < 1.0 - 1e-4)
     {
         *opacity_stops = baked;
     }

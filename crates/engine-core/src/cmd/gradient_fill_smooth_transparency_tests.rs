@@ -250,6 +250,27 @@ fn a_hard_transparency_edge_stays_hard_and_the_fades_beside_it_follow_the_curve(
     }
 }
 
+/// The curve is sampled at 97 places. A stop between two of them keeps its opacity, and so does a band that every sample
+/// passes over, whose layer would come back opaque.
+#[test]
+fn a_transparent_band_between_two_samples_of_the_curve_stays() {
+    let dip = [(0.0, 1.0), (0.005, 0.0), (0.01, 1.0), (1.0, 1.0)];
+    let band = [(0.0, 1.0), (0.002, 1.0), (0.002, 0.0), (0.008, 0.0), (0.008, 1.0), (1.0, 1.0)];
+    for (what, opacity) in [("a dip", &dip[..]), ("a hard band", &band[..])] {
+        for smoothness in [0.0, 100.0] {
+            let src = record("smooth", smoothness, opacity, &[]);
+            let drawn = bake_fill_opacity(&src).unwrap();
+            assert!(interpolation_matches(&src, &bake_interpolation(&src), &drawn), "{what}, Smoothness {smoothness}: a save would drop the record");
+            let (read, _) = read_as_a_fill_layer(&src);
+            for (when, stops) in [("drawn", drawn), ("read from a PSD", read)] {
+                let after = stops.partition_point(|s| s.0 < 0.005);
+                let clear = after > 0 && stops.get(after - 1..=after).is_some_and(|beside| beside.iter().any(|s| s.1 < 1e-3));
+                assert!(clear, "{what}, Smoothness {smoothness}, {when}: {:?}", stops.get(..8));
+            }
+        }
+    }
+}
+
 #[test]
 fn other_opacities_and_more_stops_use_the_gradient_tools_curve() {
     let three = [(0.0, 1.0), (0.4, 0.2), (1.0, 0.7)];
@@ -258,9 +279,11 @@ fn other_opacities_and_more_stops_use_the_gradient_tools_curve() {
         for smoothness in [0.0, 40.0, 100.0] {
             let (baked, _) = read_as_a_fill_layer(&record("smooth", smoothness, stops, &[]));
             let tool = bake_smooth_opacity(stops.to_vec(), &vec![0.5; stops.len() - 1]);
-            assert_eq!(baked.len(), tool.len(), "{stops:?}, Smoothness {smoothness}");
-            // A PSD holds locations in 1/4096 steps.
-            assert!(baked.iter().zip(&tool).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 2e-3), "{stops:?}, Smoothness {smoothness}");
+            // Beside the tool's samples there are the stops between them. A PSD holds locations in 1/4096 steps.
+            let has = |at: &(f32, f32), within: f32| baked.iter().any(|b| (b.0 - at.0).abs() < within && (b.1 - at.1).abs() < 2e-3);
+            assert!(tool.iter().all(|at| has(at, 1e-6)) && stops.iter().all(|at| has(at, 2e-4)), "{stops:?}, Smoothness {smoothness}: {baked:?}");
+            let between = stops.iter().filter(|at| tool.iter().all(|t| (t.0 - at.0).abs() > 1e-6)).count();
+            assert_eq!(baked.len(), tool.len() + between, "{stops:?}, Smoothness {smoothness}");
         }
     }
 }
@@ -414,7 +437,7 @@ fn both_ways_of_matching_a_record_accept_the_curve_and_nothing_else() {
         for (stops, mids) in [(&FADE[..], &[][..]), (&[(0.0, 1.0), (0.5, 0.25), (1.0, 0.75)][..], &[0.5, 0.5][..]), (&[(0.0, 0.5), (1.0, 0.5)][..], &[][..])] {
             let src = record("smooth", smoothness, stops, mids);
             let colours = bake_interpolation(&src);
-            let curve = bake_smooth_opacity(stops.to_vec(), &vec![0.5; stops.len() - 1]);
+            let curve = bake_fill_opacity(&src).unwrap();
             let shared = bake_interpolation_opacity(&src).unwrap();
             let mut other = curve.clone();
             other[0].1 = 0.9;
