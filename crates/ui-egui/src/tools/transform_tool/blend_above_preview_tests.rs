@@ -113,6 +113,8 @@ fn the_moving_layer_keeps_its_own_look_under_a_blended_layer() {
 }
 
 /// With a selection, the part of the layer that stays shows under the moved part and the band, with its linked mask.
+/// The masked part lands beside what stays: over it, the moved mask hides that too, which every box shows only once
+/// committed.
 #[test]
 fn selected_pixels_move_under_a_blended_layer() {
     for masked in [false, true] {
@@ -125,7 +127,7 @@ fn selected_pixels_move_under_a_blended_layer() {
         let (mut app, _) = stacked(l, vec![invert(), band(BlendMode::Multiply)]);
         app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 32})).unwrap();
         open_box(&mut app);
-        move_box(&mut app, 40.0, 44.0);
+        move_box(&mut app, 40.0, if masked { 64.0 } else { 44.0 });
         assert!(styled_composite(&app, 1.0).is_some(), "masked: {masked}");
         compare(&mut app, 1.0);
     }
