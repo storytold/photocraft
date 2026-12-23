@@ -439,6 +439,9 @@ fn a_whole_straight_path_stays_on_its_line() {
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
         commit_box(&mut app);
-        assert_eq!(anchors(&path1(&app), 0), expected, "{id}: the path stays on its line");
+        let after = anchors(&path1(&app), 0);
+        // Within the turn's rounding, far below the one pixel the path used to move.
+        let same = after.len() == expected.len() && after.iter().zip(&expected).all(|(a, e)| (a[0] - e[0]).abs() < 1e-6 && (a[1] - e[1]).abs() < 1e-6);
+        assert!(same, "{id}: the path stays on its line: {after:?}, not {expected:?}");
     }
 }
