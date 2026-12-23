@@ -272,9 +272,10 @@ fn keep_hard_edges(baked: &mut Vec<(f32, f32)>, stops: &[(f32, f32)]) {
     }
 }
 
-/// Whether a fill layer with `method` and these opacity midpoints fades along [`bake_smooth_opacity`]'s curve.
+/// Whether a fill layer with `method` and these opacity midpoints fades along [`bake_smooth_opacity`]'s curve. A save
+/// rounds a midpoint to whole percent, so one that it writes as 50 % is halfway here, too.
 fn fades_smoothly(method: Option<Method>, mids: &[f32]) -> bool {
-    method == Some(Method::Smooth) && mids.iter().all(|m| (m - 0.5).abs() < 1e-3)
+    method == Some(Method::Smooth) && mids.iter().all(|m| (m * 100.0).round() == 50.0)
 }
 
 /// Opacity stops in location order and the midpoint of each segment between them.

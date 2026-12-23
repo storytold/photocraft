@@ -432,6 +432,20 @@ fn both_ways_of_matching_a_record_accept_the_curve_and_nothing_else() {
     assert!(!try_prepare_interpolation(&src, &bake_interpolation(&src), &curve, usize::MAX).unwrap().matches());
 }
 
+/// A PSD holds a midpoint in whole percent. The curve is chosen by that one, so a save leaves the fade as it was.
+#[test]
+fn a_midpoint_between_two_percent_keeps_its_curve_through_a_psd() {
+    for (mid, halfway) in [(0.494, false), (0.496, true), (0.502, true), (0.506, false)] {
+        let src = record("smooth", 100.0, &FADE, &[mid]);
+        let before = bake_fill_opacity(&src).unwrap();
+        assert_eq!(before != bake_interpolation_opacity(&src).unwrap(), halfway, "midpoint {mid}");
+        assert!(interpolation_matches(&src, &bake_interpolation(&src), &before), "midpoint {mid}: a save would drop the record");
+        let (after, _) = read_as_a_fill_layer(&src);
+        let near = |(a, b): (&(f32, f32), &(f32, f32))| a.0 == b.0 && (a.1 - b.1).abs() < 0.01;
+        assert!(before.len() == after.len() && before.iter().zip(&after).all(near), "midpoint {mid}: {before:?} became {after:?}");
+    }
+}
+
 #[test]
 fn converting_the_document_mode_keeps_the_record_and_the_fade() {
     let (mut s, id) = faded(8);
