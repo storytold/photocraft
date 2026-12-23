@@ -573,7 +573,12 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     }
     let layer = p.get("mapLayer").and_then(Value::as_u64);
     let img = if let Some(path) = map_path(p) {
-        map_from_path(path, layer)?
+        let img = map_from_path(path, layer)?;
+        // Only here: a smart filter already in a document still renders its file (`resolve_map_path`).
+        if img.as_ref().is_some_and(|(_, eight_bit)| !eight_bit) {
+            return Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")));
+        }
+        img
     } else if let Some(d) = map_document(p) {
         let docs = s.documents();
         let found = match d {
