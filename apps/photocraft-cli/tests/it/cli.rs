@@ -2634,16 +2634,14 @@ fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
     let root = dir.to_str().unwrap();
     std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
     let args = ["mcp", "--no-system-fonts", "--automation-read-root", root, "--automation-write-root", root];
-    let start = |more: &[&str]| {
-        let mut c = bin();
-        c.args(args).args(more).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", dir.join("flags.toml")).stdin(Stdio::null());
-        String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned()
-    };
-    let refusal = "--no-system-fonts requires headless MCP mode";
-    let err = start(&[]);
-    assert!(err.contains(refusal), "{err}");
-    let err = start(&["--headless"]);
-    assert!(!err.contains(refusal), "{err}");
+    let flags = dir.join("flags.toml");
+    let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", &flags).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("--no-system-fonts requires headless MCP mode"), "{err}");
+    // Headless it starts and answers.
+    let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_FLAGS_FILE", flags.as_os_str())];
+    let r = mcp_session(&[&args[..], &["--headless"]].concat(), &env, &[("command_list", json!({}))]);
+    assert_ne!(r[0]["isError"], true, "{}", r[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
