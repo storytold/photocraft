@@ -144,6 +144,13 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.all || locks.pixels })
 }
 
+/// Whether the one selected layer is a shape whose bar a selection on the canvas hides: any but a live rectangle.
+fn gives_way_to_selection(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let [id] = st.selected_layers() else { return false };
+    st.doc.layer(*id).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if !matches!(shape.live, Some(LiveShape::Rect { .. }))))
+}
+
 /// Whether the bar can show now.
 pub fn eligible(app: &PhotocraftApp) -> bool {
     target(app).is_some()
@@ -197,7 +204,7 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
-    if app.ui.panels.context_task_bar {
+    if app.ui.panels.context_task_bar && gives_way_to_selection(app) {
         crate::tools::selection_task_bar::cache_selection_bounds(app);
     }
     let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
@@ -250,9 +257,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 let cells = StrokeCells::new(&appearance, ppi).stroke_open(Bind::bound(stroke_open)).show(ui);
                 run.changes.extend(cells.events.into_iter().map(Change::Cells));
                 run.out_of_range = cells.out_of_range.or(run.out_of_range.take());
-                if let Some(corners) = corners {
-                    let corners_open = &mut row.memory.shown::<CornersOpen>(row.id).0;
-                    corner_radius(ui, &words, corners, corners_open, &mut run);
+                let corners_open = &mut row.memory.shown::<CornersOpen>(row.id).0;
+                match corners {
+                    Some(corners) => corner_radius(ui, &words, corners, corners_open, &mut run),
+                    // Else the popover would open by itself on the next shape with corners.
+                    None => *corners_open = false,
                 }
             });
             if IconButton::new(IconId::new("copy")).label(Label::from(tl!("Duplicate layer").to_owned())).show(ui).clicked() {

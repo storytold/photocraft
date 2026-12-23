@@ -332,6 +332,25 @@ fn corner_radius_of_a_triangle_and_a_polygon_is_one_field_and_one_step() {
 }
 
 #[test]
+fn an_open_corner_radius_popover_stays_closed_after_a_shape_without_corners() {
+    let (mut h, rect) = harness(Tool::Move);
+    let ellipse = h.state_mut().run("shape.create", json!({"kind": "ellipse", "rect": [60, 60, 120, 80]})).unwrap()["layer"].clone();
+    let select = |h: &mut AppHarness, layer: serde_json::Value| {
+        h.state_mut().run("layer.select", json!({"layer": layer})).unwrap();
+        h.run_steps(4);
+    };
+    select(&mut h, json!(rect.0));
+    h.get_by_label("Corner radius").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Top Left").is_some(), "the popover is open");
+    select(&mut h, ellipse);
+    assert!(bar(&h).is_some() && h.query_by_label("Corner radius").is_none(), "the ellipse's bar has no Corner radius");
+    select(&mut h, json!(rect.0));
+    assert!(h.query_by_label("Corner radius").is_some(), "the rectangle's bar is back");
+    assert!(h.query_by_label("Top Left").is_none(), "the popover does not open by itself");
+}
+
+#[test]
 fn a_selection_and_an_open_pen_draft_keep_the_bar_of_other_shapes_away() {
     let (mut h, _) = with_shape(json!({"kind": "ellipse", "rect": [60, 60, 120, 80]}));
     h.state_mut().run("select.rect", json!({"x": 20, "y": 20, "width": 50, "height": 50})).unwrap();
