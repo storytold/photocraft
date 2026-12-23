@@ -2608,8 +2608,8 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
-/// "Graphics Processor Settings" beside the box's title, and no "Memory usage (MB)" beside the Memory Usage title. Memory Usage
-/// Percent's check box supplies its label, so the window adds none.
+/// "Graphics Processor Settings" beside the box's title, and no "Memory usage (MB)" beside the Memory Usage title. The one
+/// memory amount has its label once, although a field and a bar change it.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();
@@ -2617,8 +2617,8 @@ fn self_labelled_performance_rows_show_their_label_once() {
     let texts: Vec<String> = painted_texts(&h).into_iter().map(|(text, _)| text.to_lowercase()).collect();
     let count = |wanted: &dyn Fn(&str) -> bool| texts.iter().filter(|text| wanted(text)).count();
     assert_eq!(count(&|t| t.starts_with("graphics processor settings")), 1, "Graphics Processor Settings is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t.starts_with("memory usage") && t != "memory usage percent"), 1, "Memory Usage is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("memory usage")), 1, "Memory Usage is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t == "let photocraft use"), 1, "Let PhotoCraft Use is labelled once: {texts:?}");
 }
 
 #[test]
@@ -2778,7 +2778,7 @@ fn the_memory_setting_keeps_its_label_whole_in_a_wider_window() {
     let texts = painted_texts(&h);
     let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
     let line = rect("History States").height();
-    let label = rect("Let PhotoCraft Use:");
+    let label = rect("Let PhotoCraft Use");
     assert!(label.height() < line * 1.5, "Let PhotoCraft Use: stays on one line: {label:?}, a line is {line}");
 }
 

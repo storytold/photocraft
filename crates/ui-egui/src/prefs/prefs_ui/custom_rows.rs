@@ -1324,8 +1324,8 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
     });
     Row::new().show(ui, |ui, _| {
         let step = available / 100.0;
-        let mut button = |ui: &mut egui::Ui, icon, name: &'static str, on: bool, by: f64| {
-            if IconButton::new(IconId::new(icon)).label(name).tooltip(name).enabled(on).show(ui).clicked() {
+        let mut button = |ui: &mut egui::Ui, icon, name: &'static str, tip: &'static str, on: bool, by: f64| {
+            if IconButton::new(IconId::new(icon)).label(name).tooltip(tip).enabled(on).show(ui).clicked() {
                 mb = (stored + by).clamp(MEMORY_LEAST_MB, available);
                 // The amount changes away from the focus.
                 let now = [("mb", whole(whole_mb(mb))), ("percent", memory_percent_of(mb, available).to_string())];
@@ -1333,7 +1333,7 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
                 craft::ui::runtime::access::announce(ui.ctx(), text, craft::ui::runtime::access::Politeness::Polite);
             }
         };
-        button(ui, "minus", tl!("Use Less Memory"), stored > MEMORY_LEAST_MB, -step);
+        button(ui, "minus", tl!("Use Less Memory"), tl!("Lowers the amount by 1% of the available RAM."), stored > MEMORY_LEAST_MB, -step);
         let mut at = stored;
         Slider::new(Bind::bound(&mut at), MEMORY_LEAST_MB..=available)
             .label(label)
@@ -1341,7 +1341,7 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
             .value_text(format!("{} MB", whole(whole_mb(stored))))
             .tooltip(tip)
             .show(ui);
-        button(ui, "plus", tl!("Use More Memory"), stored < available, step);
+        button(ui, "plus", tl!("Use More Memory"), tl!("Raises the amount by 1% of the available RAM."), stored < available, step);
         if at != stored {
             mb = at.clamp(MEMORY_LEAST_MB, available);
         }

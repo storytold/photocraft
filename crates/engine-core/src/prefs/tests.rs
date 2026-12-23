@@ -1603,7 +1603,7 @@ fn history_budget_stays_within_the_machine() {
     for (ram, expected) in [
         (None, default),
         (Some(0), default),
-        (Some(64 * gib), 48_103_633_680), // 68_719_476_736 / 100 * 70, rounded down first
+        (Some(64 * gib), 48_103_633_690), // 68_719_476_736 / 100 * 70, rounded down first
         (Some(16 * gib), 12_025_908_370),
         (Some(8 * gib), 6_012_954_150),     // 8_589_934_592 / 100 * 70, rounded down first
         (Some(1_000_000_007), 700_000_000), // not divisible by 100
