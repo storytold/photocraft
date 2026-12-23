@@ -19,7 +19,8 @@ use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
 
 /// Colour Halftone: each channel is screened at its own angle into dots
-/// whose area follows the channel's ink (1 − value in additive models).
+/// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
+/// b are screened as they are: #27350).
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
@@ -27,7 +28,6 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     // Cell side such that a full-size dot just covers the cell's corners.
     let cell = rmax * std::f32::consts::SQRT_2;
     let sub = subtractive(ctx);
-    let rgb = via_rgb(ctx);
     let mut res = src.crop(out);
     let b = ctx.bounds;
     let (ox, oy) = (b.x0 as f32, b.y0 as f32);
@@ -36,30 +36,21 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     if clip.is_empty() {
         return res;
     }
-    // Channel value at a point averaged over five taps (for Lab, of the RGB conversion).
+    // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, c: usize| -> f32 {
         let d = cell * 0.25;
         let mut acc = 0.0;
-        let mut px = [0.0f32; MAXC];
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
             // Clamp to the bounds so cells straddling the edge read real pixels.
             let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            if rgb {
-                for (k, p) in px.iter_mut().enumerate().take(n) {
-                    *p = src.get(ix, iy, k);
-                }
-                acc += rgba(ctx, &px[..n])[c];
-            } else {
-                acc += src.get(ix, iy, c);
-            }
+            acc += src.get(ix, iy, c);
         }
         acc / 5.0
     };
     let w = out.width() as usize;
-    let chans = if rgb { 3 } else { cc };
     // Keep cache metadata on the stack; only the optional, bounded tables allocate.
     let mut screens: [Option<screen::Screen>; MAXC] = std::array::from_fn(|c| {
-        if c >= chans {
+        if c >= cc {
             return None;
         }
         let &(s, co) = rot.get(c)?;
@@ -69,7 +60,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         let (fx, fy) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
-        for (c, v) in vals.iter_mut().enumerate().take(chans) {
+        for (c, v) in vals.iter_mut().enumerate().take(cc) {
             let (s, co) = rot[c];
             // Rotate into screen space.
             let (u, w2) = (fx * co + fy * s, -fx * s + fy * co);
@@ -88,7 +79,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                     // the screen cell, not on the output pixel inside that cell.
                     let radius = || {
                         let raw = value(dx, dy, c).clamp(0.0, 1.0);
-                        let ink = if sub && !rgb { raw } else { 1.0 - raw };
+                        let ink = if sub { raw } else { 1.0 - raw };
                         let touch = std::f32::consts::FRAC_PI_4;
                         if ink <= touch {
                             cell * (ink / std::f32::consts::PI).sqrt()
@@ -104,14 +95,9 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                     cov = cov.max((r - d + 0.5).clamp(0.0, 1.0).min(std::f32::consts::PI * r * r));
                 }
             }
-            *v = if sub && !rgb { cov } else { 1.0 - cov };
+            *v = if sub { cov } else { 1.0 - cov };
         }
-        if rgb {
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            set_rgba(ctx, px, [vals[0], vals[1], vals[2], a]);
-        } else {
-            px[..cc].copy_from_slice(&vals[..cc]);
-        }
+        px[..cc].copy_from_slice(&vals[..cc]);
     }
     res
 }
