@@ -694,7 +694,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|l| if counted { counts_for_placement(l) } else { matches!(l.content, LayerContent::Adjustment(_)) })
             .filter_map(|l| copy_placement(l, &sdoc, target, &paints, &mut measured))
             .filter_map(|placement| match placement {
-                CopyPlacement::Stationary => Some(sdoc.bounds()),
+                // Meets `dest` below wherever the source artboard lies, so nothing is centred.
+                CopyPlacement::Stationary => Some(sdoc.bounds().translate(ox, oy)),
                 CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds) => (!bounds.is_empty()).then_some(bounds),
             })
             .collect();
@@ -732,20 +733,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // What moves: the copies' measured pixels (not the source canvas `placed` falls back to) and their linked masks,
     // which move with them also where they reach past the layer's pixels.
     let moved = copies.layers.iter().fold(measured, |r, l| r.union(&mask_bounds(l, true)));
-    // The unlinked masks move by the source artboard's origin alone.
+    // The unlinked masks, if any, move by the source artboard's origin alone.
     let rebased = copies.layers.iter().fold(Rect::EMPTY, |r, l| r.union(&mask_bounds(l, false)));
     let (mx, my) = (-f64::from(ox), -f64::from(oy));
     let fits = |v: i32, d: f64| [d, f64::from(v) + d].iter().all(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
-    if (board.is_some() || (ox, oy) != (0, 0))
-        && !(fits(moved.x0, dx)
-            && fits(moved.x1, dx)
-            && fits(moved.y0, dy)
-            && fits(moved.y1, dy)
-            && fits(rebased.x0, mx)
-            && fits(rebased.x1, mx)
-            && fits(rebased.y0, my)
-            && fits(rebased.y1, my))
-    {
+    let rect_fits = |r: Rect, dx: f64, dy: f64| fits(r.x0, dx) && fits(r.x1, dx) && fits(r.y0, dy) && fits(r.y1, dy);
+    if (board.is_some() || (ox, oy) != (0, 0)) && !(rect_fits(moved, dx, dy) && (rebased.is_empty() || rect_fits(rebased, mx, my))) {
         return Err(bad("the copies would land outside the coordinates a layer can have there"));
     }
     let (dx, dy) = (dx as i32, dy as i32);

@@ -157,7 +157,27 @@ fn unlinked_masks_keep_their_place_on_the_layer() {
     }
 }
 
-/// An artboard near one end of the coordinate range and a target near the other: the move does not fit, and nothing
+/// A group whose unlinked mask holds it in place is not centred, also from an artboard past the largest canvas.
+#[test]
+fn a_group_with_an_unlinked_mask_out_of_an_artboard_past_the_canvas_stays_visible() {
+    let Scene { mut s, .. } = scene(400, 300);
+    let board = artboard(&mut s, "Off", [400_000, 100, 200, 150]);
+    let layer = add(&mut s, "Off", Some(board), Rect::from_xywh(400_010, 110, 30, 30));
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": layer.0})).unwrap()["layer"].as_u64().unwrap());
+    let origin = s.documents()[0].doc.layer(board).unwrap().artboard().unwrap().rect;
+    assert_eq!((origin.x0, origin.y0), (400_000, 100));
+    s.edit("mask", |doc, _| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::from_xywh(400_015, 115, 10, 10), &[1.0]);
+        mask.linked = false;
+        doc.layer_mut(group).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(duplicate(&mut s, &[group], json!({})), [at(15, 15, 10)]);
+}
+
+/// A layer near one end of the coordinate range and a target near the other: the move does not fit, and nothing
 /// is copied.
 #[test]
 fn a_move_past_the_coordinate_limit_is_refused() {
