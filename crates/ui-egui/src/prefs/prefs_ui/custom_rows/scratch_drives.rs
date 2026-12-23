@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, ItemSource, Selection};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnKind, ColumnSpec, Props as _, SelectMode, ShowCollection as _, ToggleColumn};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnKind, ColumnSpec, SelectMode, ShowCollection as _, ToggleColumn};
 use craft::ui::list::{ListRow, ToggleCell, ToggleState};
 use craft::ui::patterns::preferences::SettingsDraft;
 use craft::ui::table::Table;
