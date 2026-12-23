@@ -73,34 +73,62 @@ fn a_refused_range_leaves_a_floating_selection_floating() {
     }
 }
 
+/// The stored attribute `key` of the character style `id`, `None` when absent.
+fn attr(s: &Session, id: &Value, key: &str) -> Option<Value> {
+    let st = &s.active().unwrap().doc.text_styles;
+    st.character.iter().find(|d| Some(u64::from(d.id)) == id.as_u64()).unwrap().attrs.get(key).cloned()
+}
+
+/// Equal, numbers up to the `f32` they are stored as.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+        _ => a == b,
+    }
+}
+
 #[test]
 fn the_limits_and_zero_scales_are_stored() {
     let mut s = session();
-    let c = s.execute("type.characterStyle.new", json!({"name": "C"})).unwrap()["id"].clone();
-    let attr = |s: &Session, key: &str| {
-        let st = &s.active().unwrap().doc.text_styles;
-        st.character.iter().find(|d| Some(u64::from(d.id)) == c.as_u64()).unwrap().attrs.get(key).cloned()
-    };
+    // Each row starts from a style that has a leading and a manual kerning, so a key that is
+    // ignored or not cleared leaves those values and fails its row.
     for (attrs, expected) in [
         (
             json!({"tracking": -1000, "kerning": 10000, "leading": 0.01, "baselineShift": 1296, "verticalScale": 1000, "horizontalScale": 0}),
-            vec![("tracking", json!(-1000.0)), ("baseline_shift_pt", json!(1296.0)), ("horizontal_scale", json!(0.0))],
+            vec![
+                ("tracking", json!(-1000)),
+                ("kerning", json!("Off")),
+                ("kern", json!(10000)),
+                ("leading_pt", json!(0.01)),
+                ("baseline_shift_pt", json!(1296)),
+                ("vertical_scale", json!(10)),
+                ("horizontal_scale", json!(0)),
+            ],
         ),
         (
             json!({"kern": -1000, "leading_pt": 5000, "baseline_shift_pt": -1296, "vertical_scale": 10, "horizontal_scale": 0}),
-            vec![("leading_pt", json!(5000.0)), ("baseline_shift_pt", json!(-1296.0)), ("vertical_scale", json!(10.0))],
+            vec![
+                ("kern", json!(-1000)),
+                ("leading_pt", json!(5000)),
+                ("baseline_shift_pt", json!(-1296)),
+                ("vertical_scale", json!(10)),
+                ("horizontal_scale", json!(0)),
+            ],
         ),
+        (json!({"leading": "auto", "kerning": "optical"}), vec![("leading_pt", json!(null)), ("kerning", json!("Optical")), ("kern", json!(0))]),
+        (json!({"leading_pt": null, "kerning": "off"}), vec![("leading_pt", json!(null)), ("kerning", json!("Off")), ("kern", json!(0))]),
+        (json!({"kerning": "metrics"}), vec![("kerning", json!("Metrics")), ("kern", json!(0))]),
     ] {
+        let c = s.execute("type.characterStyle.new", json!({"name": "C"})).unwrap()["id"].clone();
+        s.execute("type.characterStyle.set", json!({"id": c, "attrs": {"leading_pt": 12, "kern": 5}})).unwrap();
         s.execute("type.characterStyle.set", json!({"id": c, "attrs": attrs})).unwrap();
         for (key, value) in expected {
-            assert_eq!(attr(&s, key).and_then(|v| v.as_f64()), value.as_f64(), "{key}: {:?}", s.active().unwrap().doc.text_styles.character);
+            let got = attr(&s, &c, key).unwrap_or(Value::Null);
+            assert!(same(&got, &value), "{attrs}: {key} is {got}, want {value}: {:?}", s.active().unwrap().doc.text_styles.character);
         }
     }
-    for attrs in [json!({"leading": "auto", "kerning": "optical"}), json!({"leading_pt": null, "kerning": "off"})] {
-        s.execute("type.characterStyle.set", json!({"id": c, "attrs": attrs})).unwrap();
-    }
+    let c = s.execute("type.characterStyle.new", json!({"name": "C"})).unwrap()["id"].clone();
+    s.execute("type.characterStyle.set", json!({"id": c, "attrs": {"verticalScale": 50}})).unwrap();
     s.execute("type.characterStyle.set", json!({"id": c, "attrs": {"verticalScale": 0}})).unwrap();
-    let st = &s.active().unwrap().doc.text_styles;
-    let def = st.character.iter().find(|d| Some(u64::from(d.id)) == c.as_u64()).unwrap();
-    assert_eq!(def.attrs.get("vertical_scale").and_then(Value::as_f64), Some(0.0), "{:?}", def.attrs);
+    assert_eq!(attr(&s, &c, "vertical_scale").and_then(|v| v.as_f64()), Some(0.0));
 }
