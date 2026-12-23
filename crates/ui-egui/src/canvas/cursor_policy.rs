@@ -7,7 +7,7 @@ use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
 use super::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{QuickSelectionMode, Tool};
 
 /// Whether an aliased (Pencil) dab of `size` pixels is round rather than its whole square. The dab
 /// fills the pixels whose centres lie within its radius of the grid centre
@@ -25,8 +25,8 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    // Selection Brush has its own marks. Keep Quick Selection's centre clear for the Alt subtraction badge.
-    if tool == Tool::SelectionBrush || (tool == Tool::QuickSelection && option) {
+    // Selection Brush has its own marks; Quick Selection's sign replaces the centre mark where it shows one.
+    if tool == Tool::SelectionBrush {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -35,10 +35,10 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
     show_crosshair || matches!(tool, Tool::BackgroundEraser | Tool::ColorReplacement | Tool::Remove)
 }
 
-/// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
-/// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
-/// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// The mark at the centre of Quick Selection's ring with `mods` held (#28278): over a document with a
+/// selection "+" for ⇧ and "−" for ⌥ or ⇧⌥; otherwise the options bar's mode, plain for New. With
+/// nothing selected the keys change nothing. Control was not measured: Control+⌥ is the brush-resize
+/// drag, so with it only the mode shows. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
 /// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
 /// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
@@ -46,7 +46,17 @@ pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<C
         let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
         return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
     }
-    (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
+    if app.ui.tool != Tool::QuickSelection {
+        return None;
+    }
+    if (mods.alt || mods.shift) && !mods.ctrl && super::tool_feedback::has_selection(app) {
+        return Some(if mods.alt { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
+    match app.ui.tool_options.quick_selection_mode {
+        QuickSelectionMode::New => None,
+        QuickSelectionMode::Add => Some(CursorBadge::Add),
+        QuickSelectionMode::Subtract => Some(CursorBadge::Subtract),
+    }
 }
 
 /// Whether the brush cursor is the reference's fixed sample target (a small circle with a cross
@@ -226,13 +236,23 @@ pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
 /// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
 /// Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
+    shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_color(app, [x, y]).is_some()
+}
+
+/// Whether an Alt press at document point `at` would sample ([`shape_alt_samples`]), for the pointer before the press
+/// (#28276): it only reads the document, as hovering must run no command. With ⌘ the Move stand-in has the pointer.
+pub(super) fn shape_alt_hover_samples(app: &mut PhotocraftApp, mods: Mods, at: [f64; 2]) -> bool {
+    !mods.cmd && shape_alt_eyedropper(app, mods) && super::hover_sample::eyedropper_finds_color(app, at)
+}
+
+/// The conditions of [`shape_alt_samples`] that don't depend on the point.
+fn shape_alt_eyedropper(app: &PhotocraftApp, mods: Mods) -> bool {
     mods.alt
         && !mods.ctrl
         && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
-        && super::sampling::eyedropper_color(app, [x, y]).is_some()
 }
 
 /// Whether ⌥ loads the Mixer Brush with paint from the canvas instead of painting.
@@ -347,7 +367,9 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         return true;
     }
     // These tools need a raster layer when painting the content of a Smart Object or fill layer
-    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    // (#19625), in every mode and depth (#28282). A mask is a different target and keeps each tool's
+    // existing cursor rule. The Remove tool has another cursor there, not drawn yet. The Brush keeps its tip where its
+    // press paints a new layer above a Smart Object (Create new layer when brushing).
     if matches!(
         tool,
         Tool::Brush
@@ -355,23 +377,28 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             | Tool::Eraser
             | Tool::PaintBucket
             | Tool::CloneStamp
+            | Tool::PatternStamp
             | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
             | Tool::Blur
+            | Tool::Sharpen
             | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
             | Tool::Smudge
             | Tool::SpotHealing
+            | Tool::Healing
             | Tool::MixerBrush
             | Tool::BackgroundEraser
             | Tool::MagicEraser
             | Tool::ColorReplacement
     ) && let Some(state) = app.session.active()
-        && state.doc.mode == photocraft_doc::ColorMode::Rgb
-        && state.doc.depth == photocraft_color::SampleType::U8
         && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
         && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
         && state.doc.shown_at(path)
         && state.selected_layers().len() == 1
         && super::paint_target(app).as_str() == Some("pixels")
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool)
     {
         return true;
     }
@@ -506,7 +533,7 @@ mod tests {
     #[test]
     fn brush_tip_centre_rule() {
         let rows = [
-            (Tool::QuickSelection, true, true, false),
+            (Tool::QuickSelection, true, true, true),
             (Tool::CloneStamp, false, false, false),
             (Tool::CloneStamp, true, false, true),
             (Tool::CloneStamp, false, true, true),
@@ -581,6 +608,10 @@ mod type_layer_cursor_tests;
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
 mod rectangle_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "shape_alt_hover_cursor_tests.rs"]
+mod shape_alt_hover_cursor_tests;
 
 #[cfg(test)]
 #[path = "ellipse_alt_eyedropper_tests.rs"]
