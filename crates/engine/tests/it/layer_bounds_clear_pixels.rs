@@ -105,6 +105,8 @@ fn a_png_with_coloured_clear_pixels_lists_the_artwork() {
     let id = s.active().unwrap().doc.layers[0].id.0;
     assert_eq!(pixel(&s, id, 0, 0), [1.0, 1.0, 1.0, 0.0], "the file's hidden white is kept");
     assert_eq!(listed(&mut s, id), json!([2, 1, 4, 4]));
+    let info = photocraft_engine::inspect::layer(s.active().unwrap().doc.layer(LayerId(id)).unwrap());
+    assert_eq!(info["bounds"], json!([2, 1, 4, 4]), "what `photocraft-cli info` prints");
     assert_eq!(listed(&mut s, id), transform_box(&s, id));
 }
 

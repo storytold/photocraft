@@ -124,10 +124,12 @@ fn layer_sel(
     meta: Option<&photocraft_doc::Metadata>,
     detail: bool,
 ) -> Value {
-    let bounds = l.surface().map(|s| {
-        let r = s.content_bounds();
-        [r.x0, r.y0, r.width() as i32, r.height() as i32]
-    });
+    // A pixel layer by what it shows, as `layer.list` and the transform box measure it (#27071).
+    let bounds = match &l.content {
+        LayerContent::Raster(s) => Some(photocraft_compose::bounds::painted_bounds(s)),
+        _ => l.surface().map(|s| s.content_bounds()),
+    };
+    let bounds = bounds.map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     let mut v = json!({
         "id": l.id.0,
         "name": l.name,
