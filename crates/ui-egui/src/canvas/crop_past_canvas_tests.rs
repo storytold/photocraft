@@ -259,16 +259,24 @@ fn a_drag_reuses_its_pixels_until_the_frame_rests() {
     assert!(on_the_frame(&app), "at rest the frame's own canvas: {:?}", kept(&app).0);
 }
 
-/// A gradient laid out from the canvas changes with every frame: the drag shows it as the crop to that frame would.
+/// Paint laid out from the canvas changes with every frame: the drag shows it as the crop to that frame would. A fill
+/// layer's effects count, as its bounds are the canvas's.
 #[test]
 fn a_drag_lays_out_canvas_paint_for_the_frame_itself() {
-    let mut doc = document();
     let fill = Fill::gradient(vec![(0.0, Color::WHITE), (1.0, Color::BLACK)], 0.0, 1.0, photocraft_doc::GradientStyle::Linear, false);
-    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill)));
-    let mut app = dragged(doc);
-    assert!(on_the_frame(&app), "{:?}", kept(&app).0);
-    drag_to(&mut app, 23.0, 12.0);
-    assert!(on_the_frame(&app), "{:?}", kept(&app).0);
+    let gradient = Layer::new("Gradient", LayerContent::Fill(fill));
+    let mut styled = Layer::new("Styled", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    styled.effects.enabled = true;
+    styled.effects.items.push(stroke(4.0));
+    for layer in [gradient, styled] {
+        let mut doc = document();
+        let name = layer.name.clone();
+        doc.layers.push(layer);
+        let mut app = dragged(doc);
+        assert!(on_the_frame(&app), "{name}: {:?}", kept(&app).0);
+        drag_to(&mut app, 23.0, 12.0);
+        assert!(on_the_frame(&app), "{name}: {:?}", kept(&app).0);
+    }
 }
 
 /// Pixels read while the scratch file failed are composited again once it reads.
@@ -338,7 +346,7 @@ fn a_refused_frame_is_not_tried_again_while_it_grows() {
 }
 
 fn look(factor: u32) -> Look {
-    Look { key: 0, fill: None, factor, sampled: false, draft: false }
+    Look { key: 0, fill: None, delete: false, factor, sampled: false, draft: false }
 }
 
 /// The crop copies the ring's pixels, not the picture inside the canvas; an effect still gets its whole layer.
@@ -377,6 +385,47 @@ fn the_resting_picture_averages_what_a_texel_covers() {
     };
     assert!((64..192).contains(&alpha(false)), "half covered: {}", alpha(false));
     assert!(!(64..192).contains(&alpha(true)), "a drag takes single pixels: {}", alpha(true));
+}
+
+/// While the frame is dragged a feather shrinks with the picture, so the edge does not jump when the frame rests.
+#[test]
+fn a_drag_keeps_a_feathers_size() {
+    let canvas = DRect::from_xywh(0, 0, 100, 100);
+    let area = DRect::from_xywh(0, 0, 800, 100);
+    let mut doc = Document::new("feather", Size::new(100, 100), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Masked", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, -400, 800, 900), &[1.0, 0.0, 0.0, 1.0]);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(DRect::from_xywh(-400, -400, 800, 900), &[0.0]);
+    mask.feather = 16.0;
+    layer.mask = Some(mask);
+    doc.layers.push(layer);
+    // 32 px past the mask's edge.
+    let alpha = |draft: bool| {
+        let look = Look { draft, ..look(4) };
+        let images = Scratch::new(&doc, area, canvas, look).unwrap().images(&ring(area, canvas), look, |buf| display_image(None, buf), None);
+        let (_, origin, image) = &images[0];
+        image[((432 - origin[0]) as usize / 4, 12)].a()
+    };
+    let (dragged, resting) = (alpha(true), alpha(false));
+    assert!(dragged.abs_diff(resting) < 20, "{dragged} while dragged, {resting} at rest");
+}
+
+/// With Delete Cropped Pixels the copy is cut at the frame, as the commit cuts it, and the cut stores nothing for the
+/// picture inside the canvas that was left out.
+#[test]
+fn a_deleting_crop_cuts_the_layers_and_leaves_the_inside_empty() {
+    let canvas = DRect::from_xywh(0, 0, 4096, 4096);
+    let area = DRect::from_xywh(-200, -200, 4700, 4700);
+    let mut doc = Document::new("large", Size::new(4096, 4096), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(-600, -600, 5200, 5200), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let surface = |delete: bool| Scratch::new(&doc, area, canvas, Look { delete, ..look(1) }).unwrap().doc.layers[0].surface().unwrap().clone();
+    let (kept, cut) = (surface(false), surface(true));
+    let frame = DRect::from_xywh(0, 0, 4700, 4700);
+    assert!(!frame.contains_rect(&kept.content_bounds()) && cut.content_bounds() == frame, "{:?}", cut.content_bounds());
+    assert!(!cut.has_tiles_in(DRect::from_xywh(1024, 1024, 2048, 2048)), "the inside stays out");
 }
 
 fn stroke(size: f32) -> Effect {
@@ -438,6 +487,11 @@ fn a_huge_frame_is_reduced_to_the_budget() {
     let k = factor(huge, canvas, 1.0, 8192);
     assert!(huge.width().div_ceil(k) <= 8192, "{k}");
     assert!(pixels(&huge) / (u64::from(k) * u64::from(k)) <= MAX_TEXELS, "{k}");
+    // An area that starts inside a texel needs one more.
+    let (region, canvas) = (DRect::new(-64, 0, 262_079, 100), DRect::from_xywh(0, 0, 400, 100));
+    let k = factor(region, canvas, 1.0, 2048);
+    assert!(cells(roomy(region, canvas), k as i32).width() <= 2048, "{k}");
+    let canvas = DRect::from_xywh(0, 0, 4000, 3000);
     let small = DRect::new(0, 0, 4400, 3000);
     assert_eq!(factor(small, canvas, 1.0, 8192), 1, "a small ring at 100% keeps every pixel");
     assert!(factor(small, canvas, 0.25, 8192) > 1, "zoomed out it holds no more than the screen shows");

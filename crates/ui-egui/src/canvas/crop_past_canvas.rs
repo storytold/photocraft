@@ -10,7 +10,7 @@ use craft::behavior::kurbo::Point;
 use craft::ui::canvas::PixelRect;
 use egui::{ColorImage, Shape, TextureFilter, TextureHandle, TextureOptions, pos2};
 use photocraft_doc::effects::FxPaint;
-use photocraft_doc::{Effect, Fill, Layer, LayerContent};
+use photocraft_doc::{Adjustment, Effect, Fill, Layer, LayerContent};
 use photocraft_engine::Session;
 use photocraft_engine::document_preset_cmds::MAX_DIMENSION;
 use photocraft_geom::Rect as DRect;
@@ -54,6 +54,8 @@ struct Look {
     key: u64,
     /// The colour the commit extends the Background with; `None` leaves the new area transparent.
     fill: Option<[f32; 4]>,
+    /// The crop cuts the layers at the frame (Delete Cropped Pixels).
+    delete: bool,
     /// Document pixels per texel.
     factor: u32,
     /// View › Pixel Art Preview: texels are single pixels, not averages.
@@ -120,6 +122,7 @@ pub(super) fn shapes(
     let look = Look {
         key: crate::scratch_reads::with(preview_key ^ display_key ^ overlay_key),
         fill: crate::crop_ui::grown_fill(app, &committed),
+        delete: crate::crop_ui::preview_deletes(app, &committed),
         factor,
         sampled: app.ui.view.pixel_art_preview,
         draft: dragging && factor > 1,
@@ -158,18 +161,17 @@ pub(super) fn shapes(
 }
 
 /// `doc` as Crop leaves it on the canvas `area`: the command itself on a copy, so masks, fills, shapes, effects and the
-/// Background's new area come out as they do when the frame is applied. Without a `fill` the crop keeps the pixels
-/// outside, which leaves the new area transparent. `None` when the command refuses the area.
-fn cropped(mut doc: Document, area: DRect, fill: Option<[f32; 4]>) -> Option<Arc<Document>> {
+/// Background's new area come out as they do when the frame is applied. `None` when the command refuses the area.
+fn cropped(mut doc: Document, area: DRect, look: Look) -> Option<Arc<Document>> {
     // Neither shows in the picture, and opening a document with stamps reads its linked files' metadata.
     doc.metadata.linked_stamps.clear();
     doc.selection = None;
     let mut session = Session::new();
     session.add_document(doc, None);
-    if let Some(color) = fill {
+    if let Some(color) = look.fill {
         session.tools.background = color;
     }
-    let params = json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height(), "deleteCroppedPixels": fill.is_some()});
+    let params = json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height(), "deleteCroppedPixels": look.delete});
     session.execute("image.crop", params).ok()?;
     session.active().map(|st| Arc::clone(&st.doc))
 }
@@ -178,10 +180,13 @@ fn cropped(mut doc: Document, area: DRect, fill: Option<[f32; 4]>) -> Option<Arc
 fn paints_by_canvas(layers: &[Layer]) -> bool {
     let laid_out = |fill: &Fill| matches!(fill, Fill::Gradient { .. } | Fill::Pattern { .. });
     layers.iter().filter(|layer| layer.visible).any(|layer| {
+        let styled = layer.effects.enabled && !layer.effects.items.is_empty();
         let content = match &layer.content {
-            LayerContent::Fill(fill) => laid_out(fill),
+            // The effects of a fill layer and of a group take the canvas for the layer's bounds.
+            LayerContent::Fill(fill) => styled || laid_out(fill),
             LayerContent::Shape(shape) => shape.fill.iter().chain(shape.stroke.as_ref().map(|stroke| &stroke.paint)).any(laid_out),
-            LayerContent::Group(group) => group.artboard.is_some() || paints_by_canvas(&group.children),
+            LayerContent::Group(group) => styled || group.artboard.is_some() || paints_by_canvas(&group.children),
+            LayerContent::Adjustment(Adjustment::Grain { .. }) => true,
             _ => false,
         };
         content
@@ -253,12 +258,12 @@ impl Scratch {
         keep_ring(&mut doc, area, canvas, look.factor);
         if k > 1 && ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED {
             let small = cells(area, k);
-            let doc = cropped(super::background_redraw::preview_document(&doc, look.factor), small, look.fill)?;
+            let doc = cropped(super::background_redraw::preview_document(&doc, look.factor), small, look)?;
             return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
         }
-        let whole = cropped(doc, area, look.fill)?;
+        let whole = cropped(doc, area, look)?;
         let reduced = k > 1 && look.draft && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
-        let doc = if reduced { Arc::new(photocraft_compose::proxy::proxy_document(&whole, look.factor)) } else { whole };
+        let doc = if reduced { Arc::new(super::background_redraw::preview_document(&whole, look.factor)) } else { whole };
         Some(Self { doc, origin: [area.x0, area.y0], reduced })
     }
 
@@ -324,7 +329,8 @@ fn factor(region: DRect, canvas: DRect, zoom: f64, max_side: usize) -> u32 {
     let mut k = 1u32;
     while k < 1 << 20
         && (f64::from(k) * 2.0 * zoom <= 1.0
-            || side.div_ceil(u64::from(k)) > max_side.max(1) as u64
+            // One texel to spare: the area may start inside one.
+            || side.div_ceil(u64::from(k)) >= max_side.max(1) as u64
             || ring_pixels / (u64::from(k) * u64::from(k)) > MAX_TEXELS)
     {
         k *= 2;

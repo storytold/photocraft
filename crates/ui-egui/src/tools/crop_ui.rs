@@ -393,6 +393,13 @@ pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) ->
     fills.then_some(app.session.tools.background)
 }
 
+/// Whether the preview of `doc` past the canvas cuts the layers at the frame, as the commit does with Delete Cropped
+/// Pixels on. Not for Content-Aware Fill on a visible Background: that cut would fill the new area with a colour.
+pub(crate) fn preview_deletes(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> bool {
+    let crop = settings(app);
+    crop.delete_pixels && (crop.fill == CropFill::Background || !doc.background().is_some_and(|layer| layer.visible))
+}
+
 /// The active layer can't take Fill: Content-Aware Fill ([`content_aware_unavailable`] has a reason).
 pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
     content_aware_unavailable(app).is_some()
