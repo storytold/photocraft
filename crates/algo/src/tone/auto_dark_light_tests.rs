@@ -110,6 +110,17 @@ fn a_few_stray_pixels_do_not_move_the_ends() {
     assert_eq!(ends(&s, AREA), found);
 }
 
+/// Two colours of one brightness have no darkest and lightest one, and stray black and white pixels are not taken for them.
+#[test]
+fn a_few_stray_pixels_do_not_stretch_colours_of_one_brightness() {
+    let mut s = image(SampleType::U8, &[vec![[128; 3]; 17], vec![[150, 118, 121]; 17]]);
+    let found = ends(&s, AREA);
+    assert_eq!(found.map(|channel| channel.map(|v| v.round() as i32)), [[128, 150], [118, 128], [121, 128]], "each channel's own ends");
+    s.fill_rect(Rect::new(200, 60, 220, 61), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(200, 70, 220, 71), &[0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(ends(&s, AREA), found);
+}
+
 #[test]
 fn one_colour_and_empty_layers_give_valid_ends() {
     let area = Rect::new(0, 0, 8, 8);

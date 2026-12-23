@@ -87,9 +87,14 @@ fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u6
 
 /// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
 fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
+    clipped_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
+}
+
+/// The bins of [`clip_points`]; none for an empty or flat range.
+fn clipped_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
-        return (0., 1.);
+        return None;
     }
     let limit = (total as f64 * 0.001) as u64;
     let (mut accumulated, mut low) = (0u64, 0usize);
@@ -102,7 +107,7 @@ fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
         accumulated += histogram.get(high).copied().unwrap_or(0);
         high -= 1;
     }
-    if low >= high { (0., 1.) } else { (low as f32 / 255., high as f32 / 255.) }
+    (low < high).then_some((low, high))
 }
 /// Select the central occupied display bin for ordinary native Auto Color neutralization.
 fn median(histogram: &[u64; 256]) -> f32 {
@@ -140,14 +145,14 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
         }
     })?;
     let own = histograms.map(|channel| clip_points(&channel));
-    let (low, high) = clip_points(&lumas.map(|(count, _)| count));
     // The mean colour of the samples at a luma level, in levels.
-    let colour = |luma: f32| {
-        let (count, sums) = lumas.get((luma * 255.).round() as usize).copied().unwrap_or_default();
+    let colour = |luma: usize| {
+        let (count, sums) = lumas.get(luma).copied().unwrap_or_default();
         (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
     };
-    // One colour, or none: nothing to stretch, or only what the channels show by themselves.
-    let (Some(dark), Some(light)) = (colour(low), colour(high)) else { return Ok(own.map(at_least_two_levels)) };
+    // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
+    let ends = clipped_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
     let (mut below, mut above) = (1f32, 1f32);
     for (((black, white), dark), light) in own.iter().zip(dark).zip(light) {
         if light > dark {

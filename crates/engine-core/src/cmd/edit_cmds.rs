@@ -1103,7 +1103,8 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let area = d.doc.selection.as_ref().map_or(d.doc.bounds(), |m| m.content_bounds()).intersect(&d.doc.bounds());
-    let h = histograms(surf, area);
+    // Find Dark & Light Colors counts its own (#28043).
+    let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, area) };
     let clip = 0.001;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
