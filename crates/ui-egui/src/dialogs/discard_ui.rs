@@ -36,6 +36,9 @@ pub struct Prompt {
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
     transform_save: Option<JobId>,
+    /// The Free Transform box (its id) that couldn't be applied when the prompt showed another
+    /// document: it stays open, and Cancel goes back to it.
+    refused_box: Option<u64>,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -142,6 +145,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         auto_answered: None,
         auto_control: false,
         transform_save: None,
+        refused_box: None,
     };
     match &app.discard {
         None => ask(app, prompt),
@@ -336,6 +340,20 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     }
 }
 
+/// Keeps the open transform box, refused by the commit of leaving its document, while a prompt is
+/// up: the prompt switched documents, not the user, who may still cancel. False without a prompt.
+pub(crate) fn keep_refused_box(app: &mut PhotocraftApp) -> bool {
+    let (Some(prompt), Some(t)) = (app.discard.as_mut(), app.ui.transform.as_ref()) else { return false };
+    prompt.refused_box = Some(t.id);
+    true
+}
+
+/// Whether the open transform box is one the prompt keeps (see [`keep_refused_box`]).
+pub(crate) fn keeps_open_box(app: &PhotocraftApp) -> bool {
+    let kept = app.discard.as_ref().and_then(|prompt| prompt.refused_box);
+    kept.is_some() && kept == app.ui.transform.as_ref().map(|t| t.id)
+}
+
 pub(crate) fn waiting_for_transform(app: &PhotocraftApp) -> bool {
     app.discard.as_ref().is_some_and(|prompt| prompt.transform_save.is_some())
 }
@@ -508,7 +526,12 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 /// File › Save (see [`authorize_save`]); the prompt stays up.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
-        Answer::Cancel => app.discard = None,
+        Answer::Cancel => {
+            if keeps_open_box(app) {
+                show_tab(app, crate::transform_tool::transform_document(app));
+            }
+            app.discard = None;
+        }
         Answer::Discard => advance(app, ctx),
         Answer::Save => {
             authorize_save(app, from_control)?;
