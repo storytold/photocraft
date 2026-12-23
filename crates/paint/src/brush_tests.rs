@@ -1489,6 +1489,52 @@ fn composite_live_shows_the_finished_stroke_after_every_chunk() {
 }
 
 #[test]
+fn composite_live_redraws_only_tiles_whose_coverage_changed() {
+    let fmt = PixelFormat::RGBA8;
+    let hard = BrushSettings { size: 300.0, hardness: 1.0, spacing: 0.05, ..brush() };
+    let mut fading = BrushSettings { opacity: 0.8, ..hard.clone() };
+    fading.transfer.enabled = true;
+    fading.transfer.opacity.control = Control::PenPressure;
+    let mut coloured = hard.clone();
+    coloured.color_dynamics.enabled = true;
+    coloured.color_dynamics.hue_jitter = 0.5;
+    let wet = BrushSettings { wet_edges: true, hardness: 0.5, ..hard.clone() };
+    // Back and forth with changing pressure: full tiles, and tiles a stronger dab still lifts. The
+    // pointer darts down at the end of every chunk, so the smoothing tail reaches where the stroke
+    // never paints and must be taken back.
+    let pts: Vec<StrokePoint> =
+        (0..24).map(|i| StrokePoint::new(260.0 + f64::from(i % 9) * 35.0, if i % 3 == 2 { 380.0 } else { 160.0 }, 0.3 + (i % 7) as f32 * 0.1)).collect();
+    let thin = BrushSettings { size: 40.0, ..hard.clone() };
+    for (name, base) in [("hard", &hard), ("thin", &thin), ("pressure opacity", &fading), ("colour per dab", &coloured), ("wet edges", &wet)] {
+        let b = BrushSettings { smoothing: Smoothing { amount: 0.9, catch_up_on_end: true, ..Default::default() }, ..base.clone() };
+        let pre = Surface::with_default(fmt, &[0.2, 0.5, 0.9, 1.0]);
+        let mut live = pre.clone();
+        let mut r = StrokeRenderer::new(&b, Some(fmt), 1.0);
+        let mut tail = Rect::EMPTY;
+        for (n, chunk) in pts.chunks(3).enumerate() {
+            r.push(chunk);
+            tail = r.composite_live(tail, &pre, &mut live, None, false).1;
+            let mut done = pre.clone();
+            render_stroke(&mut done, &b, &pts[..n * 3 + chunk.len()], None, false, 1.0);
+            let all = Rect::new(0, 0, 800, 600);
+            assert!(live.read_region(all) == done.read_region(all), "{name}: after chunk {n} the live preview differs from the finished stroke");
+        }
+    }
+    // The stroke moves on past a tile it has filled: a mark left there stays, the tile is not redrawn.
+    let b = BrushSettings { smoothing: Smoothing { enabled: false, ..Default::default() }, ..hard };
+    let pre = Surface::new(fmt);
+    let mut live = pre.clone();
+    let mut r = StrokeRenderer::new(&b, Some(fmt), 1.0);
+    r.push(&line(200.0, 400.0, 200.0));
+    r.composite_live(Rect::EMPTY, &pre, &mut live, None, false);
+    let mark = Rect::new(300, 200, 301, 201);
+    live.write_region(mark, &[1.0, 1.0, 1.0, 1.0]);
+    r.push(&line(400.0, 430.0, 200.0));
+    assert!(!r.composite_live(Rect::EMPTY, &pre, &mut live, None, false).0.is_empty());
+    assert_eq!(live.read_region(mark), [1.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
 fn live_union_of_passes_matches_merging_the_finished_passes_after_every_chunk() {
     // Symmetric painting previews the stroke and its mirrors with `composite_union_live`, which
     // redraws only changed tiles; after every chunk the target must be exactly what finishing
