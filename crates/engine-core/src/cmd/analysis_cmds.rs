@@ -270,7 +270,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -281,7 +281,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.history.add_current_visibility(&changes);
     st.trim_history();
     st.coalesce = None;
-    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
+    st.note_moved_samplers(&samplers);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }

@@ -837,18 +837,30 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (mut after, canvas, sampled) = document_window_canvas(app, ui, host, key, view.clone(), focused);
+            let ctx = ui.ctx().clone();
+            let (mut after, canvas, sampled) =
+                crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
             }
+            // An idle Esc straightens the rotated view after the canvas drew, in the app's own copy of it: neither
+            // the view the canvas returned nor a fit computed from it may bring the old angle back when it is stored.
+            let straightened = start.rotation != 0.0 && view_of(app, key).is_some_and(|view| view.rotation == 0.0);
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
+            let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| {
+                let mut view = space.view;
+                if straightened {
+                    view.rotation = 0.0;
+                }
+                view
+            });
             // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
             // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
             let sized = fit_or_fill.and_then(|command| {
                 let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
                 let free = window.free_canvas(canvas);
-                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let drawn = drawn?;
                 let fitted = fit_fill_view(
                     command,
                     &drawn,
@@ -877,7 +889,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     d.insert_temp(zoom_key, (key, after.zoom));
                     d.remove::<ViewKey>(refit_key);
                 });
-            } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
+            } else if let Some(drawn) = drawn {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
@@ -905,6 +917,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
                     ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
                 }
+            }
+            if straightened {
+                after.rotation = 0.0;
             }
             view = after;
         });
@@ -1526,18 +1541,15 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
-/// A left press, or a right press the paint tool takes (right-click erase, Alt+right resize), in this canvas.
-fn tool_press_in_canvas(app: &PhotocraftApp, ui: &egui::Ui, rect: Rect, mods: craft::keymap::Mods) -> bool {
+/// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
+/// view (#16897). A press on the main window's canvas counts either button too.
+fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
     use craft::behavior::PointerButton;
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        let tool_press = match press.button {
-            PointerButton::Primary => true,
-            PointerButton::Secondary => super::paint_mouse::secondary_takes(app, app.ui.tool, mods) != super::paint_mouse::SecondaryUse::None,
-            _ => false,
-        };
+        let tool_press = matches!(press.button, PointerButton::Primary | PointerButton::Secondary);
         tool_press && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
     })
 }
@@ -1591,7 +1603,7 @@ pub(super) fn document_window_canvas(
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(app, ui, rect, mods))
+            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.

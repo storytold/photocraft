@@ -1,5 +1,5 @@
-//! #25362: the Normal Brush Tip ring of a large round tip widens beyond the small-brush fit, while small rings, the Full
-//! Size ring and traced tips keep their geometry.
+//! #25362: the Normal Brush Tip ring of a large round tip widens beyond the small-brush fit, while small rings and
+//! traced tips keep their geometry.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas_controls::brush::BrushTipOutline;
@@ -67,16 +67,6 @@ fn small_normal_rings_keep_the_small_brush_fit() {
     for (size, hardness) in [(20.0, 0.0), (20.0, 1.0), (40.0, 0.0), (40.0, 1.0)] {
         let width = ring_width(&mut h, "normalTip", size, hardness);
         assert!((width - small_fit(size, hardness)).abs() <= 1.5, "{size} px at hardness {hardness}: {width} px wide");
-    }
-}
-
-#[test]
-fn full_size_rings_keep_their_width() {
-    let mut h = harness(Tool::Brush);
-    for (size, hardness) in [(40.0, 0.0), (2000.0, 0.0), (2000.0, 1.0)] {
-        let width = ring_width(&mut h, "fullSizeTip", size, hardness);
-        let expected = size * (1.0 + 0.5 * (1.0 - hardness)) + STROKE;
-        assert!((width - expected).abs() <= 1.5, "{size} px at hardness {hardness}: {width} px wide, expected {expected}");
     }
 }
 

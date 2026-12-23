@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
+use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -808,9 +809,23 @@ pub const BLOCK_SCREEN_PX: f64 = 16.0;
 /// The Eraser's Block edge in document pixels at view `zoom`: `16 / zoom`, not rounded, at least
 /// one pixel (a zoom that is not a positive number counts as 100 %). Each square's edges are
 /// rounded on their own around the pointer ([`photocraft_paint::block_square`], #17667).
-pub fn block_size(zoom: f64) -> f32 {
+///
+/// `zoom` is in screen points per document pixel. At 33.33 % and 66.67 % on a display with a `display_scale` of 1 the
+/// measured edges apply instead (#21054); a scaled display reaches the same `zoom` at other view zooms, where the
+/// square is the plain `16 / zoom`.
+pub fn block_size(zoom: f64, display_scale: f64) -> f32 {
     let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
-    (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32
+    // Any zoom shown as 33.33 % or 66.67 %, typed or from the zoom steps.
+    let at = |step: f64| display_scale == 1.0 && (zoom - step).abs() < 5e-5;
+    if at(1.0 / 3.0) {
+        return photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD;
+    }
+    if at(2.0 / 3.0) {
+        return photocraft_paint::BLOCK_EDGE_AT_TWO_THIRDS;
+    }
+    let size = (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32;
+    // That value is the measured case's own (see its docs).
+    if size == photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD { size.next_up() } else { size }
 }
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
@@ -819,11 +834,11 @@ pub fn block_size(zoom: f64) -> f32 {
 /// ([`photocraft_paint::block_square`]). Size, opacity, flow, hardness and dynamics don't apply.
 /// Colour, erase, smoothing and the seed are the resolved brush's.
 fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
-    let zoom = match p.get("zoom") {
-        None => 1.0,
-        Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
+    let positive = |key: &str| match p.get(key) {
+        None => Ok(1.0),
+        Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", format!("`{key}` must be a positive number"))),
     };
-    let size = block_size(zoom);
+    let size = block_size(positive("zoom")?, positive("displayScale")?);
     Ok(BrushSettings {
         size,
         aliased: true,
@@ -1625,10 +1640,16 @@ fn brush_json(b: &BrushSettings) -> Value {
 
 fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
     let full = flag(p, "full", false);
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     Ok(json!({
         "presets": s.tools.presets.iter().map(|pr| {
+            let earlier = seen.entry(pr.name.to_ascii_lowercase()).or_default();
+            let occurrence = *earlier;
+            *earlier += 1;
             let mut v = json!({
                 "name": pr.name,
+                "occurrence": occurrence,
+                "group": pr.group,
                 "builtin": pr.builtin,
                 "size": pr.brush.size,
                 "hardness": pr.brush.hardness,
@@ -1684,13 +1705,11 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.delete";
-    let name = name_param(p, cmd)?;
-    let before = s.tools.presets.len();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| !x.name.eq_ignore_ascii_case(&name));
-    if s.tools.presets.len() == before {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
-    }
-    forget_deleted_preset(s);
+    let i = addressed(s, p, "name", "occurrence", cmd)?;
+    preserve_selection(s, |s| {
+        std::sync::Arc::make_mut(&mut *s.tools.presets).remove(i);
+        forget_deleted_preset(s);
+    });
     Ok(json!({ "count": s.tools.presets.len() }))
 }
 
@@ -1720,7 +1739,13 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         None => (*s.tools.brush).clone(),
     };
     validate_brush(&brush, cmd)?;
-    let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
+    let occurrence = if explicit_name {
+        occurrence_param(p, "occurrence", cmd)?
+    } else if p.get("occurrence").is_some_and(|v| !v.is_null()) {
+        return Err(bad(cmd, "`occurrence` needs `name`: without a name the current preset is updated"));
+    } else {
+        s.tools.current_preset_occurrence
+    };
     let previous_entry = s.tools.remembered_preset_entry();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
@@ -1744,11 +1769,13 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
     let name = name_param(p, cmd)?;
-    if !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
-    }
+    let i = addressed(s, p, "name", "occurrence", cmd)?;
+    // The click's `tools.setBrush` refuses a tip that can't be loaded, so the current preset stays then too. Only the
+    // tip counts: the preset's dual tip and texture are not copied.
+    let mut tip = BrushSettings { tip: s.tools.presets[i].brush.tip.clone(), ..Default::default() };
+    s.load_brush_tips(&mut tip).map_err(|e| bad(cmd, e))?;
     s.tools.current_preset = Some(name.clone());
-    s.tools.current_preset_occurrence = 0;
+    s.tools.current_preset_occurrence = occurrence_param(p, "occurrence", cmd)?;
     s.tools.pending_preset_entry = None;
     s.tools.brush_changed();
     Ok(json!({ "name": name }))
@@ -1840,30 +1867,41 @@ enum BrushSampleStop {
 type BrushBandResult = std::result::Result<(), BrushSampleStop>;
 type BrushRenderResult = std::result::Result<(), RenderBandsError<BrushSampleStop>>;
 
-fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
+fn prepare_native_gray(s: &Session) -> Result<Option<native_gradient_projection::Prepared>> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let native = if matches!(tip_source(d), TipSource::Composite) {
-        let doc = &d.doc;
-        let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
-        let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
-        let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
-        native_gradient_projection::prepare(s, remaining)?
+    if !matches!(tip_source(d), TipSource::Composite) {
+        return Ok(None);
+    }
+    let doc = &d.doc;
+    let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+    let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+    let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+    native_gradient_projection::prepare(s, remaining)
+}
+
+fn render_brush_bands(
+    native: Option<&native_gradient_projection::Prepared>,
+    doc: &Document,
+    area: Rect,
+    sink: &mut dyn FnMut(Buffer) -> BrushBandResult,
+) -> BrushRenderResult {
+    if let Some(prepared) = native {
+        let styles = prepared.styles();
+        photocraft_compose::gray_bands::render_with_styles(doc, area, 0, &prepared.transform, &styles, sink).map_err(|e| match e {
+            photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
+            photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
+            photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
+        })
     } else {
-        None
-    };
+        photocraft_compose::try_render_bands(doc, area, 0, sink)
+    }
+}
+
+fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    let native = prepare_native_gray(s)?;
     let native_gray = native.is_some();
     let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
-    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
-        if let Some(prepared) = &native {
-            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
-                photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
-                photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
-                photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
-            })
-        } else {
-            photocraft_compose::try_render_bands(doc, area, 0, sink)
-        }
-    })
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| render_brush_bands(native.as_ref(), doc, area, sink))
 }
 
 fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
@@ -1889,7 +1927,11 @@ fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, nativ
 /// Reads the trimmed tip Define Brush Preset would store.
 pub fn sample_selection_brush(s: &Session) -> Result<BrushSettings> {
     has_selection_and_pixels(s).map_err(|msg| bad("brush.defineFromSelection", msg))?;
-    sample_selection_brush_with_renderer(s, false, 0, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
+    let native = prepare_native_gray(s)?;
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, |doc, area, sink| render_brush_bands(native.as_ref(), doc, area, sink))
+        .map(|(brush, _, _)| brush)
 }
 
 #[cfg(test)]
@@ -1934,8 +1976,9 @@ fn define_from_selection_with_renderer_budget(
     Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
-/// The tip sampled from the selection. `native_gray`: `render` gives the composite's grey values
-/// directly (native CMYK/Lab), so no working-grey conversion follows.
+/// The tip sampled from the selection. `native_gray`: `render` gives native CMYK/Lab samples as
+/// numeric grey; only pixels whose channels differ (colours Mode > Grayscale leaves unconverted,
+/// as a frame's stroke) still take the working-grey conversion.
 fn sample_selection_brush_with_renderer(
     s: &Session,
     native_gray: bool,
@@ -2134,9 +2177,9 @@ fn read_brush_densities(
                         // selection scales the resulting density once; alpha is already in it.
                         let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
                         // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
-                        // numeric too, but RGB metadata (such as a coloured artboard) can still
-                        // contribute chromatic pixels to a Grayscale document's composite.
-                        let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                        // numeric too, but unconverted RGB metadata (such as a coloured artboard,
+                        // foreign solid, or frame stroke) can still contribute chromatic pixels.
+                        let numeric_gray = (native_gray || gray_document) && c[0] == c[1] && c[1] == c[2];
                         let value = if numeric_gray {
                             over_white[0]
                         } else {
@@ -2175,10 +2218,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut picked = None;
     let mut picked_color = None;
     // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
-    let occurrence = match p.get("presetOccurrence") {
-        None | Some(Value::Null) => 0,
-        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`presetOccurrence` must be a whole number"))?,
-    };
+    let occurrence = occurrence_param(p, "presetOccurrence", cmd)?;
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
         let preset = s
             .tools
@@ -2497,7 +2537,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode; 47 px at zoom 1/3 and 23 or 24 px at 2/3),"zoom":view zoom in screen points per px=1,"displayScale":f64=1 (screen pixels per point; with block, the 1/3 and 2/3 sizes apply only at 1),"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             crate::cmd::has_paintable_or_ink_erase,
             pencil,
             true
@@ -2552,7 +2592,14 @@ pub fn specs() -> Vec<CommandSpec> {
             color_replacement,
             true
         ),
-        spec!("brush.presets.list", "List Brush Presets", r##"{"full":bool=false}"##, always, presets_list, false),
+        spec!(
+            "brush.presets.list",
+            "List Brush Presets",
+            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip}]}"##,
+            always,
+            presets_list,
+            false
+        ),
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
@@ -2564,13 +2611,27 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.update",
             "Update Brush Preset",
-            r##"{"name":string?=the preset the current brush was picked from,"brush":{…BrushSettings}?=current brush,"toolSettings":bool?=the preset's own (true: picking it restores the mode, opacity, flow and pressure buttons; the result says which applies)}"##,
+            r##"{"name":string?=the preset the current brush was picked from,"occurrence":n?=0 (only with `name`: which of the presets of that name, 0 the first),"brush":{…BrushSettings}?=current brush,"toolSettings":bool?=the preset's own (true: picking it restores the mode, opacity, flow and pressure buttons; the result says which applies)}"##,
             always,
             presets_update,
             true
         ),
-        spec!("brush.presets.delete", "Delete Brush Preset", r##"{"name":string}"##, always, presets_delete, true),
-        spec!("brush.presets.setCurrent", "Set Current Brush Preset", r##"{"name":string}"##, always, presets_set_current, true),
+        spec!(
+            "brush.presets.delete",
+            "Delete Brush Preset",
+            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first)}"##,
+            always,
+            presets_delete,
+            true
+        ),
+        spec!(
+            "brush.presets.setCurrent",
+            "Set Current Brush Preset",
+            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first)}"##,
+            always,
+            presets_set_current,
+            true
+        ),
         spec!("brush.defineFromSelection", "Define Brush Preset…", r##"{"name":string}"##, has_selection_and_pixels, define_from_selection, true),
         spec!("brush.get", "Get Brush", "{}", always, |s, _| Ok(brush_json(&s.tools.brush)), false),
         spec!(
@@ -2879,6 +2940,9 @@ mod define_brush_native_style_gray_tests;
 
 #[cfg(test)]
 mod define_brush_native_gradient_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_remaining_gray_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
