@@ -97,6 +97,46 @@ fn convert_targets(s: &Session, p: &Value, refusal: impl Fn(&TextShape) -> Optio
     if targets.is_empty() { Err(why.into()) } else { Ok(targets) }
 }
 
+/// Rasterize Type Layer refuses only the layer's own Lock All: inside a locked group it stays available, as in the
+/// reference application (#27912).
+fn check_rasterizable(doc: &Document, id: LayerId) -> Result<()> {
+    if doc.layer(id).is_some_and(|l| l.locks.all) { check_text_unlocked(doc, id) } else { Ok(()) }
+}
+
+/// The [`convert_targets`] of a command that changes them: one that `check` finds locked refuses them all, as running
+/// the command does (#27912).
+fn unlocked_targets(
+    s: &Session,
+    p: &Value,
+    refusal: impl Fn(&TextShape) -> Option<&'static str>,
+    check: impl Fn(&Document, LayerId) -> Result<()>,
+) -> std::result::Result<Vec<LayerId>, String> {
+    let ids = convert_targets(s, p, refusal)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    ids.iter().try_for_each(|id| check(doc, *id)).map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+/// Whether the convert command `command` can run now, with these params. `None` for other commands.
+fn convert_enabled(s: &Session, command: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let targets = match command {
+        "type.convertToShape" => unlocked_targets(s, p, |_| None, check_text_unlocked),
+        "type.rasterizeTypeLayer" => unlocked_targets(s, p, |_| None, check_rasterizable),
+        "type.convertToParagraphText" => unlocked_targets(s, p, paragraph_refusal, check_text_unlocked),
+        "type.convertToPointText" => unlocked_targets(s, p, point_refusal, check_text_unlocked),
+        "type.togglePointParagraph" => {
+            toggles_to_paragraph(s, p).and_then(|to| unlocked_targets(s, p, if to { paragraph_refusal } else { point_refusal }, check_text_unlocked))
+        }
+        _ => return None,
+    };
+    Some(targets.map(|_| ()))
+}
+
+/// [`convert_enabled`] for the menu, which names no layer: the selected type layers decide.
+fn selected_convert_enabled(s: &Session, command: &str) -> std::result::Result<(), String> {
+    convert_enabled(s, command, &Value::Null).unwrap_or(Ok(()))
+}
+
 /// Create Work Path takes the outlines of one type layer: with several selected it is unavailable,
 /// as in the reference application (#27881).
 fn work_path_target(s: &Session, p: &Value) -> std::result::Result<LayerId, String> {
@@ -129,7 +169,7 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
     if id == "type.togglePointParagraph" && toggles_to_paragraph(s, p) != Ok(false) {
         return Vec::new();
     }
-    convert_targets(s, p, point_refusal).unwrap_or_default()
+    unlocked_targets(s, p, point_refusal, check_text_unlocked).unwrap_or_default()
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
@@ -138,11 +178,7 @@ pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
-        "type.convertToShape" | "type.rasterizeTypeLayer" => Some(convert_targets(s, p, |_| None).map(|_| ())),
-        "type.convertToParagraphText" => Some(convert_targets(s, p, paragraph_refusal).map(|_| ())),
-        "type.convertToPointText" => Some(convert_targets(s, p, point_refusal).map(|_| ())),
-        "type.togglePointParagraph" => Some(toggles_to_paragraph(s, p).map(|_| ())),
-        _ => None,
+        _ => convert_enabled(s, id, p),
     }
 }
 
@@ -509,15 +545,19 @@ fn contours(els: &[PathEl]) -> Vec<Vec<Knot>> {
     out
 }
 
-/// The type layer's glyph outlines as a document-space path. Within each glyph, contours wound
-/// like its largest contour combine and the others (counters such as the hole in "o") subtract,
-/// which reproduces the nonzero fill under Photoshop's per-subpath path operations.
+/// The type layer's glyph outlines, then its underlines and strikethroughs, as a document-space
+/// path. Within each glyph, contours wound like its largest contour combine and the others (counters
+/// such as the hole in "o") subtract, which reproduces the nonzero fill under per-subpath path
+/// operations.
 pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
     let l = layout(doc, t);
     let warp = photocraft_text::render::layout_deform(&l, t);
     let mut subpaths = Vec::new();
-    for glyph in photocraft_text::render::outlines(&l, &t.transform, warp.as_ref()) {
-        let cs = contours(&glyph);
+    let glyphs = photocraft_text::render::outlines(&l, &t.transform, warp.as_ref());
+    // The lines come last, so no glyph's counter cuts a hole into them.
+    let lines = photocraft_text::render::decoration_outlines(&l, &t.transform, warp.as_ref());
+    for outline in glyphs.into_iter().chain(lines) {
+        let cs = contours(&outline);
         let Some(outer) = cs.iter().map(|k| signed_area(k)).max_by(|a, b| a.abs().total_cmp(&b.abs())) else { continue };
         let (fills, holes): (Vec<_>, Vec<_>) = cs.into_iter().partition(|k| signed_area(k).signum() == outer.signum());
         subpaths.extend(fills.into_iter().map(|knots| Subpath { closed: true, knots, op: PathOp::Combine }));
@@ -534,19 +574,21 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let n = path.subpaths.len();
     s.edit("Create Work Path", |doc, _| {
         doc.work_path = Some(path);
+        // The reference application drops the selection with this command (#28144).
+        doc.selection = None;
         Ok(())
     })?;
     Ok(json!({"subpaths": n}))
 }
 
 fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    let ids = unlocked_targets(s, p, |_| None, check_rasterizable).map_err(EngineError::Other)?;
     crate::type_cmds::rasterize_type_layers(s, &ids)?;
     Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids)}))
 }
 
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    let ids = unlocked_targets(s, p, |_| None, check_text_unlocked).map_err(EngineError::Other)?;
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
         let mut n = 0;
@@ -1905,23 +1947,30 @@ pub fn specs() -> Vec<CommandSpec> {
             NumeralsStyle::TabularOldstyle
         )),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
-        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, has_format_target, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, rasterize_type_layer),
+        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToShape"), convert_to_shape),
+        spec!(
+            "type.rasterizeTypeLayer",
+            "Rasterize Type Layer",
+            &["Type"],
+            CP,
+            |s| selected_convert_enabled(s, "type.rasterizeTypeLayer"),
+            rasterize_type_layer
+        ),
         spec!(
             "type.convertToParagraphText",
             "Convert to Paragraph Text",
             &["Type"],
             CP,
-            |s| convert_targets(s, &Value::Null, paragraph_refusal).map(|_| ()),
+            |s| selected_convert_enabled(s, "type.convertToParagraphText"),
             to_paragraph
         ),
-        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| convert_targets(s, &Value::Null, point_refusal).map(|_| ()), to_point),
+        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToPointText"), to_point),
         spec!(
             "type.togglePointParagraph",
             "Toggle Point/Paragraph Text",
             &[],
             CP,
-            |s| toggles_to_paragraph(s, &Value::Null).map(|_| ()),
+            |s| selected_convert_enabled(s, "type.togglePointParagraph"),
             toggle_point_paragraph
         ),
         spec!(
@@ -1996,8 +2045,16 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "type_work_path_selection_tests.rs"]
+mod type_work_path_selection_tests;
+
+#[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_locked_layer_tests.rs"]
+mod type_convert_locked_layer_tests;
 
 #[cfg(test)]
 #[path = "type_convert_selected_layers_tests.rs"]
@@ -2018,6 +2075,10 @@ mod tests;
 #[cfg(test)]
 #[path = "type_extra_cmds/saved_path_tests.rs"]
 mod saved_path_tests;
+
+#[cfg(test)]
+#[path = "type_convert_decoration_tests.rs"]
+mod type_convert_decoration_tests;
 
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
