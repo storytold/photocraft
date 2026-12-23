@@ -24,7 +24,7 @@ impl Drop for Switch {
 
 /// Several tiles in both directions, two layers with effect maps, an adjustment on top.
 fn stack(mode: ColorMode, depth: SampleType) -> Document {
-    let mut d = Document::new("t", Size::new(700, 600), mode, depth);
+    let mut d = Document::new("t", Size::new(300, 280), mode, depth);
     let format = d.pixel_format();
     let layer = |name: &str, rect: Rect, rgba: [f32; 4], shadow: bool| {
         let mut l = Layer::raster(name, format);
@@ -32,19 +32,31 @@ fn stack(mode: ColorMode, depth: SampleType) -> Document {
             s.fill_rect(rect, &photocraft_raster::from_rgba(&format, rgba));
         }
         if shadow {
-            let common = FxCommon { opacity: 0.7, ..FxCommon::default() };
-            l.effects.items.push(Effect::DropShadow(Shadow { common, color: Color::rgb(0.1, 0.0, 0.2), distance: 9.0, size: 24.0, ..Shadow::default() }));
+            l.effects.items.push(Effect::DropShadow(Shadow {
+                common: FxCommon::new(BlendMode::Multiply, 0.7),
+                color: Color::BLACK,
+                angle: 120.0,
+                use_global_light: false,
+                distance: 9.0,
+                spread: 0.2,
+                size: 24.0,
+                contour: photocraft_doc::Contour::Linear,
+                anti_alias: false,
+                noise: 0.0,
+                knocks_out: true,
+            }));
         }
         l
     };
-    let mut half = layer("half", Rect::new(200, 150, 690, 590), [0.2, 0.7, 0.4, 0.6], true);
+    let mut half = layer("half", Rect::new(90, 70, 295, 275), [0.2, 0.7, 0.4, 0.6], true);
     half.blend = BlendMode::Multiply;
     d.layers = vec![
-        layer("base", Rect::new(0, 0, 700, 600), [0.8, 0.6, 0.3, 1.0], false),
-        layer("box", Rect::new(40, 30, 500, 420), [0.9, 0.1, 0.2, 0.8], true),
+        layer("base", Rect::new(0, 0, 300, 280), [0.8, 0.6, 0.3, 1.0], false),
+        layer("box", Rect::new(20, 15, 270, 265), [0.9, 0.1, 0.2, 0.8], true),
         half,
         Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)),
-    ];
+    ]
+    .into();
     d
 }
 
