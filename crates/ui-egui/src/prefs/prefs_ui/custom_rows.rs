@@ -1260,7 +1260,7 @@ const MEMORY_LEAST_MB: f64 = 96.0;
 
 /// The amount in Let PhotoCraft Use between passes. The setting is a whole percent, so an amount between two percents
 /// is only kept here, for as long as `percent` is the draft's.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct MemoryAmount {
     percent: u32,
     mb: f64,
@@ -1324,7 +1324,7 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
     });
     Row::new().show(ui, |ui, _| {
         let step = available / 100.0;
-        let mut button = |ui: &mut egui::Ui, icon, name: &str, on: bool, by: f64| {
+        let mut button = |ui: &mut egui::Ui, icon, name: &'static str, on: bool, by: f64| {
             if IconButton::new(IconId::new(icon)).label(name).tooltip(name).enabled(on).show(ui).clicked() {
                 mb = (stored + by).clamp(MEMORY_LEAST_MB, available);
                 // The amount changes away from the focus.
