@@ -273,6 +273,13 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         if app.session.active_index() == Some(index) {
             return false;
         }
+        // An edit since the press (a control request, say) may have added layers or changed the Background: the grabbed
+        // layer is copied only while it is still the document's only layer. Checked first, so the drag stays a move.
+        if drag.background.is_some()
+            && !app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [only] if only.id == active && st.doc.is_background(active)))
+        {
+            return false;
+        }
         let previous = drag.floating_before;
         // An Option-drag of an existing float first drops it and floats a copy. Take that
         // compound start back before restoring the captured float, so document, history and
@@ -306,10 +313,15 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         if drag.background.is_some() && app.session.active().is_some_and(|st| !st.is_layer_selected(active)) {
             let _ = app.run("layer.select", json!({"layer": active.0}));
         }
-        let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
-        let layers = match app.session.active() {
-            Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
-            _ => vec![active],
+        // The grabbed Background itself, whatever the selection or active layer are after the restore.
+        let layers = if drag.background.is_some() {
+            vec![active]
+        } else {
+            let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
+            match app.session.active() {
+                Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
+                _ => vec![active],
+            }
         };
         if !begin(app, ctx, layers, grab, drag.locked) {
             return false;

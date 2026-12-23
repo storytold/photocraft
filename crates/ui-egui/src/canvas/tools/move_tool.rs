@@ -730,9 +730,10 @@ impl CanvasTool for MoveRun<'_> {
             // Asked before the press: Auto-Select's marquee clears the layer selection.
             let background = lone_background(app, [at.x, at.y], pointer.mods);
             let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style);
+            // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
+            let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
-                // Only from the modes the copy takes: a Duotone drag stays one the lock refuses.
-                run.background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
+                run.background = background;
                 // An alert at the first move would end the drag before it reaches the other document.
                 if run.kind == Kind::Refused {
                     run.kind = Kind::LockedDrag;
