@@ -558,3 +558,14 @@ fn color_of_rejects_plus_signs_in_hex() {
     let ok = color_of("photoFilter", "color", &json!("#ff8000")).unwrap();
     assert_eq!(ok, [1.0, 128.0 / 255.0, 0.0]);
 }
+
+/// A PSD can hold fractional Light settings: editing one leaves the others as they were, while a setting that is
+/// given a new value is still a whole number.
+#[test]
+fn editing_one_light_setting_keeps_the_fractions_of_the_others() {
+    let imported = Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 };
+    let edited = from_params("light", &json!({"exposure": 1.0}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(edited, Adjustment::Light { exposure: 1.0, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 });
+    let given_back = from_params("light", &json!({"contrast": 12.5, "shadows": 30.4}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(given_back, Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 30.0, whites: 7.75, blacks: -0.5 });
+}

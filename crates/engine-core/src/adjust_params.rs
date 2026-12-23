@@ -315,13 +315,19 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 }
                 _ => [0.0; 6],
             };
+            // A setting is a whole number, but one the edit leaves as it was (omitted, or given back unchanged)
+            // keeps the value it has: a PSD can hold fractions, and changing one setting must not move the others.
+            let whole = |key: &str, from: f32| -> Result<f32> {
+                let v = r.num(key, from, -100.0, 100.0)?;
+                Ok(if v == from { v } else { v.round() })
+            };
             Adjustment::Light {
                 exposure: r.num("exposure", e, -5.0, 5.0)?,
-                contrast: r.num("contrast", c, -100.0, 100.0)?.round(),
-                highlights: r.num("highlights", h, -100.0, 100.0)?.round(),
-                shadows: r.num("shadows", s, -100.0, 100.0)?.round(),
-                whites: r.num("whites", w, -100.0, 100.0)?.round(),
-                blacks: r.num("blacks", k, -100.0, 100.0)?.round(),
+                contrast: whole("contrast", c)?,
+                highlights: whole("highlights", h)?,
+                shadows: whole("shadows", s)?,
+                whites: whole("whites", w)?,
+                blacks: whole("blacks", k)?,
             }
         }
         "threshold" => {
