@@ -92,11 +92,11 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    proxy.par_chunks_mut(pw).enumerate().for_each_init(|| vec![[0.0f32; 4]; w], average);
+    proxy.par_chunks_mut(pw.max(1)).enumerate().for_each_init(|| vec![[0.0f32; 4]; w], average);
     #[cfg(target_arch = "wasm32")]
     {
         let mut row = vec![[0.0f32; 4]; w];
-        proxy.chunks_mut(pw).enumerate().for_each(|item| average(&mut row, item));
+        proxy.chunks_mut(pw.max(1)).enumerate().for_each(|item| average(&mut row, item));
     }
     proxy
 }
