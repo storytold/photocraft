@@ -216,7 +216,8 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         return;
     }
     if tool_on && tool == Tool::SliceSelect && !app.session.file_menu.slices_locked {
-        select_cursor(ui, shown.response.id, app.ui.slices.selected);
+        let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
+        select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
     }
     for event in shown.events {
         apply(app, event);
@@ -231,14 +232,16 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
 /// keep their own pointers. Alt over the selected slice adds the "+". Space (the Hand), Ctrl and Precise Other
 /// Cursors or Caps Lock keep today's pointers: the reference was not measured with them here, and Ctrl is the Slice
 /// tool's (#26586).
-fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>) {
+fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, precise_preference: bool) {
     use craft::behavior::CursorPriority;
     use craft::ui::canvas::canvas_space;
     use craft::ui::runtime::{cursor, env::Env, pointer};
 
     let env = Env::of(ui);
     let Some(space) = canvas_space(&env.view()) else { return };
-    if space.space_held() || space.precise() {
+    // The space's precise flag is the preference toggled by Caps Lock, so it is off when both are on: the preference
+    // itself keeps today's pointers too.
+    if space.space_held() || space.precise() || precise_preference {
         return;
     }
     let mods = pointer::mods(ui.ctx());

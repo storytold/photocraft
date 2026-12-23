@@ -150,6 +150,24 @@ fn a_handle_drag_keeps_the_resize_arrow_when_the_pointer_runs_ahead_of_the_handl
 }
 
 #[test]
+fn precise_other_cursors_and_caps_lock_keep_todays_pointers_in_every_combination() {
+    let mut h = with_slice(Tool::SliceSelect, true);
+    let host = craft::ui::runtime::windows::WindowHost::of(&h.ctx);
+    for (other, caps) in [("standard", false), ("standard", true), ("precise", false), ("precise", true)] {
+        h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": other})).unwrap();
+        host.set_caps_lock(Some(caps));
+        h.run_steps(2);
+        // Caps Lock inverts the preference for the canvas, so with both on the canvas is not precise; the preference
+        // alone still keeps today's pointers. Only the plain combination gets the knife.
+        let knife_expected = other == "standard" && !caps;
+        for point in [[110.0, 100.0], [300.0, 250.0], [-60.0, 150.0]] {
+            let shown = cursor(&mut h, point, Modifiers::NONE);
+            assert_eq!(is_knife(&shown, false), knife_expected, "Other Cursors {other}, Caps Lock {caps}, at {point:?}: {shown:?}");
+        }
+    }
+}
+
+#[test]
 fn the_scroll_bars_keep_their_own_pointer() {
     let mut h = with_slice(Tool::SliceSelect, true);
     let view = crate::canvas::testing::view(h.state()).expect("the canvas shows the document");
