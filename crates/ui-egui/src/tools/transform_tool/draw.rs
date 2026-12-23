@@ -39,6 +39,8 @@ pub(super) struct Shown {
     edits: Vec<TransformEdit<SessionWarp>>,
     /// The box's snap lines, for the session's canvas tool to hand to the host.
     snapped: Vec<SnapLine>,
+    /// The part of the box the open press holds.
+    held: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
     discard: bool,
@@ -82,14 +84,21 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
     let mut need_warp = false;
+    let settings = super::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
+        let hint = t.hint_state();
         need_warp = apply_edits(t, &edits, now);
+        t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
+        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
+        if t.hint_state() != hint {
+            ui.ctx().request_repaint();
+        }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
     }
@@ -109,7 +118,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         // Enter after a click in the Properties › Transform fields stays in the panel (#18645).
         Some(ApplyBy::Key) if app.properties_transform_holds_enter => {}
         // The placement menu's Place (#16732) applies as Enter does.
-        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
+        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit::apply_box(app),
         // A far press applies by its own rule, also when its click ends in the same pass (#25012).
         _ if let Some(at) = far_press => {
             commit::apply_far_press(app, at);
@@ -205,6 +214,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     None => show(ui),
                 };
                 out.far_press = far_plain_press(ui, t, shown.held);
+                out.held = shown.held;
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
