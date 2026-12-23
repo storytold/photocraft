@@ -1501,10 +1501,18 @@ pub fn open_at(app: &mut PhotocraftApp, ctx: &Context, tool: Tool, pos: [f32; 2]
         });
     // The notes menu (#11789), as measured: with the Note tool anywhere, and on a note with the
     // Move tool. Other tools on a note were not measured and keep their own right-click.
-    let note = if matches!(tool, Tool::Note | Tool::Move) { doc.and_then(|d| crate::analysis_ui::note_at(app, d)) } else { None };
+    let note = match tool {
+        Tool::Note => doc.and_then(|d| crate::analysis_ui::note_at(app, d)),
+        Tool::Move => doc.and_then(|d| crate::analysis_ui::visible_note_at(app, d)),
+        _ => None,
+    };
     if tool == Tool::Note || note.is_some() {
         // No document: no menu, as before (its New Note and Import Notes… would have nothing to add to).
         let Some((at, st)) = doc.zip(app.session.active()) else { return false };
+        // A dialog waiting for its answer keeps the notes menu shut, for the Note tool too (CodeRabbit on #12215).
+        if !crate::menus::modal_allows(app, NOTE_NEW) {
+            return false;
+        }
         let (document, was) = (st.doc.id.0, note.and_then(|i| st.doc.notes.get(i).cloned()));
         app.ui.brush_picker = None;
         app.ui.layer_menu = None;

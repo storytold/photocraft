@@ -1136,7 +1136,7 @@ fn handle_canvas_tool_menus(app: &mut PhotocraftApp, input: &CanvasToolInput<'_>
     {
         let d = xf.to_doc(p);
         app.ui.canvas_tool_menu = None;
-        if tool == Tool::Move && mods.is_none() && crate::analysis_ui::note_at(app, d).is_some() {
+        if tool == Tool::Move && mods.is_none() && crate::analysis_ui::visible_note_at(app, d).is_some() {
             // A plain Move right-click on a note: the notes menu, before layer picking (#11789).
             crate::canvas_tool_menu::open_at(app, ctx, tool, [p.x, p.y], Some(d));
         } else if !crate::layer_pick_ui::open(app, ctx, [p.x, p.y], d[0], d[1]) && !mods.command && crate::canvas_tool_menu::pasteboard_at(app, tool, d) {

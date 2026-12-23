@@ -1498,7 +1498,7 @@ fn secondary_transform_or_crop_took(app: &mut PhotocraftApp, ctx: &egui::Context
     // A plain Move right-click on a note: the notes menu, before layer picking (#11789). Space makes the held tool Hand
     // (or Zoom), which keeps its own view menu.
     let held = held_tool(app, ctx, g);
-    if held == crate::state::Tool::Move && g.mods.is_none() && crate::analysis_ui::note_at(app, [x, y]).is_some() {
+    if held == crate::state::Tool::Move && g.mods.is_none() && crate::analysis_ui::visible_note_at(app, [x, y]).is_some() {
         // Its rows edit the document, so a dialog that is waiting for its answer keeps the menu shut, as it keeps a Move gesture.
         if down && !modal_blocks_move_pointer(app, s.ev, g.mods) {
             crate::canvas_tool_menu::open_at(app, ctx, app.ui.tool, screen_point(app, x, y), Some([x, y]));

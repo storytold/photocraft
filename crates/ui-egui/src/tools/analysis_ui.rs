@@ -1038,6 +1038,16 @@ pub(crate) fn note_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<usize> {
     doc.notes.iter().rposition(|n| at[0] >= n.position[0] && at[0] <= n.position[0] + 16.0 / z && at[1] >= n.position[1] && at[1] <= n.position[1] + 20.0 / z)
 }
 
+/// [`note_at`] for the notes menu with the Move tool: only a note that is drawn (View > Show > Notes on) takes the click, so a
+/// hidden note keeps layer picking (CodeRabbit on #12215).
+pub(crate) fn visible_note_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<usize> {
+    let v = &app.ui.view;
+    if !v.shows(v.show.notes) {
+        return None;
+    }
+    note_at(app, at)
+}
+
 /// Is note `i` the one open in the Notes panel?
 pub(crate) fn note_open(app: &PhotocraftApp, i: usize) -> bool {
     app.ui.analysis.notes && app.ui.analysis.note_selected == Some(i)

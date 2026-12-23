@@ -283,6 +283,27 @@ fn an_open_dialog_keeps_the_notes_menu_from_changing_the_notes() {
     assert_eq!(notes(&app), 2, "the notes stay");
 }
 
+/// CodeRabbit on #12215: with View > Show > Notes off a Move right-click on a hidden note picks layers, and with the Note
+/// tool a dialog that is waiting keeps the notes menu shut.
+#[test]
+fn a_hidden_note_does_not_take_a_move_click_and_a_dialog_shuts_the_note_tool_menu() {
+    let (mut app, ctx) = app();
+    app.ui.tool = Tool::Move;
+    app.ui.view.show.notes = false;
+    pointer_right_click(&mut app, &ctx, [124.0, 55.0], json!({}));
+    assert_eq!(notes_menu_on(&app), None, "a hidden note opens no notes menu");
+    assert!(app.ui.layer_menu.is_some(), "layer picking, as with no note there");
+    app.ui.view.show.notes = true;
+    pointer_right_click(&mut app, &ctx, [124.0, 55.0], json!({}));
+    assert_eq!(notes_menu_on(&app), Some(Some(1)), "shown again: the notes menu");
+
+    app.ui.tool = Tool::Note;
+    app.ui.dialogs.clear();
+    assert!(crate::filter_dialog::open(&mut app, "image.canvasSize").is_some(), "a dialog without a preview window is open");
+    pointer_right_click(&mut app, &ctx, [80.0, 80.0], json!({}));
+    assert_eq!(notes_menu_on(&app), None, "no notes menu while the dialog waits");
+}
+
 #[test]
 fn ui_pointer_command_right_click_on_a_note_lists_the_layers() {
     for tool in [Tool::Move, Tool::Note] {
