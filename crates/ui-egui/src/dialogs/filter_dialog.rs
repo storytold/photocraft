@@ -239,13 +239,23 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
     }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
+    // Crystallize runs a stored size out of 3 to 300 as the closest one: divide that size, not the stored one.
     match params.get("cellSize").and_then(Value::as_f64) {
-        Some(v) if matches!(command, "filter.pixelate.mosaic" | "filter.pixelate.crystallize") && v.is_finite() && v >= 1.0 => {
+        Some(v) if command == "filter.pixelate.crystallize" && !v.is_nan() => {
+            let cell = crystallize_cell(v) as u32;
+            (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
+        }
+        Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
             let cell = v.round().min(f64::from(u32::MAX)) as u32;
             (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
         }
         _ => k,
     }
+}
+
+/// The whole size Crystallize runs a cell size of `v` as: the nearest, from 3 to 300 (#27718).
+fn crystallize_cell(v: f64) -> f64 {
+    v.round().clamp(3.0, 300.0)
 }
 
 fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
@@ -2523,20 +2533,33 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
+    // The edited filter runs with the parameters the edit leaves it (merged into the stored ones, or replacing
+    // them), not with its stored ones: its old settings no longer constrain the factor.
     let edited = (command == "layer.smartFilter.setParams")
         .then(|| params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()))
         .flatten()
-        .and_then(|index| sm.smart_filters.get(index))
-        .zip(params.get("params"));
+        .and_then(|index| sm.smart_filters.get(index).map(|f| (index, f)))
+        .zip(params.get("params"))
+        .map(|((index, f), new)| {
+            let merged = match (&f.params, new) {
+                (Value::Object(old), Value::Object(n)) if params.get("replace").and_then(Value::as_bool) != Some(true) => {
+                    let mut all = old.clone();
+                    all.extend(n.clone());
+                    Value::Object(all)
+                }
+                _ => new.clone(),
+            };
+            (index, merged)
+        });
     // A later stage can lower the factor to one an earlier stage does not accept (Crystallize 20 px, then
     // Pointillize 9 px: 4, then 3, which does not divide 20): go through the stack again until every stage
     // returns the factor it was given (#27718). Each pass only lowers it, so this ends at 1 at the latest.
     let mut factor = k;
     loop {
-        let mut next = sm.smart_filters.iter().fold(factor, |k, f| preview_factor(&f.command, &f.params, k));
-        if let Some((f, p)) = edited {
-            next = preview_factor(&f.command, p, next);
-        }
+        let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
+            Some((index, merged)) if *index == i => preview_factor(&f.command, merged, k),
+            _ => preview_factor(&f.command, &f.params, k),
+        });
         if next >= factor {
             return factor;
         }
@@ -2568,6 +2591,8 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
                 let floor = minimum.unwrap_or(0.0).max(if key == "cellSize" { 1.0 } else { 0.1 });
                 // Negative lengths (Offset's left/up shift, Displace's inverted scale) keep their
                 // sign: the floor that keeps a radius positive turned them into +0.1 (#2063).
+                // Crystallize divides the size it runs, not the stored one (#27718).
+                let x = if command == "filter.pixelate.crystallize" && key == "cellSize" && !x.is_nan() { crystallize_cell(x) } else { x };
                 let x = x / k as f64;
                 *v = json!(if x > 0.0 { x.max(floor) } else { minimum.map_or(x, |m| x.max(m)) });
             }

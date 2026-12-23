@@ -1520,6 +1520,40 @@ fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
     assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1), 1);
 }
 
+/// #27718: an edit to a Smart Filter is planned with the settings it leaves, not with the ones it replaces.
+#[test]
+fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20, "seed": 3})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let edit = |params: Value| json!({"layer": layer.0, "index": 0, "params": params});
+    // 20 px cells would have capped the factor at 2; 18 px cells allow 3.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"cellSize": 18})), 4), 3);
+    // An edit of another setting merges into the stored size, which stays; a replacing edit has none.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"seed": 5})), 4), 4);
+    let mut replacing = edit(json!({"seed": 5}));
+    replacing["replace"] = json!(true);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4), 4);
+}
+
+/// #27718: a stored size out of 3 to 300 previews as the size OK runs.
+#[test]
+fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(1000.0), crystallize(302.0), crystallize(2.0), crystallize(f64::INFINITY)), (4, 4, 1, 4));
+    let scaled = |c: f64, k: u32| {
+        let mut p = json!({"cellSize": c});
+        scale_preview_params("filter.pixelate.crystallize", &mut p, k);
+        p["cellSize"].as_f64().unwrap()
+    };
+    assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
+}
+
 #[test]
 fn crystallize_picks_its_divisor_at_the_factor_the_view_allows() {
     let mut app = new_app();
