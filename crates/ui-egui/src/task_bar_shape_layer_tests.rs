@@ -338,9 +338,15 @@ fn a_selection_and_an_open_pen_draft_keep_the_bar_of_other_shapes_away() {
     h.run_steps(3);
     assert!(!super::eligible(h.state()), "the shape's bar gives way");
     assert!(crate::tools::selection_task_bar::eligible(h.state()), "to the selection's");
+    h.state_mut().run("select.transformSelection", json!({"dx": -300, "dy": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the selection is kept off the canvas");
+    assert!(super::eligible(h.state()), "a selection off the canvas has no bar to give way to");
 
     let (mut h, _) = with_shape(custom_shape());
     assert!(super::eligible(h.state()));
     h.state_mut().ui.pen = Some(crate::vector_ui::PenPath::corners(&[[60.0, 60.0], [140.0, 60.0]], None));
+    assert!(super::eligible(h.state()), "a refused draft that waits under another tool hides nothing");
+    h.state_mut().ui.tool = Tool::Pen;
     assert!(!super::eligible(h.state()), "no bar in the way of the path being drawn");
 }
