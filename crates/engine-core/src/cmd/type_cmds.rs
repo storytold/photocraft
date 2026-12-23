@@ -122,6 +122,21 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
+        return Ok(());
+    }
+    check_auto_leading(p).map_err(|m| bad(id, m))?;
+    if id == "type.edit"
+        && let Some(para) = p.get("paragraph")
+    {
+        check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}")))?;
+    }
+    Ok(())
+}
+
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.

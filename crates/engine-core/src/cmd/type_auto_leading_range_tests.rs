@@ -44,3 +44,26 @@ fn auto_leading_outside_0_to_500_percent_is_refused() {
         assert!((auto_leading(&mut s, id) - f64::from(percent) / 100.0).abs() < 1e-6, "{percent} % is kept");
     }
 }
+
+#[test]
+fn a_refused_auto_leading_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "AB", "size": 18, "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let before = states(&s);
+
+    let calls: [(&str, Value); 3] = [
+        ("type.create", json!({"text": "CD", "x": 20, "y": 60, "autoLeading": 501})),
+        ("type.setStyle", json!({"layer": id, "autoLeading": 501})),
+        ("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "Z"}, "paragraph": {"autoLeading": -50}})),
+    ];
+    for (command, params) in calls {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains("autoLeading must be between 0 and 500 %"), "{command}: {error}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{command}: the piece still floats");
+        assert_eq!(states(&s), before, "{command}: no History step");
+    }
+}
