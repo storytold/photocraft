@@ -253,21 +253,37 @@ pub(crate) fn wrap_decision(ctx: &egui::Context, window: u64) -> Option<bool> {
     ctx.data(|d| d.get_temp::<bool>(wrap_decision_key(window)))
 }
 
-/// Marks a floating window whose next zoom keeps its size.
+/// Marks a floating window that keeps its size for one zoom: the zoom, or `None` until the window has drawn it once.
 fn keep_size_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom keeps the window", window))
 }
 
+/// Whether the floating window `window` keeps its size for `zoom`, the zoom it is asked to show. The mark is for the
+/// first zoom that comes after it: another one, as by a key while the first still eases, ends it.
+fn keeps_size_for(ctx: &egui::Context, window: u64, zoom: f32) -> bool {
+    ctx.data_mut(|data| {
+        let key = keep_size_key(window);
+        let Some(marked) = data.get_temp::<Option<f32>>(key) else { return false };
+        let keeps = marked.is_none_or(|marked| marked.to_bits() == zoom.to_bits());
+        if keeps {
+            data.insert_temp(key, Some(zoom));
+        } else {
+            data.remove::<Option<f32>>(key);
+        }
+        keeps
+    })
+}
+
 /// A Zoom All Windows click zooms without resizing any floating window, the clicked one included, although Resize
-/// Windows to Fit is on (#27192). Each window forgets it once its zoom has landed; windows a full-screen mode hides
-/// draw no zoom and would keep it for a later one, so they take none.
+/// Windows to Fit is on (#27192). Each window forgets it once that zoom has landed ([`keeps_size_for`]); windows a
+/// full-screen mode hides draw no zoom and would keep it for a later one, so they take none.
 pub(super) fn keep_sizes_for_this_zoom(app: &PhotocraftApp) {
     if full_screen_shows_active(app) {
         return;
     }
     app.ctx().data_mut(|data| {
         for (window, _) in &app.ui.document_windows.floating {
-            data.insert_temp(keep_size_key(window.id), true);
+            data.insert_temp(keep_size_key(window.id), None::<f32>);
         }
     });
 }
@@ -295,6 +311,8 @@ fn note_hidden_zooms(app: &PhotocraftApp, ctx: &egui::Context) {
     for (group, _) in &app.ui.document_windows.floating {
         let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
         let Some(zoom) = view_of(app, shown).map(|view| view.zoom) else { continue };
+        // A zoom made meanwhile ends the mark of a click's zoom, also when it comes back to it.
+        keeps_size_for(ctx, group.id, zoom);
         let Some((seen_key, seen)) = ctx.data(|d| d.get_temp::<(ViewKey, f32)>(zoom_key(group.id))) else { continue };
         let already = ctx.data(|d| d.get_temp::<ViewKey>(refit_key(group.id))) == Some(shown);
         if seen_key == shown && zoomed_while_hidden(already, seen, zoom) {
@@ -786,6 +804,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let mut row_height = 0.0;
+        let mut zoom_landed = false;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
         // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
         // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
@@ -900,7 +919,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
-                let keeps_size = ui.ctx().data(|d| d.get_temp::<bool>(keep_size_key(id))).unwrap_or(false);
+                let keeps_size = keeps_size_for(ui.ctx(), id, after.zoom);
                 let preference = preference && !keeps_size;
                 #[cfg(test)]
                 if settled && wants_wrap(true, wrap_baseline(seen, refit), &start, &after) {
@@ -921,8 +940,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(zoom_key, (key, after.zoom));
                         d.remove::<ViewKey>(refit_key);
-                        d.remove::<bool>(keep_size_key(id));
                     });
+                    zoom_landed = true;
                 }
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
                     ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
@@ -931,6 +950,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             view = after;
         });
         let output = inner.output;
+        // Not in the body, whose second run in a pass files the same ask as the first.
+        if zoom_landed {
+            ui.ctx().data_mut(|d| d.remove::<Option<f32>>(keep_size_key(id)));
+        }
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
             docked.push((id, key));

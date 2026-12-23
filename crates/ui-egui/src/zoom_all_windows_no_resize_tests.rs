@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft::behavior::{Monitor, MonitorKey};
+use craft::behavior::{CanvasView, Monitor, MonitorKey};
 use craft::ui::canvas::ToolHost;
 use craft::ui::shell::ScreenMode;
 use craft::window::system::FakeSystem;
@@ -177,10 +177,20 @@ impl Desktop {
         self.os.borrow_mut().events.entry(id).or_default().extend(events);
     }
 
+    /// The view window `n` drew last.
+    fn drawn(&self, n: usize) -> CanvasView {
+        let host = CanvasHost { idx: n, window: Some(self.windows[n]), view: 0 };
+        ToolHost::shown_space(&self.ctx, host.canvas_id()).expect("the window shows its canvas").view
+    }
+
     /// The point at the middle of the canvas of window `n`, in that window.
     fn middle(&self, n: usize) -> Pos2 {
-        let host = CanvasHost { idx: n, window: Some(self.windows[n]), view: 0 };
-        ToolHost::shown_space(&self.ctx, host.canvas_id()).expect("the window shows its canvas").view.rect.center()
+        self.drawn(n).rect.center()
+    }
+
+    /// Whether window `n` is still on its way to its zoom.
+    fn eases(&self, n: usize) -> bool {
+        (self.drawn(n).zoom - f64::from(self.zooms()[n])).abs() > 1e-3
     }
 
     fn zooms(&self) -> Vec<f32> {
@@ -192,8 +202,13 @@ impl Desktop {
         (0..self.windows.len()).map(|n| self.os.borrow().rects[&self.viewport(n)]).collect()
     }
 
-    /// Clicks the Zoom tool in the middle of window `n`, with `modifiers` held.
+    /// Clicks the Zoom tool in the middle of window `n`, with `modifiers` held, and waits until the zoom has landed.
     fn click(&mut self, n: usize, modifiers: Modifiers) {
+        self.click_and_go_on(n, modifiers);
+        self.passes(40);
+    }
+
+    fn click_and_go_on(&mut self, n: usize, modifiers: Modifiers) {
         let at = self.middle(n);
         self.os.borrow_mut().focused = Some(self.viewport(n));
         self.send(n, vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
@@ -203,7 +218,7 @@ impl Desktop {
         self.send(n, vec![button(at, false, modifiers)]);
         self.passes(1);
         self.send(n, vec![Event::ModifiersChanged(Modifiers::NONE)]);
-        self.passes(40);
+        self.passes(1);
     }
 
     /// Clicks the Zoom tool in the main window, which shows the active document in a full-screen mode.
@@ -222,10 +237,9 @@ impl Desktop {
         self.passes(10);
     }
 
-    /// Zoom In by its key in window `n`.
-    fn zoom_in_key(&mut self, n: usize) {
+    /// Zoom In by its key in window `n`, with `modifiers` held.
+    fn zoom_in_key(&mut self, n: usize, modifiers: Modifiers) {
         self.os.borrow_mut().focused = Some(self.viewport(n));
-        let modifiers = Modifiers::COMMAND;
         let key = |pressed| Event::Key { key: egui::Key::Equals, physical_key: None, pressed, repeat: false, modifiers };
         self.send(n, vec![Event::ModifiersChanged(modifiers), key(true), key(false), Event::ModifiersChanged(Modifiers::NONE)]);
         self.passes(40);
@@ -300,10 +314,57 @@ fn a_zoom_key_with_zoom_all_windows_on_still_resizes_its_window() {
     desktop.zoom_all(true);
     desktop.click(0, Modifiers::NONE);
     let places = desktop.places();
-    desktop.zoom_in_key(0);
+    desktop.zoom_in_key(0, Modifiers::COMMAND);
     let after = desktop.places();
     assert_ne!(after[0].size(), places[0].size(), "the click before it leaves nothing behind");
     assert_eq!(after[1..], places[1..]);
+}
+
+#[test]
+fn a_zoom_key_while_the_click_still_eases_resizes_its_window() {
+    // With Resize Windows to Fit off, Ctrl+Alt and the key turn it on for that zoom.
+    for (resizes, modifiers) in [(true, Modifiers::COMMAND), (false, Modifiers::COMMAND | Modifiers::ALT)] {
+        let mut desktop = Desktop::new(true);
+        desktop.app.session.prefs.edit(|prefs| prefs.general.zoom_resizes_windows = resizes);
+        desktop.zoom_all(true);
+        let places = desktop.places();
+        desktop.click_and_go_on(0, Modifiers::NONE);
+        assert!((0..3).all(|n| desktop.eases(n)), "the click's zoom is on its way: {:?}", desktop.zooms());
+        desktop.zoom_in_key(0, modifiers);
+        let after = desktop.places();
+        assert_ne!(after[0].size(), places[0].size(), "{modifiers:?}: the key's zoom fits the window");
+        assert_eq!(after[1..], places[1..], "{modifiers:?}: the others only had the click's");
+    }
+}
+
+#[test]
+fn a_zoom_in_full_screen_right_after_the_click_fits_the_window_as_before() {
+    // The click's zoom has not landed when the full-screen mode hides the windows, with or without another zoom there,
+    // which may end where the click's would have.
+    for (zoomed_there, back) in [(false, false), (true, false), (true, true)] {
+        let mut desktop = Desktop::new(true);
+        desktop.zoom_all(true);
+        let places = desktop.places();
+        desktop.click_and_go_on(0, Modifiers::NONE);
+        assert!(desktop.eases(0), "the click's zoom is on its way: {:?}", desktop.zooms());
+        let clicked = desktop.zooms()[0];
+        desktop.screen_mode(ScreenMode::FullScreenWithMenuBar);
+        desktop.zoom_all(false);
+        if zoomed_there {
+            desktop.click_full_screen();
+            desktop.passes(40);
+            assert_ne!(desktop.zooms()[0], clicked);
+        }
+        if back {
+            desktop.app.ui.views[0].zoom = clicked;
+            desktop.passes(40);
+        }
+        desktop.screen_mode(ScreenMode::Standard);
+        desktop.passes(40);
+        let after = desktop.places();
+        assert_eq!(after[0].size() != places[0].size(), zoomed_there, "zoomed in full screen {zoomed_there}, back {back}: {:?}", desktop.zooms());
+        assert_eq!(after[1..], places[1..]);
+    }
 }
 
 #[test]
