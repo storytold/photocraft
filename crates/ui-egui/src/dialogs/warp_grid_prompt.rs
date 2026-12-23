@@ -2,10 +2,12 @@
 //! flat. A warning icon beside the text, OK (the default) and Cancel, and a "Don't show again" box kept with the other
 //! dialog preferences, after which the change goes ahead unasked. OK is one step of the open transform session; Cancel
 //! or Escape changes nothing. A flat grid, the Default grid and a preset style never ask, and keep their shape.
-//! `edit.transform.warpGrid` (scripts, agents, the control channel) never asks and always keeps the shape.
+//! `edit.transform.warpGrid` (scripts, agents, the control channel) never asks and always keeps the shape. An OK that
+//! automation gives is judged as that command, and over the control channel a warp that changed since the question
+//! opened refuses it with the question left open.
 
 use craft::behavior::IconId;
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_geom::warp::Warp;
 use serde_json::Value;
 
@@ -24,6 +26,9 @@ pub(crate) struct WarpGridAsk {
     warp: Warp,
     params: Value,
 }
+
+/// The command the question's OK stands for: what automation policy judges it as.
+const COMMAND: &str = "edit.transform.warpGrid";
 
 fn open_warp(app: &PhotocraftApp) -> Option<(u64, &Warp)> {
     let t = app.ui.transform.as_ref()?;
@@ -50,6 +55,38 @@ pub(crate) fn ask(app: &mut PhotocraftApp, params: &Value) -> bool {
     true
 }
 
+/// The command and params the open question `id`'s OK is judged as by the automation policy; `None` for another dialog.
+pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    let ask = alerts::prompt_tag::<WarpGridAsk>(app).filter(|_| alerts::prompt_tagged::<WarpGridAsk>(app) == Some(id))?;
+    Some((COMMAND.to_owned(), ask.params.clone()))
+}
+
+/// Why OK on the open question `id` cannot apply its grid now: the warp it asked about is no longer the open one. The
+/// control channel refuses the answer with it, so the question stays open and no success is reported for a grid that
+/// was not applied. `None` for another dialog or a warp that still matches.
+pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let ask = alerts::prompt_tag::<WarpGridAsk>(app).filter(|_| alerts::prompt_tagged::<WarpGridAsk>(app) == Some(id))?;
+    stale(app, ask).err()
+}
+
+fn stale(app: &PhotocraftApp, ask: &WarpGridAsk) -> Result<(), String> {
+    if open_warp(app) == Some((ask.session, &ask.warp)) { Ok(()) } else { Err(tl!("The warp changed before its grid could be changed.").into()) }
+}
+
+/// Whether automation may run the grid change: judged as `edit.transform.warpGrid` is when sent directly, for an answer
+/// that automation gives (a control answer or synthetic input).
+fn authorized(app: &PhotocraftApp, ask: &WarpGridAsk) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+    {
+        authorize(COMMAND, &ask.params).map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, ask);
+    Ok(())
+}
+
 /// The `PROMPTS` entry: OK gives the flat grid and keeps a ticked "Don't show again"; Cancel changes nothing. `false`
 /// for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
@@ -57,11 +94,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    let result = if open_warp(app) == Some((ask.session, &ask.warp)) {
-        crate::transform_tool::flat_warp_grid(app, &ask.params)
-    } else {
-        Err(tl!("The warp changed before its grid could be changed.").into())
-    };
+    let result = stale(app, &ask).and_then(|()| authorized(app, &ask)).and_then(|()| crate::transform_tool::flat_warp_grid(app, &ask.params));
     match result {
         Ok(()) if answer.skip => alerts::remember_skip(app, PREF),
         Ok(()) => {}

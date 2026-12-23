@@ -336,6 +336,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     if is_unsaved(app, id) {
         return if choice == "cancel" { None } else { crate::discard_ui::pending_command(app) };
     }
+    if choice != "cancel" {
+        // The grid change that OK on the Warp Grid question runs is judged as the command it stands for.
+        if let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id) {
+            return Some(command);
+        }
+    }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
     match key.as_str() {
@@ -536,6 +542,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Err(error) = authorize(&command, &params)
     {
         return super::control_error(error);
+    }
+    // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
+    // question open with the refusal as the reply, as a command that fails does.
+    if choice != Some("cancel")
+        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
+    {
+        return err(refusal);
     }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over

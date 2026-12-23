@@ -250,3 +250,64 @@ fn a_flat_grid_held_through_a_perspective_box_has_no_edits() {
     pick(&mut h, "5 x 5");
     assert!(asks(&h), "a moved point is an edit");
 }
+
+/// A control client's request, answered at once.
+fn control(h: &mut H, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(value) => value,
+        _ => panic!("{method}: expected an immediate reply"),
+    }
+}
+
+/// An open question over an edited 3 x 3 grid that was asked for 4 x 4.
+fn asked_for_four() -> (H, serde_json::Value) {
+    let mut h = warping();
+    pick(&mut h, "3 x 3");
+    move_point(&mut h, 33);
+    pick(&mut h, "4 x 4");
+    let id = alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).expect("the question is open").value().to_string();
+    (h, json!(id))
+}
+
+/// OK over the control channel for a warp edited since the question opened is refused with the question left open, not
+/// answered with a success that applied nothing.
+#[test]
+fn a_control_ok_for_a_changed_warp_is_refused_and_leaves_the_question_open() {
+    let (mut h, id) = asked_for_four();
+    move_point(&mut h, 0);
+    let newer = mesh(&h);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(asks(&h), "the question stays open");
+    assert_eq!(mesh(&h), newer, "the newer edit is kept");
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "cancel"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h), "Cancel still closes it");
+    assert_eq!(mesh(&h), newer);
+}
+
+/// OK over the control channel is judged as `edit.transform.warpGrid` is when sent directly.
+#[test]
+fn a_control_ok_follows_the_automation_command_policy() {
+    let (mut h, id) = asked_for_four();
+    let edited = mesh(&h);
+    h.state_mut().services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.transform.warpGrid" { Err(photocraft_engine::EngineError::Other("warp grids denied".into())) } else { Ok(()) }));
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "warp grids denied");
+    assert!(asks(&h), "the question stays open");
+    assert_eq!(mesh(&h), edited, "nothing was replaced");
+    let reply = control(&mut h, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h));
+
+    let (mut h, id) = asked_for_four();
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Ok(())));
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h));
+    assert_eq!(cells(&h), (4, 4), "an allowed OK applies the grid");
+}
