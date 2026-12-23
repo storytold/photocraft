@@ -354,12 +354,6 @@ pub(super) struct ThemePreview {
 }
 
 impl ThemePreview {
-    /// Whether the look on screen is a pick: the mode, or the theme of the slot in use (`dark`). A pick in the other
-    /// slot does not show.
-    pub(super) fn shows(&self, dark: bool) -> bool {
-        self.mode.is_some() || if dark { self.dark.is_some() } else { self.light.is_some() }
-    }
-
     /// `saved` with the picks over it. What was not picked stays the saved value, so a theme change made elsewhere
     /// while the window is open shows at once, also before the window's document has followed it (#11120).
     pub(super) fn over(self, saved: &Interface) -> Interface {
