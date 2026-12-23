@@ -147,7 +147,8 @@ fn the_smallest_radius_reads_a_tenth_and_not_zero() {
 /// A slider position kept with more digits than the field shows.
 #[test]
 fn a_remembered_radius_reopens_in_tenths_and_is_sent_that_way() {
-    for (kept, tenths) in [(10.099, 10.1), (0.5, 0.5), (3.17, 3.2)] {
+    // The last three sit halfway between two tenths as they are written, 1.95 a hair below in binary.
+    for (kept, tenths) in [(10.099, 10.1), (0.5, 0.5), (3.17, 3.2), (0.25, 0.2), (2.45, 2.5), (1.95, 1.9)] {
         let (h, id) = dialog(FEATHER, move |app| remember(app, FEATHER, kept));
         assert_eq!(shown(&h), tenths.to_string(), "{kept} remembered");
         assert_eq!(sent(&h, id, FEATHER), tenths, "{kept} remembered");
