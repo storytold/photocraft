@@ -112,6 +112,28 @@ fn the_greyed_label_follows_its_own_documents_type_layer() {
     assert_eq!(convert_slot(&a).1, "Convert to Point Text");
 }
 
+/// #27912: Lock All greys the rows that would change the type layer, and leaves Create Work Path live.
+#[test]
+fn lock_all_greys_the_convert_and_rasterize_rows() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    let enabled = |a: &PhotocraftApp, id: &str| type_rows(a).into_iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("no row {id}")).2;
+    for paragraph in [false, true] {
+        if paragraph {
+            a.run("type.convertToParagraphText", json!({})).unwrap();
+        }
+        let label = convert_slot(&a).1;
+        for locked in [true, false] {
+            a.run("layer.setProps", json!({"locks": {"all": locked}})).unwrap();
+            for id in ["type.convertToShape", "type.rasterizeTypeLayer", "type.convertTextShape"] {
+                assert_eq!(enabled(&a, id), !locked, "{id}, Lock All {locked}, paragraph {paragraph}");
+            }
+            assert!(enabled(&a, "type.createWorkPath"));
+            assert_eq!(convert_slot(&a).1, label, "the lock keeps the row's label");
+        }
+    }
+}
+
 #[test]
 fn a_running_job_greys_the_slot() {
     use std::sync::Arc;

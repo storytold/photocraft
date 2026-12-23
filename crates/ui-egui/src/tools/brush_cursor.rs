@@ -31,6 +31,7 @@ pub(crate) struct TipKey {
     // and sampled registration even when its content key, dimensions and eligibility fields stay the same.
     bitmap_loaded: bool,
     angle: f32,
+    /// As drawn: a thin tip gets rounder as the brush shrinks.
     roundness: f32,
     hardness: f32,
     flip_x: bool,
@@ -40,12 +41,15 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only tips with an odd axis can change registration. Keep their eligibility in the
+/// Only tips with an odd axis can change registration, and only fractional reduced sizes the diameter. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
-    native: bool,
+    /// A size the renderer may round to whole pixels, so the diameter is rebuilt with it.
+    fractional_size: Option<f32>,
+    /// The renderer's own gate reads the roundness as set, which can differ while the drawn one stays the same.
+    full_roundness: bool,
     aliased: bool,
     dual: bool,
     active_shape_dynamics: bool,
@@ -58,14 +62,15 @@ impl TipKey {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
             angle: b.angle,
-            roundness: b.roundness,
+            roundness: photocraft_paint::outline::effective_roundness(b),
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
-                native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
+                fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
+                full_roundness: b.roundness >= 1.0,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
                 active_shape_dynamics: b.shape_dynamics.is_active(),
@@ -107,8 +112,13 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
-    if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
-        if let Some((_, tip)) = &mut app.brush_tip {
+    // A fractional reduced size is in the key, so the held diameter is already its own.
+    let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
+    // The round ring's radii are in pixels, so it is rebuilt with the size, also where it stands in for a bitmap
+    // without a traceable outline (#27511).
+    let fits = |tip: &BrushTip| fractional || !matches!(tip.outline, BrushTipOutline::Round { .. }) || tip.diameter == size;
+    if app.brush_tip.as_ref().is_some_and(|(held, tip)| *held == key && fits(tip)) {
+        if let Some((_, tip)) = app.brush_tip.as_mut().filter(|_| !fractional) {
             tip.diameter = size;
         }
     } else {
@@ -135,7 +145,7 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
 
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
 fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> BrushTip {
-    let size = f64::from(brush.size);
+    let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
     if !is_plain(brush)
         && let (Some(mut normal), Some(mut full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
     {
@@ -419,8 +429,10 @@ pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
 }
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
-/// tip it is the system arrow. The ring takes the [`ring_tone`] of the backdrop, held while `painting`.
-pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
+/// tip it is the system arrow. `stroke` is the running stroke's modifiers, whose sign Quick Selection's ring keeps until the
+/// release; the ring takes the [`ring_tone`] of the backdrop, held during a stroke.
+pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Option<Mods>) -> Cursor {
+    let painting = stroke.is_some();
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
@@ -484,11 +496,11 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         &options,
         &space.view,
     );
-    // Quick Selection's "−" goes on its ring only: the icon and crosshair the other Painting Cursors settings, Caps
+    // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
-    let held = Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods };
+    let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
     match (cursor, crate::canvas::cursor_policy::quick_selection_badge(app, held)) {
-        (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(centre, Some(badge))),
+        (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(false, Some(badge))),
         (cursor, _) => cursor,
     }
 }
