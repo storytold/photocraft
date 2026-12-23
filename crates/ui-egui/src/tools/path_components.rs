@@ -144,7 +144,7 @@ pub(crate) fn run_move(app: &mut PhotocraftApp, r: PathRef, run: impl FnOnce(&mu
 
 /// The component of `path` under `at`: on its outline within `tol`, else inside it. The frontmost
 /// (last) component wins.
-fn component_at(path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<usize>> {
+pub(crate) fn component_at(path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<usize>> {
     let components = path.components();
     if let Some(hit) = photocraft_vector::edit::hit(path, Point::new(at[0], at[1]), tol, &[]) {
         let s = match hit {

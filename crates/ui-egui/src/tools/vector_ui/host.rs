@@ -426,10 +426,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 let tol = crate::path_components::press_tolerance(app);
                 // Any shape counts here, whatever Select: says: the press leaves the saved path alone. Which shape
                 // the press selects is `path_selection_finish_snapped`'s (#13272).
-                if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
+                let temporary = app.ui.tool != Tool::PathSelection;
+                if !temporary && app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
-                let temporary = app.ui.tool != Tool::PathSelection;
                 state.pressed_off_components = temporary && !super::path_ops::temporary_press_lands(app, at, tol);
                 let on_selected = crate::path_components::press(app, at, shift);
                 app.ui.direct_selection.temporary = temporary;

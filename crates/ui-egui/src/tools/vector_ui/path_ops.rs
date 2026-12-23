@@ -1209,16 +1209,24 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
 
 /// Whether a temporary Path Selection press (a pen or anchor tool's ⌘⌥, #25463) at `at` has something to move. Off
 /// every component of the targeted path it selects the shape layer it picks there now, not at the release, so the press
-/// selects that shape's component and the drag moves it alone.
+/// selects that shape's component and the drag moves it alone. A press the pick takes off every component of the shape
+/// (in the hole of a component) lands on nothing and changes no target.
 pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
     if crate::path_components::over_target_component(app, at, tol) {
         return true;
     }
     let Some(id) = path_selection_pick(app, at, tol) else { return false };
+    let on_component = app
+        .session
+        .active()
+        .and_then(|st| st.doc.layer(id))
+        .is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if crate::path_components::component_at(&shape.path, at, tol).is_some()));
+    if !on_component {
+        return false;
+    }
     select_picked_layer(app, id);
-    // The Work Path selected in the Paths panel would stay the target, so it gives way to the shape, as a saved path
-    // does (`path_components::untarget_saved_path_off`).
-    if app.ui.selected_path.as_deref() == Some("work") {
+    // A path selected in the Paths panel would stay the target, so it gives way to the shape (#13270).
+    if matches!(target_path_ref(app), Some((PathRef::Work | PathRef::Saved(_), _))) {
         app.ui.selected_path = None;
     }
     matches!(target_path_ref(app), Some((PathRef::Layer(target), _)) if target == id.0)

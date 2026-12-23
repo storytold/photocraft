@@ -174,21 +174,51 @@ fn ctrl_alt_drag_on_an_inactive_shape_moves_the_pressed_component_alone() {
     }
 }
 
+/// An inactive shape layer of `subpaths`, with the path `target` ("work" or a saved path) away from it selected in the
+/// Paths panel, and that path.
+fn shape_off_the_target(tool: Tool, target: &str, subpaths: serde_json::Value) -> (Box<PhotocraftApp>, u64, Option<Path>) {
+    let mut app = no_path(tool);
+    let pressed = app.run("shape.create", json!({"kind": "path", "path": {"subpaths": subpaths}, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let away = json!({"subpaths": [{"closed": true, "knots": [[600, 100], [700, 100], [700, 200]]}]});
+    app.run("path.set", json!({"name": target, "path": away})).unwrap();
+    app.ui.selected_path = Some(target.into());
+    let path = panel_path(&app, target);
+    assert!(path.is_some(), "{target} is there");
+    (app, pressed, path)
+}
+
+fn panel_path(app: &PhotocraftApp, name: &str) -> Option<Path> {
+    if name == "work" { app.session.active().unwrap().doc.work_path.clone() } else { Some(saved(app)) }
+}
+
 #[test]
-fn ctrl_alt_drag_on_a_shape_off_the_selected_work_path_moves_the_shape() {
+fn ctrl_alt_drag_on_a_shape_off_the_selected_path_moves_the_shape() {
     for tool in TOOLS {
-        let mut app = no_path(tool);
-        let path = json!({"subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]});
-        let pressed = app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        let work = json!({"subpaths": [{"closed": true, "knots": [[600, 100], [700, 100], [700, 200]]}]});
-        app.run("path.set", json!({"name": "work", "path": work})).unwrap();
-        app.ui.selected_path = Some("work".into());
-        let before = app.session.active().unwrap().doc.work_path.clone();
-        assert!(before.is_some(), "the Work Path is there");
-        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
-        assert_eq!(moves_of(&shape(&app, pressed)), first_moved([30.0, 40.0]), "{tool:?}: the pressed component alone moved");
-        assert_eq!(app.session.active().unwrap().doc.work_path, before, "{tool:?}: the Work Path stays");
+        for target in ["work", SAVED] {
+            let squares = json!([{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]);
+            let (mut app, pressed, before) = shape_off_the_target(tool, target, squares);
+            drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+            assert_eq!(moves_of(&shape(&app, pressed)), first_moved([30.0, 40.0]), "{tool:?}, {target}: the pressed component alone moved");
+            assert_eq!(panel_path(&app, target), before, "{tool:?}: {target} stays");
+        }
+    }
+}
+
+#[test]
+fn ctrl_alt_drag_in_the_hole_of_a_shape_changes_nothing() {
+    let hole = [[130.0, 130.0], [170.0, 130.0], [170.0, 170.0], [130.0, 170.0]];
+    for tool in TOOLS {
+        for target in ["work", SAVED] {
+            let ring = json!([{"closed": true, "knots": FIRST}, {"closed": true, "op": "join", "knots": hole}]);
+            let (mut app, pressed, before) = shape_off_the_target(tool, target, ring);
+            let ring = shape(&app, pressed);
+            assert_eq!(ring.components().len(), 1, "the hole belongs to the square's component");
+            drag(&mut app, [150.0, 150.0], [180.0, 190.0], BOTH, false);
+            assert_eq!(shape(&app, pressed), ring, "{tool:?}: the shape stays");
+            assert_eq!(panel_path(&app, target), before, "{tool:?}: {target} stays");
+            assert_eq!(app.ui.selected_path.as_deref(), Some(target), "{tool:?}: {target} is still the target");
+        }
     }
 }
 
