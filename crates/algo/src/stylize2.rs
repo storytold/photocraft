@@ -16,7 +16,10 @@ fn read_px(src: &Image, x: i32, y: i32, buf: &mut [f32]) {
     }
 }
 
-/// Diffuse: every pixel is swapped for a random neighbour (within 1 px);
+/// Offsets of the 8 neighbours.
+const RING: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+
+/// Diffuse: every pixel takes the value of one of its 8 neighbours, picked at random;
 /// Darken/Lighten Only accept the neighbour only when darker/lighter;
 /// Anisotropic picks the most similar neighbour, softening noise.
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
@@ -31,7 +34,6 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 let mut best = (f32::MAX, (0, 0));
                 // Random start so ties do not bias one direction.
                 let start = (hash01(x, y, 3, seed) * 8.0) as usize;
-                const RING: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
                 for k in 0..8 {
                     let (dx, dy) = RING[(start + k) % 8];
                     read_px(src, x + dx, y + dy, &mut nb[..n]);
@@ -48,8 +50,7 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 }
             }
             _ => {
-                let dx = (hash01(x, y, 1, seed) * 3.0) as i32 - 1;
-                let dy = (hash01(x, y, 2, seed) * 3.0) as i32 - 1;
+                let (dx, dy) = RING[(hash01(x, y, 1, seed) * 8.0) as usize % 8];
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
                 if ctx.alpha && nb[n - 1] <= 0.0 && px[n - 1] > 0.0 && mode != DiffuseMode::Normal {
                     continue;
@@ -417,6 +418,10 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
     }
     res
 }
+
+#[cfg(test)]
+#[path = "diffuse_neighbour_tests.rs"]
+mod diffuse_neighbour_tests;
 
 #[cfg(test)]
 mod tests;
