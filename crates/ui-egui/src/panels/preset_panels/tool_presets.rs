@@ -18,10 +18,16 @@ const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
-    let current = match (crate::tool_memory::selected(app), app.dialog_dropper_tool) {
-        (Tool::Eyedropper, Some(crate::dialogs::canvas_input::DropperTool::Replaced(tool))) => tool,
-        (tool, _) => tool,
-    };
+    let mut current = crate::tool_memory::selected(app);
+    // A letter held while the pen's eraser end is down gives back the Eraser, which itself gives back this tool.
+    if current == Tool::Eraser {
+        current = app.stylus.tool_before_eraser.unwrap_or(current);
+    }
+    if current == Tool::Eyedropper
+        && let Some(crate::dialogs::canvas_input::DropperTool::Replaced(tool)) = app.dialog_dropper_tool
+    {
+        current = tool;
+    }
     let other_tool = app
         .ui
         .presets_ui

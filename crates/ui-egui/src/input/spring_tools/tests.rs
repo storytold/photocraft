@@ -138,6 +138,47 @@ fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
     assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
 }
 
+/// Puts the pen's eraser end (or its tip) in and lets the canvas take it.
+fn pen_end(h: &mut Harness<'static, Box<PhotocraftApp>>, eraser: bool) {
+    h.state_mut().stylus.feed.set(Some(crate::stylus::PenSample { eraser, ..Default::default() }));
+    h.run_steps(2);
+}
+
+/// #27037: two temporary tools at once. The held letter gives back the Eraser, and the pen tip then the Brush.
+#[test]
+fn a_brush_preset_survives_a_letter_held_with_the_pen_eraser_end() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "held over the eraser end");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "back on the Brush");
+}
+
+/// Flipping the pen ends the letter's hold, so the letter's tool stays and the Brush preset is no longer the chosen one.
+#[test]
+fn flipping_the_pen_while_a_letter_is_held_keeps_its_tool_and_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen flip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::G);
+    pen_end(&mut h, true);
+    pen_end(&mut h, false);
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
 #[test]
 fn starting_a_type_edit_while_the_letter_is_held_clears_the_brush_preset() {
     let mut h = harness(Tool::Brush);
