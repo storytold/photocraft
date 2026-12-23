@@ -21,13 +21,9 @@ fn clear_pixels_keep_the_start_of_the_cube() {
 
 #[test]
 fn halfway_levels_take_the_lower_value() {
-    for (colors, levels) in [
-        (8, vec![0, 255]),
-        (27, vec![0, 127, 255]),
-        (64, vec![0, 85, 170, 255]),
-        (125, vec![0, 64, 127, 191, 255]),
-        (216, vec![0, 51, 102, 153, 204, 255]),
-    ] {
+    for (colors, levels) in
+        [(8, vec![0, 255]), (27, vec![0, 127, 255]), (64, vec![0, 85, 170, 255]), (125, vec![0, 64, 127, 191, 255]), (216, vec![0, 51, 102, 153, 204, 255])]
+    {
         let pal = build_palette(&[], PaletteKind::Uniform, colors, Forced::None).unwrap();
         assert_eq!(pal.len(), colors);
         for channel in 0..3 {
