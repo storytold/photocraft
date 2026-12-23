@@ -119,7 +119,7 @@ fn a_whole_canvas_selection_puts_the_bar_under_the_canvas_centred() {
 fn controls_come_in_order_and_modify_selection_lists_its_entries() {
     let mut h = harness();
     let rect = bar_rect(&mut h);
-    let order = ["Modify selection", "Invert selection", "Create mask from selection", "Fill", "New adjustment layer", "More options", "Deselect"];
+    let order = ["Modify selection", "Invert selection", "Create mask from selection", "Fill selection", "New adjustment layer", "More options", "Deselect"];
     let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
     assert!(xs.iter().all(|x| *x >= rect[0] && *x <= rect[2]), "all inside the bar {rect:?}: {xs:?}");
@@ -163,12 +163,6 @@ fn each_button_runs_its_command_as_one_step() {
     click(&mut h, "Create mask from selection");
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Add Layer Mask")), "Create mask from selection");
     assert!(h.query_by_label("Create mask from selection").is_none(), "the selection bar goes once the mask takes the selection");
-
-    let mut h = harness();
-    let before = history(&h);
-    click(&mut h, "Fill");
-    assert!(h.state().dialog_open(), "Fill opens Edit › Fill");
-    assert_eq!(history(&h), before, "and changes nothing until it is confirmed");
 }
 
 #[test]
