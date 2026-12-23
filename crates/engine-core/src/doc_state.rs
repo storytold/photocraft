@@ -20,6 +20,18 @@ pub(crate) struct SoloStep {
     pub shown: (Option<bool>, Option<bool>),
 }
 
+/// One opening of a document. A file opened again, or in another session, can have the same document and layer ids;
+/// this is never handed out twice in a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub struct Opening(u64);
+
+impl Opening {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -149,6 +161,8 @@ pub struct DocState {
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
     pub(crate) former_background: Option<LayerId>,
+    /// Which opening of the document this is.
+    pub opening: Opening,
     /// The new id Layer > New > Layer from Background gave the layer whose old id is
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
@@ -300,6 +314,7 @@ impl DocState {
             provisional_names: Default::default(),
             provisional_given: Default::default(),
             former_background: None,
+            opening: Opening::next(),
             layer_from_background: None,
             pixel_revision: 0,
         }
