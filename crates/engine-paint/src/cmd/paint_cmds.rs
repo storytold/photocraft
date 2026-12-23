@@ -899,10 +899,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             });
         };
         if ink {
-            // `paint` runs the tiles of one row in parallel.
-            for ty in area.y0.div_euclid(TILE_SIZE)..=(area.y1 - 1).div_euclid(TILE_SIZE) {
-                let row = Rect::new(area.x0, ty * TILE_SIZE, area.x1, (ty + 1) * TILE_SIZE).intersect(&area);
-                paint_over_tone(surf, row, paint)?;
+            for piece in pieces(area) {
+                paint_over_tone(surf, piece, paint)?;
             }
         } else {
             paint(surf, area);
@@ -912,7 +910,17 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Runs `paint` on `area`, a row of tiles at most, of an ink channel over the tone of its ink (#27163). A sample that
+/// `area` in pieces of up to 16 tiles side by side, for [`paint_over_tone`]: `paint` runs the tiles of a piece in
+/// parallel, and the copies of a piece stay small however wide the canvas is.
+fn pieces(area: Rect) -> impl Iterator<Item = Rect> {
+    const WIDTH: i32 = 16 * TILE_SIZE;
+    let steps = |from: i32, to: i32, size: i32| from.div_euclid(size)..=(to - 1).div_euclid(size);
+    let columns = steps(area.x0, area.x1, WIDTH);
+    steps(area.y0, area.y1, TILE_SIZE)
+        .flat_map(move |ty| columns.clone().map(move |tx| Rect::new(tx * WIDTH, ty * TILE_SIZE, (tx + 1) * WIDTH, (ty + 1) * TILE_SIZE).intersect(&area)))
+}
+
+/// Runs `paint` on `area`, one of the [`pieces`], of an ink channel over the tone of its ink (#27163). A sample that
 /// `paint` left alone (a selection hole, zero coverage) goes back as it was stored: turning it over twice can move a
 /// 32-bit value by a rounding step. A tile left without ink is not stored.
 fn paint_over_tone(surf: &mut photocraft_raster::Surface, area: Rect, paint: impl Fn(&mut photocraft_raster::Surface, Rect)) -> Result<()> {

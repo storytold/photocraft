@@ -1,6 +1,7 @@
 //! #27163: a Classic gradient in a Multichannel document prints its dark end: the ink channels store density, so the
 //! black end holds full ink and the white end none, and the step is named like a drag on a layer's pixels.
 
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -122,26 +123,41 @@ fn only_tiles_of_the_area_are_pruned() {
     assert_eq!(stored, [0, 768]);
 }
 
-/// An area is painted one row of tiles at a time: a drag down over three of them, off their grid, is the drag across.
+/// An area is painted in pieces of one row of tiles, up to 16 tiles wide: a drag across three of them, off their grid, is
+/// the drag down over 34 rows.
 #[test]
 fn a_drag_over_several_rows_of_tiles_is_the_drag_across() {
-    let mut across = session(true);
-    across.execute("select.rect", json!({"x": 100, "y": 0, "width": 601, "height": 20})).unwrap();
-    drag(&mut across, json!({}));
+    let mut across = crate::session();
+    across.execute("file.new", json!({"width": 9000, "height": 20, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    across.execute("image.mode.multichannel", json!({})).unwrap();
+    across.execute("select.rect", json!({"x": 100, "y": 0, "width": 8601, "height": 20})).unwrap();
+    drag(&mut across, json!({"to": [8700, 10]}));
 
     let mut down = crate::session();
-    down.execute("file.new", json!({"width": 20, "height": 800, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    down.execute("file.new", json!({"width": 20, "height": 9000, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
     down.execute("image.mode.multichannel", json!({})).unwrap();
-    down.execute("select.rect", json!({"x": 0, "y": 100, "width": 20, "height": 601})).unwrap();
-    drag(&mut down, json!({"from": [10, 100], "to": [10, 700]}));
+    down.execute("select.rect", json!({"x": 0, "y": 100, "width": 20, "height": 8601})).unwrap();
+    drag(&mut down, json!({"from": [10, 100], "to": [10, 8700]}));
 
     for k in 0..3 {
         let inks = |s: &Session, at: fn(i32) -> (i32, i32)| -> Vec<f32> {
             let surface = &s.active().unwrap().doc.channels[k].surface;
-            (0..800).map(|n| surface.pixel(at(n).0, at(n).1)[0]).collect()
+            (0..9000).map(|n| surface.pixel(at(n).0, at(n).1)[0]).collect()
         };
         assert_eq!(inks(&down, |y| (10, y)), inks(&across, |x| (x, 10)), "channel {k}");
     }
+}
+
+/// The copies that turn the ink over hold one piece: a wide canvas needs none of its own width.
+#[test]
+fn the_pieces_of_a_wide_area_cover_it_once_and_stay_small() {
+    let area = Rect::new(-300, 10, 100_000, 600);
+    let pieces: Vec<Rect> = super::pieces(area).collect();
+    assert!(pieces.iter().all(|p| p.width() <= 16 * 256 && p.height() <= 256 && p.intersect(&area) == *p), "{pieces:?}");
+    let size = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
+    assert_eq!(pieces.iter().map(size).sum::<u64>(), size(&area));
+    assert!(pieces.iter().enumerate().all(|(i, a)| pieces.iter().skip(i + 1).all(|b| a.intersect(b).is_empty())));
+    assert_eq!(super::pieces(Rect::new(0, 0, 0, 0)).count(), 0);
 }
 
 #[test]
