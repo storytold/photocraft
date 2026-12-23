@@ -110,6 +110,7 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     let shown = shown_rows(&h);
     assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
     assert!(shown[1..].starts_with(&all), "the older recent leaves the section, all families follow: {shown:?}, {all:?}");
+    assert!(shown.iter().filter(|r| *r == "Inter").count() <= 1, "Inter is listed once: {shown:?}");
     scroll_until(&mut h, "Inter among all families", |rows| rows.iter().any(|row| row == "Inter"));
 }
 
