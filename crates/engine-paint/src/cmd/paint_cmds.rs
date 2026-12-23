@@ -164,10 +164,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         } else if !aa && !locked && rgb(SampleType::U16) {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let area = d.doc.bounds();
-            // `stored` takes 8 bytes a pixel more.
-            crate::selection_cmds::check_region_memory(area, 8)?;
             let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
-            let img = crate::selection_cmds::composite_rgba8(&d.doc, |band| {
+            // `stored` takes 8 bytes a pixel more.
+            let img = crate::selection_cmds::composite_rgba8(&d.doc, 8, |band| {
                 stored
                     .try_write_region(band.rect, band.px.as_flattened())
                     .map_err(|e| crate::allocation::error(crate::selection_cmds::REGION_PURPOSE, &e.to_string()))
@@ -216,7 +215,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A pattern is rendered over the whole canvas as floats beside the region's buffers; with All Layers
     // the search is over, and its mask is already in memory: nothing of its 6 bytes a pixel is still to come.
-    if let Some(d) = s.active().filter(|_| !all || pattern.is_some()) {
+    if let Some(d) = s.active().filter(|_| !all || (pattern.is_some() && region.is_some())) {
         crate::selection_cmds::check_region_memory(
             d.doc.bounds(),
             match (pattern.is_some(), all) {
