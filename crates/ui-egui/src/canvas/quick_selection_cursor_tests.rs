@@ -102,26 +102,35 @@ fn new_over_the_selection_shows_the_marquees_move_cursor() {
     }
 }
 
-/// A gesture keeps what its press decided: a stroke from outside keeps the ring over the selection, an outline drag
-/// its move cursor.
+/// During a drag the pointer shows what the release does: a stroke keeps the sign of its press when the keys change
+/// and crosses the selection as a ring; an outline drag keeps its move cursor, and adds once it leaves the selection.
 #[test]
-fn a_drag_keeps_the_cursor_of_its_press() {
+fn a_drag_shows_what_its_release_does() {
     let mut h = quick_selection(true);
     let over = cursor_at(&mut h, INSIDE, Modifiers::NONE);
-    for (from, to, moves) in [(AT, INSIDE, false), (INSIDE, [80.0, 70.0], true)] {
-        hover(&mut h, from[0], from[1], Modifiers::NONE);
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let none = Modifiers::NONE;
+    // Pressed at with these keys, dragged to with those: the ring's sign, or `None` for the move cursor.
+    let rows = [
+        (AT, none, INSIDE, none, Some(None)),
+        (AT, Modifiers::SHIFT, INSIDE, none, Some(Some(CursorBadge::Add))),
+        (AT, none, INSIDE, Modifiers::ALT, Some(None)),
+        (INSIDE, none, [80.0, 70.0], none, None),
+        (INSIDE, none, AT, none, Some(Some(CursorBadge::Add))),
+    ];
+    for (from, pressed_with, to, dragged_with, sign) in rows {
+        hover(&mut h, from[0], from[1], pressed_with);
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
         let pos = screen(&h, from[0], from[1]);
-        h.event(button(pos, true));
+        h.event(button(pos, true, pressed_with));
         h.run_steps(1);
-        let held = cursor_at(&mut h, to, Modifiers::NONE);
-        assert_eq!(held == over, moves, "from {from:?}: {held:?}");
-        assert_eq!(ring_badge(&held).is_some(), !moves, "from {from:?}: {held:?}");
+        let held = cursor_at(&mut h, to, dragged_with);
+        assert_eq!(ring_badge(&held), sign, "{from:?} {pressed_with:?} to {to:?} {dragged_with:?}: {held:?}");
+        assert_eq!(held == over, sign.is_none(), "{from:?} to {to:?}: {held:?}");
         // Escape drops the gesture, so the selection stays for the next row.
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
         let pos = screen(&h, to[0], to[1]);
-        h.event(button(pos, false));
+        h.event(button(pos, false, none));
         h.run_steps(2);
     }
 }
