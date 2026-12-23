@@ -40,17 +40,22 @@ fn enter_on_opening_focus(ctx: &egui::Context) -> bool {
             .any(|(_, event)| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none()))
 }
 
-/// Takes from the focused control the activation a repeat of the press that opened the picker gave it, so holding that
-/// press neither opens the options menu nor runs a row of it. This reaches a control that takes its activation itself,
-/// such as the options button the opening focused. A member of a group (radio buttons, tabs) is activated from a list
-/// the key runtime keeps for the pass, which the app cannot clear: a repeat still activates such a member once the
-/// focus has been moved to it while the opening press is held.
+/// Takes from the focused control the activations the repeats of the press that opened the picker gave it, however many
+/// arrived in the pass, so holding that press neither opens the options menu nor runs a row of it. This reaches a
+/// control that takes its activation itself, such as the options button the opening focused. A member of a group (radio
+/// buttons, tabs) is activated from a list the key runtime keeps for the pass, which the app cannot clear: a repeat
+/// still activates such a member once the focus has been moved to it while the opening press is held.
 fn drop_repeat_activation(ctx: &egui::Context) {
     let repeated = keys::pass_events(ctx).iter().any(|(_, event)| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, .. }));
     let Some(focused) = focus::focused_rec(ctx).filter(|_| repeated) else { return };
     let id = Some(focused.stop.id);
     let mut intents = keys::intents_of(ctx, id, false);
-    if intents.take(keys::Intent::Activate) {
+    // Every press event routes its own activation, so several repeats in one pass leave several to take.
+    let mut taken = false;
+    while intents.take(keys::Intent::Activate) {
+        taken = true;
+    }
+    if taken {
         keys::settle(ctx, id, &intents);
     }
 }
