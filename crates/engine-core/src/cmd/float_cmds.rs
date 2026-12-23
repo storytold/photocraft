@@ -111,7 +111,7 @@ impl CutParts {
         // and a Multichannel document's pixels are its inks.
         let empty = !mask
             && outline.is_none()
-            && piece.covered_bounds().is_empty()
+            && !has_visible_pixel(&piece)
             && (base.default_is_clear() || b == sel.content_bounds())
             && !crate::layer_multi_cmds::moves_inks(doc, layer);
         Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
@@ -264,6 +264,15 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
         .collect::<Result<Vec<_>>>()?;
     piece.put_tiles(tiles.into_iter().flatten());
     Ok(piece)
+}
+
+/// Whether any pixel of `piece` has an alpha above 0, read as a number: a 32-bit -0.0 is transparent. A tile that can't
+/// be read back counts as visible, so its pixels are never taken for an empty area.
+fn has_visible_pixel(piece: &Surface) -> bool {
+    let fmt = piece.format();
+    let (bpp, a) = (fmt.bytes_per_pixel().max(1), fmt.channels().saturating_sub(1));
+    let visible = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, a) > 0.0;
+    piece.tiles().any(|(_, t)| t.try_bytes().map_or(true, |bytes| bytes.chunks_exact(bpp).any(visible)))
 }
 
 /// The selection a piece's pixels take: its alpha as a grayscale mask in `sample`, built tile by

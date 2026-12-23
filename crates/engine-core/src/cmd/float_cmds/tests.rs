@@ -469,6 +469,20 @@ fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
     assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
 }
 
+/// A 32-bit alpha of -0.0 is transparent, though its bytes are not all zero (#27188).
+#[test]
+fn a_negative_zero_alpha_is_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, -0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
 /// The faintest pixel of a 16-bit layer is a pixel, though its alpha rounds to nothing in an 8-bit selection (#27188).
 #[test]
 fn the_faintest_pixel_is_not_an_empty_area() {
