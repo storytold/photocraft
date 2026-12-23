@@ -332,14 +332,17 @@ impl PhotoLayers {
     pub(crate) fn selected_filter(&self) -> Option<crate::smart_ui::FilterDrag> {
         let picked = self.picked?;
         let layer = LayerId(picked.0);
-        let mut at = Some(layer);
-        while let Some(id) = at {
-            at = self.parent(&id);
-            if at.is_some_and(|p| !self.is_open(&p)) {
-                return None;
+        let filter = &self.filter;
+        // A filter that lists what closed groups hold shows the row in one too.
+        if !(filter.active() && filter.lists_closed_contents()) {
+            let mut at = Some(layer);
+            while let Some(id) = at {
+                at = self.parent(&id);
+                if at.is_some_and(|p| !self.is_open(&p)) {
+                    return None;
+                }
             }
         }
-        let filter = &self.filter;
         (self.sub_rows_open(&layer, SubRowGroup::Effects) && (!filter.active() || self.listed(&layer, filter))).then_some(picked)
     }
 
@@ -538,7 +541,7 @@ impl LayerTree for PhotoLayers {
                 }),
                 _ => false,
             },
-            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, id),
+            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, self.doc(), id),
             // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
             FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
