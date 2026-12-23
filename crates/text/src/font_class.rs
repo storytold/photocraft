@@ -133,22 +133,53 @@ pub fn traits_of(family: &str, font: &FontRef) -> FamilyTraits {
 /// past the letter's advance, into the next letter.
 const JOINING: &str = "acemnrsuvwxz";
 
-/// Outline pen keeping the on-curve points.
-#[derive(Default)]
-struct Points(Vec<(f32, f32)>);
+/// Outline pen keeping the on-curve points and how far the outline reaches to each side, the
+/// curves between those points included.
+struct Points {
+    on_curve: Vec<(f32, f32)>,
+    left: f32,
+    right: f32,
+}
+
+impl Points {
+    fn reach(&mut self, x: f32) {
+        self.left = self.left.min(x);
+        self.right = self.right.max(x);
+    }
+
+    fn point(&mut self, x: f32, y: f32) {
+        self.reach(x);
+        self.on_curve.push((x, y));
+    }
+}
 
 impl skrifa::outline::OutlinePen for Points {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0.push((x, y));
+        self.point(x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.push((x, y));
+        self.point(x, y);
     }
-    fn quad_to(&mut self, _cx0: f32, _cy0: f32, x: f32, y: f32) {
-        self.0.push((x, y));
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        // The same curve as a cubic.
+        let third = |end: f32, control: f32| end + (control - end) * 2.0 / 3.0;
+        let (x0, y0) = self.on_curve.last().copied().unwrap_or_default();
+        self.curve_to(third(x0, cx), third(y0, cy), third(x, cx), third(y, cy), x, y);
     }
-    fn curve_to(&mut self, _cx0: f32, _cy0: f32, _cx1: f32, _cy1: f32, x: f32, y: f32) {
-        self.0.push((x, y));
+    fn curve_to(&mut self, cx0: f32, _cy0: f32, cx1: f32, _cy1: f32, x: f32, y: f32) {
+        // The curve turns back in x where its derivative a·t² + b·t + c is 0.
+        let x0 = self.on_curve.last().map_or(0.0, |p| p.0);
+        let (d0, d1, d2) = (cx0 - x0, cx1 - cx0, x - cx1);
+        let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+        // The roots in the form that stays exact as `a` goes to 0 (a curve raised from a quadratic).
+        let q = -0.5 * (b + (b * b - 4.0 * a * c).sqrt().copysign(b));
+        for t in [q / a, c / q] {
+            if t > 0.0 && t < 1.0 {
+                let u = 1.0 - t;
+                self.reach(u * u * u * x0 + 3.0 * u * u * t * cx0 + 3.0 * u * t * t * cx1 + t * t * t * x);
+            }
+        }
+        self.point(x, y);
     }
     fn close(&mut self) {}
 }
@@ -172,14 +203,13 @@ fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
     let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
     let points = |c: char| {
         let g = charmap.map(c)?;
-        let mut pen = Points::default();
+        let mut pen = Points { on_curve: Vec::new(), left: f32::MAX, right: f32::MIN };
         outlines.get(g)?.draw(skrifa::outline::DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen).ok()?;
-        (!pen.0.is_empty()).then_some((pen.0, metrics.advance_width(g)?))
+        (!pen.on_curve.is_empty()).then_some((pen, metrics.advance_width(g)?))
     };
     let (mut overhang, mut letters) = (0.0f32, 0);
     for (p, advance) in JOINING.chars().filter_map(points) {
-        let (x0, x1) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.0), hi.max(q.0)));
-        overhang += ((x1 - advance).max(0.0) + (-x0).max(0.0)) / upm;
+        overhang += ((p.right - advance).max(0.0) + (-p.left).max(0.0)) / upm;
         letters += 1;
     }
     // A font with only a few of them (symbols, a caps-only face) says too little.
@@ -187,20 +217,25 @@ fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
         return None;
     }
     let overhang = overhang / letters as f32;
-    // The `l`'s lean: where the middle of its top fifth sits over that of its bottom fifth.
-    let lean = points('l').map_or(0.0, |(p, _)| {
-        let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.1), hi.max(q.1)));
-        let h = y1 - y0;
-        if h <= 0.0 {
-            return 0.0;
-        }
-        let middle = |lo: f32, hi: f32| {
-            let (sum, n) = p.iter().filter(|q| q.1 >= lo && q.1 <= hi).fold((0.0, 0), |(s, n), q| (s + q.0, n + 1));
-            sum / n.max(1) as f32
-        };
-        ((middle(y1 - 0.2 * h, y1) - middle(y0, y0 + 0.2 * h)) / (0.8 * h)).atan().to_degrees()
-    });
+    let lean = points('l').map_or(0.0, |(p, _)| lean(&p.on_curve));
     Some((overhang, lean))
+}
+
+/// The lean in degrees of the stroke outlined by `points`: how its middle moves from its bottom
+/// fifth to its top fifth. The points of a fifth can sit anywhere in it, so the rise between the
+/// two middles is measured too.
+fn lean(points: &[(f32, f32)]) -> f32 {
+    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+    let h = y1 - y0;
+    if h <= 0.0 {
+        return 0.0;
+    }
+    let middle = |lo: f32, hi: f32| {
+        let (x, y, n) = points.iter().filter(|p| p.1 >= lo && p.1 <= hi).fold((0.0, 0.0, 0.0f32), |(x, y, n), p| (x + p.0, y + p.1, n + 1.0));
+        (x / n.max(1.0), y / n.max(1.0))
+    };
+    let (bottom, top) = (middle(y0, y0 + 0.2 * h), middle(y1 - 0.2 * h, y1));
+    ((top.0 - bottom.0) / (top.1 - bottom.1)).atan().to_degrees()
 }
 
 /// Name fragments (lowercase) that mark a blackletter face; the tables have no class for it.
@@ -228,8 +263,9 @@ fn classify_by(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: b
     }
     // PANOSE family kind: 3 Latin Hand Written, 4 Latin Decoratives, 5 Latin Symbol.
     match panose[0] {
-        // Latin Hand Written holds scripts and handwriting alike: a joined one is a script.
-        3 => return Some(if family_class >> 8 == 10 || joined() { FontClass::Script } else { FontClass::Handwritten }),
+        // Latin Hand Written holds scripts and handwriting alike: a joined one is a script, but for a
+        // marker or chalk face, as below.
+        3 => return Some(if family_class >> 8 == 10 || (!has(&["marker", "chalk"]) && joined()) { FontClass::Script } else { FontClass::Handwritten }),
         4 | 5 => return Some(FontClass::Decorative),
         _ => {}
     }
@@ -445,9 +481,44 @@ mod tests {
         let hand = [3, 2, 5, 7, 0, 0, 0, 2, 0, 2];
         assert_eq!(classify_by("Velvet", 0, hand, false, &|| true), Some(FontClass::Script));
         assert_eq!(classify_by("Doodle", 0, hand, false, &|| false), Some(FontClass::Handwritten));
+        assert_eq!(classify_by("Felt Marker", 0, hand, false, &|| true), Some(FontClass::Handwritten), "a marker's overlapping strokes are lettering");
         assert_eq!(classify_by("Brush Pen", 0x0a00, NONE, false, &|| true), Some(FontClass::Script));
         assert_eq!(classify_by("Brush Pen", 0x0a00, NONE, false, &|| false), Some(FontClass::Handwritten));
         // A monospaced face is monospaced, joined or not.
         assert_eq!(classify_by("Script Mono", 0, NONE, true, &|| true), Some(FontClass::Monospace));
+    }
+
+    /// How far an outline reaches doesn't depend on where its curves are split.
+    #[test]
+    fn a_curve_reaches_as_far_as_its_bulge() {
+        use skrifa::outline::OutlinePen;
+        let reach = |draw: &dyn Fn(&mut Points)| {
+            let mut pen = Points { on_curve: Vec::new(), left: f32::MAX, right: f32::MIN };
+            pen.move_to(480.0, 0.0);
+            draw(&mut pen);
+            (pen.left, pen.right)
+        };
+        // The curve through (580, 250), whole, split there, and as a cubic; then its mirror image.
+        let whole = reach(&|p| p.quad_to(680.0, 250.0, 480.0, 500.0));
+        let split = reach(&|p| {
+            p.quad_to(580.0, 125.0, 580.0, 250.0);
+            p.quad_to(580.0, 375.0, 480.0, 500.0);
+        });
+        let cubic = reach(&|p| p.curve_to(480.0 + 400.0 / 3.0, 500.0 / 3.0, 480.0 + 400.0 / 3.0, 1000.0 / 3.0, 480.0, 500.0));
+        let mirrored = reach(&|p| p.quad_to(280.0, 250.0, 480.0, 500.0));
+        for (got, want) in [(whole, split), (cubic, split), (mirrored, (380.0, 480.0))] {
+            assert!((got.0 - want.0).abs() < 0.1 && (got.1 - want.1).abs() < 0.1, "{got:?}, not {want:?}");
+        }
+    }
+
+    /// A straight stroke leans the same with or without more points along its sides.
+    #[test]
+    fn a_strokes_lean_does_not_depend_on_its_points() {
+        let stroke = |heights: &[f32]| -> Vec<(f32, f32)> { heights.iter().flat_map(|&y| [(0.36 * y, y), (0.36 * y + 80.0, y)]).collect() };
+        let want = 0.36f32.atan().to_degrees();
+        for heights in [&[0.0, 1000.0][..], &[0.0, 200.0, 800.0, 1000.0]] {
+            let got = lean(&stroke(heights));
+            assert!((got - want).abs() < 0.1, "{got}, not {want}, with points at {heights:?}");
+        }
     }
 }
