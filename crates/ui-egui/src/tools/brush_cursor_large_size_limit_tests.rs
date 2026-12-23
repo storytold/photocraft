@@ -45,6 +45,24 @@ fn a_full_size_tip_switches_by_its_footprint() {
     assert!(!crosshair(&mut h, "normalTip", 1800.0, 0.0, 1.0), "Normal reads the size");
 }
 
+/// #25589: a soft Full Size tip switches by its footprint, at the size the reference application switches (between 1200
+/// and 1225 px at 100 % zoom); a hard one keeps the 2000 px limit.
+#[test]
+fn a_soft_full_size_tip_switches_at_the_measured_size() {
+    let mut h = harness(Tool::Brush);
+    for (size, hardness, zoom, over) in [
+        (1200.0, 0.0, 1.0, false),
+        (1225.0, 0.0, 1.0, true),
+        (2400.0, 0.0, 0.5, false),
+        (2450.0, 0.0, 0.5, true),
+        (1500.0, 0.5, 1.0, false),
+        (2000.0, 1.0, 1.0, false),
+        (2001.0, 1.0, 1.0, true),
+    ] {
+        assert_eq!(crosshair(&mut h, "fullSizeTip", size, hardness, zoom), over, "{size} px at {zoom}x, hardness {hardness}");
+    }
+}
+
 #[test]
 fn a_flattened_tip_switches_by_its_size() {
     let mut h = harness(Tool::Brush);

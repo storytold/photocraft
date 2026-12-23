@@ -427,8 +427,7 @@ const LIMIT_SLACK_PX: f64 = 0.01;
 /// The diameter the size limit reads, in screen points: the nominal one under Normal Brush Tip, the outline's own
 /// footprint under Full Size Brush Tip. A traced ring is drawn about the pointer, so its footprint is the larger side of
 /// its points under the view (`map`), not twice its farthest point: a contour off the bitmap centre is narrower than
-/// that. The pen's pose is not read (not measured). A soft Full Size ring is narrower than the reference
-/// application's, so a soft Full Size tip switches later than it does there (#25589).
+/// that. The pen's pose is not read (not measured).
 fn limited_diameter(tip: &BrushTip, full_size: bool, map: impl Fn(Vec2) -> egui::Vec2) -> f32 {
     match &tip.outline {
         BrushTipOutline::Round { full_radius, .. } if full_size => map(Vec2::new(0.0, 2.0 * full_radius)).length(),
