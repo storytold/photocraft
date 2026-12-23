@@ -75,9 +75,13 @@ fn an_open_box_greys_the_whole_layer_menu_until_it_ends() {
 fn a_greyed_layer_command_leaves_the_box_and_the_document_alone() {
     let mut h = boxed();
     let before = steps(&h);
-    let denied = request(&mut h, "ui.menu.invoke", json!({"id": DUPLICATE}));
-    assert_eq!(denied["ok"], false, "{denied}");
-    assert_eq!(denied["error"], crate::transform_tool::COMMIT_FIRST);
+    // Params don't skip the refusal, nor does having no menu row (Stamp Visible).
+    for click in [json!({"id": DUPLICATE}), json!({"id": DUPLICATE, "params": {"name": "Copy"}}), json!({"id": "layer.stampVisible"})] {
+        let denied = request(&mut h, "ui.menu.invoke", click.clone());
+        assert_eq!(denied["ok"], false, "{click}: {denied}");
+        assert_eq!(denied["error"], crate::transform_tool::COMMIT_FIRST, "{click}");
+        assert_eq!(steps(&h), before, "{click} adds no step");
+    }
     // Layer › New › Layer Via Copy and Layer › Group Layers by their keys, and the Merge rows' Alt variants, Stamp Down
     // and Stamp Visible.
     let alt = Modifiers::COMMAND | Modifiers::ALT;
