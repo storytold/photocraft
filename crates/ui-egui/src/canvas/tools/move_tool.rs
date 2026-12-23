@@ -660,10 +660,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
             _ => {}
         }
     }
-    if readout {
+    if readout && let Some(st) = app.session.active() {
         let x_arrow = if dx < 0 { "←" } else { "→" };
         let y_arrow = if dy < 0 { "↑" } else { "↓" };
-        let Some(st) = app.session.active() else { return };
         let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
         let prefs = &app.session.prefs().units_and_rulers;
         let (unit, units) = (prefs.rulers, cx.units());
