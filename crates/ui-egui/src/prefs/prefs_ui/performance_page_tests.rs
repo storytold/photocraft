@@ -191,7 +191,9 @@ fn search_finds_every_setting_under_its_label() {
         ("Low Resolution Previews", Role::CheckBox, "Low Resolution Previews"),
         ("Effect Cache (MB)", Role::SpinButton, "Effect Cache (MB)"),
     ] {
-        let mut h = page();
+        // Another page is open, so the control is there only once the search has found it.
+        let mut h = window_tests::prefs_harness(&Arc::new(MemoryFiles::new()), "general", egui::vec2(1600.0, 1000.0), |_| {});
+        assert!(h.query_by_role_and_label(role, label).is_none(), "{label} is not on the General page");
         let ctx = h.ctx.clone();
         let id = craft::ui::dialog::dialog_id("photocraft.preferences");
         h.state_mut().framework.dialogs.set_json_field(&ctx, id, "search", json!(query)).unwrap();
