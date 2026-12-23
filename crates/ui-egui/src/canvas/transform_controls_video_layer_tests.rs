@@ -111,3 +111,18 @@ fn dragging_a_canvas_corner_scales_the_pixels_with_the_canvas() {
         assert!((edge - at).abs() <= 2, "{scaled:?}");
     }
 }
+
+#[test]
+fn a_drag_previews_the_pixels_past_the_canvas_too() {
+    let mut app = video_app();
+    app.run("layer.translate", json!({"dx": 250, "dy": 0})).unwrap();
+    assert_eq!(framed(&app), Some(CANVAS));
+    app.session.set_cooperative_jobs(true);
+    testing::press(&mut app, [800.0, 600.0], Modifiers::NONE);
+    testing::move_to(&mut app, [780.0, 585.0], Modifiers::NONE);
+    testing::frame(&mut app);
+    let blue = Some(egui::Color32::from_rgb(0x29, 0x50, 0xb3));
+    for at in [[750, 350], [850, 350]] {
+        assert_eq!(crate::transform_tool::moving_texel(&app, at).0, blue, "{at:?}");
+    }
+}
