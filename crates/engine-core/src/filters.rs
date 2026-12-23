@@ -54,19 +54,20 @@ fn preserve(p: &Value) -> Preserve {
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     Some(match id {
         "filter.blur.blur" => ("Blur", FilterParams::GaussianBlur { radius: 0.6 }),
-        // Photoshop 27.11's Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
-        // to a single white pixel, exactly).
+        // In the reference application Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
+        // to a single white pixel, exactly). Written as halves over 7, the same result: Custom's
+        // rounding of whole weights was not measured for this filter (#27886).
         "filter.blur.blurMore" => (
             "Blur More",
             FilterParams::Custom {
                 kernel: vec![
                     0.0, 0.0, 0.0, 0.0, 0.0, //
-                    0.0, 1.0, 2.0, 1.0, 0.0, //
-                    0.0, 2.0, 2.0, 2.0, 0.0, //
-                    0.0, 1.0, 2.0, 1.0, 0.0, //
+                    0.0, 0.5, 1.0, 0.5, 0.0, //
+                    0.0, 1.0, 1.0, 1.0, 0.0, //
+                    0.0, 0.5, 1.0, 0.5, 0.0, //
                     0.0, 0.0, 0.0, 0.0, 0.0,
                 ],
-                scale: 14.0,
+                scale: 7.0,
                 offset: 0.0,
             },
         ),

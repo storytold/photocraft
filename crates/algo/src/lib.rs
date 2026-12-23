@@ -1638,6 +1638,10 @@ fn apply_tiled_with_impl(
             },
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                // Only 8-bit Custom rounds in whole numbers, and a kernel is not told the depth.
+                FilterParams::Custom { kernel: ref weights, scale, offset } if fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
+                }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
                     let fast = preview_scale
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
@@ -1939,6 +1943,8 @@ mod selected_alpha_tests {
     }
 }
 
+#[cfg(test)]
+mod custom_rounding_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
