@@ -46,6 +46,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
+pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
     COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
     transform_document, unsaved_transform,
@@ -67,7 +68,7 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
-pub(crate) use warp::flat_warp_grid;
+pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
