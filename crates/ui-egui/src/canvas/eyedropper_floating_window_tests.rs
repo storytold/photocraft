@@ -496,6 +496,20 @@ fn a_press_outside_the_sampled_fallback_layer_window_keeps_the_next_key_in_the_a
 }
 
 #[test]
+fn a_key_that_arrives_just_before_a_press_elsewhere_still_acts_on_the_sampled_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let at = desktop.at(false, [400.0, 300.0]);
+    let before = contents(&desktop);
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    assert!(untouched(&desktop, &before, 0), "the key came before the press on A");
+    assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
 fn a_press_on_the_sampled_fallback_layer_windows_title_bar_keeps_the_next_key_in_it() {
     let mut desktop = Desktop::fallback();
     desktop.sample_b_inside_main();

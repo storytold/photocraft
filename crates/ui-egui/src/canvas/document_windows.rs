@@ -1701,9 +1701,9 @@ pub(super) fn document_window_canvas(
                 && pending.viewport == ui.ctx().viewport_id()
                 && if pending.viewport == egui::ViewportId::ROOT {
                     // Inside the main window: the window sampled last holds the keyboard until a press elsewhere
-                    // moves it, also one that arrives in the key's own pass.
+                    // moves it. The framework holds a key after a press for the next pass, so a key in a press's
+                    // own pass came before it.
                     ui.input(|i| i.viewport().focused) != Some(false)
-                        && (craft::ui::runtime::pointer::press_state(ui.ctx()).press.is_none() || tool_press_in_canvas(ui, rect))
                 } else {
                     ui.input(|i| i.viewport().focused) == Some(true) && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
                 }
