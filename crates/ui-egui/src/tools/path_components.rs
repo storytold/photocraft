@@ -45,6 +45,11 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
     }
 }
 
+/// Whether a press at `at` lands on a component of the path Path Selection already selects in.
+pub(crate) fn on_target(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
+    target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
+}
+
 /// The selected components: their path and the first subpath of each, in order. With Direct
 /// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another

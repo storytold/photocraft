@@ -67,6 +67,44 @@ fn a_ctrl_drag_moves_the_component_under_the_press_and_draws_no_shape() {
     }
 }
 
+/// The pressed component moves and previews alone whichever layer was active: a pixel layer or another shape.
+#[test]
+fn a_ctrl_drag_moves_the_component_of_an_inactive_shape() {
+    for other_shape in [false, true] {
+        let mut app = app(Tool::Rectangle);
+        let id = two_squares(&mut app);
+        let other = if other_shape {
+            app.run("shape.create", json!({"kind": "rect", "rect": [100, 400, 100, 100], "fill": "#0000ff"})).unwrap()["layer"].as_u64()
+        } else {
+            app.run("layer.new.layer", json!({})).unwrap();
+            None
+        };
+        app.sync_views();
+        let layers = counts(&app).0;
+        testing::press(&mut app, [450.0, 150.0], CTRL);
+        testing::move_to(&mut app, [480.0, 190.0], CTRL);
+        let st = app.session.active().unwrap();
+        let (_, preview) = super::super::path_ops::path_selection_preview(&app, &st.doc).expect("the drag has a preview");
+        let xs: Vec<f64> = preview.subpaths.iter().map(|s| s.knots.iter().map(|k| k.anchor.x).fold(f64::MAX, f64::min)).collect();
+        assert_eq!(xs, [100.0, 430.0], "other shape active: {other_shape}");
+        testing::release(&mut app, [480.0, 190.0], CTRL);
+        assert_eq!(corners(&app, id), [[100.0, 100.0], [430.0, 140.0]], "other shape active: {other_shape}");
+        assert_eq!(counts(&app).0, layers);
+        if let Some(other) = other {
+            assert_eq!(corners(&app, other), [[100.0, 400.0]], "the shape that was active stays");
+        }
+    }
+}
+
+#[test]
+fn a_ctrl_drag_off_every_component_moves_nothing() {
+    let mut app = app(Tool::Rectangle);
+    let id = two_squares(&mut app);
+    let before = (corners(&app, id), counts(&app), app.session.active().unwrap().active_layer);
+    drag(&mut app, [600.0, 450.0], [650.0, 480.0], CTRL, CTRL);
+    assert_eq!((corners(&app, id), counts(&app), app.session.active().unwrap().active_layer), before);
+}
+
 #[test]
 fn a_ctrl_drag_over_a_pixel_layer_changes_nothing() {
     for tool in SHAPE_TOOLS {

@@ -411,14 +411,24 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
+                let lent = super::shapes::is_shape_tool(app.ui.tool);
+                if lent {
+                    super::path_ops::target_pressed_shape(app, at, tol);
+                }
                 let on_selected = crate::path_components::press(app, at, shift);
                 state.path_selection.pressed_on_selected(on_selected);
-                if let Some(owner) = VectorOwner::capture(app) {
+                // A lent press off every component has nothing to drag, so it gets no owner and previews nothing.
+                if (!lent || app.ui.direct_selection.lent)
+                    && let Some(owner) = VectorOwner::capture(app)
+                {
                     state.path_selection.owned_by(owner);
                 }
             }
             PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
-                if owner.is_none_or(|o| o.valid(app)) {
+                // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
+                let nothing_pressed =
+                    super::shapes::is_shape_tool(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
+                if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
                 }
             }

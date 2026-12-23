@@ -625,7 +625,7 @@ fn near_outline(path: &Path, at: [f64; 2], tol: f64) -> bool {
 
 /// How far a Path Selection drag from `start` to `end` moves its path: whole pixels. `None` for
 /// a click (under half a pixel of travel), which picks a shape layer instead.
-fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
+pub(super) fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
     snapped_offset(start, end, [0.0; 2])
 }
 
@@ -1189,6 +1189,19 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let keep = !app.ui.tool_options.path_select_all_layers
         && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
+}
+
+/// The shape under a press of the Path Selection a shape tool lends becomes the one the press acts on, unless the press
+/// is on a component of the path already targeted: its layer is selected now, so the drag previews and moves the pressed
+/// component alone whichever layer was active (#25464).
+pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
+    if crate::path_components::on_target(app, at, tol) {
+        return;
+    }
+    if let Some(id) = path_selection_pick(app, at, tol) {
+        app.ui.selected_path = None;
+        select_picked_layer(app, id);
+    }
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
