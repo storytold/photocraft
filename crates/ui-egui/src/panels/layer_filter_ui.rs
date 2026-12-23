@@ -221,6 +221,8 @@ mod all_layers_tests;
 
 pub mod selected;
 #[cfg(test)]
+mod selected_group_tests;
+#[cfg(test)]
 mod selected_tests;
 #[cfg(test)]
 mod switch_tests;
