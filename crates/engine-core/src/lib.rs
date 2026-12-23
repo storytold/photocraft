@@ -260,6 +260,9 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
+    /// UI sets it before each command it runs.
+    pub type_mask_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -303,9 +306,9 @@ pub struct Session {
     /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<state::SmartOrigin>,
-    /// Type › Save Default Type Styles: the character and paragraph style Type › Load Default Type Styles
-    /// applies. New type layers don't read it.
-    pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
+    /// to a document (#27923). New type does not start from them.
+    pub default_type_styles: photocraft_doc::TextStyles,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
