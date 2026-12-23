@@ -286,3 +286,40 @@ fn a_failed_redraw_leaves_the_layer_alone() {
     assert_eq!(after.transform, before.transform);
     assert_eq!(after.psd_raw, before.psd_raw);
 }
+
+/// A redraw that only restates the placement in the contents' pixels leaves an imported Puppet Warp
+/// mesh in force: the art lands where it did, so the mesh (document pixels) still fits.
+#[test]
+fn restating_the_placement_keeps_an_imported_puppet_mesh() {
+    for k in [0.5, 2.0] {
+        let (mut s, id) = opened(k);
+        s.edit("Imported puppet mesh", |doc, _| {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+            let pins = json!([{"src": [30, 25], "dst": [36, 29]}]);
+            let verts = [[8.0, 8.0], [62.0, 8.0], [62.0, 42.0], [8.0, 42.0]];
+            let mesh = json!({"pins": pins, "verts": verts, "deformed": verts, "tris": [[0, 1, 2], [0, 2, 3]], "placement": sm.placement_json()});
+            sm.smart_filters.push(photocraft_doc::SmartFilter {
+                command: "layer.smartObjects.puppetWarp".into(),
+                params: json!({"pins": pins, "interpolation": "bilinear", "mesh": mesh}),
+                blend: photocraft_doc::BlendMode::Normal,
+                opacity: 1.0,
+                visible: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let mut layer = doc(&s).layer(LayerId(id)).unwrap().clone();
+        let LayerContent::Smart(before) = &layer.content else { panic!("smart") };
+        let was = before.placement_json();
+        assert!(refresh_layer(doc(&s), &mut layer).unwrap(), "stored at {k}: redrawn");
+        let LayerContent::Smart(after) = &layer.content else { panic!("smart") };
+        assert_ne!(after.placement_json(), was, "stored at {k}: the placement was restated");
+        assert_eq!(after.smart_filters[0].params["mesh"]["placement"], after.placement_json(), "stored at {k}: the mesh follows the restated placement");
+        assert!(
+            photocraft_engine::commands::distort_cmds::placed_puppet_params("layer.smartObjects.puppetWarp", &after.smart_filters[0].params, after)
+                .get("mesh")
+                .is_some(),
+            "stored at {k}: the mesh is still drawn"
+        );
+    }
+}

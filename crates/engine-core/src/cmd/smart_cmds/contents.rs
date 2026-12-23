@@ -282,7 +282,8 @@ fn already_fitted(m: &Affine) -> bool {
 /// as output coordinates, so a custom mesh and a cylinder have both mapped by `rebase`: the mesh's
 /// relative shape holds over the new contents, and with [`Fit::Contents`] that is the exact
 /// conjugation of the fit. A uniform fit leaves a preset's percentage bend exact too. A preset is
-/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit stores it as that mesh, its
+/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit (axis ratios further apart
+/// than the rounding of a size to whole pixels) stores it as that mesh, its
 /// points mapped by `inv`, rather than keeping a bend percentage that would now measure the wrong
 /// axis — the same way a rotated Warp commit stores a cylinder as its mesh. A cylinder stays a
 /// cylinder under a fit, since a fit is axis-aligned and
@@ -290,7 +291,14 @@ fn already_fitted(m: &Affine) -> bool {
 /// a PSD save still writes `warpCylinder`.
 fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Option<Warp> {
     let by = |a: &Affine, p: [f64; 2]| [a.m[0] * p[0] + a.m[2] * p[1] + a.m[4], a.m[1] * p[0] + a.m[3] * p[1] + a.m[5]];
-    let stretched = (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
+    // The axis ratios of a fit that only restates units differ by the rounding of a stored size to
+    // whole pixels (or by a fractional stored size): up to half a pixel per axis. Within that, the
+    // fit is uniform and a preset stays a preset; its bend then differs from the exact one by under
+    // a pixel. Past it the fit is a real stretch.
+    let (w_new, h_new) = ((box_new[2] - box_new[0]).abs(), (box_new[3] - box_new[1]).abs());
+    let ratio_slack = if w_new > 0.0 && h_new > 0.0 { 0.5 / w_new + 0.5 / h_new } else { 0.0 };
+    let ratio_gap = (inv.m[0] - inv.m[3]).abs() / inv.m[0].abs().max(inv.m[3].abs()).max(f64::MIN_POSITIVE);
+    let stretched = ratio_gap > ratio_slack.max(1e-9) || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
     // A custom mesh's knots are normalised over its own bounds, which a PSD may store wider or
     // narrower than the contents' frame: they move with the points, so every source pixel keeps
     // the mesh parameter it had. `rebase` is axis-aligned with positive scales, so the mapped
@@ -440,7 +448,20 @@ pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce(&
     if let Some((m, pixels)) = units_fit(sm, || pixels(sm))
         && rebase_record(sm, pixels)
     {
+        let before = sm.placement_json();
         compose_fit(sm, &m, None, pixels);
+        // A restatement only changes units: the art lands where it did, so an imported Puppet Warp
+        // mesh (document pixels) made for the placement before still fits the one after.
+        let after = sm.placement_json();
+        if after != before {
+            for f in sm.smart_filters.iter_mut().filter(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
+                if let Some(mesh) = f.params.get_mut("mesh").and_then(Value::as_object_mut)
+                    && mesh.get("placement") == Some(&before)
+                {
+                    mesh.insert("placement".into(), after.clone());
+                }
+            }
+        }
     }
 }
 
