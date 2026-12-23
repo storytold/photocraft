@@ -128,20 +128,29 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))?;
-    if id == "type.edit"
-        && let Some(para) = p.get("paragraph")
-    {
-        check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}")))?;
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    if id == "type.edit" {
+        return match p.get("paragraph") {
+            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            None => Ok(()),
+        };
     }
-    Ok(())
+    check_auto_leading(p).map_err(|m| bad(id, m))
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
+/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     check_auto_leading(p)?;
+    check_char_metrics(p)
+}
+
+/// [`check_size_tracking`] without `autoLeading`, for character-only parameters.
+fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
             Some(size) if type_size_in_range(size) => {}
@@ -1523,7 +1532,7 @@ pub fn specs() -> Vec<CommandSpec> {
                                 return Err(bad(command, "run is outside the inserted text"));
                             }
                             check_kerning(run).map_err(|msg| bad(command, msg))?;
-                            check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            check_char_metrics(run).map_err(|msg| bad(command, msg))?;
                             crate::commands::check_f32_values(command, run)?;
                             styled_runs.push((a, b, run));
                         }
@@ -1551,7 +1560,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = layer_id(s, p)?;
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
-                check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                     check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
@@ -1568,7 +1577,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         {
                             return Err(bad("type.edit", format!("runs[{i}]: `end` ({end}) is before `start` ({start})")));
                         }
-                        check_size_tracking(r).map_err(|m| bad("type.edit", m))?;
+                        check_char_metrics(r).map_err(|m| bad("type.edit", m))?;
                         let pasted: Option<PastedCharStyle> = r
                             .get("pastedStyle")
                             .map(|value| serde_json::from_value(value.clone()))
@@ -1991,11 +2000,11 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         for id in &ids {
             if let Some(LayerContent::Text(t)) = doc.layer(*id).map(|l| &l.content) {
                 let props = shown_style_params(t, &merged)?;
-                check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+                check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
             }
         }
     } else {
-        check_size_tracking(style_props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(style_props).map_err(|m| bad(CMD, m))?;
     }
     let mut probe = CharStyle::default();
     if !apply_char_props(&mut probe, style_props) {
@@ -2014,7 +2023,7 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             style_props.clone()
         };
-        check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
         if a < b {
             style_range(t, a, b, &|st| {
                 if clear_features {

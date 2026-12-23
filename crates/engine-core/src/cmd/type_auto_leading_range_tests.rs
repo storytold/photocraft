@@ -67,3 +67,12 @@ fn a_refused_auto_leading_leaves_a_floating_selection_floating() {
         assert_eq!(states(&s), before, "{command}: no History step");
     }
 }
+
+#[test]
+fn auto_leading_in_character_only_places_is_not_read_and_not_refused() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "AB", "size": 18, "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "Z"}, "autoLeading": 501})).unwrap();
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "Y"}, "runs": [{"start": 0, "end": 1, "autoLeading": -5}]})).unwrap();
+    assert!((auto_leading(&mut s, id) - 1.2).abs() < 1e-6, "the paragraph-only field in a character place changes nothing");
+}
