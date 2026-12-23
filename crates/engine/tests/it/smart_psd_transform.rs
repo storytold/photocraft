@@ -341,3 +341,58 @@ fn a_copy_keeps_an_imported_puppet_mesh() {
     let LayerContent::Smart(sm) = &doc(&s).layer(copy).unwrap().content else { panic!("smart") };
     assert_eq!(sm.smart_filters[0].params["mesh"]["placement"], sm.placement_json());
 }
+
+/// Every way that only restates the placement in the contents' pixels leaves an imported Puppet Warp
+/// mesh in force: the art lands where it did, so the mesh (document pixels) still fits and is drawn.
+#[test]
+fn a_restated_layer_is_drawn_through_its_imported_puppet_mesh() {
+    for k in [0.5, 2.0] {
+        for way in ["redraw", "replace", "save contents"] {
+            let (mut s, id) = opened(k);
+            let art = shown(doc(&s), id);
+            s.edit("Imported puppet mesh", |doc, _| {
+                let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+                // The stored mesh moves the art by (20, 10); its pins, were they solved again, by (6, 4).
+                let pins = json!([{"src": [30, 25], "dst": [36, 29]}]);
+                let verts = [[0.0, 0.0], [80.0, 0.0], [80.0, 60.0], [0.0, 60.0]];
+                let deformed = verts.map(|[x, y]| [x + 20.0, y + 10.0]);
+                let mesh = json!({"pins": pins, "verts": verts, "deformed": deformed, "tris": [[0, 1, 2], [0, 2, 3]], "placement": sm.placement_json()});
+                sm.smart_filters.push(photocraft_doc::SmartFilter {
+                    command: "layer.smartObjects.puppetWarp".into(),
+                    params: json!({"pins": pins, "interpolation": "bilinear", "mesh": mesh}),
+                    blend: photocraft_doc::BlendMode::Normal,
+                    opacity: 1.0,
+                    visible: true,
+                });
+                Ok(())
+            })
+            .unwrap();
+            let was = smart(doc(&s)).1.placement_json();
+            match way {
+                "redraw" => {
+                    s.edit("Redraw", |doc, _| {
+                        let mut layer = doc.layer(LayerId(id)).unwrap().clone();
+                        refresh_layer(doc, &mut layer)?;
+                        *doc.layer_mut(LayerId(id)).unwrap() = layer;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                "replace" => {
+                    let (name, bytes) = photocraft_engine::smart_cmds::contents_of(doc(&s), LayerId(id)).unwrap();
+                    photocraft_engine::smart_cmds::replace_contents_bytes(&mut s, LayerId(id), &name, bytes.to_vec()).unwrap();
+                }
+                _ => {
+                    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+                    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+                }
+            }
+            // Edit Contents leaves the contents' document in front.
+            let doc = &s.documents().iter().find(|d| d.doc.layer(LayerId(id)).is_some()).expect("the parent").doc;
+            let LayerContent::Smart(after) = &doc.layer(LayerId(id)).unwrap().content else { panic!("smart") };
+            assert_ne!(after.placement_json(), was, "{way}, stored at {k}: the placement was restated");
+            let got = shown(doc, id);
+            assert!(same_frame(got, art.translate(20, 10)), "{way}, stored at {k}: the stored mesh is drawn: {art:?} became {got:?}");
+        }
+    }
+}

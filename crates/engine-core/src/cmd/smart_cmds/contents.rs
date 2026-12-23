@@ -714,7 +714,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
-                compose_fit(sm, &m, None, new, false);
+                // Contents still as large as they were opened: only the PSD's stored size differs.
+                if sm.psd_raw.is_some() && child.size == link.opened_size {
+                    restate_units(sm, &m, new);
+                } else {
+                    compose_fit(sm, &m, None, new, false);
+                }
             }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
