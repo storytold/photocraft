@@ -51,9 +51,10 @@ fn a_lone_mask_previews_live_through_its_layer() {
     assert_eq!(k1, k2);
     assert!(Arc::ptr_eq(&moved, &again));
     // Damage: where the mask's values are in either frame, not the whole canvas.
-    assert_eq!(live_mask_damage(&app, id, revision, k0, k1), Some(photocraft_geom::Rect::new(0, 0, 24, 64)));
+    let on_canvas = |r: Option<photocraft_geom::Rect>| r.map(|r| r.intersect(&moved.bounds()));
+    assert_eq!(on_canvas(live_mask_damage(&app, id, revision, k0, k1)), Some(photocraft_geom::Rect::new(0, 0, 24, 64)));
     let vacated = preview_key(open(&app).id);
-    assert_eq!(live_mask_damage(&app, id, revision, vacated, k1), Some(photocraft_geom::Rect::new(4, 0, 24, 64)));
+    assert_eq!(on_canvas(live_mask_damage(&app, id, revision, vacated, k1)), Some(photocraft_geom::Rect::new(4, 0, 24, 64)));
     assert_eq!(live_mask_damage(&app, id, revision + 1, k0, k1), None, "another revision");
     assert_eq!(live_mask_damage(&app, id, revision, 12345, k1), None, "a key of no frame");
     // A box the engine refuses falls back to the grey values over the vacated mask.
@@ -104,11 +105,9 @@ fn a_large_lone_mask_builds_its_frames_off_the_ui_thread() {
     let mask_at = |d: &Document, x, y| d.layer(layer).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
     all_in_background(&mut app);
     let vacated = preview_key(open(&app).id);
-    let (_, k) = crate::canvas::display_doc(&mut app, 0);
-    assert_eq!(k, vacated, "nothing built on this thread");
-    assert!(running(&app));
-    let (first, k0) = settled_live_mask(&mut app);
+    let (first, k0) = crate::canvas::display_doc(&mut app, 0);
     assert_ne!(k0, vacated);
+    assert!(!running(&app), "an untouched box has nothing to build");
     assert!(mask_at(&first, 4, 4) < 0.01 && mask_at(&first, 30, 4) > 0.99, "the mask where it is");
     // The box moves twice while the first move builds: the frame before stays on screen.
     for _ in 0..2 {
@@ -217,10 +216,11 @@ fn a_feathered_lone_mask_damages_its_feather_reach() {
         (st.doc.id, st.revision)
     };
     move_box(&mut app, 6.0, 0.0);
-    let (_, k1) = crate::canvas::display_doc(&mut app, 0);
+    let (moved, k1) = crate::canvas::display_doc(&mut app, 0);
     let vacated = preview_key(open(&app).id);
     // Unfeathered this is 4..24. Three sigmas of sqrt(3² + 1/6), rounded up, plus 2 px gives 12 px on each side.
-    assert_eq!(live_mask_damage(&app, id, revision, vacated, k1), Some(photocraft_geom::Rect::new(0, 0, 36, 64)));
+    let damage = live_mask_damage(&app, id, revision, vacated, k1).map(|r| r.intersect(&moved.bounds()));
+    assert_eq!(damage, Some(photocraft_geom::Rect::new(0, 0, 36, 64)));
 }
 
 /// An alpha channel keeps the grey preview: it masks no layer.
@@ -273,4 +273,98 @@ fn a_lone_mask_shows_its_grey_values_under_a_blend_mode_hover() {
     let (_, hovered) = crate::canvas::display_doc(&mut app, 0);
     assert_ne!(hovered, live, "the blend preview is shown");
     assert!(!live_mask_drawn(&app), "the grey values show the moving mask");
+}
+
+/// #29102 review: with a partly selected mask, laying the values back where they were does not give
+/// the mask again. An untouched box commits nothing, so it shows the mask itself, also once it is back.
+#[test]
+fn an_untouched_box_shows_the_mask_itself_under_a_partial_selection() {
+    let mut app = masked_app(false);
+    app.session
+        .edit("half selection", |doc, _| {
+            let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            sel.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.5]);
+            doc.selection = Some(sel);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.mask_target = true;
+    let before = photocraft_compose::flatten(&app.session.active().unwrap().doc).to_rgba8().pixels;
+    let shown = |app: &mut PhotocraftApp| photocraft_compose::flatten(&crate::canvas::display_doc(app, 0).0).to_rgba8().pixels;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    assert!(shown(&mut app) == before, "opening the box changes nothing");
+    move_box(&mut app, 6.0, 0.0);
+    assert!(shown(&mut app) != before, "the picture follows the box");
+    move_box(&mut app, -6.0, 0.0);
+    assert!(shown(&mut app) == before, "back at its start it changes nothing");
+}
+
+/// Moves the box twice by the given steps and checks that the canvas redraws every pixel the second
+/// step changes; `at` is one that changes away from the box.
+fn redraws_all_that_changes(app: &mut PhotocraftApp, first: (f64, f64), second: (f64, f64), at: (i32, i32)) {
+    move_box(app, first.0, first.1);
+    let (a, k0) = settled_live_mask(app);
+    move_box(app, second.0, second.1);
+    let (b, k1) = settled_live_mask(app);
+    let revision = app.session.active().unwrap().revision;
+    let damage = crate::canvas::damage_since(app, 0, (revision, k0), (revision, k1), 0, (revision, None)).expect("this session's frames");
+    let r = a.bounds();
+    let (pa, pb) = (photocraft_compose::render(&a, r), photocraft_compose::render(&b, r));
+    let changed = |x: i32, y: i32| {
+        let i = (y * r.width() as i32 + x) as usize;
+        pa.px[i] != pb.px[i]
+    };
+    assert!(changed(at.0, at.1), "{at:?} changes");
+    for (x, y) in (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))) {
+        assert!(!changed(x, y) || damage.contains(x, y), "({x}, {y}) changes outside {damage:?}");
+    }
+}
+
+/// #29102 review: a gradient fill is laid out in its mask's bounds, so moving one part of the mask
+/// changes the gradient in the parts that stay.
+#[test]
+fn moving_a_part_of_a_gradient_fills_mask_redraws_the_other_parts() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 0, "width": 20, "height": 20})).unwrap();
+    app.run("layer.newFillLayer.gradient", json!({})).unwrap();
+    app.session
+        .edit("second part", |doc, a| {
+            let m = doc.layer_mut(a.unwrap()).unwrap().mask.as_mut().unwrap();
+            m.surface.fill_rect(photocraft_geom::Rect::new(10, 50, 30, 70), &[1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 50, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    redraws_all_that_changes(&mut app, (0.0, -5.0), (0.0, -15.0), (20, 15));
+}
+
+/// #29102 review: a mask moving outside the canvas still changes the shadow its layer casts into it.
+#[test]
+fn a_mask_moving_past_the_canvas_redraws_the_shadow_inside_it() {
+    let mut app = masked_app(false);
+    app.session
+        .edit("shadow from outside", |doc, a| {
+            let l = doc.layer_mut(a.unwrap()).unwrap();
+            let LayerContent::Raster(s) = &mut l.content else { panic!("a pixel layer") };
+            s.fill_rect(photocraft_geom::Rect::new(-40, 0, 24, 64), &[1.0, 0.0, 0.0, 1.0]);
+            let mut shadow = photocraft_doc::Effect::default_drop_shadow();
+            let photocraft_doc::Effect::DropShadow(d) = &mut shadow else { panic!("a drop shadow") };
+            d.distance = 45.0;
+            d.use_global_light = false;
+            d.angle = 180.0;
+            d.size = 0.0;
+            l.effects.items.push(shadow);
+            let m = l.mask.as_mut().unwrap();
+            m.surface = photocraft_doc::LayerMask::reveal_all().surface;
+            m.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    redraws_all_that_changes(&mut app, (-20.0, 10.0), (0.0, 20.0), (34, 16));
 }

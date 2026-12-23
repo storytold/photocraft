@@ -41,7 +41,6 @@ mod save_memory_gate;
 mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
-mod transform_lone_mask_live;
 mod variables_data_sets;
 mod workspace_presets;
 
@@ -67,5 +66,6 @@ mod gpu_tests {
     mod drag_preview_canvas;
     mod live_stroke_canvas;
     mod pattern_preview_canvas;
+    mod transform_lone_mask_live;
     mod ui_scale_canvas;
 }

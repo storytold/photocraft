@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 use super::preview::PendingPreview;
-use super::{Arc, DocId, Document, Homography, Interpolation, LayerId, PhotocraftApp, json, preview_key};
+use super::{Arc, DocId, Document, Homography, Interpolation, LayerContent, LayerId, PhotocraftApp, json, preview_key};
 
 /// Preview keys of the live frames: `LIVE_MASK_BASE | id`.
 const LIVE_MASK_BASE: u64 = 1 << 43;
@@ -61,6 +61,14 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
         return live.shown.clone();
     }
     let params = json!({ "target": t.target.clone()? });
+    // An untouched box commits nothing. Laying the values back over the vacated mask would not give
+    // the mask itself where the selection is partial, so its own values show.
+    if t.untouched() {
+        let st = app.session.documents().iter().find(|st| st.doc.id == pv.doc.id && st.revision == live.revision)?;
+        let whole = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
+        show(app, want, Some(whole));
+        return app.transform_preview.as_ref()?.live_mask.as_ref()?.shown.clone();
+    }
     let rest = photocraft_engine::transform_cmds::lone_target(&pv.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
     let lifted = live.lifted.clone();
     // Bilinear keeps a frame cheap while the box moves; the commit uses the chosen interpolation.
@@ -131,12 +139,20 @@ fn show(app: &mut PhotocraftApp, quad: LiveBox, moved: Option<photocraft_raster:
     let (min, max) = quad_bounds(&quad.0);
     let edge = |v: f64| v.clamp(-1e9, 1e9) as i32;
     let area = photocraft_geom::Rect::new(edge(min[0].floor()), edge(min[1].floor()), edge(max[0].ceil()), edge(max[1].ceil())).inflate(2);
-    let area = if feather > 0.0 { photocraft_vector::feather::grow(area, feather) } else { area }.intersect(&doc.bounds());
+    let area = if feather > 0.0 { photocraft_vector::feather::grow(area, feather) } else { area };
+    // A gradient or pattern fill is laid out in its mask's bounds: when those change, all of it does.
+    let area = if fill_layout(&doc, layer) == fill_layout(&pv.doc, layer) { area } else { area.union(&doc.bounds()) };
     if live.areas.len() >= KEPT_AREAS {
         live.areas.pop_front();
     }
     live.areas.push_back((key, area));
     live.shown = Some((Arc::new(doc), key));
+}
+
+/// The frame a gradient or pattern fill layer is laid out in; `None` for other layers.
+fn fill_layout(doc: &Document, layer: LayerId) -> Option<photocraft_geom::Rect> {
+    let l = doc.layer(layer)?;
+    matches!(&l.content, LayerContent::Fill(f) if !matches!(f, photocraft_doc::Fill::Solid(_))).then(|| photocraft_compose::fill_frame(l, doc.bounds()))
 }
 
 /// The canvas already drew the live mask through its layer in this frame, so the grey overlay is redundant.
@@ -145,8 +161,9 @@ pub(crate) fn live_mask_drawn(app: &PhotocraftApp) -> bool {
 }
 
 /// What changed between preview keys `seen` and `now` of document `doc` at `revision` while a lone
-/// layer mask's box is open: where the moving values are in either frame. `None` when either key
-/// isn't one of this session's (the canvas then recomposites everything).
+/// layer mask's box is open: where the moving values are in either frame, also past the canvas (the
+/// layer's effects can reach back into it). `None` when either key isn't one of this session's (the
+/// canvas then recomposites everything).
 pub(crate) fn live_mask_damage(app: &PhotocraftApp, doc: DocId, revision: u64, seen: u64, now: u64) -> Option<photocraft_geom::Rect> {
     let pv = app.transform_preview.as_ref().filter(|pv| pv.doc.id == doc)?;
     let live = pv.live_mask.as_ref().filter(|l| l.revision == revision)?;
