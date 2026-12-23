@@ -26,7 +26,7 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let params = adjust_params::to_params(&base);
     assert_eq!(adjust_params::from_params("grain", &params, None, ColorMode::Rgb).unwrap(), base);
     let preview = |amount| {
-        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, (doc(&s).id, layer)).unwrap();
+        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, (s.active().unwrap().opening, layer)).unwrap();
         adjust_params::to_params(&adj)["seed"].as_i64().unwrap()
     };
     let assigned = preview(49);
@@ -53,8 +53,8 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     assert_eq!(adjustment_of(&s, copied), adjustment_of(&s, layer));
 }
 
-/// A file keeps its document and layer ids, so neither the file opened again nor a copy open beside it may get
-/// the first edit's seed a second time (#25442).
+/// A file keeps its document and layer ids, so neither the file opened again, nor a copy open beside it, nor
+/// another session may get the first edit's seed a second time (#25442).
 #[test]
 fn a_first_edit_in_another_opening_of_the_layer_gets_its_own_seed() {
     let mut s = session(8, "rgb");
@@ -75,7 +75,12 @@ fn a_first_edit_in_another_opening_of_the_layer_gets_its_own_seed() {
     let again = first_edit(&mut s);
     assert_eq!(doc(&s).id, id, "opened again under the same id");
     assert_ne!(again, first, "opened again");
-    assert_ne!(first_edit(&mut s), again, "a copy open beside it");
+    let beside = first_edit(&mut s);
+    assert_ne!(beside, again, "a copy open beside it");
+    let mut other = crate::session();
+    let elsewhere = first_edit(&mut other);
+    assert_eq!(doc(&other).id, id);
+    assert!(![first, again, beside].contains(&elsewhere), "another session");
 }
 
 #[test]

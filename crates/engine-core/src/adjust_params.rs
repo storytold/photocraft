@@ -20,11 +20,11 @@ use photocraft_doc::adjust::{
     CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
     curve_map_outputs,
 };
-use photocraft_doc::{Adjustment, DocId, LayerId};
+use photocraft_doc::{Adjustment, LayerId};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result, ToolState};
+use crate::{EngineError, Result, ToolState, doc_state::Opening};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
@@ -114,9 +114,9 @@ pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode)
 /// that differs per run (#25442).
 struct GrainSeeds {
     last: i32,
-    /// The seed a layer's first edit got, so its previews and the commit agree. Copies of a file open side by side
-    /// share their layer ids, so the document is part of the key; [`forget_grain_seeds`] drops a closed one's.
-    first_edits: HashMap<(DocId, LayerId), i32>,
+    /// The seed a layer's first edit got, so its previews and the commit agree. A file keeps its layer ids, so the
+    /// key has the opening: the same layer in a copy, or opened again, takes its own seed.
+    first_edits: HashMap<(Opening, LayerId), i32>,
 }
 
 impl GrainSeeds {
@@ -134,7 +134,7 @@ impl GrainSeeds {
         self.last
     }
 
-    fn for_first_edit(&mut self, layer: (DocId, LayerId)) -> i32 {
+    fn for_first_edit(&mut self, layer: (Opening, LayerId)) -> i32 {
         if let Some(seed) = self.first_edits.get(&layer) {
             return *seed;
         }
@@ -142,12 +142,6 @@ impl GrainSeeds {
         self.first_edits.insert(layer, seed);
         seed
     }
-}
-
-/// Drops the first-edit seeds of a closing document: opened again it has the same ids, and its next first edit
-/// takes a new seed.
-pub(crate) fn forget_grain_seeds(doc: DocId) {
-    GrainSeeds::lock().first_edits.retain(|(d, _), _| *d != doc);
 }
 
 /// The seed a visible Grain adjustment still needs.
@@ -167,7 +161,7 @@ pub fn assign_grain_seed(adjustment: &mut Adjustment) {
 
 /// Apply serialized Properties values, preserving imported Curves points in live previews.
 /// Grain also uses this for command edits so the preview and commit share the layer seed.
-pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: (DocId, LayerId)) -> Result<Adjustment> {
+pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: (Opening, LayerId)) -> Result<Adjustment> {
     let mut next = from_params(kind, p, Some(base), mode)?;
     // The first edit that turns the grain on picks the layer's seed.
     if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0)
