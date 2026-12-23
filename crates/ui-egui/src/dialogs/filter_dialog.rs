@@ -419,15 +419,17 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
 /// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND, "filter.pixelate.crystallize"];
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
-/// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. A filter run
-/// inside a Conditional counts too, though the journal holds only that command's entry (#27720).
+/// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
+/// of a new Crystallize run itself, as the journal lacks one inside a Conditional (#27720).
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
-    let runs: Vec<(String, Value)> = app.session.runs_since(from).into_iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).collect();
-    for (command, passed) in runs {
+    let runs: Vec<(String, Value)> =
+        app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
+    let cells = app.session.take_filter_run("filter.pixelate.crystallize").map(|p| ("filter.pixelate.crystallize".to_owned(), p));
+    for (command, passed) in runs.into_iter().chain(cells) {
         remember_run(app, &command, &passed);
     }
 }
@@ -2144,7 +2146,6 @@ pub(super) fn finish(
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
-    let journal_from = app.session.journal.len();
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2225,9 +2226,9 @@ pub(super) fn finish(
         }
         remember_successful_dialog_options(ctx, &cmd, result);
         // Put back while the job runs: `remember_runs` stores the size when it lands.
-        let held_size = held_size.filter(|_| outcome.as_ref().is_ok_and(|reply| crate::jobs_ui::pending_job(reply).is_some()));
-        let size_pending = held_size.is_some();
-        if let Some(before) = held_size {
+        if let (Some(before), Ok(reply)) = (held_size, &outcome)
+            && crate::jobs_ui::pending_job(reply).is_some()
+        {
             restore_field(ctx, &cmd, "cellSize", before);
         }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
@@ -2248,12 +2249,7 @@ pub(super) fn finish(
         }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
-            let resumed = crate::actions::resume(app, token);
-            // Playback waits for its step's job itself, not in `jobs_ui::tick`, which remembers the other jobs' runs.
-            if size_pending {
-                remember_runs(app, journal_from);
-            }
-            resumed?;
+            crate::actions::resume(app, token)?;
         }
     } else {
         abandon(app, token);

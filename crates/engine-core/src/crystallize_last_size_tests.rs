@@ -130,32 +130,21 @@ fn a_size_used_inside_a_play_or_a_conditional_is_the_last_size() {
     }
 }
 
-/// Typing that is taken back or put back in another document moves the Conditional's entry in the journal.
+/// The part of a Batch that runs after a pause leaves nothing in the journal, unlike a Batch without one.
 #[test]
-fn the_size_of_a_conditional_outlives_typing_steps_in_another_document() {
+fn a_size_used_after_a_paused_batch_went_on_is_the_last_size() {
     let mut s = session();
-    let title = s.execute("type.create", json!({"x": 5, "y": 40, "text": "Hi", "size": 20})).unwrap()["layer"].clone();
-    // Not the entry of a new text, which its keystrokes would fold into.
-    s.execute("layer.setProps", json!({"layer": title, "name": "Title"})).unwrap();
-    // The first change opens the typing session, and a step takes back the second.
-    for (at, typed) in [(2, "!"), (3, "?")] {
-        s.execute("type.edit", json!({"layer": title, "replace": {"start": at, "end": at, "text": typed}, "coalesce": "type-1"})).unwrap();
-    }
-    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
-    s.actions_mut().list.push(Action::new("Cells", vec![ActionStep::new(CRYSTALLIZE, json!({"cellSize": 31}))])).unwrap();
-    s.actions_mut().list.push(Action::new("Other", vec![ActionStep::new("filter.pixelate.mosaic", json!({"cellSize": 4}))])).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "#cc3311"})).unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"name": "Only here"})).unwrap();
     s.execute(CRYSTALLIZE, json!({"cellSize": 7})).unwrap();
-    s.execute("actions.conditional", json!({"if": "always", "then": "Cells"})).unwrap();
-    for direction in ["back", "forward"] {
-        assert!(s.set_active(0));
-        let journal = s.journal.len();
-        let reply = s.execute("type.editStep", json!({"session": "type-1", "direction": direction})).unwrap();
-        assert_eq!(reply["stepped"], true, "{direction}");
-        assert_ne!(s.journal.len(), journal, "{direction}: the change's own entry went out or came back");
-        assert!(s.set_active(1));
-        assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(31)), "{direction}");
-        // A Conditional that ran another filter does not forget it either.
-        s.execute("actions.conditional", json!({"if": "always", "then": "Other"})).unwrap();
-        assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(31)), "{direction}, then another filter");
-    }
+    assert!(s.set_active(0));
+    s.set_batch_failure_questions(true);
+    let steps = json!([["layer.select", {"layer": "Only here"}], [CRYSTALLIZE, {"cellSize": 31}]]);
+    let paused = s.execute("file.automate.batch", json!({"source": "open", "stopOnError": true, "steps": steps})).unwrap();
+    assert_eq!(paused["pending"], true, "the first document lacks the layer: {paused}");
+    let journal = s.journal.clone();
+    s.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(s.journal, journal, "nothing of the second document's run");
+    assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(31.0));
 }

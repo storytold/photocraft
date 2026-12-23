@@ -117,15 +117,16 @@ fn session_entry(s: &Session, key: &str) -> Option<usize> {
     (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
 }
 
-/// Keep every document's folded entry, and those that filter runs were folded into (#27720),
-/// pointing at it after the journal entry at `at` went out (`inserted` false) or came in.
+/// Keep every document's folded entry pointing at it after the journal entry at `at` went out
+/// (`inserted` false) or came in.
 fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
-    let typed = s.docs.iter_mut().filter_map(|st| st.type_steps.folded.as_mut());
-    for folded in typed.chain(s.folded_runs.iter_mut().map(|runs| &mut runs.at)) {
-        if inserted && *folded >= at {
-            *folded += 1;
-        } else if !inserted && *folded > at {
-            *folded -= 1;
+    for st in &mut s.docs {
+        if let Some(folded) = &mut st.type_steps.folded {
+            if inserted && *folded >= at {
+                *folded += 1;
+            } else if !inserted && *folded > at {
+                *folded -= 1;
+            }
         }
     }
 }

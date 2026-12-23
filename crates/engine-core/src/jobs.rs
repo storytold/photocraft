@@ -2376,11 +2376,8 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
-        // The filter runs the command made are dropped with the rest, but the last of each stays known for the size or
-        // value a later run without one takes from them (#27720).
-        let mut nested_runs = None;
+        crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
-            nested_runs = Some(self.take_filter_runs(from));
             self.journal.truncate(from);
         }
         // The edit is committed, so a panic in the journal steps is logged and the step is still
@@ -2410,9 +2407,6 @@ impl Session {
         }));
         if journaled.is_err() && self.journal.len() == journaled_from {
             self.journal.push((id.to_string(), ran_with));
-        }
-        if let Some(runs) = nested_runs.filter(|runs| !runs.is_empty() && self.journal.len() > journaled_from) {
-            self.fold_filter_runs(runs);
         }
     }
 
