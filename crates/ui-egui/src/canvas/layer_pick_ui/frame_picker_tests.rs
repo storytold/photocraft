@@ -78,10 +78,9 @@ fn off_the_image_the_frame_tool_keeps_the_pasteboard_menu() {
 
 #[test]
 fn the_move_tools_picker_and_command_right_click_stay_as_they_are() {
-    for (tool, mods, expected) in [
-        (Tool::Move, Modifiers::NONE, &["Red", "Background", "-", "Isolate Layers"][..]),
-        (Tool::Brush, Modifiers::COMMAND, &["Red", "Background"][..]),
-    ] {
+    for (tool, mods, expected) in
+        [(Tool::Move, Modifiers::NONE, &["Red", "Background", "-", "Isolate Layers"][..]), (Tool::Brush, Modifiers::COMMAND, &["Red", "Background"][..])]
+    {
         let (mut app, _) = app(tool);
         testing::secondary_click(&mut app, [100.0, 90.0], mods);
         assert_eq!(rows(&app).0, expected, "{tool:?}: no indent");
