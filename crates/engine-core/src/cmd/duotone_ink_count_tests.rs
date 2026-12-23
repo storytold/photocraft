@@ -65,3 +65,31 @@ fn no_inks_and_one_to_four_inks_still_work() {
         assert_eq!(state(&s).1.len(), 4, "{n} inks given, the rest filled as before");
     }
 }
+
+#[test]
+fn a_refused_ink_count_leaves_a_moved_floating_selection_floating() {
+    for bad in [inks(5), json!([])] {
+        let mut s = grayscale();
+        s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 3})).unwrap();
+        let before = state(&s);
+        let float = crate::float_cmds::floating(s.active().unwrap()).expect("the moved piece floats").clone();
+        assert!(s.execute("image.mode.duotone", json!({"type": "duotone", "inks": bad.clone()})).is_err(), "{bad}");
+        assert_eq!(state(&s), before, "{bad}: no new History state");
+        let pending = crate::float_cmds::floating(s.active().unwrap()).unwrap_or_else(|| panic!("{bad}: the piece still floats"));
+        assert_eq!((pending.layer, pending.offset), (float.layer, float.offset), "{bad}: the same pending move");
+    }
+}
+
+#[test]
+fn the_given_ink_names_are_kept() {
+    let mut s = grayscale();
+    let given = json!([{"name": "Warm Gray"}, {"name": "Deep Blue"}, {"name": "Spot Red"}, {"name": "Gold"}]);
+    s.execute("image.mode.duotone", json!({"type": "quadtone", "inks": given})).unwrap();
+    assert_eq!(state(&s).1, ["Warm Gray", "Deep Blue", "Spot Red", "Gold"]);
+    let mut s = grayscale();
+    let given = json!([{"name": "Only Ink"}, {"name": "Extra 1"}, {"name": "Extra 2"}]);
+    s.execute("image.mode.duotone", json!({"type": "monotone", "inks": given})).unwrap();
+    assert_eq!(state(&s).1, ["Only Ink"], "a monotone keeps the first name and drops the extra inks");
+}
