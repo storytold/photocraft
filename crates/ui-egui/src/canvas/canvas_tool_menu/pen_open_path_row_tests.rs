@@ -67,12 +67,8 @@ fn an_inner_anchor_adds_an_anchor_just_before_it() {
 fn an_open_path_with_a_selected_anchor_keeps_the_plain_list() {
     let mut h = harness(open_path());
     let owner = crate::direct_select::Owner::current(h.state());
-    h.state_mut().ui.direct_selection = crate::direct_select::DirectSelection {
-        target: Some(crate::direct_select::PathRef::Saved(0)),
-        anchors: vec![[0, 0]],
-        owner,
-        ..Default::default()
-    };
+    h.state_mut().ui.direct_selection =
+        crate::direct_select::DirectSelection { target: Some(crate::direct_select::PathRef::Saved(0)), anchors: vec![[0, 0]], owner, ..Default::default() };
     let p = screen_of(h.state(), [250.0, 100.0]);
     right_click(&mut h, p, Modifiers::NONE);
     assert!(h.state().ui.canvas_tool_menu.is_some(), "the path menu is open");
