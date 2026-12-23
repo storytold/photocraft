@@ -41,6 +41,7 @@ mod save_memory_gate;
 mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
+mod unhinted_font;
 mod variables_data_sets;
 mod workspace_presets;
 
