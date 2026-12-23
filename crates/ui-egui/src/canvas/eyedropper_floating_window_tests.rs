@@ -13,6 +13,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[path = "eyedropper_drag_other_window_tests.rs"]
+mod eyedropper_drag_other_window_tests;
+
 #[derive(Default)]
 struct Host {
     windows: HashMap<ViewportId, (String, Rect)>,
@@ -20,6 +23,8 @@ struct Host {
     focused: Option<ViewportId>,
     modifiers: HashMap<ViewportId, Modifiers>,
     time: f64,
+    /// The screenshots the app asked for, each with the window it is of.
+    screenshots: Vec<(ViewportId, egui::ScreenshotCallback)>,
 }
 
 impl Host {
@@ -64,6 +69,15 @@ impl Host {
         };
         let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         output.textures_delta.clear();
+        shared.borrow_mut().take_screenshots(&output.viewport_output);
+    }
+    fn take_screenshots(&mut self, output: &egui::OrderedViewportIdMap<egui::ViewportOutput>) {
+        for (&id, output) in output {
+            self.screenshots.extend(output.commands.iter().filter_map(|command| match command {
+                egui::ViewportCommand::Screenshot(callback) => Some((id, callback.clone())),
+                _ => None,
+            }));
+        }
     }
 }
 
@@ -153,6 +167,7 @@ impl Desktop {
             self.h.input_mut().viewports = infos;
             self.h.input_mut().focused = focused;
             self.h.step();
+            self.host.borrow_mut().take_screenshots(&self.h.output().viewport_output);
         }
     }
     fn viewport(&self, b: bool) -> ViewportId {

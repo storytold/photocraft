@@ -30,6 +30,7 @@ use super::document_display::CanvasHost;
 use super::sampling;
 use super::tools::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
+use crate::state::Tool;
 
 #[cfg(test)]
 #[path = "../eyedropper_cmyk_tests.rs"]
@@ -87,6 +88,30 @@ pub(crate) struct EyedropperState {
     frame_slot: Option<ScreenshotSlot>,
     /// The window's last grabbed frame, which a drag outside the image area samples.
     pub(crate) frame: Option<Arc<egui::ColorImage>>,
+    /// The window `frame_slot` and `frame` are of: a drag onto another window grabs that one's anew (#27171).
+    frame_of: Option<egui::ViewportId>,
+    /// A release over another window whose frame had not arrived yet: [`drain`] samples it when it does (#27171).
+    landing: Option<Landing>,
+}
+
+/// Where a drag ended in another window of the app, waiting for that window's frame.
+#[derive(Debug, Clone, Copy)]
+struct Landing {
+    /// The release point in that window.
+    at: egui::Pos2,
+    pixels_per_point: f32,
+    /// The foreground at the release: one changed since then is left alone.
+    foreground: [f32; 4],
+}
+
+/// What a drag outside the image area sees of the app's windows under the pointer.
+#[derive(Debug, Clone, Copy)]
+struct WindowSample {
+    /// The colour drawn there, `None` until that window's frame arrives.
+    color: Option<Srgba>,
+    /// Another window than the drag's own lies there, which covers the drag's document whatever its view would show
+    /// at the point.
+    other: bool,
 }
 
 impl EyedropperState {
@@ -94,6 +119,8 @@ impl EyedropperState {
     fn end_frame(&mut self) {
         self.frame_slot = None;
         self.frame = None;
+        self.frame_of = None;
+        self.landing = None;
     }
 
     /// Whether a Shift drag of a colour sampler is running (for the Info panel's hint, #17728).
@@ -143,8 +170,8 @@ pub(crate) struct PcEyedropper<'a> {
     canvas: egui::Id,
     /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
     on_pasteboard: Rc<Cell<bool>>,
-    /// The window's colour under the pointer, which the sample being taken returns ([`Self::sample_window`]).
-    window_color: Rc<Cell<Option<Srgba>>>,
+    /// The window's colour under the pointer, which the sample being taken returns ([`Self::window_pixel`]).
+    window_color: Rc<Cell<Option<WindowSample>>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
     /// tool's only; `None` with no document.
     samplers: Option<ColorSamplerPass<'a>>,
@@ -162,9 +189,22 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
     Box::new(PcEyedropper::new(scope, state, host, true))
 }
 
-/// Nothing to drain: `press`, `release` and `cancel` clear the gesture's flags themselves. Kept for
-/// the family shape of `CanvasTools`.
-pub(crate) fn drain(_app: &mut PhotocraftApp, _state: &mut EyedropperState, _response: &ToolHostResponse) {}
+/// Samples a release over another window once that window's frame arrives (#27171). `press`, `release` and `cancel`
+/// clear the gesture's other flags themselves.
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _response: &ToolHostResponse) {
+    let Some(landing) = state.landing else { return };
+    let Some(grabbed) = state.frame_slot.as_ref().and_then(ScreenshotSlot::take) else { return };
+    state.end_frame();
+    if app.ui.tool != Tool::Eyedropper || app.session.tools.foreground != landing.foreground {
+        return;
+    }
+    if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(&frame, landing.pixels_per_point, landing.at))
+        && let Err(e) = app.run("tools.setColors", json!({ "foreground": [c.r, c.g, c.b, 1.0] }))
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
 
 impl<'a> PcEyedropper<'a> {
     fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, stand_in: bool) -> Self {
@@ -185,12 +225,13 @@ impl<'a> PcEyedropper<'a> {
         let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
             // Off the image outside the image area, the window as drawn (#11755), so the ring shows it too. `at` is
-            // the point after the drag's auto-scroll step, which decides whether the pointer is off the image.
-            if let Some(c) = window.take()
-                && scope.with_app(|app| measures_window(app, at, source))
+            // the point after the drag's auto-scroll step, which decides whether the pointer is off the image. Another
+            // window covers the document, so there the image under the point does not count (#27171).
+            if let Some(shown) = window.get()
+                && (shown.other || (shown.color.is_some() && scope.with_app(|app| measures_window(app, at, source))))
             {
                 sampled_native.set(None);
-                return Some(c);
+                return shown.color;
             }
             scope
                 .with_app(|app| {
@@ -260,15 +301,45 @@ impl<'a> PcEyedropper<'a> {
         if !self.scope.with_app(|app| measures_window(app, [at.x, at.y], app.ui.tool_options.eyedropper.source)) {
             return None;
         }
-        self.window_pixel(pointer, cx)
+        let own = WindowHost::of(self.scope.ctx()).current();
+        self.window_pixel(own, pointer.pos, cx)
     }
 
-    /// The colour the window shows at `pointer`: the last grabbed frame's pixel there. Each call asks for a newer
-    /// frame, which arrives in a later pass, so the first call of a gesture finds none, and the sample follows the
-    /// window as it changes.
-    fn window_pixel(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
+    /// The other window of the app shown under `pointer`, with the point there in its own coordinates (#27171); `None`
+    /// over the drag's own window, off the app's windows, where the platform reports no window positions, and for the
+    /// picks that read no window ([`reads_window`]).
+    fn other_window(&self, pointer: &ToolPointer) -> Option<(egui::ViewportId, egui::Pos2)> {
+        if !self.scope.with_app(|app| reads_window(app, app.ui.tool_options.eyedropper.source)) {
+            return None;
+        }
+        let ctx = self.scope.ctx();
+        let windows = WindowHost::of(ctx);
+        let scale = |viewport| windows.screenshot_facts(viewport).map(|facts| facts.pixels_per_point).filter(|scale| *scale > 0.0);
+        let own = windows.current();
+        // Each window reports its place in points of its own scale, so windows on displays of different scales share
+        // only the pixels.
+        let pixel = (windows.facts(own)?.inner.min + pointer.pos.to_vec2()).to_vec2() * scale(own)?;
+        let open: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+        open.into_iter()
+            .find_map(|viewport| {
+                let desktop = (pixel / scale(viewport)?).to_pos2();
+                let under = windows.viewports_at(desktop);
+                // The document windows stay in front of the main window, also while it has the focus.
+                let top = under.iter().find(|under| **under != egui::ViewportId::ROOT).or(under.first());
+                (top == Some(&viewport)).then_some((viewport, desktop - windows.facts(viewport)?.inner.min.to_vec2()))
+            })
+            .filter(|(viewport, _)| *viewport != own)
+    }
+
+    /// The colour `viewport`'s window shows at its point `at`: the last grabbed frame's pixel there. Each call asks for
+    /// a newer frame, which arrives in a later pass, so the first call in a window finds none, and the sample follows
+    /// the window as it changes.
+    fn window_pixel(&mut self, viewport: egui::ViewportId, at: egui::Pos2, cx: &mut ToolContext<'_>) -> Option<Srgba> {
+        if self.state.frame_of.is_some_and(|of| of != viewport) {
+            self.state.end_frame();
+        }
+        self.state.frame_of = Some(viewport);
         let windows = WindowHost::of(self.scope.ctx());
-        let viewport = windows.current();
         let facts = windows.screenshot_facts(viewport)?;
         match self.state.frame_slot.as_ref().and_then(ScreenshotSlot::take) {
             Some(Ok(frame)) => {
@@ -282,7 +353,24 @@ impl<'a> PcEyedropper<'a> {
             self.state.frame_slot = Some(windows.screenshot(viewport, FRAME_BYTES));
         }
         cx.request_repaint();
-        frame_pixel(self.state.frame.as_deref()?, facts.pixels_per_point, pointer.pos)
+        frame_pixel(self.state.frame.as_deref()?, facts.pixels_per_point, at)
+    }
+
+    /// Ends a drag at the point `at` of another window (#27171): the release takes the colour shown there, once that
+    /// window's frame arrives when it has none yet. Returns whether it waits for it.
+    fn release_over(&mut self, viewport: egui::ViewportId, at: egui::Pos2, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        let color = self.window_pixel(viewport, at, cx);
+        self.window_color.set(Some(WindowSample { color, other: true }));
+        self.inner.release(pointer, cx);
+        self.window_color.set(None);
+        self.apply();
+        let scale = WindowHost::of(self.scope.ctx()).screenshot_facts(viewport).map(|facts| facts.pixels_per_point);
+        self.state.landing = scale.filter(|_| color.is_none() && self.state.frame.is_none()).map(|pixels_per_point| Landing {
+            at,
+            pixels_per_point,
+            foreground: self.scope.with_app(|app| app.session.tools.foreground),
+        });
+        self.state.landing.is_some()
     }
 
     /// Keeps the ring the inner tool holds after a pointer call, for the next pass's tool.
@@ -452,7 +540,13 @@ impl<'a> PcEyedropper<'a> {
 /// only, and not for a pick from a targeted layer mask nor a drag off an inactive document's image (#17719), which
 /// both keep picking nothing, as the sample function does inside the image area.
 fn measures_window(app: &PhotocraftApp, at: [f64; 2], source: SampleSource) -> bool {
-    sampling::off_image(app, at) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
+    sampling::off_image(app, at) && reads_window(app, source)
+}
+
+/// Whether the running pick may take a window's colour at all: not one from a targeted layer mask, nor a drag off an
+/// inactive document's image.
+fn reads_window(app: &PhotocraftApp, source: SampleSource) -> bool {
+    !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
 }
 
 /// The colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`.
@@ -518,7 +612,11 @@ impl CanvasTool for PcEyedropper<'_> {
         self.native.set(None);
         // The sample function decides whether it is taken: the drag scrolls a step first, which can move the pointer
         // off the image.
-        let shown = if window { self.window_pixel(pointer, cx) } else { None };
+        let shown = window.then(|| {
+            let other = self.other_window(pointer);
+            let (viewport, at) = other.unwrap_or_else(|| (WindowHost::of(self.scope.ctx()).current(), pointer.pos));
+            WindowSample { color: self.window_pixel(viewport, at, cx), other: other.is_some() }
+        });
         self.window_color.set(shown);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);
@@ -527,7 +625,7 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     /// A release past the edge of the image area scrolls a last step and samples there; off the image outside the
-    /// image area the window's colour at the release point wins (#11755).
+    /// image area the window's colour at the release point wins (#11755), over another window that window's (#27171).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if let Some(carry) = self.state.carry {
             self.state.sampler_added = false;
@@ -537,6 +635,14 @@ impl CanvasTool for PcEyedropper<'_> {
         if !std::mem::take(&mut self.state.sampler_added) {
             let window = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
+            if window && let Some((viewport, at)) = self.other_window(pointer) {
+                let waits = self.release_over(viewport, at, pointer, cx);
+                self.keep_ring();
+                if !waits {
+                    self.state.end_frame();
+                }
+                return;
+            }
             self.inner.release(pointer, cx);
             self.apply();
             if window && let Some(c) = self.sample_window(pointer, cx) {
