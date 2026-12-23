@@ -151,6 +151,7 @@ fn the_erasers_refused_on_a_generative_layer_leave_the_piece_floating() {
             assert!(refused.contains(expected), "{command} (locked: {locked}): {refused}");
             let st = s.active().unwrap();
             assert_eq!(st.history.past_len(), steps, "{command}: the piece did not drop");
+            assert_eq!(photocraft_engine::float_cmds::floating(st).map(|f| f.offset), Some((5, 0)), "{command}: the piece still floats");
             assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(25, 25, 35, 35), "{command}: the selection did not move");
             assert_eq!(shown(&s, id).rgba(30, 30), RED, "{command}: nothing was moved or erased");
         }
