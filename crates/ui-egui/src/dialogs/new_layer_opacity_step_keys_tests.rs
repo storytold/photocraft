@@ -20,6 +20,7 @@ fn dialog(start: f64) -> (H, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let ctx = app.ctx().clone();
+    crate::canvas::testing::not_a_mac(&ctx);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_max_steps(64)
