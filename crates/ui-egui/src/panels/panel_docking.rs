@@ -101,7 +101,9 @@ pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
-/// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
+/// closes its flyout instead, and stays in the layout. The exception is `None` on Brush Settings or a style panel in
+/// front: that closes the panel from the layout (a locked workspace refuses it, and only the flyout closes).
+/// Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
