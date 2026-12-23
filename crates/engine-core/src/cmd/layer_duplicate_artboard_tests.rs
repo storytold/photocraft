@@ -232,25 +232,28 @@ fn a_copy_without_pixel_bounds_keeps_its_place_on_the_board() {
     assert_eq!((t.transform.m[4], t.transform.m[5]), (30.0 + f64::from(rect.x0), 20.0 + f64::from(rect.y0)), "offset by the board's origin only");
 }
 
-/// A linked mask that reaches past the layer's pixels moves with the copy: a board that would push it past the
+/// A mask that reaches past the layer's pixels moves with the copy, linked or not: a board that would push it past the
 /// coordinates a layer can have refuses the copy, and nothing is copied.
 #[test]
-fn a_linked_mask_past_the_coordinate_limit_refuses_the_copy() {
-    let (mut s, [top, _, _]) = session();
-    s.set_active(0);
-    s.edit("mask", |doc, _| {
-        let mut mask = photocraft_doc::LayerMask::reveal_all();
-        mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
-        doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.mask = Some(mask);
-        Ok(())
-    })
-    .unwrap();
-    s.set_active(1);
-    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
-    let count = ab(&s).layer_count();
-    s.set_active(0);
-    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err());
-    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+fn a_mask_past_the_coordinate_limit_refuses_the_copy() {
+    for linked in [true, false] {
+        let (mut s, [top, _, _]) = session();
+        s.set_active(0);
+        s.edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = linked;
+            mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
+            doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        s.set_active(1);
+        s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+        let count = ab(&s).layer_count();
+        s.set_active(0);
+        assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err(), "linked {linked}");
+        assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+    }
 }
 
 /// A copy with no pixel bounds measures nothing that could pass the coordinate limit: the source canvas it is placed by

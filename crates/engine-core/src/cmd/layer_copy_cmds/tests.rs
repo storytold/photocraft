@@ -156,6 +156,71 @@ fn an_offset_copy_carries_unlinked_masks_with_the_content() {
     assert!(src.mask.as_ref().unwrap().surface.read_region(Rect::new(9, 20, 10, 21))[0] > 0.5, "the source is untouched");
 }
 
+/// A copy shows the same part of the layer as the source, with its layer and vector mask linked or not, however it gets
+/// to its new place, on its own or inside a masked group.
+#[test]
+fn a_moved_copy_shows_what_the_source_shows() {
+    for (grouped, way) in [false, true].into_iter().flat_map(|g| ["offset", "paste", "centerOutside"].map(|w| (g, w))) {
+        for linked in [true, false] {
+            let label = format!("{way}, grouped {grouped}, linked {linked}");
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+            let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+            let mut id = paint;
+            if grouped {
+                id = LayerId(s.execute("layer.groupLayers", json!({"layer": paint.0})).unwrap()["layer"].as_u64().unwrap());
+            }
+            let path = json!({"subpaths": [{"closed": true, "knots": [[100, 70], [120, 70], [120, 90], [100, 90]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer": paint.0, "path": path})).unwrap();
+            // A 10x10 square at 104,66 that the layer mask shows from x 109 and the vector mask from y 70.
+            s.edit("Paint and mask", |doc, _| {
+                let mask = |x0| {
+                    let mut m = photocraft_doc::LayerMask::hide_all();
+                    m.surface.fill_rect(Rect::new(x0, 60, 120, 90), &[1.0]);
+                    m.linked = linked;
+                    m
+                };
+                // An unlinked mask on a group still keeps a `centerOutside` copy where it is (#27230).
+                if grouped && way != "centerOutside" {
+                    doc.layer_mut(id).unwrap().mask = Some(mask(111));
+                }
+                let l = doc.layer_mut(paint).unwrap();
+                l.mask = Some(mask(109));
+                l.vector_mask.as_mut().unwrap().linked = linked;
+                crate::pixels_mut(l)?.fill_rect(Rect::new(104, 66, 114, 76), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+            s.set_active(0);
+            s.execute("layer.select", json!({"layer": id.0})).unwrap();
+            let copy = if way == "paste" {
+                s.execute("edit.copy", json!({})).unwrap();
+                s.set_active(1);
+                LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap())
+            } else {
+                let mut p = json!({"document": 1, "layers": [id.0]});
+                p[way] = if way == "offset" { json!([-84, -46]) } else { json!(true) };
+                copied(&s.execute("layer.copyToDocument", p).unwrap())
+            };
+            let leaf = |i: usize, id: LayerId| {
+                let l = doc(&s, i).layer(id).unwrap();
+                l.children().map_or(l, |c| &c[0])
+            };
+            let (from, to) = (leaf(0, id), leaf(1, copy));
+            let (a, b) = (from.surface().unwrap().content_bounds(), to.surface().unwrap().content_bounds());
+            assert_ne!((a.x0, a.y0), (b.x0, b.y0), "{label}: the copy moved");
+            // Its surroundings too, so that nothing more shows either.
+            let shown = |i: usize, r: Rect| photocraft_compose::render(doc(&s, i), Rect::new(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)).px;
+            let source = shown(0, a);
+            assert!(source.iter().any(|p| p != &source[0]), "{label}: part of the square shows");
+            assert_eq!(source, shown(1, b), "{label}: the copy shows the same part");
+            assert_eq!(to.mask.as_ref().unwrap().linked, linked, "{label}");
+            assert_eq!(to.vector_mask.as_ref().unwrap().linked, linked, "{label}");
+        }
+    }
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1e-4 * b.abs().max(1.0)
 }
