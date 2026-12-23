@@ -295,16 +295,22 @@ fn a_hard_step_among_hundreds_of_stops_stays_hard() {
     }
 }
 
-/// Two opacity stops at one position are a step: the paint stops there, not over the next samples.
+/// Two opacity stops at one position are a step: the paint stops there, not over the next samples,
+/// whichever way the colours are interpolated.
 #[test]
 fn an_opacity_step_stays_a_step_in_the_mask() {
+    let methods = [("smooth", 100), ("smooth", 50), ("linear", 100), ("perceptual", 100), ("linear", 0)];
     for depth in [16, 32] {
-        for transparency in [json!([[0, 100], [0.5, 100], [0.5, 0], [1, 0]]), json!([[0, 0], [0.5, 0], [0.5, 100], [1, 100]])] {
-            let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": transparency, "method": "smooth"}));
-            let (left, right) = (&row[..296], &row[304..]);
-            let painted_left = transparency[0][1] == 100;
-            let (painted, bare) = if painted_left { (left, right) } else { (right, left) };
-            assert!(painted.iter().all(|v| *v <= TOL) && bare.iter().all(|v| *v >= 1.0 - TOL), "{depth} bit {transparency}: the step is smeared");
+        for (method, smoothness) in methods {
+            for transparency in [json!([[0, 100], [0.5, 100], [0.5, 0], [1, 0]]), json!([[0, 0], [0.5, 0], [0.5, 100], [1, 100]])] {
+                let extra = json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": transparency, "method": method, "smoothness": smoothness});
+                let row = drag(depth, None, extra);
+                let (left, right) = (&row[..296], &row[304..]);
+                let painted_left = transparency[0][1] == 100;
+                let (painted, bare) = if painted_left { (left, right) } else { (right, left) };
+                let ok = painted.iter().all(|v| *v <= TOL) && bare.iter().all(|v| *v >= 1.0 - TOL);
+                assert!(ok, "{depth} bit {method} {smoothness} {transparency}: the step is smeared");
+            }
         }
     }
 }

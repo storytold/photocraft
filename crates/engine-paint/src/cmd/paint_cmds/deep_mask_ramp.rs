@@ -118,7 +118,8 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
             let mids = vec![0.5; opacity.len().saturating_sub(1)];
             let stops: Vec<(f32, f32)> = opacity.iter().map(|(t, o)| (t.clamp(0.0, 1.0), o.clamp(0.0, 1.0))).collect();
             // The 32-bit fade keeps the curve it had.
-            let mut fade = if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) };
+            let mut fade =
+                if float { photocraft_io::bake_gradient_smooth_opacity(opacity.clone(), &mids) } else { bake_smooth_mask_opacity(opacity.clone(), &mids) };
             // The curve runs through its stops; one between two of its samples would be lost.
             fade.retain(|(t, _)| stops.iter().all(|(at, _)| at != t));
             fade.extend(stops);
@@ -127,6 +128,7 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
         });
     let fade: gradients::Stops = match fade {
         Some(fade) => fade.into_iter().map(|(t, o)| (t, [0.0, 0.0, 0.0, o])).collect(),
+        None if translucent => with_opacity_steps(merged, &colours, &opacity),
         None => merged.clone(),
     };
     // The opacity has its own sample positions, also outside the colour stops: a narrow notch would
@@ -170,6 +172,27 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
         })
         .collect();
     Ok(Some(thin(dense, MAX_STOPS)))
+}
+
+/// The merged stops with each opacity step put back. Merging joins stops at one position into a
+/// single stop with the opacity up to it, so the opacity after it would fade in over the next
+/// interval. Here such a position gets two stops: the opacity before the step and the one after
+/// it, each times the colours' own alpha.
+fn with_opacity_steps(merged: &gradients::Stops, colours: &gradients::Stops, opacity: &[(f32, f32)]) -> gradients::Stops {
+    let mut sorted: Vec<(f32, f32)> = opacity.iter().filter(|(t, _)| t.is_finite()).map(|(t, o)| (t.clamp(0.0, 1.0), o.clamp(0.0, 1.0))).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut fade = merged.clone();
+    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
+        let (Some((t, before)), Some((_, after))) = (group.first(), group.last()) else { continue };
+        if before == after {
+            continue;
+        }
+        let colour_alpha = photocraft_algo::paint::sample_stops(colours, *t)[3];
+        let start = fade.partition_point(|(at, _)| *at < *t - 1e-6);
+        let end = fade.partition_point(|(at, _)| *at <= *t + 1e-6);
+        fade.splice(start..end, [(*t, [0.0, 0.0, 0.0, colour_alpha * before]), (*t, [0.0, 0.0, 0.0, colour_alpha * after])]);
+    }
+    fade
 }
 
 /// The most stops handed to the rasterizer, whatever the number of colour and opacity stops: it
