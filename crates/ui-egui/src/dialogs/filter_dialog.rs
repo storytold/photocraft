@@ -626,6 +626,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p
         })
         .collect();
+    // Proof Setup's profile menu names what each entry stands for, in groups (#27936).
+    if command == "view.proofSetup"
+        && let Some(p) = list.iter_mut().find(|p| p.key == "profile")
+    {
+        let kept = proof_setup_profile(app).and_then(|id| rows::proof_kept_entry(&id, &installed));
+        *p = rows::proof_profile_row(p.clone(), proof_leading(app), kept, &installed);
+    }
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
@@ -1903,10 +1910,37 @@ fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
-    fields.insert("profile".into(), json!(pv.setup.name));
+    fields.insert("profile".into(), json!(proof_setup_profile(app)));
     fields.insert("intent".into(), json!(pv.setup.intent.id()));
     fields.insert("bpc".into(), json!(pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
+}
+
+/// The profile of the active document's proof setup as Proof Setup's menu lists it: a built-in by
+/// its own id and the working spaces by their menu ids, whichever spelling the command was given.
+fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
+    let st = app.session.active()?;
+    let name = app.session.color().proof(st.doc.id).setup.name;
+    Some(match name.as_str() {
+        "workingCmyk" => "working-cmyk".to_owned(),
+        "workingGray" => "working-gray".to_owned(),
+        other => craft::cms::Builtin::from_id(other).map_or(name.clone(), |b| b.id().to_owned()),
+    })
+}
+
+/// Proof Setup's first entries, Working CMYK, Working Gray and Document Profile, each followed by
+/// the name of the profile it stands for now: the one the command resolves it to (#27936).
+fn proof_leading(app: &PhotocraftApp) -> Vec<(String, Label)> {
+    let doc = app.session.active().map(|st| &*st.doc);
+    let captions = [tl!("Working CMYK - {profile}"), tl!("Working Gray - {profile}"), tl!("Document Profile - {profile}")];
+    rows::PROOF_LEADING
+        .into_iter()
+        .zip(captions)
+        .map(|(id, caption)| {
+            let name = app.session.color().resolve(id, doc, Some(photocraft_color::ColorMode::Cmyk)).map(|p| p.description.clone()).unwrap_or_default();
+            (id.to_owned(), Label::from(crate::i18n::fmt(caption, &[("profile", &name)])))
+        })
+        .collect()
 }
 
 /// Commands whose `angle` is a direction in document angles (counter-clockwise from three
