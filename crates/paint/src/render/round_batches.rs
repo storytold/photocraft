@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn overlapping_batches_and_individual_dabs_leave_identical_coverage() {
-        for (hardness, roundness) in [(0.5, 1.0), (1.0, 1.0), (1.0, 0.5)] {
+        for (hardness, roundness) in [(0.5, 1.0), (1.0, 1.0), (1.0, 0.5), (1.0, 0.3)] {
             let brush = BrushSettings { hardness, ..BrushSettings::default() };
             let clip = Rect::new(-20, -20, 100, 100);
             let mut serial = StrokeRenderer::new(&brush, None, 1.0).with_clip(clip);

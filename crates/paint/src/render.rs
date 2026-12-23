@@ -1211,7 +1211,8 @@ pub struct StrokeRenderer {
     dual_buf: Vec<Dab>,
     all_dabs: Option<Vec<Dab>>,
     regions: RegionPool,
-    /// The tiles the tail of the last [`composite_live`](Self::composite_live) changed.
+    /// The tiles the tail of the last [`composite_live`](Self::composite_live) changed (with a
+    /// Dual Brush: touched).
     tail_keys: HashSet<(i32, i32)>,
     /// Dabs whose rectangle misses this one are not rasterized (see [`with_clip`](Self::with_clip)).
     clip: Option<Rect>,
@@ -1681,13 +1682,16 @@ impl StrokeRenderer {
     /// One step of a live preview that shows the stroke as finishing it now would (see
     /// [`tail_preview`](Self::tail_preview)): takes back the previous step's tail `old`, composites
     /// the tiles that changed, then the new tail. Returns the damage and the new tail's rectangle
-    /// (the next step's `old`).
+    /// (the next step's `old`). `old` must be the tail rectangle the previous `composite_live` call
+    /// on this renderer returned, or `Rect::EMPTY` on the first call: only the tiles that call
+    /// saved are taken back, clipped to `old`.
     ///
     /// Only tiles whose coverage the new dabs, the previous tail or the new tail changed are
-    /// composited: inside a big hard brush nearly all of them are full already. A tile the tail
-    /// changes is composited once, by the tail: it starts from `pre` and covers at least what the
-    /// stroke's own composite would write there. And the previous tail is copied back from `pre`
-    /// only where no tile composite rewrites it anyway.
+    /// composited: inside a big hard brush nearly all of them are full already. With a Dual Brush
+    /// every tile the tails and dabs touch is redrawn, as its pixels can change without the
+    /// stroke's coverage changing. A tile the tail changes is composited once, by the tail: it
+    /// starts from `pre` and covers at least what the stroke's own composite would write there. And
+    /// the previous tail is copied back from `pre` only where no tile composite rewrites it anyway.
     pub fn composite_live(&mut self, old: Rect, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> (Rect, Rect) {
         let mut tail = if self.dual.is_some() { self.tail_preview() } else { self.tail_changes() };
         let tail_keys = tail.as_ref().map(|t| t.cov.dirty.clone()).unwrap_or_default();
@@ -1806,8 +1810,8 @@ impl StrokeRenderer {
 
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
     /// pre-stroke surface; pass a clone of the target taken before the first `push`). With
-    /// `all = false` only tiles changed since the last composite are processed (interactive use).
-    /// Returns the damaged rectangle.
+    /// `all = false` only tiles changed since the last composite are processed (interactive use);
+    /// a Dual Brush stroke counts every tile a dab touched. Returns the damaged rectangle.
     pub fn composite(&mut self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool, all: bool) -> Rect {
         let keys: Vec<(i32, i32)> = if all {
             self.cov.dirty.clear();
