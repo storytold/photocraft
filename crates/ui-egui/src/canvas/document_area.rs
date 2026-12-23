@@ -467,6 +467,10 @@ mod arrange_new_window_tab_tests;
 mod flip_active_view_tests;
 
 #[cfg(test)]
+#[path = "close_command_one_view_tests.rs"]
+mod close_command_one_view_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_inactive_right_click_tests.rs"]
 mod eyedropper_inactive_right_click_tests;
 

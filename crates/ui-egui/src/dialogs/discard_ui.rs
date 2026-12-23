@@ -108,10 +108,60 @@ fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     true
 }
 
-/// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). Returns whether it did.
+/// A `file.close` that names neither a document nor what to do with its changes closes the active view.
+fn closes_the_active_view(id: &str, params: &Value) -> bool {
+    id == "file.close" && ["document", "save"].iter().all(|key| params.get(key).is_none_or(Value::is_null))
+}
+
+/// Whether `id` would close one of two views of a document while its Perspective Crop quad is pending. Both views stay
+/// then, as after the tab's close button, and the command is refused.
+pub(crate) fn kept_by_perspective_crop(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
+    closes_the_active_view(id, params) && crate::canvas::document_windows::perspective_crop_keeps_active_view(app)
+}
+
+/// Why `id`, a Close of the active view, must not go on, `None` when it may. The window's next tab shows another
+/// document, which the close makes active, and a Free Transform open on this view's document would be applied (or
+/// dropped, when refused) as that switch happens. An interactive Close applies it first and stops, both views staying,
+/// when it stays open (refused, still being applied, or a question about it open), so the user can go on editing. A
+/// control client or synthetic input did not authorize that edit with its Close: it is refused with the box untouched,
+/// and the client applies or cancels the transform itself. A refusal is an error, not a reply that closed nothing.
+pub(crate) fn view_close_refusal(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<String> {
+    if !closes_the_active_view(id, params) || app.discard.is_some() || !crate::canvas::document_windows::close_hands_over_to_another_document(app) {
+        return None;
+    }
+    let active = app.active_doc_id().ok();
+    if app.control_invoked || app.automation_input {
+        // An unchanged box counts too: on a smart object, applying it adds a history step.
+        let open_here = active.is_some() && crate::transform_tool::transform_document(app) == active;
+        return open_here.then(|| tl!("Free Transform is open; apply or cancel it before closing this view.").into());
+    }
+    if active != crate::transform_tool::unsaved_transform(app) {
+        return None;
+    }
+    let asked = crate::dialogs::live_shape_prompt::open_question(app);
+    crate::transform_tool::commit(app);
+    if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(app).is_some() {
+        Some(tl!("Answer the open question first.").into())
+    } else if crate::transform_tool::committing(app).is_some() {
+        Some(tl!("Free Transform is still being applied; try again when it has finished.").into())
+    } else if app.ui.transform.is_some() {
+        // The refusal's reason is in the status line already.
+        Some(if app.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { app.ui.status.clone() })
+    } else {
+        None
+    }
+}
+
+/// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
+        return true;
+    }
+    // Close without a document named closes the active view. One of two views of a document (New Window for Document)
+    // closes alone and discards nothing, so nothing asks (#28425). While a question is open every view stays.
+    // A hand-over to another document with a Free Transform open was settled or refused before (`view_close_refusal`).
+    if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
     let (target, docs) = discarded(app, id, params);
