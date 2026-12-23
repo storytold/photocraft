@@ -143,3 +143,15 @@ fn a_fraction_of_a_pixel_is_cut_off() {
         assert!(expand_octagon(&m, W, H, r) == expand_octagon(&m, W, H, whole), "{r} px differs from {whole} px");
     }
 }
+
+#[test]
+fn invalid_input_gives_nothing_and_an_enormous_radius_ends() {
+    for r in [-1.0, f32::NAN, f32::INFINITY] {
+        assert!(expand_octagon(&[1.0], 1, 1, r).is_empty(), "{r} px");
+    }
+    for (w, h) in [(2, 2), (0, 1), (usize::MAX, 2)] {
+        assert!(expand_octagon(&[1.0], w, h, 2.0).is_empty(), "{w} x {h}");
+    }
+    // A negative zero sends the filter through its path of one pass per pixel.
+    assert_eq!(expand_octagon(&[-0.0, 1.0, 0.0], 3, 1, f32::MAX), [1.0; 3]);
+}

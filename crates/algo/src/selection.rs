@@ -1592,7 +1592,8 @@ pub fn expand_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
         return Vec::new();
     }
-    crate::matting::morph(m, w, h, r as usize, true)
+    // The octagon covers the whole buffer by then.
+    crate::matting::morph(m, w, h, (r as usize).min(w + h), true)
 }
 
 /// Shrinks the selection by `r` pixels.
