@@ -127,7 +127,7 @@ fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
     h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
     h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Brush);
