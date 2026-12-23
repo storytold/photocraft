@@ -31,6 +31,7 @@ pub mod content_aware;
 pub mod convolution;
 pub mod coverage;
 mod cutout;
+pub mod deflare;
 mod denoise;
 pub mod dff;
 pub mod direct;

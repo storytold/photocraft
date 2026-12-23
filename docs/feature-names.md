@@ -81,3 +81,16 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Reduce Lens Flare (filter.reduceLensFlare)
+
+Filter › Reduce Lens Flare… fades lens ghosts and streaks inside a selection. The name describes
+that in ordinary words, follows Filter › Noise › Reduce Noise and is the opposite of Filter ›
+Render › Lens Flare.
+
+Check of 2026-12-23 (standards/naming.md rule 4): no mark containing "Flare" on the reference
+application owner's published trademark list (as of 2026-05-21). TMview, which includes the USPTO and
+EUIPO registers, finds no mark named "Reduce Lens Flare". It finds four that contain "lens flare" (a
+shop, a TV name, a phone app for historical photographs and an ended German one); none is for editing
+photographs. Photo editors and tutorials use the words descriptively for the optical effect. The WIPO
+Global Brand Database was not searched. This is a naming record, not a legal determination.
