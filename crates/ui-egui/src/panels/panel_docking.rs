@@ -624,10 +624,12 @@ impl DockPanels<String> for Panels<'_> {
         tab_rows(self.app)
     }
 
-    /// A panel whose menu ends with its closing rows (`PanelEntry::closing_rows_only`) keeps only the dock's Close and
-    /// Close Tab Group; every other panel keeps every row the dock shows.
+    /// A panel whose menu ends with its closing rows (`PanelEntry::closing_rows_only`, and Properties while it lists a
+    /// Posterize layer's rows, #25890) keeps only the dock's Close and Close Tab Group; every other panel keeps every
+    /// row the dock shows.
     fn show_dock_menu_command(&self, panel: &String, command: DockCommands) -> bool {
-        let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
+        let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only)
+            || (panel == "properties" && super::properties::masks_flyout::closing_rows_only(self.app));
         !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
     }
 }
