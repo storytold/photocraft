@@ -691,9 +691,10 @@ fn windows_unc_root_writes_and_exports_when_supported() {
     workspace.write_stream("sub/streamed.png", &mut |w| w.write_all(&[7u8; 1 << 20])).unwrap();
     assert_eq!(std::fs::metadata(inside.join("sub/streamed.png")).unwrap().len(), 1 << 20);
     assert!(temp_files(&inside.join("sub")).is_empty());
-    // A missing parent is still an error, with nothing left behind, as on every other root.
-    assert!(workspace.write("missing/out.png", b"no parent").is_err());
-    assert!(!inside.join("missing").exists());
+    // Missing parents are created, as on every other root, with no temporary file left behind.
+    workspace.write("missing/out.png", b"new parent").unwrap();
+    assert_eq!(std::fs::read(inside.join("missing/out.png")).unwrap(), b"new parent");
+    assert!(temp_files(&inside.join("missing")).is_empty());
 
     let mut export = workspace.export_sequence("frames/nested").unwrap();
     export.write("clip_0000.png", b"frame").unwrap();

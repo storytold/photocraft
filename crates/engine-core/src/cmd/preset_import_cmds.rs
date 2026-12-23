@@ -914,7 +914,7 @@ mod tests {
         let builtin = s.tools.presets.iter().filter(|p| p.builtin).count();
         let long = format!("{}x extra", "筆".repeat(85));
         let base = format!("{}x", "筆".repeat(85));
-        let sibling = format!("{} (2)", "筆".repeat(84));
+        let sibling = format!("{} 2", "筆".repeat(84));
 
         let first = s.execute("brush.presets.importAbr", json!({"data": data, "group": long})).unwrap();
         assert_eq!(first["group"].as_str(), Some(base.as_str()));
