@@ -33,6 +33,11 @@ fn preserve_details_is_refused_alone_in_a_batch_and_in_the_section() {
         assert!(error.contains(PATH) && error.contains("preserveDetails"), "{params}: {error}");
         assert_eq!(s.prefs().general.image_interpolation, Interpolation::Bilinear, "{params}: the stored method stays");
     }
+    // The section as a list of its values, inside the whole preferences, names no method to check: refused as a whole.
+    let params = json!({"path": "", "value": {"general": ["adobe", "preserveDetails"]}});
+    let error = s.execute("prefs.set", params).unwrap_err().to_string();
+    assert!(error.contains("`general` needs an object"), "{error}");
+    assert_eq!(s.prefs().general.image_interpolation, Interpolation::Bilinear);
 }
 
 #[test]
