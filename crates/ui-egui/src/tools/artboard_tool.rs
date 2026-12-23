@@ -527,6 +527,9 @@ mod artboard_label_alt_copy_tests;
 #[path = "artboard_label_drag_history_tests.rs"]
 mod artboard_label_drag_history_tests;
 #[cfg(test)]
+#[path = "artboard_label_shift_constrain_tests.rs"]
+mod artboard_label_shift_constrain_tests;
+#[cfg(test)]
 #[path = "artboard_move_readout_tests.rs"]
 mod artboard_move_readout_tests;
 #[cfg(test)]
