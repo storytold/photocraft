@@ -36,12 +36,11 @@ fn a_saved_master_off_hides_both_guide_kinds_until_the_first_click() {
 
 #[test]
 fn restored_guide_kinds_drive_the_master_and_keep_other_extras_and_snap_settings() {
-    let app = restored(json!({"show": {"canvasGuides": false}}));
+    let app = restored(json!({"boardGuides": true, "show": {"canvasGuides": false}}));
     assert_eq!(flags(&app), (false, true, Some(true)));
-    assert!(app.ui.extras.guides);
-    assert!(!crate::guide_select::interactive(&app), "Canvas Guides are hidden");
+    assert!(app.ui.extras.guides && crate::guide_select::interactive(&app));
 
-    let app = restored(json!({"guides": true, "show": {"artboardGuides": false}}));
+    let app = restored(json!({"guides": true, "boardGuides": false}));
     assert_eq!(flags(&app), (true, false, Some(true)));
     assert!(app.ui.extras.guides && crate::guide_select::interactive(&app));
 
@@ -56,9 +55,33 @@ fn restored_guide_kinds_drive_the_master_and_keep_other_extras_and_snap_settings
     assert!(!app.ui.extras.snap && !app.ui.view.snap_to.guides && !app.ui.view.snap_to.layers && app.ui.view.snap_to.grid);
 }
 
+/// #26787: a board's guides used to follow Canvas Guides whatever Artboard Guides said, so an old save restores what the
+/// user saw, not the flag that did nothing.
+#[test]
+fn an_old_save_shows_artboard_guides_as_it_showed_canvas_guides() {
+    for canvas in [true, false] {
+        for artboard in [true, false] {
+            let app = restored(json!({"show": {"canvasGuides": canvas, "artboardGuides": artboard}}));
+            assert_eq!(flags(&app), (canvas, canvas, Some(canvas)), "saved Canvas Guides {canvas}, Artboard Guides {artboard}");
+        }
+    }
+}
+
+#[test]
+fn both_guide_kinds_survive_a_restart_on_their_own() {
+    for (canvas, artboard) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut app = restored(Value::Null);
+        let ctx = app.ctx().clone();
+        app.set_show_guide_kinds(canvas, artboard);
+        crate::view_cmds::persist(&mut app, &ctx);
+        let app = restored(app.session.prefs().view_extras.clone());
+        assert_eq!(flags(&app), (canvas, artboard, Some(canvas || artboard)));
+    }
+}
+
 #[test]
 fn absent_or_malformed_saved_guide_settings_keep_the_defaults() {
-    for saved in [Value::Null, json!([false]), json!({"guides": "false", "show": {"canvasGuides": "false", "artboardGuides": null}})] {
+    for saved in [Value::Null, json!([false]), json!({"guides": "false", "boardGuides": 0, "show": {"canvasGuides": "false"}})] {
         let app = restored(saved);
         assert_eq!(flags(&app), (true, true, Some(true)));
         assert!(app.ui.extras.guides && crate::guide_select::interactive(&app));
@@ -129,6 +152,24 @@ fn with_only_canvas_guides_guides_toggles_canvas_guides() {
     }
 }
 
+/// #26787: with every guide on a board, no click on Guides leaves it checked with nothing drawn.
+#[test]
+fn with_only_artboard_guides_guides_toggles_artboard_guides() {
+    for canvas in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
+        app.run("layer.new.artboard", json!({"rect": [50, 50, 100, 100]})).unwrap();
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": 80})).unwrap();
+        app.set_show_guide_kinds(canvas, true);
+        for enabled in [false, true, false] {
+            assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(enabled));
+            assert_eq!(flags(&app), (canvas, enabled, Some(enabled)));
+            assert_eq!(crate::rulers::is_drawn(&app, true, 80.0), enabled);
+        }
+    }
+}
+
 #[test]
 fn canvas_and_artboard_guides_stay_plain_toggles() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -155,10 +196,13 @@ fn guides_is_unchecked_when_canvas_guides_was_turned_off_in_a_canvas_only_docume
     app.ui.view.show.artboard_guides = true;
     assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(false));
 
-    // A document with guides inside an artboard: Artboard Guides draws nothing, so no guide shows.
+    assert_eq!(checked(&app, GUIDES), Some(false));
+
+    // A guide inside an artboard is shown by Artboard Guides, which that click left on (#26787).
     app.run("layer.new.artboard", json!({"rect": [50, 50, 100, 100]})).unwrap();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 80})).unwrap();
-    assert_eq!(checked(&app, GUIDES), Some(false));
+    assert_eq!(checked(&app, GUIDES), Some(true));
+    assert!(crate::guide_select::interactive(&app), "the artboard guide takes clicks");
     assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(true));
     assert_eq!(checked(&app, GUIDES), Some(true));
 }

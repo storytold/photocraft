@@ -233,7 +233,7 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
     for fixed_key in ["layerEdges", "slices", "selectionEdges", "targetPath"] {
         assert!(saved["show"].get(fixed_key).is_none(), "fixed-default {fixed_key} must not persist: {saved}");
     }
-    assert_eq!(saved["show"]["artboardGuides"], json!(false), "last-set Artboard Guides persists: {saved}");
+    assert_eq!(saved["boardGuides"], json!(false), "last-set Artboard Guides persists: {saved}");
 
     // Close all documents and create Doc C: still takes the last setting.
     for index in [1, 0] {

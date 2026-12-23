@@ -169,22 +169,12 @@ pub(super) fn snap_slot<'a>(s: &'a mut SnapTo, key: &str) -> Option<&'a mut bool
     })
 }
 
-/// Every [`show_slot`] key.
-const SHOW_KEYS: [&str; 13] = [
-    "layerEdges",
-    "selectionEdges",
-    "targetPath",
-    "pixelGrid",
-    "smartGuides",
-    "brushPreview",
-    "slices",
-    "notes",
-    "mesh",
-    "editPins",
-    "count",
-    "canvasGuides",
-    "artboardGuides",
-];
+/// The saved flag of Artboard Guides, kept only when it differs from Canvas Guides (#26787).
+const BOARD_GUIDES: &str = "boardGuides";
+
+/// Every [`show_slot`] key saved under `show`: all but `artboardGuides`, saved as [`BOARD_GUIDES`].
+const SHOW_KEYS: [&str; 12] =
+    ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides"];
 
 /// Every [`snap_slot`] key.
 const SNAP_KEYS: [&str; 5] = ["guides", "grid", "layers", "slices", "documentBounds"];
@@ -223,6 +213,9 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if defaults.guides() != def.guides {
         m.insert("guides".into(), Value::Bool(defaults.guides()));
     }
+    if defaults.artboard_guides != defaults.canvas_guides {
+        m.insert(BOARD_GUIDES.into(), Value::Bool(defaults.artboard_guides));
+    }
     let last_snap = app.ui.document_snap.last_toggle;
     if last_snap != def.snap {
         m.insert("snap".into(), Value::Bool(last_snap));
@@ -236,7 +229,6 @@ fn remembered(app: &PhotocraftApp) -> Value {
     persisted_show.slices = def_show.slices;
     persisted_show.smart_guides = defaults.smart_guides;
     persisted_show.canvas_guides = defaults.canvas_guides;
-    persisted_show.artboard_guides = defaults.artboard_guides;
     if let Some(show) = changed_flags(persisted_show, def_show, &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
     }
@@ -295,13 +287,12 @@ pub fn restore(app: &mut PhotocraftApp) {
             *slot = on;
         }
     }
-    // Older preferences kept the two Show flags even when the separate master hid both kinds. Guides is now off only
-    // with Canvas Guides off, so a saved Canvas Guides that is off keeps Artboard Guides as saved: Guides turned off
-    // in a canvas-only document leaves Artboard Guides on (#18903).
-    if flag("guides") == Some(false) && show.canvas_guides {
+    // Older preferences kept Canvas Guides on even when the separate master hid the guides.
+    if flag("guides") == Some(false) {
         show.canvas_guides = false;
-        show.artboard_guides = false;
     }
+    // Before #26787 a board's guides followed Canvas Guides, whatever `artboardGuides` said.
+    show.artboard_guides = flag(BOARD_GUIDES).unwrap_or(show.canvas_guides);
     app.ui.extras.guides = show.canvas_guides || show.artboard_guides;
     app.ui.document_show.defaults.smart_guides = show.smart_guides;
     app.ui.document_show.defaults.canvas_guides = show.canvas_guides;

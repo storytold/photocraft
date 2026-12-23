@@ -139,7 +139,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// New Guide's OK: a refused position opens the dialog again with what was typed and the engine's message.
 fn confirm_new(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     let values = values_of(guide, GuideColor::default());
-    match app.run(COMMAND, params(&values, None)) {
+    match crate::canvas::rulers::run_adding_guides(app, COMMAND, params(&values, None)) {
         Ok(_) => Ok(()),
         Err(error) => {
             let mut again = new_dialog(app, values);
@@ -186,6 +186,10 @@ fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     };
     if let Some(i) = index {
         crate::guide_select::select(app, to, i);
+        // A guide moved onto or off a board stays shown.
+        if let Some(guide) = app.ui.selected_guide {
+            crate::rulers::reveal_kind_at(app, guide.vertical, guide.position);
+        }
     }
     Ok(())
 }

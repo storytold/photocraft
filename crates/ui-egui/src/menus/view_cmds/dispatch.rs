@@ -8,7 +8,7 @@ use super::arrange::{arrange, command as arrange_command, layout_checked};
 use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
-use super::{LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
+use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
 const PANEL_IDS: [&str; 27] = [
@@ -121,9 +121,9 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
     match key {
         "selectionEdges" => doc.selection.is_some() && !session(),
         "targetPath" => path_targeted(app, doc) && !session(),
-        "guides" | "canvasGuides" => !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty(),
-        // Documents have no artboard guides yet.
-        "artboardGuides" => false,
+        "guides" => GuideKinds::among(doc, &doc.guides).any(),
+        "canvasGuides" => GuideKinds::among(doc, &doc.guides).canvas,
+        "artboardGuides" => GuideKinds::among(doc, &doc.guides).artboard,
         "count" => doc.measurement.count_total() > 0,
         "notes" => !doc.notes.is_empty(),
         "mesh" => pin_warp(),
@@ -315,11 +315,14 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
-    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
-    // alone, so with it off none shows (#18903).
+    // The flag of a kind the document lacks does not tick Guides while no guide shows (#18903).
     if id == "view.show.guides" {
-        let show = app.active_show();
-        return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
+        let (show, held) = (app.active_show(), super::held_guide_kinds(app));
+        return Some(match (held.canvas, held.artboard) {
+            (true, false) => show.canvas_guides,
+            (false, true) => show.artboard_guides,
+            _ => show.canvas_guides || show.artboard_guides,
+        });
     }
     if id == TILE_BOUNDS {
         return Some(active_tile_bounds_shown(app));

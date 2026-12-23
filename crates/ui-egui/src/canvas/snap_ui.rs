@@ -21,6 +21,7 @@ use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, st
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
+use crate::canvas::rulers::GuideKinds;
 use crate::state::Tool;
 
 /// What the cached targets were built from.
@@ -47,6 +48,8 @@ struct Key {
     skip_locked: bool,
     /// Selected pixels move, which snap to no other layer (see [`Scope::floating`]).
     floating: bool,
+    /// Which kinds of guide are targets: the View › Show flags change them without a document edit (#26787).
+    guide_kinds: GuideKinds,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -187,7 +190,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let show = app.document_show(doc);
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
-    o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
+    o.guides = st.guides && GuideKinds::shown(app, doc).any();
     o.grid = st.grid && app.grid_visible(doc);
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
@@ -279,13 +282,15 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
 }
 
 /// What `build` does besides the document's own targets: equal-spacing pulls, the slices' edges, and leaving
-/// out layers locked with Lock All or, for floating pixels, every layer but the canvas and the boards.
+/// out layers locked with Lock All, guides of a hidden kind or, for floating pixels, every layer but the canvas and the
+/// boards.
 #[derive(Clone, Copy)]
 struct BuildFlags {
     equal_gaps: bool,
     slices: bool,
     skip_locked: bool,
     floating: bool,
+    guide_kinds: GuideKinds,
 }
 
 fn build(
@@ -294,11 +299,11 @@ fn build(
     exclude: &[LayerId],
     grid: (Point, Vec2),
     start: Option<[f64; 4]>,
-    BuildFlags { equal_gaps, slices, skip_locked, floating }: BuildFlags,
+    BuildFlags { equal_gaps, slices, skip_locked, floating, guide_kinds }: BuildFlags,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
-    let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
+    let guides = guide_kinds.guides_in(doc).into_iter().map(|(vertical, position)| (if vertical { Axis::Y } else { Axis::X }, position));
     // Layer and selection edges snap a box beside them too, as in the reference application: their spans only shape
     // the drawn smart guide.
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
@@ -438,6 +443,7 @@ fn targets_from(
     });
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
     let skip_locked = path_drag || skip_locked(app, idx);
+    let guide_kinds = GuideKinds::shown(app, Some(st.doc.id));
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -451,6 +457,7 @@ fn targets_from(
         boards_only,
         skip_locked,
         floating,
+        guide_kinds,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
@@ -464,7 +471,7 @@ fn targets_from(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_locked, floating }));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_locked, floating, guide_kinds }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::rulers::GuideKinds;
 
 mod actual_size;
 mod arrange;
@@ -34,23 +35,10 @@ pub use options::{persist, pixel_aspect_ratio, restore};
 /// Overlay commands still available to Properties, custom shortcuts and automation.
 pub(crate) const OVERLAY_COMMANDS_WITHOUT_MENU_ROWS: &[(&str, &str)] = &[("view.show.pixelGrid", "Pixel Grid"), ("view.show.brushPreview", "Brush Preview")];
 
-/// Whether the active document has any guide. Every guide of a document is drawn by Canvas Guides alone; Artboard
-/// Guides draws nothing of its own.
-pub(super) fn document_has_guides(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|active| !active.doc.guides.vertical.is_empty() || !active.doc.guides.horizontal.is_empty())
-}
-
-pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
-    let Some(active) = app.session.active() else { return false };
-    let guides = &active.doc.guides;
-    // Guides share one document list. As in Clear Selected Artboard Guides, a guide is
-    // associated with an artboard when its position falls strictly inside that board.
-    (!guides.vertical.is_empty() || !guides.horizontal.is_empty())
-        && !active.doc.layers.iter().filter_map(photocraft_doc::Layer::artboard).any(|board| {
-            let rect = board.rect;
-            guides.vertical.iter().any(|&x| f64::from(rect.x0) < x && x < f64::from(rect.x1))
-                || guides.horizontal.iter().any(|&y| f64::from(rect.y0) < y && y < f64::from(rect.y1))
-        })
+/// The kinds of guide the active document holds. While it holds one kind, View › Show › Guides follows that kind's entry
+/// alone (#18903, #26787).
+pub(super) fn held_guide_kinds(app: &PhotocraftApp) -> GuideKinds {
+    app.session.active().map(|st| GuideKinds::among(&st.doc, &st.doc.guides)).unwrap_or_default()
 }
 
 /// View › Show flags (Photoshop defaults).
