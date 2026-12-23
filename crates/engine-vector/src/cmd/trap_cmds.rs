@@ -117,7 +117,7 @@ mod tests {
         s.execute("file.new", json!({"width": 8, "height": 4, "mode": "cmyk"})).unwrap();
         paint_halves(&mut s);
 
-        let r = s.execute("image.trap", json!({"width": 1})).unwrap();
+        let r = s.execute("image.trap", json!({"width": 2})).unwrap();
         assert_eq!(r["trapped"], true);
         // The seam now has overlapping inks.
         let st = s.active().unwrap();
