@@ -245,14 +245,6 @@ fn rgb8(state: &photocraft_engine::DocState) -> bool {
     state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
 }
 
-/// Whether `tool` would paint the pixels of the active group or artboard (#13090), shown, hidden or locked, in any
-/// mode and depth. A targeted mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its
-/// crosshair, and the Adjustment Brush paints a new layer's mask.
-pub(super) fn group_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
-    let paints = (tool.is_brushlike() && tool != Tool::AdjustmentBrush) || matches!(tool, Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye);
-    paints && crate::brush_refusal::group_pixels_targeted(app)
-}
-
 /// Whether a lock keeps `tool` from painting the pixels of the active pixel layer (#28277), in any mode and depth: Lock
 /// All on the layer or a group around it, also while hidden, for every painting tool; Lock Image Pixels on the shown
 /// layer or a group around it (an artboard's was not measured) for the tools measured with it. The Gradient makes a
@@ -301,6 +293,14 @@ pub(crate) fn lock_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
 fn all_and_pixel_locks(doc: &photocraft_doc::Document, path: &[usize]) -> (bool, bool) {
     let chain = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?));
     chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())))
+}
+
+/// Whether `tool` would paint the pixels of the active group or artboard (#13090), shown, hidden or locked, in any
+/// mode and depth. A targeted mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its
+/// crosshair, and the Adjustment Brush paints a new layer's mask.
+pub(super) fn group_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let paints = (tool.is_brushlike() && tool != Tool::AdjustmentBrush) || matches!(tool, Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye);
+    paints && crate::brush_refusal::group_pixels_targeted(app)
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
