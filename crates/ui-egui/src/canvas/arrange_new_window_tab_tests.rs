@@ -82,6 +82,8 @@ fn near(a: f32, b: f32) -> bool {
 
 #[test]
 fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
+    // The tab titles are written with the shared number format, which another test sets for its own run.
+    let _format = crate::i18n::lock_shared_number_format();
     let mut h = six_documents();
     assert_eq!(tab_names(&h), ["W1", "W2", "W3", "W4", "W5", "W6"]);
     invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -89,7 +91,8 @@ fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
     let tabs = strip_tabs(&h);
     eprintln!("tabs after New Window: {tabs:?}");
     assert_eq!(tab_names(&h), ["W1", "W1", "W2", "W3", "W4", "W5", "W6"], "both W1 tabs show, side by side: {tabs:?}");
-    assert!(tabs[0].starts_with("W1 @ 66.7% (RGB/8)") && tabs[1].starts_with("W1 @ 100% (RGB/8)"), "the same title, each with its zoom: {tabs:?}");
+    let original = format!("W1 @ {}% (RGB/8)", crate::i18n::framework_i18n().format().number_ungrouped(66.7, 1));
+    assert!(tabs[0].starts_with(&original) && tabs[1].starts_with("W1 @ 100% (RGB/8)"), "the same title, each with its zoom: {tabs:?}");
     let app = h.state();
     assert_eq!(docked_view_keys(app).iter().map(|(_, key)| *key).take(2).collect::<Vec<_>>(), [first, second], "the new tab right after the original");
     assert_eq!(main_canvas_key(app), Some(second), "the new tab is the selected one");

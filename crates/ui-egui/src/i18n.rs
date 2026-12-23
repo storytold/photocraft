@@ -75,6 +75,15 @@ pub(crate) fn framework_i18n_in_number_region(tag: &str) -> craft::i18n::I18n {
     i18n
 }
 
+/// Held by a test that changes the shared [`framework_i18n`] number format, and by one that renders text with it and then
+/// compares that text with the format's own output, so the format cannot change between the two. A test that panicked
+/// while holding it does not stop the others.
+#[cfg(test)]
+pub(crate) fn lock_shared_number_format() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// One UI language PhotoCraft offers, when its catalogs are embedded: what the app needs beyond
 /// them. Its name and translations come from craft-i18n.
 pub struct LangInfo {
