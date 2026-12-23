@@ -610,14 +610,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = if has_clear && pal.len() < 256 {
-            pal.push([255, 255, 255]);
-            Some(pal.len() - 1)
-        } else {
-            None
-        };
+        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
+        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        if transparent.is_some() {
+            // It holds the matte colour, which shows wherever transparency is ignored.
+            pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
+        }
         let index_background = transparent.is_some() && kind == PaletteKind::Exact;
         single_layer(
             doc,
@@ -1095,3 +1095,7 @@ mod image_mode_gray16_special_modes_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_transparent_entry_tests.rs"]
+mod mode_indexed_transparent_entry_tests;
