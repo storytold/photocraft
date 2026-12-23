@@ -94,6 +94,26 @@ fn the_other_panes_stay_as_two_even_columns() {
     assert_eq!(app.session.active_index(), Some(index(&h, "W4")), "W4 stays active");
 }
 
+/// The floated document stays the active one, so no pane is: a click on the first pane's canvas activates its document.
+#[test]
+fn a_click_on_the_first_pane_activates_it_while_the_active_document_floats() {
+    let mut h = documents(4);
+    run(&mut h, "threeUpVertical", json!({}));
+    activate(&mut h, "W4");
+    let area = h.state().last_canvas_rect;
+    // The window floats over the right pane, clear of the pane the click goes to.
+    run(&mut h, "floatInWindow", json!({"position": [area.center().x + 60.0, area.top() + 60.0]}));
+    assert_eq!(h.state().session.active_index(), Some(index(&h, "W4")));
+    let first = pane(&h, "W1").center();
+    h.event(egui::Event::PointerMoved(first));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: first, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.active_index(), Some(index(&h, "W1")), "the clicked pane's document is active");
+}
+
 /// A pane that still holds tabs keeps its place and size, and the other panes keep the tab they show, also when the
 /// tab is dragged off.
 #[test]

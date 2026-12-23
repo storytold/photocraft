@@ -368,7 +368,8 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let heights = pane_bar_heights(app);
     let count = app.ui.document_windows.docked.len();
     let columns = app.ui.document_windows.columns().to_vec();
-    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
+    // `None` while the active document floats: then no pane is the active one, and a press on any of them activates it.
+    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key));
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
     // The panes are laid out from the dividers as this pass starts; an edit of them lands after the pass.
     let mut at = app.ui.split_at.clone();
@@ -379,7 +380,8 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
     let mut sampled = None;
     let views = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).columns(columns);
-    let out = views.active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
+    let views = views.active(active_pane.unwrap_or(0)).active_elsewhere(active_pane.is_none());
+    let out = views.pane_press(pane_press).show(ui, |ui, _| {
         for &(key, d, pane) in &panes {
             let Some(view) = view_of(app, key) else { continue };
             let canvas = PaneLayout::new(pane, heights).canvas;
