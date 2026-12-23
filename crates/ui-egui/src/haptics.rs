@@ -10,6 +10,7 @@ use craft::behavior::Axis;
 use craft::behavior::geometry::{SnapKind, SnapLine};
 pub use craft_haptics::Waveform;
 use photocraft_engine::jobs::{JobEvent, JobOutcome};
+use photocraft_raster::Surface;
 use serde_json::Value;
 
 use crate::PhotocraftApp;
@@ -52,12 +53,23 @@ fn new_alignment(before: &[Alignment], now: &[Alignment]) -> bool {
     now.iter().filter(|l| l.2 != SnapKind::Grid).any(|l| !before.iter().any(|b| same(b, l)))
 }
 
-/// Pulses for a selection command that selected something now. A command that went to the
+/// The active document's selection, to hand to [`on_selection`] after the command. The copy shares its tiles.
+pub(crate) fn selection(app: &PhotocraftApp) -> Option<Surface> {
+    app.session.active().and_then(|state| state.doc.selection.clone())
+}
+
+/// Pulses for a selection command that changed the selection from `before` and left one. A command that went to the
 /// background hasn't selected anything yet: its pulse comes when the job lands ([`on_job_event`]).
-pub(crate) fn on_selection(app: &PhotocraftApp, result: &Result<Value, String>) {
-    if result.as_ref().is_ok_and(selected_now) {
+pub(crate) fn on_selection(app: &PhotocraftApp, before: Option<&Surface>, result: &Result<Value, String>) {
+    if app.services.haptics.is_some() && selection_pulses(app, before, result) {
         play(app, Waveform::Success);
     }
+}
+
+/// Whether the command selected something: the reply alone can't tell, since a lasso that adds or subtracts nothing
+/// still reports the selection that was there.
+fn selection_pulses(app: &PhotocraftApp, before: Option<&Surface>, result: &Result<Value, String>) -> bool {
+    result.as_ref().is_ok_and(selected_now) && app.session.active().is_some_and(|state| state.doc.selection.as_ref() != before)
 }
 
 /// Pulses for a Content-Aware Move that ran, unless it went to the background: then
@@ -137,6 +149,25 @@ mod tests {
         assert!(!selected_now(&json!({"changed": false})));
         assert!(!selected_now(&json!({"selected": false})), "a lasso that intersected to nothing");
         assert!(!selected_now(&json!({"job": 4, "pending": true})), "a background job hasn't selected yet");
+    }
+
+    #[test]
+    fn a_lasso_that_leaves_the_selection_as_it_was_is_silent() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+        let mut pulses = |mode: &str, points: Value| {
+            let before = selection(&app);
+            let made = app.run("select.lasso", json!({"points": points, "mode": mode, "polygonal": true}));
+            assert!(made.is_ok(), "{mode}: {made:?}");
+            selection_pulses(&app, before.as_ref(), &made)
+        };
+        let inside = json!([[10, 10], [40, 10], [40, 40], [10, 40]]);
+        let away = json!([[60, 60], [90, 60], [90, 90], [60, 90]]);
+        assert!(pulses("replace", inside));
+        assert!(!pulses("subtract", away.clone()), "nothing there to subtract");
+        assert!(!pulses("add", json!([[60, 60], [90, 90]])), "a two-point line selects nothing");
+        assert!(pulses("add", away.clone()));
+        assert!(pulses("subtract", away));
     }
 
     #[test]

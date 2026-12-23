@@ -1002,11 +1002,12 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
+            let before = crate::haptics::selection(app);
             let made = run_result(app, "select.lasso", params);
             // A pulse on a haptic mouse as a lasso closes into a selection. The Patch and Content-Aware Move lassos
             // only outline what is dragged next.
             if matches!(tool, Tool::Lasso | Tool::PolygonLasso) {
-                crate::haptics::on_selection(app, &made);
+                crate::haptics::on_selection(app, before.as_ref(), &made);
             }
             if made.is_ok() && line && op == SelectionOperation::New {
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
