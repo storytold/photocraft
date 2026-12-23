@@ -281,3 +281,30 @@ fn texture_at_scaled_is_the_bilinear_of_the_wrapped_texels() {
         assert!((got - want).abs() < 1e-5, "({x}, {y}): {got} vs {want}");
     }
 }
+
+#[test]
+fn fine_eraser_overlapping_dabs_keep_the_same_coverage_in_repeated_tiles() {
+    let tile = Rect::new(-10, 7, 22, 31);
+    let brush = BrushSettings { size: 13.0, erase: true, pressure_size: true, ..Default::default() };
+    let stroke = crate::Stroke { brush: brush.clone(), points: vec![StrokePoint::new(6.5, 19.5, 0.1)] };
+    let dabs = crate::dabs(&stroke);
+    let dab = dabs[0];
+    assert!(dab.fine.is_some(), "the pressure-sized eraser must exercise FineDab");
+    let render = || StrokeRenderer::new(&brush, Some(PixelFormat::RGBA32F), 1.0).with_wrap(tile);
+    let mut control = render();
+    control.raster_primary_dab(&dab, control.ctx.dab_rect(&dab, false));
+    let first = control.coverage_in(tile);
+    assert!(first.iter().any(|&v| v > 0.0 && v < dab.opacity), "the dab has partially covered pixels");
+    control.raster_primary_dab(&dab, control.ctx.dab_rect(&dab, false));
+    let expected = control.coverage_in(tile);
+
+    for (dx, dy) in [(-64.0, 0.0), (32.0, 0.0), (0.0, -24.0), (0.0, 48.0), (-32.0, 24.0)] {
+        let mut repeated = render();
+        repeated.raster_primary_dab(&dab, repeated.ctx.dab_rect(&dab, false));
+        let mut alias = dab;
+        alias.center.x += dx;
+        alias.center.y += dy;
+        repeated.raster_primary_dab(&alias, repeated.ctx.dab_rect(&alias, false));
+        assert_eq!(repeated.coverage_in(tile), expected, "overlapping fine dabs in the repeat at ({dx}, {dy}) must match in-tile coverage");
+    }
+}

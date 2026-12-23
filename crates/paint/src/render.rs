@@ -1594,12 +1594,19 @@ impl StrokeRenderer {
         // pixel and the stroke darkens its own rim when composited, not every dab's.
         let wet = self.ctx.brush.wet_edges;
         self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        let wrap = self.wrap.filter(|tile| !tile.contains_rect(&rect));
         if dab.fine.is_some() && !rect.is_empty() {
             // `accumulate` adds `v · (ceiling − c)`: the share that lifts `c` to this dab's own
             // strength, so overlapping dabs leave the strongest one.
             for (row, y) in self.scratch.chunks_exact_mut(rect.width() as usize).zip(rect.y0..) {
                 for (v, x) in row.iter_mut().zip(rect.x0..) {
-                    let room = dab.opacity - self.cov.get(x, y);
+                    // Wrapped coverage is stored in the canonical tile, including prior dabs.
+                    let (cx, cy) = wrap.map_or((x, y), |tile| {
+                        let canonical =
+                            |p: i32, origin: i32, size: u32| (i64::from(origin) + (i64::from(p) - i64::from(origin)).rem_euclid(i64::from(size))) as i32;
+                        (canonical(x, tile.x0, tile.width()), canonical(y, tile.y0, tile.height()))
+                    });
+                    let room = dab.opacity - self.cov.get(cx, cy);
                     *v = if room > 0.0 { (1.0 - (1.0 - *v) * dab.opacity / room).max(0.0) } else { 0.0 };
                 }
             }
@@ -1613,7 +1620,7 @@ impl StrokeRenderer {
             _ => None,
         };
         let depth = wet.then_some(self.depth_scratch.as_slice());
-        if let Some(tile) = self.wrap.filter(|tile| !tile.contains_rect(&rect)) {
+        if let Some(tile) = wrap {
             accumulate_wrapped(&mut self.cov, tile, rect, &self.scratch, dab.opacity, col, depth);
         } else {
             self.cov.accumulate(rect, &self.scratch, dab.opacity, col, depth);
