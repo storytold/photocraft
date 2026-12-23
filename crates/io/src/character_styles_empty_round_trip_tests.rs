@@ -108,8 +108,13 @@ fn text_in_a_style_looks_the_same_after_the_round_trip() {
 /// `text` 48 pt with `leading_pt`, in a file whose one named sheet is `sheet`, given the normal
 /// sheet's data; the attributes the style is read with.
 fn attrs_read_from(leading_pt: Option<f32>, sheet: impl FnOnce(&E) -> E) -> Value {
+    attrs_read_next_to(CharStyle { font_family: "Inter".into(), size_pt: 48.0, leading_pt, ..Default::default() }, sheet)
+}
+
+/// As [`attrs_read_from`], with the text in `style`.
+fn attrs_read_next_to(style: CharStyle, sheet: impl FnOnce(&E) -> E) -> Value {
     let mut t = TextLayer { text: "text".into(), ..Default::default() };
-    t.runs = vec![TextRun { len: 4, style: CharStyle { font_family: "Inter".into(), size_pt: 48.0, leading_pt, ..Default::default() } }];
+    t.runs = vec![TextRun { len: 4, style }];
     t.sync_summary();
     let mut tysh = parse_tysh(&build_tysh(&t, 72.0, None).unwrap()).unwrap();
     let mut engine = read_engine_data(&tysh.text).unwrap();
@@ -167,4 +172,22 @@ fn a_leading_without_its_mode_takes_the_mode_of_the_normal_sheet() {
     };
     assert_eq!(read(Some(60.0)), json!({"leading_pt": 30.0}));
     assert_eq!(read(None), json!({"leading_pt": null}), "automatic, as in the normal sheet");
+}
+
+/// Only the leading's mode comes from the normal sheet: a feature the normal sheet turns on is not
+/// one the style sets.
+#[test]
+fn a_style_does_not_take_the_features_of_the_normal_sheet() {
+    let swash = CharStyle {
+        font_family: "Inter".into(),
+        size_pt: 48.0,
+        features: vec![photocraft_doc::text::FontFeature { tag: "swsh".into(), value: 1 }],
+        ..Default::default()
+    };
+    let read = attrs_read_next_to(swash, |_| {
+        let mut data = E::dict();
+        data.set("StylisticAlternates", E::Bool(true));
+        named_sheet(data, Some(0))
+    });
+    assert_eq!(read, json!({"features": [{"tag": "salt", "value": 1}]}));
 }

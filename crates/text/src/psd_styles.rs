@@ -129,14 +129,23 @@ const COMPLETE_SHEET: [&str; 16] = [
 /// The attributes the character style of the named `sheet` sets: those its data holds. `None` for
 /// a sheet that does not say: a complete one of an earlier version, and one without the `Parent`
 /// PhotoCraft writes (what a foreign sheet means by an entry equal to the normal sheet's isn't known).
-/// The mode of a leading comes from the normal sheet's data, `base`, where the sheet leaves it out.
+/// The mode of a leading comes from the normal sheet's data, `base`, where the sheet leaves it out;
+/// no other entry is taken from `base`.
 fn set_attrs(sheet: &E, base: Option<&E>, fonts: &[String], k: f32) -> Option<StyleAttrs> {
     let data = sheet.get("StyleSheetData").filter(|_| sheet.get("Parent").is_some())?;
     let E::Dict(entries) = data else { return None };
     if COMPLETE_SHEET.iter().all(|key| data.get(key).is_some()) {
         return None;
     }
-    let read = char_attrs(&char_style(&[base], data, fonts, k));
+    // Only the leading's mode comes from the normal sheet: any other entry the named sheet lacks
+    // is not set by the style, and must not reach an attribute it shares (the features list).
+    let mut own = data.clone();
+    if own.get("AutoLeading").is_none()
+        && let Some(mode) = base.and_then(|b| b.get("AutoLeading"))
+    {
+        own.set("AutoLeading", mode.clone());
+    }
+    let read = char_attrs(&char_style(&[], &own, fonts, k));
     let defaults = char_attrs(&CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() });
     let mut set = StyleAttrs::new();
     let mut take = |attr: &str| {
