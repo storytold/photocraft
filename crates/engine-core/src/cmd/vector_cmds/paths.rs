@@ -695,6 +695,10 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
+        // A Bitmap document holds black or white only, as Edit > Fill keeps it (#17475): opacity is an on/off threshold
+        // at 50 % (Dissolve keeps its odds), and the filled pixels are snapped to black or white (#29262).
+        let bitmap = doc.mode == photocraft_color::ColorMode::Bitmap;
+        let opacity = if bitmap && mode != BlendMode::Dissolve { if opacity >= 0.5 { 1.0 } else { 0.0 } } else { opacity };
         let locks = doc.effective_locks(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
@@ -703,6 +707,9 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
         paint_coverage(surf, area, &cov, src, opacity, mode, lock);
+        if bitmap {
+            crate::pixel_fill::snap_black_white(surf, area, None)?;
+        }
         Ok(())
     })?;
     Ok(Value::Null)
