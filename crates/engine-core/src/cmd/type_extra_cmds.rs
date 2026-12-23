@@ -880,6 +880,19 @@ fn detach_from_path(s: &mut Session, p: &Value) -> Result<Value> {
 fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.warpText";
     let style = p.get("style").and_then(Value::as_str).unwrap_or("arc");
+    // Warp Text can't make a Cylinder, only keep the one Edit > Transform > Warp gave the layer (#28577).
+    if photocraft_geom::warp::WarpStyle::parse(style) == Some(photocraft_geom::warp::WarpStyle::Cylinder) {
+        let mut kept = None;
+        with_text_targets(s, p, "Warp Text", |t, _| {
+            if !t.warp.as_ref().is_some_and(photocraft_text::warp::is_cylinder) {
+                let msg = "only a layer that has a cylinder keeps it: edit.transform.warp gives type a cylinder".into();
+                return Err(EngineError::BadParams { cmd: cmd.into(), msg });
+            }
+            kept = t.warp.clone();
+            Ok(())
+        })?;
+        return Ok(json!({"warp": kept}));
+    }
     let psd =
         photocraft_text::warp::psd_style(style).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown warp style \"{style}\"") })?;
     let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(-100.0, 100.0) as f32;
@@ -889,6 +902,7 @@ fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
         horizontal_distortion: f("horizontalDistortion", 0.0),
         vertical_distortion: f("verticalDistortion", 0.0),
         horizontal: p.get("orientation").and_then(Value::as_str) != Some("vertical"),
+        ..Default::default()
     });
     let out = json!({"warp": warp});
     with_text_targets(s, p, "Warp Text", |t, _| {

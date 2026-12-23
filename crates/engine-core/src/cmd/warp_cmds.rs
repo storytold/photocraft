@@ -488,21 +488,113 @@ fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWar
         WarpStyle::None => Ok(None),
         _ if w.is_identity() => Ok(None),
         WarpStyle::Custom => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")),
-        WarpStyle::Cylinder => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")),
+        // Its values are in the document's pixels: [`type_cylinder`] stores them over the text box.
+        WarpStyle::Cylinder => Err(bad(cmd, "a cylinder on type needs the layer's text box")),
         s => Ok(Some(photocraft_doc::text::TextWarp {
             style: s.psd_name().into(),
             value: clamp(w.bend),
             horizontal_distortion: clamp(w.h_distort),
             vertical_distortion: clamp(w.v_distort),
             horizontal: !w.vertical,
+            ..Default::default()
         })),
     }
 }
 
+/// The box a type layer's warp bends (its laid-out lines, which the renderer warps over), in text
+/// space and in the document. Warp mode frames the document side, so the values of a Cylinder,
+/// which are coordinates and not percentages, mean the same on both sides (#28577).
+#[derive(Clone, Copy, Debug)]
+pub struct TypeWarpBox {
+    text: [f64; 4],
+    /// The box in the document, on whole pixels.
+    pub doc: Rect,
+    /// The layer mirrors its text left to right / top to bottom.
+    mirrored: [bool; 2],
+}
+
+/// The [`TypeWarpBox`] of `t`: through a matrix that turns or skews, the box around it. `None` for
+/// type on a path, which no warp bends, and for type with no lines.
+pub fn type_warp_box(doc: &Document, t: &photocraft_doc::TextLayer) -> Option<TypeWarpBox> {
+    if photocraft_text::warp::Warp::on_path(&t.shape).is_some() {
+        return None;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    let text = layout.bounds()?.map(f64::from);
+    let [a, b, c, d, e, f] = t.transform.m;
+    let corners = [(text[0], text[1]), (text[2], text[1]), (text[2], text[3]), (text[0], text[3])].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let r = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, p| [r[0].min(p.0), r[1].min(p.1), r[2].max(p.0), r[3].max(p.1)]);
+    if !r.iter().chain(&text).all(|v| v.is_finite()) || text[2] <= text[0] || text[3] <= text[1] {
+        return None;
+    }
+    let rect = Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+    let upright = b == 0.0 && c == 0.0;
+    (!rect.is_empty()).then_some(TypeWarpBox { text, doc: rect, mirrored: [upright && a < 0.0, upright && d < 0.0] })
+}
+
+impl TypeWarpBox {
+    /// A Cylinder's seven values carried from the box `from` onto the box `to`. The ellipses' depths
+    /// are in units of the half axis, so they follow the change of aspect. A mirrored layer swaps the
+    /// silhouettes or the edges, which leaves the cylinder's shape the same.
+    fn carry(&self, v: [f64; 7], from: [f64; 4], to: [f64; 4]) -> [f64; 7] {
+        let [mx, my] = self.mirrored;
+        let (sx, sy) = ((to[2] - to[0]) / (from[2] - from[0]), (to[3] - to[1]) / (from[3] - from[1]));
+        let x = |x: f64| if mx { to[2] - (x - from[0]) * sx } else { to[0] + (x - from[0]) * sx };
+        let y = |y: f64| if my { to[3] - (y - from[1]) * sy } else { to[1] + (y - from[1]) * sy };
+        let k = sy / sx;
+        let [left, right] = if mx { [v[2], v[0]] } else { [v[0], v[2]] }.map(x);
+        let [bottom, top] = if my { [v[3], v[1]] } else { [v[1], v[3]] }.map(y);
+        let [top_depth, bottom_depth] = if my { [-v[5] * k, -v[4] * k] } else { [v[4] * k, v[5] * k] };
+        [left, bottom, right, top, top_depth, bottom_depth, v[6]]
+    }
+
+    fn doc_f(&self) -> [f64; 4] {
+        rect_f(self.doc)
+    }
+}
+
+/// The Cylinder a type layer stores for the document-space cylinder `w`.
+fn type_cylinder(s: &Session, cmd: &str, id: LayerId, w: &Warp) -> Result<photocraft_doc::text::TextWarp> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content) else { return Err(EngineError::NoLayer(id)) };
+    let b = type_warp_box(doc, t).ok_or_else(|| bad(cmd, "a cylinder needs type with visible lines that is not on a path"))?;
+    let v: [f64; 7] = w.values.as_slice().try_into().map_err(|_| bad(cmd, CYLINDER_VALUES))?;
+    let tw = photocraft_doc::text::TextWarp {
+        style: WarpStyle::Cylinder.psd_name().into(),
+        horizontal: true,
+        values: b.carry(v, b.doc_f(), b.text).to_vec(),
+        ..Default::default()
+    };
+    // What the renderer can't draw is refused, not stored flat.
+    match photocraft_text::warp::Warp::new(&tw, b.text.map(|v| v as f32)) {
+        Some(_) => Ok(tw),
+        None => Err(bad(cmd, CYLINDER_VALUES)),
+    }
+}
+
+/// A type layer's stored Cylinder in document space, for editing. `None` for any other warp.
+pub fn type_cylinder_doc_space(doc: &Document, t: &photocraft_doc::TextLayer) -> Option<Warp> {
+    let w = t.warp.as_ref().filter(|w| photocraft_text::warp::is_cylinder(w))?;
+    let b = type_warp_box(doc, t)?;
+    photocraft_text::warp::Warp::new(w, b.text.map(|v| v as f32))?;
+    Warp::cylinder(&b.carry(w.values.as_slice().try_into().ok()?, b.text, b.doc_f()), b.doc_f())
+}
+
+/// Whether two Warp Text settings are the same. A Cylinder's values pass through the document's
+/// pixels and back, which leaves rounding noise in them.
+fn same_type_warp(a: Option<&photocraft_doc::text::TextWarp>, b: Option<&photocraft_doc::text::TextWarp>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a == b };
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs()));
+    a.values.len() == b.values.len()
+        && a.values.iter().zip(&b.values).all(|(x, y)| near(*x, *y))
+        && photocraft_doc::text::TextWarp { values: b.values.clone(), ..a.clone() } == *b
+}
+
 /// Warp on a type layer sets its Warp Text style: one history step, and the type stays editable.
 fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &str) -> Result<Value> {
-    let tw = type_warp(cmd, w)?;
-    let unchanged = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.warp == tw));
+    let tw = if w.style == WarpStyle::Cylinder { Some(type_cylinder(s, cmd, id, w)?) } else { type_warp(cmd, w)? };
+    let unchanged =
+        s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if same_type_warp(t.warp.as_ref(), tw.as_ref())));
     if unchanged {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
@@ -864,7 +956,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
+    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (cylinder included, or none) sets its Warp Text and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A 1×1 custom mesh is divided at the thirds first (the guides drawn on the default grid), so splitWarpCrosswise on an identity custom warp returns a 4×4 mesh (knots at 0, 1/3, 1/2, 2/3 and 1), not a 2×2. A preset is fitted as one patch and split without that step."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
     vec![

@@ -12,8 +12,8 @@ use photocraft_geom::warp::{StyleWarp, WarpStyle};
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
 
-/// The style each group of the menu starts with, after None.
-const GROUP_STARTS: [WarpStyle; 4] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye];
+/// The style each group of the menu starts with, after None. Cylinder is listed only for a layer that has one.
+const GROUP_STARTS: [WarpStyle; 5] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye, WarpStyle::Cylinder];
 
 /// The icon of one style: a 3 × 3 grid over a unit box, warped by the style at its default Bend (None: the
 /// untouched grid). Our own art.

@@ -147,6 +147,21 @@ fn remembered_warp_values_never_override_the_layers_warp() {
     assert_eq!(shown(&fields), ("flag", -30.0, 20.0, -10.0, "vertical"));
 }
 
+/// #28577: a layer with a Cylinder opens showing it, and OK without a change keeps it.
+#[test]
+fn a_cylinder_survives_the_dialog_unchanged() {
+    let mut app = app_with_type();
+    app.run("edit.transform.warp", json!({"style": "cylinder", "values": [20, 135, 200, 60, 0.5, 0.5, 0.9]})).unwrap();
+    let before = warp(&app);
+    let (id, fields) = open(&mut app);
+    assert_eq!(fields.text("style"), Some("cylinder"));
+    let mut h = harness(app);
+    h.run_steps(2);
+    confirm(h.state_mut(), id);
+    assert!(before.is_some());
+    assert_eq!(warp(h.state()), before);
+}
+
 /// A PSD can carry a style without a short id: the dialog shows None with the layer's values.
 #[test]
 fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
@@ -155,7 +170,14 @@ fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
     let id = st.active_layer.unwrap();
     let mut doc = (*st.doc).clone();
     if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-        t.warp = Some(TextWarp { style: "warpCustom".into(), value: 12.0, horizontal_distortion: -5.0, vertical_distortion: 7.0, horizontal: false });
+        t.warp = Some(TextWarp {
+            style: "warpCustom".into(),
+            value: 12.0,
+            horizontal_distortion: -5.0,
+            vertical_distortion: 7.0,
+            horizontal: false,
+            ..Default::default()
+        });
     }
     *st.doc_mut() = std::sync::Arc::new(doc);
     let (_, fields) = open(&mut app);

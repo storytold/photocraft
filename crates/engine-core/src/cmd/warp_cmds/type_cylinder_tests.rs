@@ -1,0 +1,112 @@
+//! #28577: a Cylinder on a type layer. The command takes its values in document pixels, the layer
+//! stores them over its text box and stays live type.
+
+use super::*;
+use photocraft_doc::TextLayer;
+use photocraft_geom::Affine;
+
+/// A document with the type layer "WARP TEXT" under `matrix`.
+fn type_session(matrix: [f64; 6]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 500})).unwrap();
+    s.execute("type.create", json!({"x": 0, "y": 0, "text": "WARP TEXT", "size": 72})).unwrap();
+    s.edit("place", |doc, id| {
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        let Some(LayerContent::Text(t)) = doc.layer_mut(id.unwrap()).map(|l| &mut l.content) else { panic!("type") };
+        t.transform = Affine { m: matrix };
+        crate::type_cmds::refresh_at(dpi, format, t);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+fn text(s: &Session) -> &TextLayer {
+    let st = s.active().unwrap();
+    let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still type") };
+    t
+}
+
+fn text_box(s: &Session) -> [f64; 4] {
+    photocraft_text::shared().lock().unwrap().layout(text(s), 72.0).bounds().unwrap().map(f64::from)
+}
+
+fn doc_box(s: &Session) -> [f64; 4] {
+    rect_f(type_warp_box(&s.active().unwrap().doc, text(s)).unwrap().doc)
+}
+
+/// The cylinder over the box `b` with the front dipping by `depth` of the half axis.
+fn over(b: [f64; 4], depth: f64) -> [f64; 7] {
+    [b[0], b[3], b[2], b[1], depth, depth, 0.9]
+}
+
+fn near(a: &[f64], b: &[f64], tol: f64) {
+    assert!(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol), "{a:?} vs {b:?}");
+}
+
+#[test]
+fn a_cylinder_over_the_text_box_is_stored_as_the_text_box() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let (flat, steps) = (text(&s).cache.clone().unwrap().content_bounds(), s.active().unwrap().history.past_len());
+    let values = over(doc_box(&s), 0.5);
+    let r = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
+    assert_eq!(r["changed"], true);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let [l, t, r, b] = text_box(&s);
+    let w = text(&s).warp.clone().unwrap();
+    assert_eq!((w.style.as_str(), w.horizontal), ("warpCylinder", true));
+    near(&w.values[..4], &[l, b, r, t], 1e-6);
+    // The glyphs run round the front: they dip down, between the same silhouettes.
+    let bent = text(&s).cache.clone().unwrap().content_bounds();
+    assert!(bent.y1 > flat.y1 + 50, "{bent:?} vs {flat:?}");
+    assert!(bent.x0 >= 99 && f64::from(bent.x1) <= doc_box(&s)[2] + 1.0, "{bent:?}");
+    // Untouched it is no step; editing the text keeps the values.
+    let shown = type_cylinder_doc_space(&s.active().unwrap().doc, text(&s)).unwrap();
+    near(&shown.values, &values, 1e-6);
+    let r = s.execute("edit.transform.warp", json!({"warp": shown})).unwrap();
+    assert_eq!((r["changed"].clone(), s.active().unwrap().history.past_len()), (json!(false), steps + 1));
+}
+
+/// Scaled and mirrored type: what Warp mode shows again is what was committed, and the glyphs stay
+/// on the cylinder's side of the text box whichever way the layer is mirrored.
+#[test]
+fn a_cylinder_follows_the_layers_scale_and_mirror() {
+    for m in [[1.0, 0.0, 0.0, 2.0, 100.0, 250.0], [-1.0, 0.0, 0.0, 1.0, 600.0, 250.0], [1.0, 0.0, 0.0, -1.0, 100.0, 150.0]] {
+        let mut s = type_session(m);
+        let b = doc_box(&s);
+        // Off centre and with two depths, so a swapped side or edge shows.
+        let values = [b[0], b[3], b[2] - 60.0, b[1], 0.6, 0.4, 0.9];
+        s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
+        let shown = type_cylinder_doc_space(&s.active().unwrap().doc, text(&s)).unwrap();
+        near(&shown.values, &values, 1e-6);
+        let ink = text(&s).cache.clone().unwrap().content_bounds();
+        assert!(f64::from(ink.x1) <= b[2] - 58.0, "{m:?}: inside the right silhouette: {ink:?} in {b:?}");
+        assert!(f64::from(ink.y1) > b[3], "{m:?}: the front dips down: {ink:?} in {b:?}");
+    }
+}
+
+#[test]
+fn a_cylinder_that_cannot_bend_the_type_is_refused() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let steps = s.active().unwrap().history.past_len();
+    // Too far out to draw: refused, not stored flat.
+    let far = [0.0, 1e12, 1e12, 0.0, 0.5, 0.5, 0.9];
+    assert!(s.execute("edit.transform.warp", json!({"style": "cylinder", "values": far})).is_err());
+    assert!(text(&s).warp.is_none());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// Warp Text can keep a layer's cylinder but not make one.
+#[test]
+fn warp_text_keeps_a_cylinder_and_makes_none() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    assert!(s.execute("type.warpText", json!({"style": "cylinder"})).is_err());
+    assert!(text(&s).warp.is_none());
+    let values = over(doc_box(&s), 0.5);
+    s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
+    let before = text(&s).warp.clone();
+    s.execute("type.warpText", json!({"style": "cylinder", "bend": 10})).unwrap();
+    assert_eq!(text(&s).warp, before);
+    s.execute("type.warpText", json!({"style": "arc", "bend": 10})).unwrap();
+    assert!(text(&s).warp.as_ref().is_some_and(|w| w.style == "warpArc" && w.values.is_empty()));
+}

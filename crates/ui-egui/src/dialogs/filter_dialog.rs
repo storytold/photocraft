@@ -578,6 +578,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 {
                     p = p.disabled_options(["none".to_owned()]);
                 }
+                // Warp Text lists Cylinder only for a layer that has one (#28577).
+                if command == "type.warpText"
+                    && p.key == "style"
+                    && crate::type_tool::target_text(app).and_then(|t| t.warp.as_ref()).is_some_and(photocraft_text::warp::is_cylinder)
+                {
+                    options.push(("cylinder".to_owned(), Label::from(tl!("Cylinder").to_owned())));
+                }
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
@@ -1876,9 +1883,12 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         horizontal_distortion: 0.0,
         vertical_distortion: 0.0,
         horizontal: true,
+        ..Default::default()
     });
-    // A style without a short id (from a PSD) shows as None, with the layer's values.
-    fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
+    // A style without a short id (from a PSD) shows as None, with the layer's values. A Cylinder shows as
+    // itself, so OK without a change keeps it (#28577).
+    let style = if photocraft_text::warp::is_cylinder(&w) { "cylinder" } else { photocraft_text::warp::short_style(&w.style).unwrap_or("none") };
+    fields.insert("style".into(), json!(style));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
     fields.insert("verticalDistortion".into(), json!(w.vertical_distortion));

@@ -366,9 +366,8 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
-/// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
-/// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
-/// and a cylinder has no splits or grid (its handles are its own).
+/// [`warp_values`]). Over type, Custom is listed greyed (#12499) and Cylinder is offered as
+/// everywhere (#28577). A cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     WarpStyle::all()
@@ -377,7 +376,7 @@ pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
             WarpStyle::Custom => entry(s).greyed_over_type(true),
             _ => entry(s),
         })
-        .chain(std::iter::once(entry(WarpStyle::Cylinder).over_type(false).splits(false)))
+        .chain(std::iter::once(entry(WarpStyle::Cylinder).splits(false)))
         .collect()
 }
 
@@ -401,7 +400,7 @@ fn cylinder_default(b: [f64; 4]) -> Option<Warp> {
 
 /// Applies one edit of the warp group to the session's warp. Each edit reads the warp as the
 /// edits before it left it.
-fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
+pub(super) fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
     let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
     let b = w.bounds;
     let preset = w.style.is_preset();

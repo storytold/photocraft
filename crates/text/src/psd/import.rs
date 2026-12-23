@@ -363,6 +363,12 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
                 horizontal_distortion: pct("warpPerspective"),
                 vertical_distortion: pct("warpPerspectiveOther"),
                 horizontal: enum_value(w, "warpRotate").as_deref() != Some("Vrtc"),
+                // A Cylinder's seven values (#28577); a damaged list is none.
+                values: match w.get("warpValues") {
+                    Some(D::List(l)) if l.len() == 7 => l.iter().map(|v| dnum(Some(v))).collect::<Option<_>>().unwrap_or_default(),
+                    Some(D::UnitFloats { values, .. }) if values.len() == 7 && values.iter().all(|v| v.is_finite()) => values.clone(),
+                    _ => Vec::new(),
+                },
             });
         }
     }
