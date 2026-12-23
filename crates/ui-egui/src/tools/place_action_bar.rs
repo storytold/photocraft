@@ -15,7 +15,7 @@
 //! - On the Background layer, Free Transform is greyed unless a path is active in the Paths panel.
 //! - Free Transform transforms that path on the Background, and on another pixel layer the path a
 //!   selected component is on, instead of the layer (#19686).
-//! - On a locked layer, Remove background is greyed: it takes unlocked pixel or smart object layers.
+//! - On a locked layer, Remove background stays live: it adds a mask and leaves the locks on (#23448).
 //! - On a video layer with Lock All on or hidden (by itself or by a group around it), Free Transform is greyed where it
 //!   would move the layer; a plain pixel layer keeps it.
 
@@ -87,8 +87,8 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
     wanted(app, crate::view_cmds::chrome_hiding(app))
 }
 
-/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (such as
-/// a locked layer or unsupported layer kind).
+/// Whether Remove background can run: not in Indexed Color, nor on a layer kind the command refuses.
+/// Locks don't grey it.
 fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
@@ -105,8 +105,10 @@ fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, lay
         return false;
     }
     let target = crate::canvas::paint_target(app);
+    // A linked mask that a selection sets apart is still held with its layer.
+    let linked_mask = target == "mask" && layer.mask.as_ref().is_some_and(|m| m.linked);
     crate::vector_ui::free_transform_path(app).is_none()
-        && matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None))
+        && (linked_mask || matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None)))
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -377,21 +379,23 @@ mod tests {
         assert!(eligible(&app), "indexed color image layer is eligible for task bar");
     }
 
-    /// Remove background is enabled only where the command runs: unlocked pixel or smart object layers, not locked layers.
+    /// Remove background is enabled where the command runs: pixel and smart object layers, locked or not.
     #[test]
     fn remove_background_is_enabled_only_where_the_command_takes_the_layer() {
         let mut app = app_with_doc();
         assert!(can_remove_background(&app), "a pixel layer");
         let layer = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
         app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
-        assert!(!can_remove_background(&app), "a locked layer");
+        assert!(can_remove_background(&app), "a locked layer");
 
         let mut smart = app_with_image();
-        assert!(can_remove_background(&smart), "an unlocked smart object");
+        assert!(can_remove_background(&smart), "a smart object");
         let smart_layer = smart.session.active().unwrap().active_layer.unwrap().0;
         smart.session.execute("layer.setProps", json!({"layer": smart_layer, "locks": {"all": true}})).unwrap();
-        assert!(!can_remove_background(&smart), "a locked smart object");
-        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses a locked smart object");
+        assert!(can_remove_background(&smart), "a locked smart object");
+        app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": false}})).unwrap();
+        app.session.execute("layer.new.group", json!({})).unwrap();
+        assert!(!can_remove_background(&app), "a group");
     }
 
     #[test]
