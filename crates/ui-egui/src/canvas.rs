@@ -42,6 +42,7 @@ pub mod guide_select;
 mod guide_snap_distance_tests;
 #[cfg(test)]
 mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -306,6 +307,9 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]

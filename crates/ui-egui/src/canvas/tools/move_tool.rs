@@ -626,7 +626,16 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
         let y_arrow = if dy < 0 { "↑" } else { "↓" };
-        cx.readout(vec![(Label::from(x_arrow), format!("{} px", dx.unsigned_abs())), (Label::from(y_arrow), format!("{} px", dy.unsigned_abs()))]);
+        let Some(st) = app.session.active() else { return };
+        let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
+        let prefs = &app.session.prefs().units_and_rulers;
+        let (unit, units) = (prefs.rulers, cx.units());
+        // In the ruler unit, percent of the canvas along each axis (#28921).
+        let distance = |px: i32, extent: u32| {
+            let value = unit.from_px(f64::from(px.unsigned_abs()), dpi, f64::from(extent), prefs.point_size.per_inch());
+            units.text(crate::prefs::unit_kind(unit), value, 0..=unit.decimals())
+        };
+        cx.readout(vec![(Label::from(x_arrow), distance(dx, size.width)), (Label::from(y_arrow), distance(dy, size.height))]);
     }
 }
 
@@ -798,6 +807,17 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+        // The keys go to the ⌘ stand-in while it has the pointer, so ⌘-arrows nudge here, not in the preflight (#28294).
+        if let ToolKey::Nudge { direction, mods, .. } = key {
+            let time = self.scope.ctx().input(|i| i.time);
+            return self.state.run.is_none()
+                && self.scope.with_app(|app| {
+                    app.ui.tool != Tool::Move
+                        && mods.cmd
+                        && crate::hold_keys::cmd_nudges(app)
+                        && crate::move_mods::arrow_key(app, *direction, *mods, time, false)
+                });
+        }
         let enter = match key {
             ToolKey::Submit => true,
             ToolKey::Kept(chord) => *chord == DROP_KEYS[0],
