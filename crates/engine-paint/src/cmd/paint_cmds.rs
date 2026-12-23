@@ -6,7 +6,7 @@ use photocraft_algo::paint::{
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_geom::Rect;
+use photocraft_geom::{Rect, TILE_SIZE};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -899,8 +899,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             });
         };
         if ink {
-            for tile in area.tiles() {
-                paint_over_tone(surf, tile.rect().intersect(&area), paint)?;
+            // `paint` runs the tiles of one row in parallel.
+            for ty in area.y0.div_euclid(TILE_SIZE)..=(area.y1 - 1).div_euclid(TILE_SIZE) {
+                let row = Rect::new(area.x0, ty * TILE_SIZE, area.x1, (ty + 1) * TILE_SIZE).intersect(&area);
+                paint_over_tone(surf, row, paint)?;
             }
         } else {
             paint(surf, area);
@@ -910,9 +912,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Runs `paint` on `area`, a tile at most, of an ink channel over the tone of its ink (#27163). A sample that `paint`
-/// left alone (a selection hole, zero coverage) goes back as it was stored: turning it over twice can move a 32-bit
-/// value by a rounding step. A tile left without ink is not stored.
+/// Runs `paint` on `area`, a row of tiles at most, of an ink channel over the tone of its ink (#27163). A sample that
+/// `paint` left alone (a selection hole, zero coverage) goes back as it was stored: turning it over twice can move a
+/// 32-bit value by a rounding step. A tile left without ink is not stored.
 fn paint_over_tone(surf: &mut photocraft_raster::Surface, area: Rect, paint: impl Fn(&mut photocraft_raster::Surface, Rect)) -> Result<()> {
     let read = |surf: &photocraft_raster::Surface| crate::allocation::read_region(surf, area, "painting a gradient in an ink channel");
     let ink = read(surf)?;

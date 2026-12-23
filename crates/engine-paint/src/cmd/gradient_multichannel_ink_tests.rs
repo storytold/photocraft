@@ -122,6 +122,28 @@ fn only_tiles_of_the_area_are_pruned() {
     assert_eq!(stored, [0, 768]);
 }
 
+/// An area is painted one row of tiles at a time: a drag down over three of them, off their grid, is the drag across.
+#[test]
+fn a_drag_over_several_rows_of_tiles_is_the_drag_across() {
+    let mut across = session(true);
+    across.execute("select.rect", json!({"x": 100, "y": 0, "width": 601, "height": 20})).unwrap();
+    drag(&mut across, json!({}));
+
+    let mut down = crate::session();
+    down.execute("file.new", json!({"width": 20, "height": 800, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    down.execute("image.mode.multichannel", json!({})).unwrap();
+    down.execute("select.rect", json!({"x": 0, "y": 100, "width": 20, "height": 601})).unwrap();
+    drag(&mut down, json!({"from": [10, 100], "to": [10, 700]}));
+
+    for k in 0..3 {
+        let inks = |s: &Session, at: fn(i32) -> (i32, i32)| -> Vec<f32> {
+            let surface = &s.active().unwrap().doc.channels[k].surface;
+            (0..800).map(|n| surface.pixel(at(n).0, at(n).1)[0]).collect()
+        };
+        assert_eq!(inks(&down, |y| (10, y)), inks(&across, |x| (x, 10)), "channel {k}");
+    }
+}
+
 #[test]
 fn the_step_is_draw_classic_gradient_and_undo_restores_every_ink() {
     let mut s = session(true);
