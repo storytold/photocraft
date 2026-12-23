@@ -859,7 +859,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut bar_rect = None;
         let mut clicked = false;
         let mut sampling_press = false;
-        let mut pressed_here = false;
+        let mut layer = ui.layer_id();
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let mut row_height = 0.0;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
@@ -871,7 +871,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             app.framework.windows.note_document(ui);
-            pressed_here |= tool_press_in_canvas(ui, ui.max_rect());
+            layer = ui.layer_id();
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -1111,7 +1111,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if sampling_press && sampling_viewport == egui::ViewportId::ROOT && app.session.active_index() != Some(doc) {
             ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
         }
-        if pressed_here {
+        // The whole window, with the title row it has there above its body.
+        if tool_press_on(ui.ctx(), layer, output.response.rect) {
             pressed_window = Some(id);
         }
         shown_by_window.push((key, output.response.id));
@@ -1648,9 +1649,12 @@ fn deferred_activation_key() -> egui::Id {
 /// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
 /// view (#16897). A press on the main window's canvas counts either button too.
 fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+    tool_press_on(ui.ctx(), ui.layer_id(), rect)
+}
+
+/// A left or right press in `rect` of `layer`, with no other layer over it there.
+fn tool_press_on(ctx: &egui::Context, layer: egui::LayerId, rect: Rect) -> bool {
     use craft::behavior::PointerButton;
-    let ctx = ui.ctx();
-    let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
         let tool_press = matches!(press.button, PointerButton::Primary | PointerButton::Secondary);
