@@ -1483,10 +1483,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     let mut dp = vec![0.0f32; ds];
     ink(&s.default_pixel(), &mut dp);
     let mut out = Surface::with_default(to, &dp);
-    let tiles: Vec<_> = s.tiles().map(|(c, t)| (*c, t.clone())).collect();
-    let inked: Vec<Vec<u8>> = tiles
+    // Each distinct tile is inked once; coordinates that share a tile (a filled background)
+    // share the inked one.
+    let mut distinct: Vec<std::sync::Arc<photocraft_raster::Tile>> = Vec::new();
+    let mut slot: std::collections::HashMap<*const photocraft_raster::Tile, usize> = std::collections::HashMap::new();
+    let tiles: Vec<(photocraft_geom::TileCoord, usize)> = s
+        .tiles()
+        .map(|(c, tile)| {
+            let i = *slot.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| {
+                distinct.push(tile.clone());
+                distinct.len() - 1
+            });
+            (*c, i)
+        })
+        .collect();
+    let inked: Vec<Vec<u8>> = distinct
         .par_iter()
-        .map(|(_, t)| {
+        .map(|t| {
             let src = t.bytes();
             let n = src.len() / sf.bytes_per_pixel().max(1);
             let mut dst = vec![0u8; n * to.bytes_per_pixel()];
@@ -1503,10 +1516,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
             dst
         })
         .collect();
-    for ((c, _), bytes) in tiles.iter().zip(inked) {
-        let mut tile = out.tile_mut(*c).bytes_mut();
-        if tile.len() == bytes.len() {
-            tile.copy_from_slice(&bytes);
+    let shared: Vec<Option<std::sync::Arc<photocraft_raster::Tile>>> = inked
+        .iter()
+        .map(|bytes| {
+            let coord = photocraft_geom::TileCoord::new(0, 0);
+            let mut surface = Surface::new(to);
+            let mut tile = surface.tile_mut(coord).bytes_mut();
+            if tile.len() != bytes.len() {
+                return None;
+            }
+            tile.copy_from_slice(bytes);
+            drop(tile);
+            surface.tile(coord).cloned()
+        })
+        .collect();
+    for (coord, index) in tiles {
+        if let Some(Some(tile)) = shared.get(index) {
+            out.put_tiles([(coord, tile.clone())]);
         }
     }
     out
