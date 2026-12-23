@@ -191,6 +191,7 @@ fn a_pick_that_no_longer_applies_does_not_stay_while_a_saved_theme_loads() {
         crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
         assert_loading(&h, &sample);
         assert_ne!(h.state().ui.theme, light_gray, "the pick stays on screen (cancel: {cancel})");
+        assert!(h.state().ui.theme.is_dark(), "the saved dark slot shows (cancel: {cancel})");
     }
 }
 
@@ -221,6 +222,32 @@ fn a_mode_pick_that_selects_the_saved_theme_does_not_keep_the_look() {
     assert_loading(&h, &sample);
     assert_ne!(h.state().ui.theme, light_gray, "the light pick stays on screen");
     assert!(h.state().ui.theme.is_dark(), "the saved dark slot shows in dark mode");
+}
+
+/// A theme picked in the window shows at once also while the suite is loading it, over a saved look and over another
+/// pick.
+#[test]
+fn a_picked_theme_shows_while_the_suite_loads_it() {
+    for over_saved in [true, false] {
+        let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+        let ctx = h.ctx.clone();
+        if over_saved {
+            crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+            h.run_steps(3);
+        }
+        // Saved for the dark mode from outside, the theme starts to load; the window picks it for the light one.
+        h.state_mut().pick_theme(&ctx, &sample, true);
+        assert_shows(&h, &light_gray);
+        if over_saved {
+            open_preferences(h.state_mut(), "interface");
+        }
+        assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
+        assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text(sample.as_str().into())));
+        crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+        assert_loading(&h, &sample);
+        assert_eq!(h.state().ui.theme.id(), &sample, "the pick waits for the suite (over a saved look: {over_saved})");
+        assert!(!h.state().ui.theme.is_dark());
+    }
 }
 
 /// An outside write that saves the theme being previewed makes it the saved look: the next theme to load, picked

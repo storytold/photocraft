@@ -286,20 +286,17 @@ pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) 
     let previewing = shows_pick(app, &interface, system);
     drop(interface);
     let loading = app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading);
-    // A library theme the suite is loading: the current look stays until the suite's read shows it, unless that look is
-    // a Preferences pick the selection has left (Cancel, the mode set back, another pick or slot, or the saved
-    // appearance caught up with it): then the theme shows as far as the suite has it, never the superseded pick. The
-    // pick that is itself the selected theme stays.
-    let shown = &app.ui.theme;
-    if loading && (!app.framework.preview_shown || (shown.id() == &id && shown.is_dark() == dark)) {
+    // A saved library theme the suite is loading: a saved look stays until the suite's read shows it. A Preferences pick
+    // shows at once, and a look that was a pick does not stay when the selection has left it (Cancel, the mode set back,
+    // another pick or slot): then the theme shows as far as the suite has it.
+    if loading && !previewing && !app.framework.preview_shown {
         return;
     }
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
     }
-    // The look a loading theme shows as far as the suite has it is no pick, unless it is that theme itself.
-    app.framework.preview_shown = previewing && (!loading || app.ui.theme.id() == &id);
+    app.framework.preview_shown = previewing;
 }
 
 #[cfg(test)]
