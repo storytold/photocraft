@@ -603,12 +603,16 @@ fn png_contents(parent: &Document, contents_id: SmartContentsId, child: &Documen
         return None;
     }
     // An export that had to change or drop something says so in its warnings.
-    photocraft_io::export(child, "png", &Default::default()).ok().filter(|r| r.warnings.is_empty()).map(|r| (name, r.bytes))
+    // The file's `sTER` stereo pairing, which `fits_png` lets through, is written back as File › Save writes it.
+    let mut opts = photocraft_io::ExportOptions::default();
+    photocraft_io::apply_file_encoding(child, &mut opts.encode);
+    photocraft_io::export(child, "png", &opts).ok().filter(|r| r.warnings.is_empty()).map(|r| (name, r.bytes))
 }
 
-/// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas, in RGB or Grayscale at 8 or 16 bits, and
+/// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas (clear beyond it), in RGB or Grayscale at 8 or 16 bits, and
 /// nothing else set in the layer or the document. Comparing with a bare layer and a bare document covers every other
-/// property, a later one too. Not counted as lost: the layer's name and locks, and the selection.
+/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, and a stereo PNG's `sTER`
+/// mark, which the export writes again.
 fn fits_png(doc: &Document) -> bool {
     let [layer] = &doc.layers[..] else { return false };
     let LayerContent::Raster(pixels) = &layer.content else { return false };
@@ -619,11 +623,16 @@ fn fits_png(doc: &Document) -> bool {
         icc_profile: doc.icc_profile.clone(),
         layers: doc.layers.clone(),
         selection: doc.selection.clone(),
+        // The PNG's `sTER` pairing is written again on export; any other remembered encoding setting is not.
+        file_encoding: photocraft_doc::FileEncoding { png_stereo: doc.file_encoding.png_stereo, ..Default::default() },
         metadata: Metadata { xmp: doc.metadata.xmp.clone(), exif: doc.metadata.exif.clone(), text: doc.metadata.text.clone(), ..Default::default() },
         ..Document::new(doc.name.clone(), doc.size, doc.mode, doc.depth)
     };
     matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale)
         && matches!(doc.depth, SampleType::U8 | SampleType::U16)
+        // Only a clear default leaves everything outside the canvas empty: with an opaque one `covered_bounds` is just
+        // where pixels differ from it, and the default's own area beyond the canvas would be lost.
+        && pixels.default_is_clear()
         && doc.bounds().contains_rect(&pixels.covered_bounds())
         && *layer == bare_layer
         && *doc == bare

@@ -132,6 +132,26 @@ fn a_selection_left_active_keeps_the_contents_a_png() {
     assert!(name == "a-red-100x60.png" && bytes.starts_with(PNG), "{name}");
 }
 
+/// The `sTER` mark is part of the file, not something the edit lost: the PNG keeps it, in either eye order.
+#[test]
+fn a_stereo_png_stays_a_png_with_its_ster_mark() {
+    for view in [photocraft_codecs::PngStereo::CrossFuse, photocraft_codecs::PngStereo::DivergingFuse] {
+        let mut opts = photocraft_io::ExportOptions::default();
+        opts.encode.png_stereo = Some(view);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a-red-100x60.png").to_str().unwrap().to_string();
+        std::fs::write(&path, photocraft_io::export(&red(), "a-red-100x60.png", &opts).unwrap().bytes).unwrap();
+        let (mut s, id) = placed("file.placeEmbedded", json!({"path": path, "smartObject": true}));
+        assert_eq!(photocraft_codecs::png_stereo(&stored(&s, id).1), Some(view));
+        edit_contents(&mut s, id, paint_right_half);
+        let (name, bytes) = stored(&s, id);
+        assert!(name == "a-red-100x60.png" && bytes.starts_with(PNG), "{view:?}: {name}");
+        assert_eq!(photocraft_codecs::png_stereo(&bytes), Some(view));
+        let contents = decode_source(&name, &bytes).unwrap();
+        assert_eq!((picture(&contents, 75, 30), picture(&contents, 5, 5)), ([255, 255, 255], [200, 30, 30]));
+    }
+}
+
 /// Erasing to transparency starts by turning the Background into a normal layer, which renames and unlocks it.
 #[test]
 fn a_part_erased_from_the_former_background_stays_transparent_in_the_png() {
@@ -175,7 +195,13 @@ type Change = fn(&mut Document);
 
 #[test]
 fn contents_a_png_cannot_hold_are_stored_whole() {
-    let changes: [(&str, Change); 8] = [
+    let changes: [(&str, Change); 9] = [
+        // Opaque beyond the canvas, though every pixel inside it differs from that default.
+        ("an opaque default beyond the canvas", |doc| {
+            let mut pixels = photocraft_raster::Surface::with_default(doc.pixel_format(), &[0.0, 0.0, 1.0, 1.0]);
+            pixels.fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+            doc.layers[0].content = photocraft_doc::LayerContent::Raster(pixels);
+        }),
         ("a layer", |doc| {
             let layer = Layer::raster("added", doc.pixel_format());
             doc.layers.push(layer);
