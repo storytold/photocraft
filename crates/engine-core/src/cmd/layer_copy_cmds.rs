@@ -889,7 +889,9 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     let mut typed = None;
     for id in &ids {
         let mut l = sdoc.layer(*id).ok_or(EngineError::NoLayer(*id))?.duplicate();
+        // The Background stays one in the new document and keeps its name, whatever an action recorded (#28113).
         if ids.len() == 1
+            && !sdoc.is_background(*id)
             && let Some(name) = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())
         {
             if l.name != name {
