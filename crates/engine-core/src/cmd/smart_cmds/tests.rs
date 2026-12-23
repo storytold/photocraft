@@ -1662,8 +1662,13 @@ fn identity_mesh_on_a_skewed_smart_object_changes_nothing() {
     assert!(mean_diff(&before, &flat(&s)) < 0.02, "mean diff {}", mean_diff(&before, &flat(&s)));
 }
 
-/// A 200 x 150 smart object on a 500 x 500 canvas, placed by `quad` (where its corners go), and its render's bounds.
+/// A 200 x 150 smart object on a 500 x 500 canvas, placed by `quad` (where its corners go).
 fn placed_smart(quad: [[f64; 2]; 4]) -> (Session, u64) {
+    placed_smart_of(quad, false)
+}
+
+/// [`placed_smart`] with a filled rectangle or, `cut`, an octagon, whose box has transparent corners.
+fn placed_smart_of(quad: [[f64; 2]; 4], cut: bool) -> (Session, u64) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 500, "height": 500})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -1671,6 +1676,12 @@ fn placed_smart(quad: [[f64; 2]; 4]) -> (Session, u64) {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         surf.fill_rect(Rect::new(150, 150, 350, 300), &[0.0, 0.4, 0.8, 1.0]);
         surf.fill_rect(Rect::new(150, 150, 250, 225), &[0.9, 0.2, 0.1, 1.0]);
+        for i in (0..50).filter(|_| cut) {
+            for y in [150 + i, 299 - i] {
+                surf.fill_rect(Rect::new(150, y, 200 - i, y + 1), &[0.0; 4]);
+                surf.fill_rect(Rect::new(300 + i, y, 350, y + 1), &[0.0; 4]);
+            }
+        }
         Ok(())
     })
     .unwrap();
@@ -1757,8 +1768,10 @@ fn a_tiny_warp_keeps_the_placement_of_a_smart_object() {
 #[test]
 fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
     // Points of a 1 x 1 and of a 3 x 3 grid; of the finer one those over the contents, as the others move no pixel.
-    for ((name, quad), n, points) in warp_placements().into_iter().flat_map(|p| [(p, 1, [5usize, 10, 3]), (p, 3, [33, 46, 55])]) {
-        let (mut s, id) = placed_smart(quad);
+    // With transparent corners, the box Warp opens on is smaller than the placed box of the contents.
+    let cases = warp_placements().into_iter().flat_map(|p| [(p, 1, [5usize, 10, 3], false), (p, 1, [5, 10, 3], true), (p, 3, [33, 46, 55], false)]);
+    for ((name, quad), n, points, cut) in cases {
+        let (mut s, id) = placed_smart_of(quad, cut);
         let mut left = opened_warp(&s);
         left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, n, n));
         for (i, d) in points.into_iter().zip([[25.0, 10.0], [-15.0, 20.0], [12.0, -18.0]]) {

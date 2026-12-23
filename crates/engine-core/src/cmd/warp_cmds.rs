@@ -167,6 +167,8 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
             let (at, to) = (hom_apply(place, p), w.map(p[0], p[1]));
             ([(at[0] - b[0]) / bw, (at[1] - b[1]) / bh], hom_apply(place, [to.0, to.1]))
         })
+        // Transparent corners of the contents lie past a box that opened on their pixels: no grid reaches them.
+        .filter(|(at, _)| at.iter().all(|v| (0.0..=1.0).contains(v)))
         .collect();
     let mut grids: Vec<(usize, usize)> = (1..=5).flat_map(|rows| (1..=5).map(move |cols| (cols, rows))).collect();
     grids.sort_by_key(|&(cols, rows)| (cols * rows, cols.abs_diff(rows)));
