@@ -1,4 +1,4 @@
-//! #17701: tiny hard pressure-size Eraser dabs must not pile up to full erasure.
+//! #17701, #19086: tiny hard pressure-size Eraser dabs must not pile up to full erasure.
 
 use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
@@ -13,6 +13,11 @@ fn eraser(size: f32) -> BrushSettings {
 
 fn stroke(brush: BrushSettings, pressure: f32) -> Stroke {
     Stroke { brush, points: vec![StrokePoint::new(100.0, 100.0, pressure), StrokePoint::new(200.0, 100.0, pressure), StrokePoint::new(300.0, 100.0, pressure)] }
+}
+
+/// A horizontal stroke with its centre line at `y`: 100.0 lies between two pixel rows, 100.5 in the middle of one.
+fn stroke_at(size: f32, pressure: f32, y: f64) -> Stroke {
+    Stroke { brush: eraser(size), points: vec![StrokePoint::new(100.0, y, pressure), StrokePoint::new(300.0, y, pressure)] }
 }
 
 fn paint(stroke: &Stroke, format: PixelFormat) -> Surface {
@@ -38,13 +43,88 @@ fn very_light_thirteen_and_forty_one_pixel_tips_only_barely_lower_alpha() {
 }
 
 #[test]
-fn a_thirteen_pixel_tip_at_one_tenth_pressure_has_the_measured_alpha_and_width() {
+fn a_thirteen_pixel_tip_touches_the_measured_rows() {
     for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
-        let rows = alpha_rows(&paint(&stroke(eraser(13.0), 0.1), format));
-        eprintln!("13px at pressure 0.1, {format:?}: remaining alpha {rows:?}");
-        assert!((2..=3).contains(&rows.len()), "{format:?}: {rows:?}");
-        assert!((65..=100).contains(rows.iter().min().unwrap()), "{format:?}: {rows:?}");
-        assert!(rows.iter().all(|a| *a > 0));
+        let lightest = alpha_rows(&paint(&stroke_at(13.0, 0.01, 100.5), format));
+        assert_eq!(lightest.len(), 1, "{format:?}: {lightest:?}");
+        assert!(lightest[0] >= 235, "{format:?}: {lightest:?}");
+        let light = alpha_rows(&paint(&stroke_at(13.0, 0.1, 100.5), format));
+        assert_eq!(light.len(), 3, "{format:?}: {light:?}");
+        assert!(light.iter().all(|a| (81..=202).contains(a)), "{format:?}: {light:?}");
+    }
+}
+
+#[test]
+fn a_dab_of_one_to_two_pixels_clears_no_row_wherever_the_stroke_lies_in_the_pixel() {
+    // The reference left 80-128 (1.3 px) and 20-50 (2.1 px) in the darkest row of strokes 1/6 px apart.
+    for (size, pressure, darkest) in [(13.0, 0.1, 65..=135), (41.0, 0.05, 15..=70), (101.0, 0.02, 15..=75)] {
+        for sixth in 0..6 {
+            let rows = alpha_rows(&paint(&stroke_at(size, pressure, 100.0 + f64::from(sixth) / 6.0), PixelFormat::RGBA8));
+            assert!((3..=5).contains(&rows.len()), "{size}px at {pressure}, {sixth}/6: {rows:?}");
+            assert!(darkest.contains(rows.iter().min().unwrap()), "{size}px at {pressure}, {sixth}/6: {rows:?}");
+        }
+    }
+}
+
+#[test]
+fn light_dabs_do_not_build_up() {
+    // The reference erases as much with one tap as along a stroke, and the same at 5 % and 25 % spacing.
+    for pressure in [0.05, 0.1, 0.15] {
+        let along = |spacing: f32| {
+            let mut stroke = stroke_at(13.0, pressure, 100.5);
+            stroke.brush.spacing = spacing;
+            alpha_rows(&paint(&stroke, PixelFormat::RGBA8))
+        };
+        let (dense, usual) = (along(0.05), along(0.25));
+        assert!(dense.iter().zip(&usual).all(|(a, b)| a.abs_diff(*b) <= 6), "{pressure}: {dense:?} {usual:?}");
+        let tap = Stroke { brush: eraser(13.0), points: vec![StrokePoint::new(200.5, 100.5, pressure)] };
+        let tap = alpha_rows(&paint(&tap, PixelFormat::RGBA8));
+        assert!(tap.iter().min().unwrap().abs_diff(*usual.iter().min().unwrap()) <= 6, "{pressure}: {tap:?} {usual:?}");
+    }
+}
+
+#[test]
+fn flattened_and_projected_tips_keep_their_shape() {
+    let flat = Stroke { brush: BrushSettings { roundness: 0.5, ..eraser(13.0) }, ..stroke_at(13.0, 0.2, 100.5) };
+    assert_legacy_coverage(&flat);
+    let mut projected = stroke_at(13.0, 0.2, 100.5);
+    projected.brush.shape_dynamics.enabled = true;
+    projected.brush.shape_dynamics.brush_projection = true;
+    projected.points.iter_mut().for_each(|p| p.tilt_y = 60.0);
+    assert_legacy_coverage(&projected);
+}
+
+#[test]
+fn a_varied_tip_uses_one_dab_shape_along_the_whole_stroke() {
+    // A tiny jitter rounds back to the full size for some dabs, a Fade starts at full roundness, and
+    // Tilt Scale leaves the tip round while the pen is upright.
+    let mut jittered = stroke_at(13.0, 0.2, 100.5);
+    jittered.brush.shape_dynamics.enabled = true;
+    jittered.brush.shape_dynamics.size.jitter = 0.000_001;
+    let mut fading = stroke_at(13.0, 0.2, 100.5);
+    fading.brush.shape_dynamics.enabled = true;
+    fading.brush.shape_dynamics.roundness = Dynamic { control: Control::Fade, ..Dynamic::default() };
+    let mut tilting = stroke_at(13.0, 0.2, 100.5);
+    tilting.brush.shape_dynamics.enabled = true;
+    tilting.brush.shape_dynamics.size = Dynamic { control: Control::PenTilt, ..Dynamic::default() };
+    tilting.brush.shape_dynamics.tilt_scale = 1.0;
+    tilting.points[1].tilt_y = 45.0;
+    for stroke in [jittered, fading, tilting] {
+        assert!(dabs(&stroke).iter().all(|dab| dab.fine.is_none()));
+    }
+}
+
+#[test]
+fn pressing_harder_never_erases_less() {
+    for y in [100.0, 100.5] {
+        let mut previous = Vec::new();
+        for step in 1..=60 {
+            let pressure = step as f32 * 0.005;
+            let target = paint(&stroke_at(13.0, pressure, y), PixelFormat::RGBA32F);
+            let alpha: Vec<f32> = (90..112).map(|row| target.rgba(200, row)[3]).collect();
+            assert!(previous.iter().zip(&alpha).all(|(before, now)| *now <= before + 0.02), "pressure {pressure}, y {y}: {previous:?} then {alpha:?}");
+            previous = alpha;
+        }
     }
 }
 
@@ -61,7 +141,10 @@ fn assert_legacy_coverage(stroke: &Stroke) {
 fn larger_pressures_and_mouse_keep_the_previous_coverage_and_widths() {
     for pressure in [0.05, 0.25, 0.5, 1.0] {
         let stroke = stroke(eraser(41.0), pressure);
-        assert_legacy_coverage(&stroke);
+        // At 0.05 the dab is 2 px wide, where the reference clears no row (#19086).
+        if pressure > 0.05 {
+            assert_legacy_coverage(&stroke);
+        }
         let rows = alpha_rows(&paint(&stroke, PixelFormat::RGBA8));
         let (touched, cleared) = match pressure {
             0.05 => (4usize, 0usize),
@@ -74,7 +157,6 @@ fn larger_pressures_and_mouse_keep_the_previous_coverage_and_widths() {
             assert!(rows.iter().filter(|a| **a == 0).count().abs_diff(cleared) <= 1, "pressure={pressure}: {rows:?}");
         }
     }
-    assert_legacy_coverage(&stroke(eraser(101.0), 0.02));
     let mut mouse = stroke(eraser(1.0), 1.0);
     mouse.points.iter_mut().for_each(|p| *p = StrokePoint::without_pressure(p.x, p.y));
     assert_legacy_coverage(&mouse);
@@ -94,7 +176,9 @@ fn soft_reduced_flow_pencil_block_sampled_and_smoothed_paths_keep_coverage_bits(
         BrushSettings { tip: TipShape::Sampled(GrayTile::from_f32(1, 1, &[1.0])).into(), ..b.clone() },
         smoothed,
     ] {
-        assert_legacy_coverage(&stroke(brush, 0.01));
+        for pressure in [0.01, 0.03, 0.05] {
+            assert_legacy_coverage(&stroke(brush.clone(), pressure));
+        }
     }
     let mut fade = b;
     fade.pressure_size = false;
@@ -112,6 +196,8 @@ fn small_set_tips_at_high_pressure_keep_the_full_ceiling() {
             assert_legacy_coverage(&stroke);
         }
     }
+    // A 2.9 px tip is thin because it was set so, not because of light pressure.
+    assert_legacy_coverage(&stroke(eraser(2.9), 0.99));
     let rows = alpha_rows(&paint(&stroke(eraser(1.0), 0.99), PixelFormat::RGBA8));
     assert!(rows.iter().all(|a| *a < 128), "{rows:?}");
 }

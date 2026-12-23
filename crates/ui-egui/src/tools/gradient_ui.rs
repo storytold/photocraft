@@ -29,7 +29,7 @@ mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::{bar, reset_greyed_mode};
+pub(crate) use bar::{bar, mode_greyed, reset_greyed_mode};
 
 #[cfg(test)]
 mod canvas_add_stop_tests;

@@ -57,12 +57,38 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
         .into_iter()
         .map(|entry| match entry.value().copied() {
             Some(None) => entry.enabled(behind_enabled && !indexed),
-            Some(Some(mode)) if indexed => entry.enabled(matches!(mode, BlendMode::Normal | BlendMode::Dissolve)),
-            Some(Some(mode)) if (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode) => entry.enabled(false),
+            Some(Some(mode)) if indexed => entry.enabled(!greyed(mode, on_mask, indexed, document)),
+            Some(Some(mode)) if greyed(mode, on_mask, indexed, document) => entry.enabled(false),
             _ => entry,
         })
         .collect()
     })
+}
+
+/// Whether the Mode list greys `mode`: in Indexed Color all but Threshold (Normal) and Dissolve, else the colour modes on
+/// a layer mask and the `document` modes.
+fn greyed(mode: BlendMode, on_mask: bool, indexed: bool, document: &[BlendMode]) -> bool {
+    if indexed {
+        return !matches!(mode, BlendMode::Normal | BlendMode::Dissolve);
+    }
+    (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode)
+}
+
+/// Whether the Mode list greys `mode` for the document and the target: the current one, or the one a request leaves
+/// that also sets the Layers panel's mask target to `mask_target`, or targets the smart object's filter mask
+/// (`filter_mask`), which takes the target off a layer mask. `ui.set` refuses it, as the list does (#26504).
+pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>, filter_mask: bool, layer: Option<photocraft_doc::LayerId>) -> bool {
+    let target = if filter_mask {
+        serde_json::json!("filterMask")
+    } else {
+        mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m, layer))
+    };
+    greyed(
+        mode,
+        target.as_str() == Some("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
+        document_greyed(app),
+    )
 }
 
 /// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,

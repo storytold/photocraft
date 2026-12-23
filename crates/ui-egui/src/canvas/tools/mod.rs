@@ -115,6 +115,10 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
+    /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
+    /// control channel refuses what would change the document or drive the pointer (#17589).
+    stroke_origin: Option<([f64; 2], StrokeOrigin)>,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
@@ -154,6 +158,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            stroke_origin: None,
             inactive_eyedropper_from: None,
             rotation_before: HashMap::new(),
             #[cfg(test)]
@@ -161,6 +166,59 @@ impl Default for CanvasTools {
             #[cfg(test)]
             last_response: None,
         }
+    }
+}
+
+/// Who began the painting stroke being drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StrokeOrigin {
+    /// The person's pointer or pen.
+    Person,
+    /// Automation's injected input (`ui.pointer`, `ui.click`), which may drive its stroke over several requests.
+    Automation,
+}
+
+impl CanvasTools {
+    /// Whether the person holds a painting stroke now (not one automation drives).
+    pub(crate) fn person_stroking(&self) -> bool {
+        self.paint.stroke.is_some() && self.stroke_origin.is_some_and(|(_, origin)| origin == StrokeOrigin::Person)
+    }
+
+    /// Records who began the painting stroke, at the pass that runs its press: a press in the platform's own input is
+    /// the person's, also when an injected step shares the pass ([`PersonPress`]); otherwise a pass whose input carries
+    /// injected input acts for automation. A stroke that began at another point is a new one.
+    fn note_stroke_origin(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.paint.stroke.as_ref().map(|stroke| stroke.start) else {
+            self.stroke_origin = None;
+            return;
+        };
+        if self.stroke_origin.is_some_and(|(at, _)| at == start) {
+            return;
+        }
+        // The runtime holds an injected step's events back from a frame with a real press, but still counts the step as
+        // that pass's: the press there is the person's.
+        let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
+        let injected = !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+        self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
+    }
+}
+
+/// Notes, for each viewport's pass, whether the platform's own input carries a pointer press. It must be added ahead of
+/// the runtime's plugin (`app::framework::install`), whose input hook appends the injected steps.
+pub(crate) struct PersonPress;
+
+fn person_press_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("person press", viewport))
+}
+
+impl egui::Plugin for PersonPress {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.person_press"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        ctx.data_mut(|data| data.insert_temp(person_press_key(input.viewport_id), pressed));
     }
 }
 
@@ -564,10 +622,12 @@ impl CanvasTool for Preflight<'_, '_> {
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
     /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
     /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || self.shape_lends(cx))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -596,6 +656,16 @@ impl CanvasTool for Preflight<'_, '_> {
 }
 
 impl Preflight<'_, '_> {
+    /// Whether an ⌥-press of the selected shape tool at the pointer would go to the Eyedropper stand-in (`press`).
+    fn shape_lends(&self, cx: &ToolContext<'_>) -> bool {
+        if self.dialog || !self.own_tool || !self.alt_stand_in {
+            return false;
+        }
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| super::cursor_policy::shape_alt_hover_samples(app, cx.mods, [at.x, at.y]))
+    }
+
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
     /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
     /// (its one-time alert). Each says why itself; true when the press is refused.
@@ -930,6 +1000,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         if tool != Tool::OutlineFill {
             tools.outline_fill.end_outline();
         }
+        tools.outline_fill.retain_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
@@ -1079,6 +1150,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
+    tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);

@@ -50,7 +50,7 @@ const KYS_FORMAT: &str = "kys";
 
 /// The Shortcuts For category of the commands in the application's own menus.
 pub(crate) const MENU_AREA: &str = "shortcutsFor.applicationMenus";
-/// The Shortcuts For category of the commands that show and hide the panels.
+/// The Shortcuts For category of commands in panel flyout menus.
 pub(crate) const PANEL_AREA: &str = "shortcutsFor.panelMenus";
 /// The Shortcuts For category of the toolbar tools.
 pub(crate) const TOOL_AREA: &str = "shortcutsFor.tools";
@@ -62,14 +62,12 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// The commands of the panels' own flyout menus: PhotoCraft has no rows for them yet (#25169 brings the flyout
-/// rows), so that category is empty. The panel toggles and the commands that open a workspace stay under
-/// Application Menus, in the menu that lists them.
-const PANEL_ROWS: [&str; 0] = [];
-
-/// Whether the command is one of the panel flyout commands.
-fn is_panel(b: &craft::keymap::CommandDef) -> bool {
-    PANEL_ROWS.contains(&b.command.id.as_str())
+/// The panel title and command label from a catalog-authored flyout path.
+fn panel_path(row: &CommandDef) -> Option<(&str, &str)> {
+    row.paths.iter().find_map(|path| match path.as_slice() {
+        [title, category, label] if category == "Panel Menus" => Some((title.as_str(), label.as_str())),
+        _ => None,
+    })
 }
 
 /// Whether the command is a key used inside one of the workspaces (Select and Mask, Content-Aware Fill, #25170).
@@ -100,7 +98,7 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
         TASKSPACES_AREA
     } else if on_the_tool_rail(b) {
         TOOL_AREA
-    } else if is_panel(b) {
+    } else if panel_path(b).is_some() {
         PANEL_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
@@ -485,11 +483,12 @@ pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
-    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev()) {
+    let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev(), language) {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows(app)).collect();
     if hide_unsaved_converts {
         let prefs = app.session.prefs();
         let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
@@ -507,9 +506,24 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
+    // Any toolbar tools may share a letter, as the runtime cycles them (#21295).
+    crate::shortcut_dispatch::share_tool_keys(&mut rows);
     // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
     // same workspace's keys (#25170).
     rows.extend(keymap_defs::taskspace_defs());
+    // Panel rows come from several catalogs. Group them by panel title while retaining the order within
+    // each panel and the original order of all other commands.
+    if hide_unsaved_converts {
+        for row in rows.iter_mut().filter(|row| category_of(row) == PANEL_AREA) {
+            if let Some((_, label)) = panel_path(row) {
+                row.label = label.to_owned();
+            }
+        }
+        rows.sort_by_cached_key(|row| {
+            let panel = (category_of(row) == PANEL_AREA).then(|| panel_path(row).map(|(title, _)| title.to_owned())).flatten();
+            (panel.is_some(), panel)
+        });
+    }
     Keymap::new(rows, keymap_defs::taskspace_scopes(Scopes::new()), platform)
         .with_reserved(reserved::system(platform))
         .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
@@ -732,7 +746,8 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
-    let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
+    let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()))
+        || (panel_path(def).is_some() && def.command.key() == def.command.id && photocraft_engine::prefs::is_menu_command(&def.command.id));
     let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus

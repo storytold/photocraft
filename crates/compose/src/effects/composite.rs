@@ -400,7 +400,8 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<(), A::Error> {
     let (maps, vstroke, quantum, canvas) = prepared;
-    let mut pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
+    let fx = alloc.effects(layer.id).unwrap_or(&layer.effects);
+    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
     pass.canvas = canvas;
     let big = pass.big;
     let shape = pass.effect_shape(content);
@@ -425,8 +426,15 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     if premerge {
         // In the special eight, Fill joins the blend (`layer_pixels_with` left it out); elsewhere it is coverage.
         let fill = if fill_in_blend(layer) { layer.fill_opacity } else { 1.0 };
+        let alpha_as_fill = !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend);
         for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
-            *lp = psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma);
+            // The final merge applies the effect shape (the mask). At this stage alpha is
+            // relative to that shape, so the body's own alpha belongs inside the Fill equation.
+            *lp = if alpha_as_fill && lp[3] > 0.0 {
+                psblend::composite_fill(layer.blend, *wp, [lp[0], lp[1], lp[2], 1.0], 1.0, fill * lp[3], gamma)
+            } else {
+                psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma)
+            };
         }
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
@@ -560,7 +568,7 @@ struct EffectPass<'a> {
 
 impl<'a> EffectPass<'a> {
     fn new(
-        layer: &'a Layer,
+        (layer, effects): (&'a Layer, &'a photocraft_doc::Effects),
         maps: &'a FxMaps,
         big: Rect,
         (sb, gb): (Rect, Rect),
@@ -578,8 +586,8 @@ impl<'a> EffectPass<'a> {
             h: big.height() as usize,
             sb,
             gb,
-            anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
-            items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
+            anchor: effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
+            items: effects.items.iter().filter(|e| e.enabled()).collect(),
             quantum,
             canvas: None,
         }
@@ -1320,7 +1328,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1362,7 +1370,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

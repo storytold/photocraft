@@ -312,7 +312,7 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone; a linked mask too with a selection or on an adjustment layer)}"#;
 
 /// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
@@ -352,7 +352,7 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
+    let (b, mut params, centre) = match crate::transform_cmds::selection_lone_target(d, explicit, p)? {
         Some(surf) => {
             let mut params = json!({"target": p.get("target")});
             if let Some(id) = explicit {
@@ -879,12 +879,14 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
         // clipped to a deleted base are released).
         let doomed: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| pred(l)).map(|(_, _, l)| l.id).collect();
         let before = crate::clip_group::Before::read(doc, &doomed);
+        let bound = crate::variables_cmds::bound_layers(doc);
         let n = rec(&mut doc.layers, pred);
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
         crate::clip_group::settle(doc, &[], &before, false);
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
             *active = doc.top_layer();
         }

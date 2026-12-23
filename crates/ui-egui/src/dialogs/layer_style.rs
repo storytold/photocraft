@@ -55,6 +55,11 @@ mod blend_mode_list_tests;
 mod channel_names_tests;
 pub(crate) mod color_picker;
 mod contour;
+#[cfg(not(target_arch = "wasm32"))] // the control channel it serves is native only.
+pub(crate) mod control_fields;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))] // `crate::control`, which the tests drive, is native only.
+mod control_fields_tests;
 #[cfg(test)]
 mod drop_shadow_last_values_tests;
 #[cfg(test)]
@@ -441,19 +446,28 @@ fn style_params_json(params: &StyleParams) -> Value {
     Value::Object(o)
 }
 
-/// Adds each effect's command parameters (`params`, as [`style_params_json`] gives them) to the open Layer Style dialog's
-/// entry of `dialogs`, the `ui.inspect` listing: the framework's own listing names the effects but not their values, and
-/// an agent reads a gradient's stops or a colour from here.
+/// Adds each effect's command parameters (`params`, as [`style_params_json`] gives them, and the `fx` snapshot it was
+/// loaded with) and the Blending Options (`blendingOptions`) to the open Layer Style dialog's entry of `dialogs`, the
+/// `ui.inspect` listing: the framework's own listing names the effects but not their values, and an agent reads a
+/// gradient's stops or a colour from here and edits them as `p:<id>` / `p:blendingOptions` (`control_fields`).
 pub(crate) fn describe_params(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some((id, ..)) = app.layer_style_target else { return };
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(id) else { return };
     let key = id.value().to_string();
     let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|d| d["id"] == key.as_str())) else { return };
+    if let Some(fields) = entry.get_mut("fields").and_then(Value::as_object_mut) {
+        let mut blending = blending_json(&dialog.draft().style.blending, LayerId(0));
+        if let Some(o) = blending.as_object_mut() {
+            o.remove("layer");
+        }
+        fields.insert(BLENDING.into(), blending);
+    }
     let Some(effects) = entry.pointer_mut("/fields/effects").and_then(Value::as_array_mut) else { return };
     for effect in effects {
         let instance = effect["id"].as_str().and_then(EffectId::from_key).and_then(|id| dialog.draft().style.effect(id));
         if let Some(instance) = instance {
             effect["params"] = style_params_json(&instance.params);
+            effect["fx"] = fx_of(&instance.params).unwrap_or(Value::Null);
         }
     }
 }
@@ -594,8 +608,15 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
+/// Why [`open`] opened nothing, for a caller that reports it: a question waits for its answer, the
+/// live-shape one or one a transform box waits for (#16902), else there is no active layer.
+pub(crate) fn refusal(app: &PhotocraftApp) -> String {
+    if super::alerts::prompt_open(app) { tl!("Answer the open question first.").into() } else { "no active layer".into() }
+}
+
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
-/// `BLENDING`. `None` when there is no active layer, or when a Free Transform box refuses to apply.
+/// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
+/// while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     // An open Free Transform box is applied first, as in Photoshop (#4821): the canvas shows the
     // box's preview while it is open, so the dialog's preview would not show until Enter.
@@ -604,6 +625,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         if app.ui.transform.is_some() && crate::transform_tool::committing(app).is_none() {
             return None; // refused: the box stays open, with the reason in the status bar
         }
+    }
+    if super::live_shape_prompt::open_question(app).is_some() {
+        return None; // the live-shape question, which that commit may have asked, is answered first (#16902)
     }
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
@@ -892,14 +916,24 @@ fn keep_bevel_emboss(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
 fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, kind: EffectKind, key: &SaveKey) {
     let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
     let light = style.global_light;
-    let last = style.effects.iter().zip(&layer.effects.items).rev().find_map(|(draft, applied)| {
-        if draft.kind != kind || !applied.enabled() {
+    let changed_values = |(draft, applied): (&EffectInstance, &Effect)| {
+        if !applied.enabled() {
             return None;
         }
         let values = values_of(applied, light);
         let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
         original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
-    });
+    };
+    // Canonical sorting changes the order between kinds but preserves it within each kind.
+    let last = style
+        .effects
+        .iter()
+        .filter(|draft| draft.kind == kind)
+        .zip(layer.effects.items.iter().filter(|applied| EffectKind::from_key(kind_of(applied)) == Some(kind)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find_map(changed_values);
     if let Some(values) = last {
         set_run_value(app.ctx(), key, Some(values));
     }
