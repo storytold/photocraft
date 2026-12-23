@@ -114,7 +114,9 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     if Blending::is_darker_lighter(p) {
         for spec in [&spec1, &spec2] {
             let d = &s.documents()[doc_index(s, spec, "document")?].doc;
-            if !matches!(edit_mode(d), ColorMode::Rgb | ColorMode::Grayscale) || d.depth != SampleType::U8 {
+            // The document's own mode, not `edit_mode`, which folds Indexed and Multichannel into
+            // RGB and Bitmap and Duotone into grayscale.
+            if !matches!(d.mode, ColorMode::Rgb | ColorMode::Grayscale) || d.depth != SampleType::U8 {
                 let name = p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
                 return Err(bad(cmd, format!("unsupported blending `{name}`")));
             }

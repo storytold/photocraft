@@ -131,3 +131,23 @@ fn darker_and_lighter_color_are_refused_for_unmeasured_sources() {
         s.execute("image.calculations", json!({"source1": {}, "source2": {}, "blending": "normal"})).unwrap();
     }
 }
+
+#[test]
+fn darker_and_lighter_color_are_refused_for_indexed_multichannel_duotone_and_bitmap() {
+    let unsupported = |name: &str| EngineError::BadParams { cmd: "image.calculations".into(), msg: format!("unsupported blending `{name}`") };
+    let converts = [
+        ("rgb", "image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})),
+        ("rgb", "image.mode.multichannel", json!({})),
+        ("gray", "image.mode.duotone", json!({"type": "monotone"})),
+        ("gray", "image.mode.bitmap", json!({"method": "threshold"})),
+    ];
+    for (mode, cmd, params) in converts {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": 8, "background": "white"})).unwrap();
+        s.execute(cmd, params).unwrap();
+        for (blending, name) in [("darkerColor", "darkercolor"), ("lighterColor", "lightercolor")] {
+            let p = json!({"source1": {}, "source2": {}, "blending": blending});
+            assert_eq!(s.execute("image.calculations", p).unwrap_err(), unsupported(name), "{cmd}");
+        }
+    }
+}
