@@ -168,7 +168,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
             crate::selection_cmds::check_region_memory(area, 8)?;
             let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
             let img = crate::selection_cmds::composite_rgba8(&d.doc, |band| {
-                stored.try_write_region(band.rect, band.px.as_flattened()).map_err(|e| crate::allocation::error("the Paint Bucket", &e.to_string()))
+                stored
+                    .try_write_region(band.rect, band.px.as_flattened())
+                    .map_err(|e| crate::allocation::error(crate::selection_cmds::REGION_PURPOSE, &e.to_string()))
             })?;
             photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
         } else {
@@ -213,12 +215,12 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "filled": false }));
     }
     // A pattern is rendered over the whole canvas as floats beside the region's buffers; with All Layers
-    // the search is over, and only its mask is left of its 6 bytes a pixel.
+    // the search is over, and its mask is already in memory: nothing of its 6 bytes a pixel is still to come.
     if let Some(d) = s.active().filter(|_| !all || pattern.is_some()) {
         crate::selection_cmds::check_region_memory(
             d.doc.bounds(),
             match (pattern.is_some(), all) {
-                (true, true) => 11,
+                (true, true) => 10,
                 (true, false) => 16,
                 (false, _) => 0,
             },
