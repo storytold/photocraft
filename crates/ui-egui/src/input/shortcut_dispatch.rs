@@ -816,6 +816,9 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
 
 /// Why `id` can't run now (the engine's reason when it has one).
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
+    if crate::transform_tool::greys_layer_menu(app, id) {
+        return crate::transform_tool::COMMIT_FIRST.into();
+    }
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
@@ -1177,7 +1180,6 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
@@ -1185,7 +1187,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
         }
+        crate::dialogs::canvas_input::tool_chosen(app);
     }
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own
