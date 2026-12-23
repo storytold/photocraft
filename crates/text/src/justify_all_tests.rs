@@ -32,7 +32,8 @@ fn the_last_line_fills_its_box_and_keeps_the_letters_of_each_word_together() {
     let run =
         |len: usize, size_pt: f32| TextRun { len, style: CharStyle { font_family: "Inter".into(), size_pt, underline: size_pt > 20.0, ..Default::default() } };
     let mixed = TextLayer { runs: vec![run(2, 20.0), run(5, 26.0), run(6, 16.0)], ..plain.clone() };
-    let area = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (LENGTH, 0.0), (LENGTH, LENGTH), (0.0, LENGTH)])]);
+    let side = f64::from(LENGTH);
+    let area = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)])]);
     let shape = TextLayer { shape: TextShape::Area { path: area }, ..plain.clone() };
     for (name, layer) in [("box", plain), ("vertical", vertical), ("mixed styles", mixed), ("shape", shape)] {
         for fractional_widths in [true, false] {
