@@ -548,13 +548,12 @@ pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
     if id != "filter.pixelate.crystallize" || p.get("cellSize").is_some() {
         return;
     }
-    let size = if s.recording.playing > 0 { Some(json!(10)) } else { crate::filters::last_param(s, id, "cellSize") };
-    let Some(size) = size else { return };
+    let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, "cellSize") };
     if p.is_null() {
         *p = json!({});
     }
     if let Value::Object(m) = p {
-        m.insert("cellSize".into(), size);
+        m.insert("cellSize".into(), last.unwrap_or_else(|| json!(10)));
     }
 }
 

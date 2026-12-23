@@ -78,6 +78,14 @@ fn a_recorded_run_without_a_size_plays_back_at_the_size_it_had() {
     assert_eq!(s.actions().list.actions()[0].steps[0].params, json!({"seed": 7, "cellSize": 25}));
 }
 
+/// Also the first run of a session: the 10 it ran with counts as the last size.
+#[test]
+fn the_first_run_without_a_size_is_kept_at_10() {
+    let mut s = session();
+    s.execute(CRYSTALLIZE, json!({"seed": 7})).unwrap();
+    assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(10)));
+}
+
 #[test]
 fn a_step_recorded_again_without_a_size_holds_the_size_that_ran() {
     let mut s = session();
