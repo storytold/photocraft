@@ -7,8 +7,9 @@ fn white(x: u32, y: u32) -> bool {
 
 #[test]
 fn bitmap_output_resolution_takes_whole_source_pixels() {
-    let (w, h) = (192u32, 128u32);
-    for (ppi, nw, nh) in [(36, 96u32, 64u32), (100, 267, 178), (144, 384, 256), (216, 576, 384)] {
+    for (w, h, ppi, nw, nh) in
+        [(192u32, 128u32, 36, 96u32, 64u32), (192, 128, 100, 267, 178), (192, 128, 144, 384, 256), (192, 128, 216, 576, 384), (122, 80, 100, 169, 111)]
+    {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": w, "height": h, "depth": 8, "mode": "grayscale"})).unwrap();
         s.edit("setup", |doc, active| {
