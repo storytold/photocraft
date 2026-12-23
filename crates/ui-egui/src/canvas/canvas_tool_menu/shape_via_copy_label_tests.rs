@@ -24,12 +24,15 @@ fn only_the_marquee_menu_over_one_shape_layer_names_the_shape() {
     app.run("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
     assert_eq!(labels(&mut app, Tool::RectMarquee), PLAIN, "a pixel layer");
-    app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 50, 45], "fill": "#ff0000"})).unwrap();
+    let shape = app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 50, 45], "fill": "#ff0000"})).unwrap()["layer"].clone();
     assert_eq!(labels(&mut app, Tool::RectMarquee), ["Shape Layer Via Copy", "Shape Layer Via Cut"]);
     for tool in [Tool::QuickSelection, Tool::ObjectSelection, Tool::MagicWand] {
         assert_eq!(labels(&mut app, tool), PLAIN, "{tool:?}");
     }
-    app.run("layer.select", json!({"layer": "Pixels", "mode": "add"})).unwrap();
+    // The shape is added last, so it stays the active layer.
+    app.run("layer.select", json!({"layer": "Pixels"})).unwrap();
+    app.run("layer.select", json!({"layer": shape, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer.map(|l| json!(l.0)), Some(shape));
     assert_eq!(labels(&mut app, Tool::RectMarquee), PLAIN, "several selected layers");
 }
 
