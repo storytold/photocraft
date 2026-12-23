@@ -671,15 +671,25 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 fn recent_file_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let Some((lo, hi)) = prefs::range(RECENT_FILE_COUNT) else { return };
     let stored: u32 = draft.get(RECENT_FILE_COUNT).unwrap_or_else(|| prefs::FileHandling::default().recent_file_count);
-    let shown = NumberField::new(Word::keyed("setting.fileHandling.recentFileCount", "Recent File List Contains"), Bind::given(Some(f64::from(stored))))
+    // Enter over text that is no number stays the field's, so the window waits under the alert below; over a number it
+    // commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::unique("photocraft.prefs.recent_file_count_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    // The value is a plain number, not an optional one: empty text is no value, so the field refuses it.
+    let label = Word::keyed("setting.fileHandling.recentFileCount", "Recent File List Contains");
+    let mut field = NumberField::named(label, Bind::given(f64::from(stored)))
         .range(lo..=hi)
         .step(1.0)
         .whole_only(true)
         .numeric_only(true)
         .refuse_typed_decimal(true)
-        .invalid_entries()
-        .show(ui);
-    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+        .invalid_entries();
+    if holds_text {
+        field = field.submits();
+    }
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    if let Some(next) = shown.edit.events.landed() {
         let next = next.round().clamp(lo, hi) as u32;
         if next != stored {
             draft.set(RECENT_FILE_COUNT, &next);
@@ -687,7 +697,7 @@ fn recent_file_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
     if let Some(alert) = &shown.out_of_range {
         whole_range_alert(ui, alert.typed, lo, hi);
-    } else if shown.emptied.is_some() || shown.invalid_entry.is_some() {
+    } else if shown.invalid_entry.is_some() {
         let env = Env::of(ui);
         let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
         let message = env.words::<TextWords>().invalid_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);

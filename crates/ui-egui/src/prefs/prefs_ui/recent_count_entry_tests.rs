@@ -121,12 +121,15 @@ fn an_emptied_field_gets_its_previous_value_back_with_the_alert() {
 
 #[test]
 fn a_minus_alone_is_no_number_and_gets_the_previous_value_back() {
-    let mut h = window();
-    let before = drafted(&h);
-    type_over(&mut h, "-");
-    leave_with(&mut h, egui::Key::Tab);
-    assert_eq!(alerts(&h), [PREVIOUS]);
-    assert_eq!(drafted(&h), before);
+    for key in [egui::Key::Tab, egui::Key::Enter] {
+        let mut h = window();
+        let before = drafted(&h);
+        type_over(&mut h, "-");
+        leave_with(&mut h, key);
+        assert_eq!(alerts(&h), [PREVIOUS], "{key:?}");
+        ok_on_the_alert(&mut h);
+        assert_eq!(drafted(&h), before, "{key:?}");
+    }
 }
 
 #[test]
