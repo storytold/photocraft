@@ -450,7 +450,7 @@ pub const INK_FILTERS: [&str; 8] = [
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
 /// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
 /// Displace with the document as its own map, which each ink would change for the next.
-pub fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
+pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
     INK_FILTERS.contains(&id)
         && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
         && !crate::filters_ext::maps_by_active_document(s, params)

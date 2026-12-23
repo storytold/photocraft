@@ -2227,6 +2227,7 @@ impl Session {
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
+        let fade = self.edit_state.fade.clone();
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -2254,6 +2255,8 @@ impl Session {
                     // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
                     **slot = checkpoint.into_inner();
                     self.action_history = action_history;
+                    // The inks that ran left a Fade of their own; the one from before fits the document again.
+                    self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);

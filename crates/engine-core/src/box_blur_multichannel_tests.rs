@@ -205,6 +205,19 @@ fn fade_is_not_offered_for_one_ink_of_the_step() {
     assert!(!s.is_enabled("edit.fade"));
 }
 
+/// Nothing is left of a run that fails on a later ink: the edit before it can still be faded.
+#[test]
+fn a_run_that_fails_on_a_later_ink_keeps_the_document_and_the_fade_before_it() {
+    let mut s = converted(8);
+    s.execute(BOX_BLUR, json!({"radius": 3, "target": {"channel": 1}})).unwrap();
+    assert!(s.is_enabled("edit.fade"));
+    let before = (channels(&s), steps_of(&s));
+    // The document has no channel 99.
+    assert!(s.dispatch_on_each_ink(BOX_BLUR, json!({"radius": 3}), &[0, 99]).is_err());
+    assert_eq!((channels(&s), steps_of(&s)), before);
+    assert!(s.is_enabled("edit.fade"));
+}
+
 #[test]
 fn one_channel_that_is_targeted_or_named_is_filtered_alone() {
     let named = |s: &mut Session, ink: usize| s.execute(BOX_BLUR, json!({"radius": 3, "target": {"channel": ink}})).unwrap();

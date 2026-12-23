@@ -49,6 +49,61 @@ fn the_box_blur_preview_shows_every_ink_until_one_channel_is_targeted() {
     assert_eq!(channels(&app.session.active().unwrap().doc), every_ink, "OK does what the preview showed");
 }
 
+/// A converted grayscale picture has one ink and nothing else to pick in its place.
+#[test]
+fn the_box_blur_preview_shows_the_only_ink() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "mode": "grayscale", "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.session
+        .edit("picture", |doc, _| {
+            doc.channels[0].surface.fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[0.4]);
+            Ok(())
+        })
+        .unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.all_inks && st.doc.channels.len() == 1);
+    let sharp = channels(&st.doc);
+    assert!(crate::menus::is_enabled(&app, BOX_BLUR));
+    crate::filter_dialog::open(&mut app, BOX_BLUR).expect("the dialog opens");
+    crate::dialogs::testing::show(&mut app);
+    let preview = previewed(&mut app);
+    assert!(preview != sharp, "the ink is blurred");
+    app.run(BOX_BLUR, json!({})).unwrap();
+    assert_eq!(channels(&app.session.active().unwrap().doc), preview, "OK does what the preview showed");
+}
+
+/// OK blurs a layer with pixels instead of the inks, and so does the preview.
+#[test]
+fn the_box_blur_preview_shows_the_pixel_layer_that_ok_blurs() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.session
+        .edit("layer", |doc, active| {
+            let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[0.1, 0.4, 0.7, 1.0]);
+            *active = Some(layer.id);
+            doc.layers.push(layer);
+            // Something in the first ink that a blur would change.
+            doc.channels[0].surface.fill_rect(photocraft_geom::Rect::new(30, 8, 40, 24), &[1.0]);
+            Ok(())
+        })
+        .unwrap();
+    assert!(app.session.active().unwrap().channel_view.all_inks);
+    let shown = |doc: &Document| (channels(doc), doc.layers.last().unwrap().surface().unwrap().read_region(doc.bounds()));
+    let sharp = shown(&app.session.active().unwrap().doc);
+    crate::filter_dialog::open(&mut app, BOX_BLUR).expect("the dialog opens");
+    crate::dialogs::testing::show(&mut app);
+    previewed(&mut app);
+    let preview = shown(app.filter_preview.as_ref().and_then(|p| p.result.as_deref()).expect("a preview result"));
+    assert!(preview.0 == sharp.0 && preview.1 != sharp.1, "the layer alone is blurred");
+    app.run(BOX_BLUR, json!({})).unwrap();
+    assert!(shown(&app.session.active().unwrap().doc) == preview, "OK does what the preview showed");
+}
+
 /// OK refuses that map: each ink would read one that the inks before it had already changed.
 #[test]
 fn displace_with_the_document_as_its_own_map_has_no_preview_and_says_why_once() {

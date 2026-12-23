@@ -141,8 +141,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let params = with_round_corner_layers(app, idx, &cmd, params);
-    // A filter that runs on every ink: the view's target names the first alone (#27246).
-    let every_ink = photocraft_engine::channel_cmds::filters_every_ink(&app.session, &cmd, &params);
+    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
+    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
+    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
+    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
