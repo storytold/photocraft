@@ -533,6 +533,12 @@ pub(crate) fn opens_content(app: &PhotocraftApp) -> bool {
         && !crate::crop_ui::blocks(app, CONTENT_OPTIONS)
 }
 
+/// Whether Edit Adjustment… in a row's menu is live: as [`opens_content`], but an open transform box greys it with the
+/// Layer menu (#27896). The double-click applies the box first.
+pub(crate) fn edits_adjustment(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_none() && opens_content(app)
+}
+
 /// A double click or Enter that isn't a rename.
 fn activate(
     app: &mut PhotocraftApp,
