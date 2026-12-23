@@ -215,32 +215,64 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
+fn editing_before_pass_id() -> egui::Id {
+    egui::Id::unique("a_field_was_edited_before_the_pass")
+}
+
 fn press_in_field_id() -> egui::Id {
     egui::Id::unique("press_while_a_field_was_edited")
 }
 
-/// Notes, before the pass handles its input, whether a primary press arrives while a text field has the keyboard:
-/// such a press ends the field's edit, unless Enter or Escape earlier in the same input already did.
-pub(crate) fn note_press(ctx: &egui::Context, raw_input: &egui::RawInput) {
+/// Notes, before the pass handles its input, whether a text field has the keyboard.
+pub(crate) fn note_editing(ctx: &egui::Context) {
+    let editing = ctx.text_edit_focused();
+    ctx.data_mut(|data| data.insert_temp(editing_before_pass_id(), editing));
+}
+
+/// Notes at the start of a pass, which carries one press at most, whether its primary press ends the edit of a text
+/// field: one had the keyboard, and Enter or Escape did not end the edit before the press.
+pub(crate) fn note_press(ctx: &egui::Context) {
     let is_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. });
     let ends_edit = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. });
-    if let Some(press) = raw_input.events.iter().position(is_press) {
-        let editing = ctx.text_edit_focused() && !raw_input.events.iter().take(press).any(ends_edit);
-        ctx.data_mut(|data| data.insert_temp(press_in_field_id(), editing));
+    let ended_before = ctx.input(|i| i.events.iter().position(is_press).map(|press| i.events.iter().take(press).any(ends_edit)));
+    if let Some(ended_before) = ended_before {
+        ctx.data_mut(|data| {
+            let editing = data.get_temp(editing_before_pass_id()).unwrap_or(false);
+            data.insert_temp(press_in_field_id(), editing && !ended_before);
+        });
     }
 }
 
-/// Whether the press that starts now ended a text field's edit. Only the first press after [`note_press`] can have.
+/// Whether the press that starts now ended a text field's edit.
 fn take_ended_edit(ctx: &egui::Context) -> bool {
     ctx.data_mut(|data| data.remove_temp(press_in_field_id())).unwrap_or(false)
 }
 
-/// Did the pointer stay beside the image for the whole stroke?
+/// Did the pointer stay beside the image for the whole stroke, also between two samples of a fast drag?
 fn stayed_beside_image(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
     app.session.active().is_some_and(|st| {
         let image = st.doc.bounds();
-        !stroke.points.iter().any(|&[x, y, _]| image.contains(x.floor() as i32, y.floor() as i32))
+        let on_image = |&[x, y, _]: &[f64; 3]| image.contains(x.floor() as i32, y.floor() as i32);
+        let crosses = |pair: &[[f64; 3]]| matches!(pair, [a, b] if segment_crosses([a[0], a[1]], [b[0], b[1]], image));
+        !stroke.points.iter().any(on_image) && !stroke.points.windows(2).any(crosses)
     })
+}
+
+/// Does the segment from `a` to `b` pass through the inside of `rect`?
+fn segment_crosses(a: [f64; 2], b: [f64; 2], rect: photocraft_geom::Rect) -> bool {
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (a, b, lo, hi) in [(a[0], b[0], rect.x0, rect.x1), (a[1], b[1], rect.y0, rect.y1)] {
+        let (d, lo, hi) = (b - a, f64::from(lo), f64::from(hi));
+        if d == 0.0 {
+            if a < lo || a >= hi {
+                return false;
+            }
+        } else {
+            let (enter, leave) = if d > 0.0 { ((lo - a) / d, (hi - a) / d) } else { ((hi - a) / d, (lo - a) / d) };
+            (from, to) = (from.max(enter), to.min(leave));
+        }
+    }
+    from < to
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or

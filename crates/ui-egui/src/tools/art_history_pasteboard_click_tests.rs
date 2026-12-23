@@ -113,40 +113,57 @@ fn a_fast_pasteboard_click_that_commits_a_value_only_commits() {
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n));
 }
 
-/// Sends the events at `pos` in one pass: a key press for `Some(key)`, a primary press and release for `None`.
-fn in_one_pass(h: &mut H, pos: Pos2, inputs: &[Option<Key>]) {
+/// Sends primary clicks at `pos` in one input batch, each with its modifiers, after `key`.
+fn clicks_in_one_batch(h: &mut H, pos: Pos2, key: Option<Key>, clicks: &[Modifiers]) {
     h.hover_at(pos);
     h.run_steps(1);
-    for input in inputs {
+    let events = &mut h.input_mut().events;
+    for pressed in [true, false] {
+        events.extend(key.map(|key| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
+    }
+    for &modifiers in clicks {
         for pressed in [true, false] {
-            h.input_mut().events.push(match *input {
-                Some(key) => egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE },
-                None => egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
-            });
+            events.push(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
         }
     }
+    h.run_steps(10);
+}
+
+/// Only the press that ended the edit commits: a later one in the same batch is a stroke, also when the paint tool
+/// refused the first (a Command-click), and so is a click after Enter.
+#[test]
+fn a_later_click_in_the_same_batch_is_a_stroke() {
+    let command = Modifiers::COMMAND;
+    for (case, key, clicks) in [
+        ("two clicks", None, &[Modifiers::NONE, Modifiers::NONE][..]),
+        ("a Command-click first", None, &[command, Modifiers::NONE][..]),
+        ("Enter first", Some(Key::Enter), &[Modifiers::NONE][..]),
+    ] {
+        let mut h = harness();
+        let n = steps(&h);
+        draft(&mut h, "Angle", "30");
+        let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
+        clicks_in_one_batch(&mut h, pos, key, clicks);
+        assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1), "{case}");
+    }
+}
+
+/// A fast drag across the image can have no sample on it. The tolerance holds its paint back, which adds a state.
+#[test]
+fn a_drag_across_the_image_without_a_sample_on_it_still_adds_a_state() {
+    let mut h = harness();
+    h.state_mut().ui.tool_options.art_history_tolerance = 100.0;
+    h.state_mut().run("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let [from, to] = [PASTEBOARD, [94.0, 24.0]].map(|at| crate::canvas::testing::to_screen(h.state(), at));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
-}
-
-/// Only the first press can end the edit.
-#[test]
-fn a_second_click_in_the_same_pass_is_a_stroke() {
-    let mut h = harness();
-    let n = steps(&h);
-    draft(&mut h, "Angle", "30");
-    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
-    in_one_pass(&mut h, pos, &[None, None]);
-    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
-}
-
-/// Enter ended the edit, so the click after it is a stroke.
-#[test]
-fn a_click_after_enter_in_the_same_pass_is_a_stroke() {
-    let mut h = harness();
-    let n = steps(&h);
-    draft(&mut h, "Angle", "30");
-    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
-    in_one_pass(&mut h, pos, &[Some(Key::Enter), None]);
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
 }
 
