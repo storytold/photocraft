@@ -65,6 +65,41 @@ pub fn replace_color(px: &mut [[f32; 4]], color: [f32; 3], fuzziness: f32, hue: 
     mask
 }
 
+/// Replace Color's match with Localized Color Clusters on (#26049): a colour rule with no spatial part, as the
+/// reference application has it (its recorded settings hold three colour dimensions and nothing about where the sample
+/// was picked, and a matching patch far from the click changes as much as the clicked one).
+///
+/// Per axis, the CIE Lab (D50) distance from `color`, lightness ×2 and a and b ×2.55; the largest of the three falls
+/// off through Color Range's quadratic B-spline of width `fuzziness` × 256/255 (full at the sample, half at half the
+/// width, nothing beyond it), in 256 levels. Fitted by hand to the measured weights of a gray sample (Fuzziness 40:
+/// (120,128,140) 0.52, (150,120,120) 0.11; Fuzziness 80: (192,192,192) 0.31, (64,64,64) 0.23; Fuzziness 160: white
+/// 0.33), each within 0.03. Fuzziness 0 keeps only the sample's colour. Transparent and non-finite pixels get 0.
+pub fn replace_color_localized_mask(px: &[[f32; 4]], color: [f32; 3], fuzziness: f32) -> Vec<f32> {
+    let lab = |c: [f32; 3]| srgb_to_lab(c.map(|v| v.clamp(0.0, 1.0)));
+    let sample = lab(color);
+    let width = fuzziness.max(0.0) * 256.0 / 255.0;
+    par_map(px.len(), |i| {
+        let [r, g, b, a] = px[i];
+        if !(r.is_finite() && g.is_finite() && b.is_finite()) || a.is_nan() || a <= 0.0 {
+            return 0.0;
+        }
+        let [l, u, v] = lab([r, g, b]);
+        let d = ((l - sample[0]).abs() * 2.0).max((u - sample[1]).abs() * 2.55).max((v - sample[2]).abs() * 2.55);
+        if width <= 0.0 {
+            return if d < 0.5 { 1.0 } else { 0.0 };
+        }
+        let t = d / width;
+        let k = if t <= 0.5 {
+            1.0 - 2.0 * t * t
+        } else if t < 1.0 {
+            2.0 * (1.0 - t) * (1.0 - t)
+        } else {
+            0.0
+        };
+        (k * 256.0).floor().clamp(0.0, 255.0) / 255.0
+    })
+}
+
 /// Replace Color's Result swatch: `color` after the hue (±180°), saturation and lightness (±100)
 /// shift, as a fully matched pixel of that colour becomes.
 pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
