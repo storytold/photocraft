@@ -35,11 +35,12 @@ impl Request {
     /// Starts watching the keys, unless `automation` drives this launch (nobody would answer) or
     /// the question has been answered.
     pub fn watch(flag: bool, automation: bool) -> Self {
-        let request = Self { flag, keys: Arc::default(), done: Arc::default() };
-        if std::env::var_os(ANSWERED_ENV).is_some() {
-            return Self { flag: false, ..request };
-        }
-        if !automation && let Some(mut held) = platform::keys_held() {
+        let answered = std::env::var_os(ANSWERED_ENV).is_some();
+        let request = Self { flag: flag && !answered, keys: Arc::default(), done: Arc::default() };
+        if !automation
+            && !answered
+            && let Some(mut held) = platform::keys_held()
+        {
             let (keys, done) = (Arc::clone(&request.keys), Arc::clone(&request.done));
             let watching = std::thread::Builder::new().name("reset-keys".into()).spawn(move || {
                 while !done.load(Ordering::Relaxed) {
