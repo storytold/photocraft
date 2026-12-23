@@ -808,3 +808,14 @@ fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
     ));
     assert_eq!(cancelled_result.read_region(r), base.read_region(r));
 }
+
+/// A small edit counts as one however far out in the document the object lies (#27072).
+#[test]
+fn a_warp_far_from_the_origin_is_only_unchanged_when_no_point_moved() {
+    let b = [1e6, 1e6, 1e6 + 200.0, 1e6 + 150.0];
+    let shown = Warp::custom(BezierMesh::identity(b, 1, 1), b);
+    assert!(same_warp(&shown, &shown.clone()));
+    let mut edited = shown.clone();
+    edited.mesh.as_mut().unwrap().points[5][0] += 0.5;
+    assert!(!same_warp(&shown, &edited));
+}

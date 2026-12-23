@@ -1804,6 +1804,28 @@ fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
     }
 }
 
+/// Warp opened again on a flipped smart object still shows a change that lies in one narrow patch, and opens over a box
+/// that isn't on whole pixels (#27072).
+#[test]
+fn a_narrow_patch_and_a_fractional_box_open_again_as_left() {
+    let flipped = [[350.0, 150.0], [150.0, 150.0], [150.0, 300.0], [350.0, 300.0]];
+    let (mut s, id) = placed_smart(flipped);
+    let b = [149.25, 150.5, 350.75, 300.25];
+    let knots = vec![0.0, 0.45, 0.46, 1.0];
+    let flat_grid = |u: f64, v: f64| [b[0] + u * (b[2] - b[0]), b[1] + v * (b[3] - b[1])];
+    let mut mesh = photocraft_geom::warp::BezierMesh::fit(&flat_grid, knots.clone(), knots);
+    mesh.points[4 * 10 + 4][0] += 32.0;
+    let left = photocraft_geom::warp::Warp::custom(mesh, b);
+    commit_warp(&mut s, id, &left);
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert!(shown.bounds.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-3), "{:?} for {b:?}", shown.bounds);
+    let [x, y] = flat_grid(0.455, 0.455);
+    let (want, got) = (left.map(x, y), shown.map(x, y));
+    assert!(want.0 - x > 3.0, "the patch moves its middle");
+    assert!((want.0 - got.0).hypot(want.1 - got.1) < 1.0, "{got:?} for {want:?}");
+}
+
 fn convert_to_layers(s: &mut Session) -> Value {
     s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap()
 }

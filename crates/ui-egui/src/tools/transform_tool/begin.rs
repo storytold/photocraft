@@ -1119,7 +1119,12 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     }
     // Only an untouched box edits the stored warp.
     let stored = app.session.active().filter(|_| untouched);
-    let existing = stored.and_then(|d| stored_session_warp(&d.doc, d.doc.layer(LayerId(layer))?));
+    let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
+    let existing = stored.and_then(|d| {
+        let layer = d.doc.layer(LayerId(layer))?;
+        // A linked source is found from the document's folder, as the commit finds it.
+        photocraft_engine::smart_cmds::with_source_context(d.path.as_deref(), authorize, || stored_session_warp(&d.doc, layer))
+    });
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {

@@ -149,11 +149,11 @@ fn reset_removes_a_stored_warp_that_turns_a_flipped_source_back() {
     let shown = session_warp(&app);
     let ends = [shown.bounds[0], shown.bounds[2]].map(|x| shown.map(x, shown.bounds[1]).0);
     assert!(ends[0] > ends[1], "turned in the document, as the picture is: {ends:?}");
-    let opened = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
-    let mut dragged = opened.clone();
-    dragged.points[0].x -= 4.0;
     let drag_and_back = |app: &mut PhotocraftApp| {
-        for mesh in [&dragged, &opened] {
+        let now = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
+        let mut dragged = now.clone();
+        dragged.points[0].x -= 4.0;
+        for mesh in [&dragged, &now] {
             super::super::warp::grid_edit(app, &EditEvents::from(EditEvent::update(GestureId::new(1), mesh.clone())), false);
         }
     };
@@ -211,4 +211,36 @@ fn reset_without_a_stored_warp_still_changes_nothing() {
     assert!(app.ui.transform.as_ref().is_some_and(|t| t.untouched()));
     cancel(&mut app);
     assert_eq!((steps(&app), bounds(&app)), (before, square()));
+}
+
+/// Warp finds a source linked next to the document, as the commit does: confirmed untouched, it adds no step (#27072).
+#[test]
+fn an_untouched_warp_of_a_rotated_linked_object_adds_no_step() {
+    let ctx = egui::Context::default();
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = warped(arc());
+    app.run("edit.undo", json!({})).unwrap();
+    app.session
+        .edit("Link", |doc, active| {
+            let Some(LayerContent::Smart(sm)) = active.and_then(|id| doc.layer_mut(id)).map(|l| &mut l.content) else { panic!("not a smart object") };
+            let photocraft_doc::SmartSource::Embedded { file_name, bytes } = sm.source.clone() else { panic!("embedded") };
+            std::fs::write(folder.path().join(&file_name), bytes.as_slice()).unwrap();
+            sm.source = photocraft_doc::SmartSource::Linked { path: file_name };
+            Ok(())
+        })
+        .unwrap();
+    app.session.active_mut().unwrap().path = Some(folder.path().join("doc.psd").to_string_lossy().into_owned());
+    app.run("edit.transform", json!({"rotate": 30, "reference": [32, 32]})).unwrap();
+    let b = bounds(&app);
+    let b = [b.x0, b.y0, b.x1, b.y1].map(f64::from);
+    let mut mesh = BezierMesh::identity(b, 1, 1);
+    mesh.points[5] = [mesh.points[5][0] + 6.0, mesh.points[5][1] + 4.0];
+    app.run("edit.transform.warp", json!({"warp": Warp::custom(mesh, b), "rect": b})).unwrap();
+    let (kept, before) = (stored(&app), steps(&app));
+    assert!(kept.is_some());
+
+    begin_warp(&mut app, &ctx).unwrap();
+    assert_eq!(session_warp(&app).bounds, b, "over the box it was made on");
+    commit(&mut app);
+    assert_eq!((stored(&app), steps(&app)), (kept, before), "nothing was edited");
 }

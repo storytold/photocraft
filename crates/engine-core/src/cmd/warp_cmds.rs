@@ -161,15 +161,27 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
         return None;
     }
     let step = |i: u32| f64::from(i) / f64::from(SAMPLES);
+    let sample = |p: [f64; 2]| {
+        let (at, to) = (hom_apply(place, p), w.map(p[0], p[1]));
+        ([(at[0] - b[0]) / bw, (at[1] - b[1]) / bh], hom_apply(place, [to.0, to.1]))
+    };
+    // Transparent corners of the contents lie past a box that opened on their pixels: no grid reaches them.
+    let reached = |(at, _): &([f64; 2], [f64; 2])| at.iter().all(|v| (0.0..=1.0).contains(v));
     let samples: Vec<([f64; 2], [f64; 2])> = (0..=SAMPLES)
         .flat_map(|j| (0..=SAMPLES).map(move |i| [c[0] + step(i) * (c[2] - c[0]), c[1] + step(j) * (c[3] - c[1])]))
-        .map(|p| {
-            let (at, to) = (hom_apply(place, p), w.map(p[0], p[1]));
-            ([(at[0] - b[0]) / bw, (at[1] - b[1]) / bh], hom_apply(place, [to.0, to.1]))
-        })
-        // Transparent corners of the contents lie past a box that opened on their pixels: no grid reaches them.
-        .filter(|(at, _)| at.iter().all(|v| (0.0..=1.0).contains(v)))
+        .map(sample)
+        .filter(reached)
         .collect();
+    // A narrow patch of the stored warp can fall between those points, so a grid is also checked inside each patch.
+    let own: Vec<([f64; 2], [f64; 2])> = w.mesh.as_ref().map_or_else(Vec::new, |m| {
+        let (s, across, down) = (w.bounds, patch_quarters(&m.us), patch_quarters(&m.vs));
+        down.iter()
+            .flat_map(|&v| across.iter().map(move |&u| [s[0] + u * (s[2] - s[0]), s[1] + v * (s[3] - s[1])]))
+            .filter(|p| p[0] >= c[0] && p[0] <= c[2] && p[1] >= c[1] && p[1] <= c[3])
+            .map(sample)
+            .filter(reached)
+            .collect()
+    });
     let mut grids: Vec<(usize, usize)> = (1..=5).flat_map(|rows| (1..=5).map(move |cols| (cols, rows))).collect();
     grids.sort_by_key(|&(cols, rows)| (cols * rows, cols.abs_diff(rows)));
     grids.into_iter().find_map(|(cols, rows)| {
@@ -178,11 +190,16 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
             let got = mesh.eval(at[0], at[1]);
             (got[0] - to[0]).hypot(got[1] - to[1]) <= EVEN_GRID_TOLERANCE
         };
-        samples.iter().all(near).then(|| Warp::custom(mesh, b))
+        samples.iter().chain(&own).all(near).then(|| Warp::custom(mesh, b))
     })
 }
 
-/// The document box, in whole pixels, whose image in source space a commit stored as the warp's box `sb`; `near` is a
+/// Points inside each patch between the knots `k`: at its quarters.
+fn patch_quarters(k: &[f64]) -> Vec<f64> {
+    k.windows(2).flat_map(|c| [0.25, 0.5, 0.75].map(|q| c[0] + q * (c[1] - c[0]))).collect()
+}
+
+/// The document box whose image in source space a commit stored as the warp's box `sb`; `near` is a
 /// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
 /// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. `None` when no box does, as
 /// after a later transform of the object, or when the lines don't tell which.
@@ -217,7 +234,11 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
             }
         }
     }
-    let b: [f64; 4] = std::array::from_fn(|i| (rows[i][4] / rows[i][i]).round());
+    // Boxes are mostly on whole pixels: take the rounding noise off those, and leave a fractional box as it is.
+    let b: [f64; 4] = std::array::from_fn(|i| {
+        let side = rows[i][4] / rows[i][i];
+        if (side - side.round()).abs() <= 1e-6 * (1.0 + side.abs()) { side.round() } else { side }
+    });
     let stored = hull(box_corners(b).map(|p| hom_apply(inv, p)));
     let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
     (b[2] > b[0] && b[3] > b[1] && stored.iter().zip(sb).all(|(s, t)| (s - t).abs() <= tol)).then_some(b)
@@ -342,7 +363,8 @@ fn is_stored_warp(doc: &Document, layer: &Layer, w: &Warp) -> bool {
 /// Whether `w` is the warp `shown`, a cylinder or a mesh, up to rounding.
 fn same_warp(shown: &Warp, w: &Warp) -> bool {
     let Some(o) = shown.mesh.as_ref() else { return false };
-    let tol = 1e-6 * (1.0 + o.points.iter().flatten().chain(&shown.bounds).fold(0.0f64, |a, v| a.max(v.abs())));
+    // Far below any edit, wherever the object lies; past it only the rounding of large coordinates.
+    let tol = 1e-6 + 1e-12 * o.points.iter().flatten().chain(&shown.bounds).fold(0.0f64, |a, v| a.max(v.abs()));
     let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol);
     // A cylinder's depths and wrap are dimensionless: at a large document offset the coordinate
     // tolerance would pass off a change of wrap as none.
@@ -605,8 +627,7 @@ fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc
     };
     // A narrow patch of the warp can fall between the points of an even grid, so the error is
     // also measured at points inside each of the warp's own patches.
-    let inner = |k: &[f64]| k.windows(2).flat_map(|c| [0.25, 0.5, 0.75].map(|q| c[0] + q * (c[1] - c[0]))).collect::<Vec<f64>>();
-    let (across, down) = (inner(&m.us), inner(&m.vs));
+    let (across, down) = (patch_quarters(&m.us), patch_quarters(&m.vs));
     let own: Vec<(f64, f64)> = down
         .iter()
         .flat_map(|&t| across.iter().map(move |&s| hom_apply(inv, [b[0] + s * bw, b[1] + t * bh])))
@@ -713,7 +734,7 @@ const PLACED_FIT_TOLERANCE: f64 = 0.25;
 
 /// How far, in document pixels, the grid [`even_grid`] reads back may stray from the stored warp, itself a fit within
 /// [`PLACED_FIT_TOLERANCE`] of the grid it was made from, or a little worse under a strong perspective.
-const EVEN_GRID_TOLERANCE: f64 = 3.0 * PLACED_FIT_TOLERANCE;
+const EVEN_GRID_TOLERANCE: f64 = 4.0 * PLACED_FIT_TOLERANCE;
 
 /// The knots, over the source box `sb`, that put the patch seams of the warp mesh `m` (over the
 /// document box `b`) on the fit's patch edges, for a placement `inv` (its inverse) that keeps the
