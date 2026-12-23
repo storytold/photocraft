@@ -100,12 +100,6 @@ pub(super) fn pass_with(app: &mut PhotocraftApp, ctx: &Context, windows: &Window
     if !events.is_empty() {
         FLOATING_FOCUSED.set(false);
     }
-    // The window system has moved the windows by now; the app keeps their places as `follow_os_window` does.
-    for (_, rect) in &mut app.ui.document_windows.floating {
-        if let Some(moved) = windows.borrow().values().next() {
-            *rect = *moved;
-        }
-    }
     let scale = ctx.zoom_factor();
     let local = Rect::from_min_size(Pos2::ZERO, APP_SIZE / scale);
     let root = local.translate(APP_ORIGIN.to_vec2() / scale);

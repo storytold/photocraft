@@ -31,9 +31,15 @@ impl Desk {
         desk
     }
 
+    /// Passes until the window has settled; it must not go back to where it was, or keep moving.
     fn passes(&mut self) {
         for _ in 0..8 {
             pass(&mut self.app, &self.ctx, &self.windows);
+        }
+        let settled = self.rect();
+        for _ in 0..3 {
+            pass(&mut self.app, &self.ctx, &self.windows);
+            assert_eq!(self.rect(), settled, "the window stays where the zoom put it");
         }
     }
 
@@ -124,6 +130,16 @@ fn a_window_larger_than_the_free_area_stays_on_the_screen() {
 
     let dragged = desk.move_to(large.min + vec2(0.0, 10.0));
     assert_eq!(desk.zoom_to(5.0), dragged, "no resize, no move");
+}
+
+#[test]
+fn fit_and_fill_screen_leave_the_window_settled_at_its_new_size() {
+    let mut desk = Desk::new();
+    let small = desk.move_to(desk.area.min + vec2(40.0, 30.0));
+    let fitted = desk.run("view.fitOnScreen");
+    assert!(fitted.height() > small.height());
+    let filled = desk.run("view.fillScreen");
+    assert!(filled.width() > fitted.width());
 }
 
 #[test]
