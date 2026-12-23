@@ -687,7 +687,8 @@ const SNAPSHOT_AREA_PX: u64 = 6_000_000;
 /// as a snapshot than live, though few layers are redrawn: each live step cuts, converts and
 /// uploads all their tiles again. Stricter than for a drag too costly to show live, as this one can
 /// stay live: nothing that stays put shows above them (the snapshot covers it), nothing in them
-/// depends on what lies below or on a mask that stays put, the canvas shows the plain composite,
+/// depends on what lies below or on a mask that stays put, no group fades them together with layers
+/// that stay put, the canvas shows the plain composite, its pixels averaged as the snapshot's are,
 /// and the zoom draws no pixel of the snapshot over more than two of the screen.
 fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
     use photocraft_doc::{Layer, LayerContent};
@@ -700,6 +701,7 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
         || !matches!(doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
         || doc.depth == photocraft_color::SampleType::F32
         || !app.session.documents().get(idx).is_some_and(|st| st.channel_view.is_plain(doc))
+        || app.ui.view.pixel_art_preview
     {
         return false;
     }
@@ -720,6 +722,7 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
             return !above || photocraft_compose::change_bounds(l, doc.bounds()).is_some_and(|r| r.is_empty());
         }
         !matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+            && (moves || l.opacity >= 1.0 && l.fill_opacity >= 1.0)
             && l.excluded_channels == 0
             && l.blend_if.is_default()
             && l.advanced.is_default()

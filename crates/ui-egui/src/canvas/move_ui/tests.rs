@@ -1530,6 +1530,20 @@ fn add_above(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
     app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
 }
 
+/// Puts the active layer in a group set up by `f`, the layer selected again.
+fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    app.session
+        .edit("group", |doc, _| {
+            let group = doc.walk().iter().find(|(_, _, l)| l.is_group()).map(|(_, _, l)| l.id).unwrap();
+            f(doc.layer_mut(group).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
+}
+
 /// A large layer follows the pointer as a snapshot in a document of a few layers too, but only
 /// where the snapshot looks as the live drag does; every other such drag stays live, never an
 /// outline.
@@ -1537,7 +1551,7 @@ fn add_above(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 5] = [
+    let live: [(&str, Setup); 7] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1550,18 +1564,9 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
                 l.mask = Some(mask);
             });
         }),
-        ("in a group with a mask", |app| {
-            let photo = app.session.active().unwrap().active_layer.unwrap();
-            app.session.execute("layer.groupLayers", json!({})).unwrap();
-            app.session
-                .edit("mask", |doc, _| {
-                    let group = doc.walk().iter().find(|(_, _, l)| l.is_group()).map(|(_, _, l)| l.id).unwrap();
-                    doc.layer_mut(group).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
-                    Ok(())
-                })
-                .unwrap();
-            app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
-        }),
+        ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
+        ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
+        ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
     ];
     for (case, setup) in live {
         let mut app = large_layer_app();
@@ -1581,10 +1586,14 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     drop(held);
 
     let mut app = large_layer_app();
-    edit_active(&mut app, |l| l.mask = Some(photocraft_doc::LayerMask::reveal_all()));
+    edit_active(&mut app, |l| {
+        l.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        l.opacity = 0.5;
+    });
+    in_group(&mut app, |_| {});
     add_above(&mut app, |_| {});
     start_costly_drag(&mut app);
-    assert!(super::snapshot_drag(&app), "a linked mask moves along, and the layer above is empty");
+    assert!(super::snapshot_drag(&app), "a linked mask and the opacity move along, the group is plain, the layer above empty");
 
     // Zoomed in, the snapshot would be soft.
     let doc = app.session.active().unwrap().doc.clone();
