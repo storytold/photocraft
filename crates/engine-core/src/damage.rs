@@ -886,12 +886,15 @@ pub(crate) fn small_change_pct(a: &Document, b: &Document) -> Option<u64> {
     (pct < 25).then_some(pct)
 }
 
-/// Content bounds of a layer's pixels as stored (type and shape layers: their cached render), or
-/// the union of a group's children. Fill and adjustment layers have none. Cheap: Layers list,
-/// artboards, copy and slices call it for every layer.
+/// Bounds of a layer's pixels: those of a pixel layer with any opacity, as the transform box measures
+/// them (the Eraser and some files leave a colour in clear pixels, #27071), or the stored content of a
+/// type or shape layer's cached render, or the union of a group's children. Fill and adjustment layers
+/// have none, nor has a pixel layer that shows nothing. Cheap: the tile scans are cached, as the
+/// Layers list, artboards and copy call it for every layer.
 pub fn layer_bounds(l: &Layer) -> Option<Rect> {
     let r = match &l.content {
         LayerContent::Group(g) => g.children.iter().filter_map(layer_bounds).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Raster(s) => photocraft_compose::bounds::painted_bounds(s),
         _ => l.surface().map(|s| s.content_bounds()).unwrap_or(Rect::EMPTY),
     };
     (!r.is_empty()).then_some(r)
