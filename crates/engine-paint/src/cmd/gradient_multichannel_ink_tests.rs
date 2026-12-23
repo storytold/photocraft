@@ -78,6 +78,17 @@ fn a_selection_keeps_the_inks_outside_it() {
 }
 
 #[test]
+fn tiles_between_two_selected_parts_are_not_stored() {
+    let mut s = session(true);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 50, "height": 20})).unwrap();
+    s.execute("select.rect", json!({"x": 770, "y": 0, "width": 30, "height": 20, "mode": "add"})).unwrap();
+    drag(&mut s, json!({"colors": ["#000000", "#808080"]}));
+    assert!(stored(&s, 0, 10) > 99.0 && stored(&s, 0, 780) > 10.0, "both parts have ink");
+    let stored: Vec<i32> = s.active().unwrap().doc.channels[0].surface.tiles().map(|(tile, _)| tile.rect().x0).collect();
+    assert_eq!(stored, [0, 768], "the two tiles without ink between them hold nothing");
+}
+
+#[test]
 fn the_step_is_draw_classic_gradient_and_undo_restores_every_ink() {
     let mut s = session(true);
     s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();

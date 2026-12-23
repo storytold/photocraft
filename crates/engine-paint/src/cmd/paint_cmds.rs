@@ -901,6 +901,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         });
         if ink {
             crate::channel_cmds::invert_region(surf, area)?;
+            // Turning the whole area over stored its tiles, also those the gradient left without ink.
+            surf.prune();
         }
         Ok(())
     })?;
