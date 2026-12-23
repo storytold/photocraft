@@ -890,37 +890,8 @@ fn region_levels_by_rule(
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
-        // Span fill: fill a run, then scan the rows above and below it for new seeds.
-        let mut stack = vec![((seed.0 - area.x0) as usize, (seed.1 - area.y0) as usize)];
-        while let Some((x, y)) = stack.pop() {
-            let row = y * w;
-            if marks[row + x] != 0 {
-                continue;
-            }
-            let (mut l, mut r) = (x, x);
-            while l > 0 && marks[row + l - 1] == 0 && similar(row + l - 1) && inside(row + l - 1) {
-                l -= 1;
-            }
-            while r + 1 < w && marks[row + r + 1] == 0 && similar(row + r + 1) && inside(row + r + 1) {
-                r += 1;
-            }
-            marks[row + l..=row + r].fill(255);
-            (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
-            for ny in [y.wrapping_sub(1), y + 1] {
-                if ny >= h {
-                    continue;
-                }
-                let nrow = ny * w;
-                let mut in_run = false;
-                for nx in l..=r {
-                    let ok = marks[nrow + nx] == 0 && similar(nrow + nx) && inside(nrow + nx);
-                    if ok && !in_run {
-                        stack.push((nx, ny));
-                    }
-                    in_run = ok;
-                }
-            }
-        }
+        let start = ((seed.0 - area.x0) as usize, (seed.1 - area.y0) as usize);
+        [bx0, by0, bx1, by1] = span_fill(&mut marks, w, start, MAX_SPAN_SEEDS, |i| similar(i) && inside(i));
     } else {
         let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
             let mut span: Option<(usize, usize)> = None;
@@ -1042,6 +1013,71 @@ pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Opt
     }
 }
 
+/// The most seeds a contiguous fill keeps waiting (16 MB). Rows of stripes between solid rows leave a seed for
+/// nearly each stripe, more memory than the picture itself takes.
+const MAX_SPAN_SEEDS: usize = 1 << 20;
+
+/// Marks (255) the pixels connected to `start` that `open` takes, over rows of `w` pixels, and returns the
+/// first and last column and row reached, as `[x0, y0, x1, y1]`. `start` is taken as it is. At most
+/// `max_seeds` seeds wait at once: those past it are left out and found again from the marks.
+fn span_fill(marks: &mut [u8], w: usize, start: (usize, usize), max_seeds: usize, open: impl Fn(usize) -> bool) -> [usize; 4] {
+    let h = marks.len() / w;
+    let [mut bx0, mut by0, mut bx1, mut by1] = [start.0, start.1, start.0, start.1];
+    let mut stack = Vec::new();
+    // Whether every seed the fill from `from` found had room.
+    let mut fill = |marks: &mut [u8], from: (usize, usize)| -> bool {
+        let mut complete = true;
+        stack.push(from);
+        // Fill a run, then scan the rows above and below it for new seeds.
+        while let Some((x, y)) = stack.pop() {
+            let row = y * w;
+            if marks[row + x] != 0 {
+                continue;
+            }
+            let (mut l, mut r) = (x, x);
+            while l > 0 && marks[row + l - 1] == 0 && open(row + l - 1) {
+                l -= 1;
+            }
+            while r + 1 < w && marks[row + r + 1] == 0 && open(row + r + 1) {
+                r += 1;
+            }
+            marks[row + l..=row + r].fill(255);
+            (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
+            for ny in [y.wrapping_sub(1), y + 1] {
+                if ny >= h {
+                    continue;
+                }
+                let nrow = ny * w;
+                let mut in_run = false;
+                for nx in l..=r {
+                    let ok = marks[nrow + nx] == 0 && open(nrow + nx);
+                    if ok && !in_run {
+                        if stack.len() < max_seeds {
+                            stack.push((nx, ny));
+                        } else {
+                            complete = false;
+                        }
+                    }
+                    in_run = ok;
+                }
+            }
+        }
+        complete
+    };
+    let mut complete = fill(marks, start);
+    // A run is filled from side to side, so what was left out lies above or below a marked pixel.
+    while !complete {
+        complete = true;
+        for i in 0..marks.len() {
+            let beside = |j: Option<usize>| j.and_then(|j| marks.get(j)).is_some_and(|m| *m != 0);
+            if marks[i] == 0 && (beside(i.checked_sub(w)) || beside(i.checked_add(w))) && open(i) {
+                complete &= fill(marks, (i % w, i / w));
+            }
+        }
+    }
+    [bx0, by0, bx1, by1]
+}
+
 /// [`wand_region_on`] for `CH` stored channels per pixel, under the wand rule.
 fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Option<Region> {
     let (contiguous, anti_alias) = (how.contiguous, how.anti_alias);
@@ -1095,37 +1131,8 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
-        // Span fill: fill a run, then scan the rows above and below it for new seeds.
-        let mut stack = vec![((seed.0 - px.area.x0) as usize, (seed.1 - px.area.y0) as usize)];
-        while let Some((x, y)) = stack.pop() {
-            let row = y * w;
-            if marks[row + x] != 0 {
-                continue;
-            }
-            let (mut l, mut r) = (x, x);
-            while l > 0 && marks[row + l - 1] == 0 && similar(row + l - 1) && inside(row + l - 1) {
-                l -= 1;
-            }
-            while r + 1 < w && marks[row + r + 1] == 0 && similar(row + r + 1) && inside(row + r + 1) {
-                r += 1;
-            }
-            marks[row + l..=row + r].fill(255);
-            (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
-            for ny in [y.wrapping_sub(1), y + 1] {
-                if ny >= h {
-                    continue;
-                }
-                let nrow = ny * w;
-                let mut in_run = false;
-                for nx in l..=r {
-                    let ok = marks[nrow + nx] == 0 && similar(nrow + nx) && inside(nrow + nx);
-                    if ok && !in_run {
-                        stack.push((nx, ny));
-                    }
-                    in_run = ok;
-                }
-            }
-        }
+        let start = ((seed.0 - px.area.x0) as usize, (seed.1 - px.area.y0) as usize);
+        [bx0, by0, bx1, by1] = span_fill(&mut marks, w, start, MAX_SPAN_SEEDS, |i| similar(i) && inside(i));
     } else {
         let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
             let mut span: Option<(usize, usize)> = None;
