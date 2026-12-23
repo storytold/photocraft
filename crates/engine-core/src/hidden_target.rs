@@ -335,9 +335,10 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
 }
 
 /// [`refusal`] for menu enablement: the filters, Fill, Stroke, Cut and Clear are greyed on a hidden
-/// layer, while the painting tools' commands stay enabled and are refused when they run.
+/// layer, while the painting tools' commands stay enabled and are refused when they run. A malformed
+/// colour target is left to its own error.
 pub fn menu_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    if is_edit(id, params) { refusal(s, id, params) } else { None }
+    if is_edit(id, params) && crate::color_channels::target(s, params).is_ok() { refusal(s, id, params) } else { None }
 }
 
 #[cfg(test)]

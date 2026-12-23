@@ -304,6 +304,13 @@ fn a_hidden_type_layer_is_refused_as_hidden() {
         assert!(e.contains(HIDDEN), "{cmd}: {e}");
         assert_eq!(s.disabled_reason(cmd).as_deref(), Some(HIDDEN), "{cmd}");
     }
+    // A colour channel target too; a malformed one keeps its own error. Running and asking agree.
+    for (target, hidden) in [(json!({"color": 0}), true), (json!({"color": 99}), false), (json!({"color": 0, "colors": [1]}), false)] {
+        let p = json!({"target": target});
+        let e = s.execute("filter.blur.blurMore", p.clone()).unwrap_err().to_string();
+        let why = s.disabled_reason_with("filter.blur.blurMore", &p).unwrap();
+        assert_eq!((e.contains(HIDDEN), why == HIDDEN), (hidden, hidden), "{p}: {e} / {why}");
+    }
 }
 
 /// CodeRabbit on #29146: a render filter told to draw on a new layer leaves the hidden layer alone, so it runs.

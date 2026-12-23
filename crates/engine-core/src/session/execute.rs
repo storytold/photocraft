@@ -98,12 +98,12 @@ impl Session {
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
-        if let Some(why) = color_channels::refusal(self, id, &run_params) {
-            return Err(EngineError::Disabled(id.into(), why));
-        }
-        // Before the precondition: showing the layer comes first, whatever else its kind refuses (#27088).
+        // Before the checks of the layer's kind: showing the layer comes first (#27088).
         if let Some(why) = hidden_target::menu_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
+        }
+        if let Some(why) = color_channels::refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why));
         }
         // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
         if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
