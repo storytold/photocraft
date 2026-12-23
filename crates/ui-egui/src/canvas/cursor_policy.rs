@@ -231,7 +231,7 @@ pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: 
 
 /// Whether an Alt press at document point `at` would sample ([`shape_alt_samples`]), for the pointer before the press
 /// (#28276): it only reads the document, as hovering must run no command. With ⌘ the Move stand-in has the pointer.
-pub(super) fn shape_alt_hover_samples(app: &PhotocraftApp, mods: Mods, at: [f64; 2]) -> bool {
+pub(super) fn shape_alt_hover_samples(app: &mut PhotocraftApp, mods: Mods, at: [f64; 2]) -> bool {
     !mods.cmd && shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_finds_color(app, at)
 }
 

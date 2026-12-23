@@ -264,12 +264,39 @@ pub fn eyedropper_color(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3
     sample_color(app, at, options.size, options.source)
 }
 
-/// Whether [`eyedropper_color`] finds a colour at document point `at`, read from the document without running a command.
-pub(super) fn eyedropper_finds_color(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+/// What the averaged half of [`eyedropper_finds_color`] depends on: document, revision, active layer, sampled layers and
+/// sample box (which carries the pointer's pixel, the Sample Size and the zoom).
+pub(crate) type HoverSampleKey = (photocraft_doc::DocId, u64, Option<photocraft_doc::LayerId>, SampleLayers, photocraft_geom::Rect);
+
+/// Whether [`eyedropper_color`] finds a colour at document point `at`, for the pointer while hovering: read from the
+/// document without running a command. A painted pixel under the pointer answers at once (an average over an almost empty
+/// box can still round to nothing). Only over a transparent pixel is the whole sample box composited, up to 4096 pixels
+/// a side when zoomed out, and that answer is kept until its key changes.
+pub(super) fn eyedropper_finds_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let options = app.ui.tool_options.eyedropper;
-    let (Some(st), Some(source)) = (app.session.active(), SampleLayers::parse(options.source.id())) else { return false };
     let zoom = f64::from(app.current_zoom());
-    at.iter().all(|v| v.is_finite()) && sample_color_at(&st.doc, st.active_layer, at[0], at[1], options.size.pixels(), Some(zoom), source)[3] > 0.0
+    let (Some(st), Some(source)) = (app.session.active(), SampleLayers::parse(options.source.id())) else { return false };
+    if !at.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let [x, y] = at;
+    let size = options.size.pixels();
+    let Some(rect) = photocraft_engine::sample_cmds::sample_rect_at(x, y, size, Some(zoom), st.doc.bounds()) else { return false };
+    if sample_color_at(&st.doc, st.active_layer, x, y, 1, None, source)[3] > 0.0 {
+        return true;
+    }
+    if size == 1 {
+        return false;
+    }
+    let key = (st.doc.id, st.revision, st.active_layer, source, rect);
+    if let Some((kept, found)) = app.alt_hover_sample
+        && kept == key
+    {
+        return found;
+    }
+    let found = sample_color_at(&st.doc, st.active_layer, x, y, size, Some(zoom), source)[3] > 0.0;
+    app.alt_hover_sample = Some((key, found));
+    found
 }
 
 /// The active document's composite colour at document point (x, y), averaged over the Eyedropper's
