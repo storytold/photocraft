@@ -269,6 +269,8 @@ impl PhotocraftApp {
                 self.standard_maximized = maximized;
             }
         }
+        // Track whether a Properties › Transform field click holds Enter during an open transform (#18645).
+        panels::layer_props_ui::sync_transform_panel_focus(self, &ctx);
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
@@ -333,10 +335,7 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        if !crate::dialogs::match_font_ui::escape(self, &ctx)
-            && !crate::dialogs::find_replace_ui::escape(self, &ctx)
-            && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked)
-        {
+        if !crate::shortcuts::palette_escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
             crate::shortcuts::escape_keys(self, &ctx);
         }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
@@ -353,6 +352,8 @@ impl PhotocraftApp {
         view_cmds::persist(self, &ctx);
         // And the Color panel's options (#9592, #22756).
         crate::color_panel_ui::persist(self);
+        // What this frame did can leave a layer selected that the Layers panel filter hides (#27780).
+        crate::layer_filter_ui::settle::settle(self, &ctx);
         // Synthetic input judges the previews of the dialogs it opened or edited this pass; input
         // that began mid-pass (no snapshot to compare) could have reached any open dialog.
         match self.automation_pass_dialogs.take() {

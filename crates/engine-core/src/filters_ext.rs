@@ -161,7 +161,7 @@ const PARAMS: &[(&str, Build)] = &[
         max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
-    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
+    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: i(p, "cellSize", 10).clamp(3, 300) as f32, seed: seed(p) }),
     ("filter.pixelate.facet", |_| FilterParams::Facet),
     ("filter.pixelate.fragment", |_| FilterParams::Fragment),
     ("filter.pixelate.mezzotint", |p| FilterParams::Mezzotint { kind: choice(p, "type", "fineDots", MEZZOTINT_TYPES, MezzotintType::FineDots), seed: seed(p) }),
@@ -543,7 +543,7 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
 /// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => photocraft_compose::render_layer(l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {

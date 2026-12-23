@@ -408,7 +408,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
+/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
+/// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
     match ask {
@@ -418,7 +419,13 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
-            let id = app.framework.dialogs.open(HostedDeleteWorkspace::new(&app.workspaces.set));
+            let set = &app.workspaces.set;
+            let id = if set.saved.iter().any(|w| w.id != set.current) {
+                app.framework.dialogs.open(HostedDeleteWorkspace::new(set))
+            } else {
+                let message = tl!("There are no workspaces to delete. The current workspace and the built-in workspaces cannot be deleted.");
+                crate::dialogs::alerts::alert(app, message)
+            };
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(_) | None => {}
@@ -527,9 +534,28 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
+/// Window › Workspace's reset entry: the English label with the active built-in workspace's name (#27190). `None` for a
+/// saved workspace, whose name in the entry was not measured: the entry keeps "Reset Workspace".
+pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
+    reset_name(set).map(|name| format!("Reset {name}"))
+}
+
+/// The English name of the active workspace when it is a built-in one, which Window › Workspace's reset entry names. The
+/// menu translates it when it is built, so a change of language shows in the entry.
+pub(crate) fn reset_name(set: &WorkspaceSet<String>) -> Option<&'static str> {
+    BUILTIN.iter().find(|(id, _)| *id == set.current).map(|&(_, english)| english)
+}
+
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+    workspace_states(&app.workspaces.set)
+        .into_iter()
+        .map(|(command, state)| {
+            // Delete stays enabled: with nothing to delete, running it says why.
+            let state = if command == WorkspaceCommands::Delete { CommandState::new() } else { state };
+            (CommandRef::from(command), state)
+        })
+        .collect()
 }
 
 /// [`states`], derived from the workspaces.
@@ -581,17 +607,18 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone())
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Stacked)
-            .shaped(|dialog| dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9)))))
+        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+            let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
+            // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
+            if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
+        })
     }
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(String::new())), ("ratio", FieldValue::Number(1.0))]);
-    let params =
-        vec![Param::new("name", tl!("Name:"), ParamKind::text("")), Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear))];
+    let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")), Param::new("ratio", tl!("Factor:"), factor)];
     open_form(app, CUSTOM_PAR, "Save Pixel Aspect Ratio", fields, params)
 }
 
@@ -763,7 +790,7 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
 const SQUARE: &str = "square";
 
 /// The preferences section the list's changes are kept in across restarts.
-const PAR_SECTION: &str = "photocraft.pixel-aspect-ratios";
+const PAR_SECTION: &str = photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION;
 
 /// One entry of View › Pixel Aspect Ratio's list.
 #[derive(Clone, Debug, PartialEq)]
@@ -1024,6 +1051,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "delete_workspace_nothing_left_tests.rs"]
+mod delete_workspace_nothing_left_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1209,7 +1240,7 @@ mod tests {
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
         let items = par_items(&app);
-        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.dvcproHd1080").unwrap();
         // The menu and Delete dialog use the same uninterrupted list of ratios.
         let menu_keys: Vec<_> = crate::menus::menu_rows(&app)
             .into_iter()

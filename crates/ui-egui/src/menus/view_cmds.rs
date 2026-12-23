@@ -359,8 +359,8 @@ pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("d1DvNtscWidescreen", 1.21),
     ("hdv1080", 1.33),
     ("d1DvPalWidescreen", 1.46),
-    ("dvcproHd1080", 1.5),
     ("anamorphic2To1", 2.0),
+    ("dvcproHd1080", 1.5),
 ];
 
 /// Whether `id` is a factory pixel aspect ratio's id.

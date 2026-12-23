@@ -633,6 +633,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
+    /// written through (the files an export generates into a chosen folder).
+    pub write_entry: Option<WriteFn>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
@@ -720,7 +723,8 @@ pub struct Services {
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
-    /// text from image content (#18253); `None` when the host can't probe.
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
     pub clipboard_has_text: Option<ClipboardHasFn>,
     /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
     /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back

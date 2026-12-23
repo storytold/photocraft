@@ -8,8 +8,15 @@ use super::count_tests::{call, right_click};
 use super::{MEASURED_SELECTION_MENU, MenuKind, Tool, rows};
 use crate::PhotocraftApp;
 
-const GREY_IN_BOTH: [&str; 6] =
-    ["select.selectAndMask", "layer.new.layerViaCopy", "layer.new.layerViaCut", "layer.new.layer", "edit.contentAwareFill", "filter.lastFilter"];
+const GREY_IN_BOTH: [&str; 7] = [
+    "select.selectAndMask",
+    "layer.new.layerViaCopy",
+    "layer.new.layerViaCut",
+    "layer.new.layer",
+    "edit.contentAwareFill",
+    "edit.generativeFill",
+    "filter.lastFilter",
+];
 
 fn open_menu(mode: ColorMode, tool: Tool, selected: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -64,11 +71,9 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
                 entries.iter().map(|entry| entry["id"].as_str()).collect::<Vec<_>>(),
                 MEASURED_SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
             );
-            assert_eq!(
-                crate::menus::is_enabled(&app, "filter.lastFilter"),
-                mode == ColorMode::Indexed,
-                "the saved filter is available outside this popup in Indexed; Bitmap already has an engine gate"
-            );
+            for command in ["filter.lastFilter", "filter.blur.boxBlur"] {
+                assert!(!crate::menus::is_enabled(&app, command), "{mode:?}: {command} is not available outside this popup either (#27244)");
+            }
             for command in GREY_IN_BOTH {
                 assert!(!enabled(&entries, command), "{mode:?} {tool:?}: {command}");
             }
@@ -81,6 +86,15 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
             }
             assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "filter.lastFilter"}))["ok"], false);
         }
+    }
+}
+
+/// AI Fill… has no command yet (#41), so its row is greyed in every mode: the mode rule is checked
+/// on its own, so that it holds once the command exists.
+#[test]
+fn the_mode_rule_greys_ai_fill_in_indexed_and_bitmap_only() {
+    for (mode, greyed) in [(ColorMode::Indexed, true), (ColorMode::Bitmap, true), (ColorMode::Rgb, false), (ColorMode::Grayscale, false)] {
+        assert_eq!(super::selection_menu_mode_blocks(mode, "edit.generativeFill"), greyed, "{mode:?}");
     }
 }
 

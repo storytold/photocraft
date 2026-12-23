@@ -37,6 +37,8 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // The list is a table of Name, Type, Recent and Size; a card shows its extension as a badge (#19553).
             .recent_rows(RecentRows::Columns)
             .recent_type_badges()
+            // Home keeps its own grey (`surface.page`) where the pasteboard's differs, so its links keep their contrast (#25943).
+            .on_start_page()
             .now(chrono::Utc::now().timestamp())
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))
             .show(ui)

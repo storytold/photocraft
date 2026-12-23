@@ -18,6 +18,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(test)]
+mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
@@ -26,6 +28,8 @@ mod blur;
 mod blur2;
 pub mod camera_raw;
 pub mod channel_noise;
+#[cfg(test)]
+mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
@@ -77,6 +81,7 @@ mod render;
 pub mod render2;
 pub mod resample;
 pub mod retouch;
+pub mod scale_axes;
 pub mod scancrop;
 pub mod seam;
 pub mod segment;
@@ -1939,6 +1944,8 @@ mod selected_alpha_tests {
     }
 }
 
+#[cfg(test)]
+mod deinterlace_duplication_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

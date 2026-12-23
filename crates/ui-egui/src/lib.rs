@@ -533,6 +533,13 @@ pub struct PhotocraftApp {
     /// session (`adjust_editors`) takes a layer's settings anew after the panel stopped showing it. A pass count would
     /// also move while the panel replays its memoized body, which is still showing it.
     pub(crate) properties_hidden: u64,
+    /// Rect of the Properties › Transform fields while a transform box is open, in the coordinates of the viewport
+    /// that shows them, with that viewport (#18645).
+    pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
+    /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
+    /// the panel instead of committing the box, while Escape still cancels it (#18645). Ctrl/Cmd+A, the digits
+    /// and Tab stay there too (#25387).
+    pub(crate) properties_transform_holds_enter: bool,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
@@ -627,6 +634,8 @@ pub struct PhotocraftApp {
     /// Action playbacks paused at a step dialog, by the token in that dialog's fields
     /// ([`actions::RESUME`]): what to play next and the automation gate it paused under.
     pub(crate) paused_playbacks: actions::PausedPlaybacks,
+    /// The layer selection as the Layers panel filter last left it (#27780).
+    pub(crate) layer_filter_settled: layer_filter_ui::settle::Settled,
     /// Levels/Curves histogram cache: (document, adjustment layer, revision it is valid for).
     pub(crate) tone_hist: Option<(DocId, photocraft_doc::LayerId, u64, std::sync::Arc<tone::Histograms>)>,
     /// Histogram panel: the document's histogram (`histogram_panel`).
@@ -653,6 +662,7 @@ pub struct PhotocraftApp {
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
+    pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -739,6 +749,8 @@ pub struct PhotocraftApp {
     /// Info panel sample cache: ((x, y, revision, Sample Size), composite RGBA).
     info_sample: Option<(InfoSampleKey, [f32; 4])>,
     info_cmyk_sample: Option<(InfoSampleKey, Option<[f32; 4]>)>,
+    /// Whether a shape tool's Alt press finds a colour at the hovered point (`canvas::hover_sample`).
+    alt_hover_sample: Option<canvas::hover_sample::HoverSample>,
     /// Move tool marquee selecting layers (`move_box`).
     pub(crate) layer_box: Option<move_box::LayerBox>,
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
@@ -775,8 +787,9 @@ pub struct PhotocraftApp {
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
-    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass: the Move tool then drags no
-    /// layer, so the selected layers stay snap targets (`snap_ui::moving_pixels`).
+    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass, or a press on a ruler strip
+    /// began this one: the Move tool then drags no layer and the box marquees draw none, so the selected layers stay snap
+    /// targets (`snap_ui::moving_pixels`, `snap_ui::options`).
     pub(crate) guide_dragging: bool,
     /// What the chrome derives from each open document, kept per document revision (`app::doc_queries`).
     pub(crate) doc_queries: app::doc_queries::DocQueries,
@@ -922,6 +935,8 @@ mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_layout_tests;
+#[cfg(test)]
 mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
 mod dodge_airbrush_bar_tests;
@@ -935,6 +950,8 @@ mod exposure_refusal_translation_tests;
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod layer_content_options_enable_tests;
 #[cfg(test)]
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
@@ -1156,11 +1173,15 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_new_in_edit_tests;
+#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
 #[cfg(test)]
 mod color_swatch_tests;
+#[cfg(test)]
+mod crystallize_slider_whole_numbers_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
 
@@ -1351,6 +1372,8 @@ mod layers_thumbnail_checker_tests;
 #[cfg(test)]
 mod layers_thumbnail_layer_bounds_box_tests;
 #[cfg(test)]
+mod layers_thumbnail_pixel_aspect_tests;
+#[cfg(test)]
 mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
@@ -1493,6 +1516,8 @@ mod brush_settings_eraser_modes_tests;
 #[cfg(test)]
 mod marquee_draw_snap_tests;
 #[cfg(test)]
+mod marquee_selection_snap_tests;
+#[cfg(test)]
 mod mixer_brush_settings_greyed_tests;
 
 #[cfg(test)]
@@ -1508,16 +1533,24 @@ mod guide_cursor_tests;
 mod canvas_menu_tests;
 
 #[cfg(test)]
+mod clone_source_scale_range_tests;
+
+#[cfg(test)]
 mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+#[cfg(test)]
+mod character_styles_new_empty_tests;
 
 #[cfg(test)]
 mod view_sync_tests;
 
 #[cfg(test)]
 mod stamp_tests;
+
+#[cfg(test)]
+mod clone_source_offset_fields_tests;
 
 #[cfg(test)]
 mod alt_click_tests;
@@ -1670,6 +1703,9 @@ mod red_eye_options_bar_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod clone_source_label_tests;
+
+#[cfg(test)]
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
@@ -1714,6 +1750,9 @@ mod shape_stroke_width_alert_title_tests;
 
 #[cfg(test)]
 mod view_menu_no_document_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_order_tests;
 
 #[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;

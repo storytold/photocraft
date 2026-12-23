@@ -175,6 +175,30 @@ fn match_color_from_another_document() {
     assert!(changed(now, rgba(&s, 10, 10)) < 2.0 / 255.0);
 }
 
+/// #25759: the measured Color Intensity keeps a one-colour layer's colour (the layer's average
+/// tint is that colour); a selection or a 16-bit document keeps the plain Lab multiply, which
+/// greys it.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_with_a_selection_or_16_bits() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |depth: u64, select: bool| {
+        let mut s = session(depth, "rgb");
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        if select {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"intensity": 50})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(8, false);
+    assert!((measured - before).abs() < 2.0 / 255.0, "{before} -> {measured}");
+    for (depth, select) in [(8, true), (16, false)] {
+        let (before, after) = run(depth, select);
+        assert!(after < before * 0.75, "depth {depth}, selection {select}: {before} -> {after}");
+    }
+}
+
 #[test]
 fn hdr_toning_rejects_unknown_keys_before_flattening() {
     let mut s = session(16, "rgb");
@@ -272,7 +296,14 @@ fn selective_color_layer_and_destructive() {
             paint(&mut s, |_, _| [0.9, 0.1, 0.1, 1.0]);
             let before = rgba(&s, 1, 1);
             // Reds: −100 % cyan (absolute) makes red redder; +100 % black darkens.
-            s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]})).unwrap();
+            let run = s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]}));
+            if mode == "lab" {
+                // The command works only in RGB and CMYK documents (#26545).
+                assert!(matches!(run, Err(EngineError::Disabled(..))), "{depth} {mode}: {run:?}");
+                assert_eq!(rgba(&s, 1, 1), before, "{depth} {mode}: pixels unchanged");
+                continue;
+            }
+            run.unwrap();
             let after = rgba(&s, 1, 1);
             assert!(after[0] < before[0] - 0.05, "{depth} {mode}: {before:?} → {after:?}");
         }
@@ -510,7 +541,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 let what = format!("{kind} {p} {depth} {mode}");
                 let mut s = session(depth, mode);
                 let (layers, steps, px) = (doc(&s).layers.len(), s.active().unwrap().history.past_len(), rgba(&s, 3, 3));
-                named(s.execute(&format!("image.adjustments.{kind}"), p.clone()), key, &what);
+                let run = s.execute(&format!("image.adjustments.{kind}"), p.clone());
+                // The command is refused in a Lab document (#26545), before the params its schema
+                // does not check are read.
+                if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
+                    named(run, key, &what);
+                }
                 named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");

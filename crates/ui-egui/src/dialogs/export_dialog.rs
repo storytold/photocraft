@@ -14,8 +14,8 @@ use craft::cms::Profile;
 use craft::ui::contract::SaveKey;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{
-    EXPORT_MAX_SCALE, ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile,
-    ExportSize as DialogSize, HostedExportAs, PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
+    EXPORT_MAX_SCALE, ExportAsResult, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview,
+    ExportProfile, ExportSize as DialogSize, HostedExportAs, PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
@@ -267,8 +267,10 @@ pub(crate) struct ExportOpen {
     pub(crate) dialog: DialogId,
     /// The layers Layer › Export As exports; empty for the whole document, several for one file each.
     pub(crate) layers: Vec<LayerId>,
-    /// #15291: the area a whole-document export crops to first (the artboards' union); `None`
-    /// exports the canvas as it always did, and the layer paths trim to their layer already.
+    /// #15291: the artboards' union, which a whole-document export of a single board crops to first
+    /// and the dialog fits its size to; `None` exports the canvas as it always did, and the layer
+    /// paths trim to their layer already. With two or more boards each ticked board is its own file
+    /// (#18695).
     pub(crate) area: Option<Rect>,
     /// The size of the source the dialog fits its size to: the document, or the first layer.
     source: PixelSize,
@@ -282,8 +284,14 @@ pub(crate) struct ExportOpen {
     /// The newest request made, with the working profile and the scratch read-error generation it was made under: a
     /// change of the working profile alters the preview of an untagged document without changing the settings, and a
     /// tile that fails to read and recovers alters the pixels without a new revision (`crate::scratch_reads`).
-    last: Option<(u64, ExportOptions, Option<String>, u64)>,
+    /// The ticked artboards it was made for (#18695) are kept too: the preview shows the first of them, and ticking
+    /// changes no setting.
+    last: Option<LastRequest>,
 }
+
+/// The newest preview request's revision and settings, working profile hash, scratch read-error generation and
+/// ticked artboards ([`ExportOpen::last`]).
+type LastRequest = (u64, ExportOptions, Option<String>, u64, Vec<String>);
 
 /// One preview request being answered: the proxy preview first, then the exact size estimate.
 struct PreviewWork {
@@ -339,17 +347,64 @@ fn stem_of(name: &str) -> String {
 }
 
 /// File › Export › Export As…. On a document with artboards the dialog and the export follow the
-/// boards' union, not the canvas (#15291).
+/// boards' union, not the canvas (#15291). With two or more boards the dialog lists them with a
+/// tick box each, and each ticked board is written as a file of its own at its own size (#18695).
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no document")?;
     let (stem, size) = (stem_of(&st.doc.name), st.doc.size);
     let area = artboard_area(&st.doc);
     let source = area.map(|a| PixelSize::new(a.width(), a.height())).unwrap_or_else(|| PixelSize::new(size.width, size.height));
-    open_sized(app, stem, source, Vec::new(), area)
+    let assets = artboard_assets(&st.doc);
+    open_sized(app, stem, source, Vec::new(), area, assets)
 }
 
-/// The area File › Export As exports on a document with artboards (#15291): the union of the
-/// top-level boards, clipped to the canvas. `None` when the document has no artboards or the
+/// The artboards File › Export As lists (#18695): every top-level board with a part on the canvas,
+/// in Layers panel order (top row first), named as in the Layers panel, at the size of that part,
+/// all ticked. Empty when fewer than two boards have a part on the canvas: one board is the whole
+/// export already ([`artboard_area`]). The id is the board's layer id, which [`board_area`] reads back.
+fn artboard_assets(doc: &Document) -> Vec<ExportAsset> {
+    let assets: Vec<ExportAsset> = doc
+        .artboards()
+        .into_iter()
+        .rev()
+        .filter_map(|(id, name, _)| {
+            let area = board_area(doc, id)?;
+            Some(ExportAsset::new(id.0.to_string(), name, PixelSize::new(area.width(), area.height())))
+        })
+        .collect();
+    if assets.len() < 2 { Vec::new() } else { assets }
+}
+
+/// The part of the canvas the top-level board `id` covers; `None` for an id that is no board of
+/// `doc` or a board wholly off the canvas.
+fn board_area(doc: &Document, id: LayerId) -> Option<Rect> {
+    let (_, _, board) = doc.artboards().into_iter().find(|(board, _, _)| *board == id)?;
+    let area = board.rect.intersect(&Rect::from_size(doc.size));
+    (!area.is_empty()).then_some(area)
+}
+
+/// [`board_area`] of the top-level board named `name` that has `occurrence` boards of that name above it in the
+/// Layers panel (a recorded Export As step's `artboard` and `artboardIndex`, #18695): 0 is the topmost one.
+fn named_board_area(doc: &Document, name: &str, occurrence: usize) -> Option<Rect> {
+    let (id, _, _) = doc.artboards().into_iter().rev().filter(|(_, board, _)| *board == name).nth(occurrence)?;
+    board_area(doc, id)
+}
+
+/// How many top-level boards above the board `id` in the Layers panel share its name `name`: what tells boards of one
+/// name apart when a recorded step is played back ([`named_board_area`]).
+fn board_occurrence(doc: &Document, id: LayerId, name: &str) -> usize {
+    doc.artboards().into_iter().rev().take_while(|(board, _, _)| *board != id).filter(|(_, board, _)| *board == name).count()
+}
+
+/// [`board_area`] of the asset id `id` (a layer id as [`artboard_assets`] wrote it).
+fn asset_area(doc: &Document, id: &str) -> Option<Rect> {
+    board_area(doc, LayerId(id.parse().ok()?))
+}
+
+/// The area File › Export As fits its size to on a document with artboards (#15291): the union of
+/// the top-level boards, clipped to the canvas. It is what a single board exports; with two or more
+/// boards on the canvas each ticked board is written as a file of its own instead (#18695), and the
+/// union is only the dialog's size source and the preview's fallback. `None` when the document has no artboards or the
 /// boards already cover the canvas; those keep today's whole-canvas export. The rule exists
 /// because the canvas only ever grows to fit every board (`artboard_cmds::fit_canvas`) and
 /// `layer.delete` never shrinks it, so the grown canvas can hold empty ground outside every
@@ -378,7 +433,14 @@ fn migrate_remembered_jpg_quality(ctx: &egui::Context) {
 /// The dialog fitted to a `source`-sized document or layer. Fitting the document first would
 /// replace a remembered pixel size the document can't take with the percent, even when the layer
 /// can take it. The dialog is titled "Export As" for a document, one layer and several (#14803).
-fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: Vec<LayerId>, area: Option<Rect>) -> Result<DialogId, String> {
+fn open_sized(
+    app: &mut PhotocraftApp,
+    stem: String,
+    source: PixelSize,
+    layers: Vec<LayerId>,
+    area: Option<Rect>,
+    assets: Vec<ExportAsset>,
+) -> Result<DialogId, String> {
     migrate_remembered_jpg_quality(app.ctx());
     let prefs = app.session.prefs().export.clone();
     let mut options = ExportOptions::default();
@@ -405,6 +467,7 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: 
         .methods(RESAMPLE_CHOICES.to_vec())
         .presets(preset_library(app))
         .remember(REMEMBER)
+        .assets(assets)
         // The browser build's file dialog answers no folder, so Scale All exports one size at a time there.
         .folder_export(!cfg!(target_arch = "wasm32"));
     let id = app.framework.dialogs.open(dialog);
@@ -429,7 +492,7 @@ pub fn open_layer(app: &mut PhotocraftApp, layer: LayerId) -> Result<DialogId, S
     // The size fields follow the layer's trimmed size, so the dialog shows and edits the size
     // the layer exports at. The title names no layer: it is "Export As" for one layer and for
     // several (#14803).
-    open_sized(app, stem_of(&ldoc.name), PixelSize::new(ldoc.size.width, ldoc.size.height), vec![layer], None)
+    open_sized(app, stem_of(&ldoc.name), PixelSize::new(ldoc.size.width, ldoc.size.height), vec![layer], None, Vec::new())
 }
 
 /// Layer › Export As… with several layers (artboards, say) selected: the same dialog, then one
@@ -447,7 +510,7 @@ pub fn open_layers(app: &mut PhotocraftApp, layers: &[LayerId]) -> Result<Dialog
     let ldoc = exportable_layers(&st.doc, layers)?.swap_remove(0);
     // The batch is named after the document, as Quick Export names a selection's files.
     let stem = export_name(&stem_of(&st.doc.name));
-    open_sized(app, stem, PixelSize::new(ldoc.size.width, ldoc.size.height), layers.to_vec(), None)
+    open_sized(app, stem, PixelSize::new(ldoc.size.width, ldoc.size.height), layers.to_vec(), None, Vec::new())
 }
 
 /// What a several-layer export says when no selected layer has pixels, as in the reference
@@ -472,6 +535,8 @@ fn exportable_layers(doc: &Document, ids: &[LayerId]) -> Result<Vec<Document>, S
     Ok(docs)
 }
 
+#[cfg(test)]
+mod artboard_asset_list_tests;
 #[cfg(test)]
 mod artboard_export_area_tests;
 #[cfg(test)]
@@ -1173,18 +1238,39 @@ fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) ->
             dialog.cancel_requests();
         }
     }
-    // The settings did not change but the working profile or the scratch read-error generation did: ask again for the
-    // same revision.
+    // The settings did not change but the working profile, the scratch read-error generation or the ticked artboards
+    // did: ask again for the same revision.
+    let ticked = ticked_assets(app);
     let wanted = wanted.or_else(|| {
-        let (revision, options, hash, scratch) = open.last.as_ref()?;
-        (working_profile_hash(app) != *hash || crate::scratch_reads::generation() != *scratch).then(|| PreviewRequest::new(*revision, options.clone()))
+        let (revision, options, hash, scratch, boards) = open.last.as_ref()?;
+        (working_profile_hash(app) != *hash || crate::scratch_reads::generation() != *scratch || ticked != *boards)
+            .then(|| PreviewRequest::new(*revision, options.clone()))
     });
     if let Some(request) = wanted {
-        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation()));
+        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation(), ticked));
         open.work = start_preview(app, open, request);
     }
     answer_preview(app, ctx, open);
     true
+}
+
+/// The ids of the artboards ticked in the open dialog's list, in its order; empty without a list (#18695).
+fn ticked_assets(app: &PhotocraftApp) -> Vec<String> {
+    app.framework
+        .dialogs
+        .get::<HostedExportAs>()
+        .map(|dialog| dialog.asset_list().iter().filter(|asset| asset.export).map(|asset| asset.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The settings `f` with the output size set to `size` in pixels: how an artboard of the list is written at the size
+/// the dialog worked out for it (#18695), whatever its proportions next to the document's.
+fn sized_fields(f: &Map<String, Value>, size: PixelSize) -> Map<String, Value> {
+    let mut out = f.clone();
+    out.insert("sizing".into(), json!("pixels"));
+    out.insert("width".into(), json!(size.width));
+    out.insert("height".into(), json!(size.height));
+    out
 }
 
 /// The documents a Layer › Export As of several `layers` writes, one per layer with pixels (#14806); empty for one
@@ -1243,8 +1329,14 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
     if let Some(layer) = open.layers.first() {
         settings.insert("__layer".into(), json!(layer.0));
     }
-    // A whole-document preview of an artboard document shows the boards' area (#15291).
-    if let Some(area) = open.area {
+    // A whole-document preview of an artboard document shows the boards' area (#15291); with a list of boards, the
+    // first ticked one, at the size it is written at (#18695).
+    let board = ticked_assets(app).first().and_then(|id| asset_area(&doc, id));
+    if let Some(board) = board {
+        let size = request.options.asset_output_size(open.source, PixelSize::new(board.width(), board.height()));
+        settings = sized_fields(&settings, size);
+        settings.insert("__area".into(), area_json(board));
+    } else if let Some(area) = open.area {
         settings.insert("__area".into(), area_json(area));
     }
     let profile = effective_source_profile(app, &doc);
@@ -1335,14 +1427,16 @@ fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, re
     }
 }
 
-/// What the dialog's Export does once its path is known: writes the document at each Scale All
-/// size, or one file per layer, then remembers the settings for the next open. A failed export
-/// leaves them as they were.
+/// What the dialog's Export does once its path is known: writes each ticked artboard as a file of
+/// its own (#18695), one file per layer, or the document at each Scale All size, then remembers the
+/// settings for the next open. A failed export leaves them as they were.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, result: ExportAsResult) -> Result<Value, String> {
     let path = result.path.to_string_lossy().into_owned();
     let mut f = settings_from(&result.options, open.source);
     let rows = result.options.scale_rows();
-    let exported = if open.layers.len() > 1 {
+    let exported = if !result.assets.is_empty() {
+        export_assets(app, &f, &result.assets, &path)?
+    } else if open.layers.len() > 1 {
         export_layers(app, &f, &open.layers, &path)?
     } else {
         if let Some(layer) = open.layers.first() {
@@ -1358,6 +1452,124 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, resul
     Ok(exported)
 }
 
+/// The ticked artboards of File › Export As (#18695), each cut from the canvas at its own area and written at the size
+/// and files the dialog worked out for it. One file in all is written at `path`; with more, `path` is the folder the
+/// dialog asked for and each file is `<board name><suffix>.<ext>` there, the board's name made safe, kept within the
+/// length a generated file name may have and numbered as several layers' files are, replacing a file of that name as a
+/// layer export does (#14808). Names two files would share stop the export before anything is written; a later
+/// failure says how many files were written before it. Each file written is recorded as an Export As step of its board
+/// (#7207).
+fn export_assets(app: &mut PhotocraftApp, f: &Map<String, Value>, assets: &[ExportAssetOutput], path: &str) -> Result<Value, String> {
+    let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let names: std::collections::HashMap<LayerId, String> = doc.artboards().into_iter().map(|(id, name, _)| (id, name.to_string())).collect();
+    let mut boards = Vec::new();
+    for asset in assets {
+        let template = "An artboard ticked for export is no longer on the canvas";
+        let area = asset_area(&doc, &asset.id).ok_or_else(|| tl!(template).to_string())?;
+        let id = asset.id.parse().ok().map(LayerId);
+        let name = id.and_then(|id| names.get(&id)).cloned().unwrap_or_default();
+        let occurrence = id.map_or(0, |id| board_occurrence(&doc, id, &name));
+        boards.push((area, (name, occurrence), asset));
+    }
+    let files: usize = assets.iter().map(|asset| asset.outputs.len()).sum();
+    // (area, output size, file path, (board name, occurrence)) of each file, in list order.
+    let mut targets: Vec<(Rect, PixelSize, String, &(String, usize))> = Vec::new();
+    let folder = files != 1;
+    if !folder {
+        let (area, board, asset) = &boards[0];
+        targets.push((*area, asset.outputs[0].size, path.to_string(), board));
+    } else {
+        let ext = s_fmt(f);
+        let suffixes = assets.iter().flat_map(|asset| asset.outputs.iter().map(|output| file_suffix(&output.suffix).len()));
+        // The dot, the extension, the longest suffix, and the byte a device name's escape adds.
+        let reserve = 2 + ext.len() + suffixes.max().unwrap_or(0);
+        let stems = asset_file_stems(boards.iter().map(|(_, (name, _), _)| name.as_str()), reserve);
+        let mut taken: Vec<String> = Vec::new();
+        for ((area, board, asset), stem) in boards.iter().zip(&stems) {
+            for output in &asset.outputs {
+                // A suffix can complete a Windows device name (`N` and `UL`), so the whole name is escaped.
+                let name = photocraft_engine::file_cmds::portable_device_name(format!("{stem}{}.{ext}", file_suffix(&output.suffix)));
+                // A suffix too long to leave room for any of the board's name: refused before anything is written.
+                if name.len() > MAX_GENERATED_EXPORT_NAME_BYTES {
+                    let template = "The file name {name} would be too long; shorten the suffix";
+                    return Err(crate::i18n::fmt(tl!(template), &[("name", &name)]));
+                }
+                if taken.iter().any(|other| export_name_keys(other).iter().any(|key| export_name_keys(&name).contains(key))) {
+                    let template = "Two sizes would write the same file, {name}; give each size its own suffix";
+                    return Err(crate::i18n::fmt(tl!(template), &[("name", &name)]));
+                }
+                let file = std::path::Path::new(path).join(&name).to_string_lossy().into_owned();
+                taken.push(name);
+                targets.push((*area, output.size, file, board));
+            }
+        }
+    }
+    let mut exported = Vec::new();
+    for (area, size, file, board) in targets {
+        let written = (|| {
+            // Only a folder was chosen, so the file is published as that folder's entry: a link where it goes is
+            // replaced at publication, never written through, and stays if the board can't be cut or encoded.
+            let cut = crop_to(&doc, area)?;
+            let source_profile = effective_source_profile(app, &cut);
+            let fields = sized_fields(f, size);
+            let publish = if folder { Publish::Entry } else { Publish::Replace };
+            let out = write_export_file(app, &cut, &fields, &file, &source_profile, publish)?;
+            record_step(app, &fields, &file, Some((board.0.as_str(), board.1)), folder);
+            Ok::<Value, String>(out)
+        })();
+        match written {
+            Ok(out) => exported.push(out),
+            Err(error) if exported.is_empty() => return Err(error),
+            Err(error) => {
+                let template = "{error}; {n} files were written before it";
+                return Err(crate::i18n::fmt(tl!(template), &[("error", &error), ("n", &exported.len().to_string())]));
+            }
+        }
+    }
+    if folder {
+        let template = "Exported {n} files";
+        app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
+        app.ui.status_error = false;
+    }
+    Ok(json!({"files": exported}))
+}
+
+/// The file names (without extension) of artboards named `names`, in list order (top row first): each name made safe
+/// as a layer's is, and a name an upper row already has numbered `-1`, `-2`, … as several layers' files are (#14808).
+/// Each stem is cut at a character boundary so that it and `reserve` more bytes (the longest suffix, the dot and the
+/// extension) stay within [`MAX_GENERATED_EXPORT_NAME_BYTES`], as a layer's generated name does; names are compared
+/// after the cut.
+fn asset_file_stems<'a>(names: impl Iterator<Item = &'a str>, reserve: usize) -> Vec<String> {
+    let capped = |base: &str, number: Option<u64>| {
+        let number = number.map_or_else(String::new, |n| format!("-{n}"));
+        let limit = MAX_GENERATED_EXPORT_NAME_BYTES.saturating_sub(reserve.saturating_add(number.len()));
+        let cut = base.get(..base.floor_char_boundary(limit)).unwrap_or_default();
+        let cut = if cut.chars().all(|c| c.is_whitespace() || c == '.') { "layer" } else { cut };
+        // The cut can leave a Windows device name (`CON` and spaces); its escape takes one more byte.
+        let stem = photocraft_engine::file_cmds::portable_device_name(format!("{cut}{number}"));
+        if stem.len() > limit.saturating_add(number.len()) && limit > 0 {
+            let cut = base.get(..base.floor_char_boundary(limit - 1)).unwrap_or_default();
+            let cut = if cut.chars().all(|c| c.is_whitespace() || c == '.') { "layer" } else { cut };
+            return photocraft_engine::file_cmds::portable_device_name(format!("{cut}{number}"));
+        }
+        stem
+    };
+    let mut used = std::collections::HashSet::new();
+    let mut stems = Vec::new();
+    for name in names {
+        let base = layer_file_stem(name);
+        let mut stem = capped(&base, None);
+        let mut n = 1u64;
+        while export_name_keys(&stem).iter().any(|key| used.contains(key)) {
+            stem = capped(&base, Some(n));
+            n = n.saturating_add(1);
+        }
+        used.extend(export_name_keys(&stem));
+        stems.push(stem);
+    }
+    stems
+}
+
 /// Exports the dialog's source (the document, or the layer `__layer`) to `path` with the settings
 /// `f`. A whole-document export is kept by an action being recorded, with its destination and
 /// settings (#7207); a layer's isn't, since its layer is this document's.
@@ -1366,13 +1578,30 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
     let source_profile = effective_source_profile(app, &doc);
     let r = write_export(app, &doc, f, path, &source_profile)?;
     if !f.contains_key("__layer") {
-        let mut step = settings_of(f);
-        step.insert("path".into(), json!(path));
-        let step = Value::Object(step);
-        photocraft_engine::actions_cmds::note_automation_step(&mut app.session, COMMAND, &step);
-        app.session.journal.push((COMMAND.into(), step));
+        record_step(app, f, path, None, false);
     }
     Ok(r)
+}
+
+/// Hands an Export As of the whole document, or of an artboard (#18695), to an action being recorded and to the
+/// journal: its destination and the dialog settings `f` (#7207). `artboard` is the board's name and how many boards
+/// of that name are above it, recorded as `artboardIndex` when there are any. `folder_entry` is whether the file was
+/// generated into a folder the user picked, recorded as `folderEntry` so playback publishes it the same way.
+fn record_step(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str, artboard: Option<(&str, usize)>, folder_entry: bool) {
+    let mut step = settings_of(f);
+    step.insert("path".into(), json!(path));
+    if folder_entry {
+        step.insert("folderEntry".into(), json!(true));
+    }
+    if let Some((name, occurrence)) = artboard {
+        step.insert("artboard".into(), json!(name));
+        if occurrence > 0 {
+            step.insert("artboardIndex".into(), json!(occurrence));
+        }
+    }
+    let step = Value::Object(step);
+    photocraft_engine::actions_cmds::note_automation_step(&mut app.session, COMMAND, &step);
+    app.session.journal.push((COMMAND.into(), step));
 }
 
 /// Asks where to save, then [`export_to`]s: Quick Export as PNG's way of exporting without the dialog.
@@ -1445,7 +1674,14 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
     for (row, name) in rows.iter().zip(&names) {
         let path = std::path::Path::new(dir).join(name).to_string_lossy().into_owned();
         // A file can appear after the batch check, including while we encode it.
-        exported.push(write_export_file(app, &doc, &scaled_fields(f, row.size.factor()), &path, &source_profile, !cfg!(target_arch = "wasm32"))?);
+        exported.push(write_export_file(
+            app,
+            &doc,
+            &scaled_fields(f, row.size.factor()),
+            &path,
+            &source_profile,
+            if cfg!(target_arch = "wasm32") { Publish::Replace } else { Publish::NewOnly },
+        )?);
     }
     let template = "Exported {n} files";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
@@ -1453,9 +1689,21 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
     Ok(json!({"exported": exported}))
 }
 
-/// Exports `doc` to `path` with the dialog settings `f` (Export As, and its replayed action step).
+/// Exports `doc` to `path`, a path the user picked, with the dialog settings `f`.
 fn write_export(app: &mut PhotocraftApp, doc: &Document, f: &Map<String, Value>, path: &str, source_profile: &Profile) -> Result<Value, String> {
-    write_export_file(app, doc, f, path, source_profile, false)
+    write_export_file(app, doc, f, path, source_profile, Publish::Replace)
+}
+
+/// How an exported file reaches its path.
+#[derive(Clone, Copy)]
+enum Publish {
+    /// At a path the user picked: an existing file is replaced, and a link there is written through.
+    Replace,
+    /// Only as a new file; a path that is taken is an error.
+    NewOnly,
+    /// As the entry of that name in a folder the user picked: a link there is replaced, never written through. Where
+    /// no such writer is installed the link is removed just before the ordinary writer runs.
+    Entry,
 }
 
 fn write_export_file(
@@ -1464,17 +1712,22 @@ fn write_export_file(
     f: &Map<String, Value>,
     path: &str,
     source_profile: &Profile,
-    new_file_only: bool,
+    publish: Publish,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
     let settings = source_scoped_settings(doc, f);
     crate::app::ensure_memory_to_save(&out, path, &settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, &settings)?;
-    let write = if new_file_only {
-        app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
-    } else {
-        app.services.write.as_mut().ok_or("no writer configured")?
+    let services = &mut app.services;
+    let write = match (publish, services.write_entry.as_mut()) {
+        (Publish::NewOnly, _) => services.write_new.as_mut().ok_or("no exclusive export writer configured")?,
+        (Publish::Entry, Some(write_entry)) => write_entry,
+        (Publish::Entry, None) => {
+            replace_link(std::path::Path::new(path))?;
+            services.write.as_mut().ok_or("no writer configured")?
+        }
+        (Publish::Replace, _) => services.write.as_mut().ok_or("no writer configured")?,
     };
     write(path, &bytes)?;
     // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
@@ -1502,15 +1755,36 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
         return Err(format!("Export As: `{key}` can't be {v}"));
     }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
-    // The area the dialog exported when it recorded the step (#15291): a document with
-    // artboards exports their union, recomputed from the document as it stands now. The
-    // recorded step holds the dialog's settings, never the crop itself.
-    let doc = match artboard_area(&doc) {
+    // A step recorded for one ticked artboard (#18695) names the board: the top-level board of that
+    // name on the document played on with `artboardIndex` (0 when absent) boards of that name above
+    // it, cut at its part of the canvas. A step of a file generated into a chosen folder says so
+    // (`folderEntry`) and is published as that folder's entry again, never through a link put at
+    // its path since; a step without it is written as a path the user picked. A step without a board is
+    // the area the dialog exported when it recorded the step (#15291): a document with artboards
+    // exports their union, recomputed from the document as it stands now. The recorded step holds
+    // the dialog's settings, never the crop itself.
+    let area = match params.get("artboard") {
+        Some(name) => {
+            let name = name.as_str().ok_or("Export As: `artboard` must be an artboard's name")?;
+            let occurrence = match params.get("artboardIndex") {
+                None => 0,
+                Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Export As: `artboardIndex` must be a whole number")?,
+            };
+            Some(named_board_area(&doc, name, occurrence).ok_or_else(|| format!("Export As: no artboard named {name:?} on the canvas"))?)
+        }
+        None => artboard_area(&doc),
+    };
+    let doc = match area {
         Some(area) => Arc::new(crop_to(&doc, area)?),
         None => doc,
     };
+    let folder_entry = match params.get("folderEntry") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("Export As: `folderEntry` must be true or false")?,
+    };
+    let publish = if folder_entry { Publish::Entry } else { Publish::Replace };
     let source_profile = effective_source_profile(app, &doc);
-    write_export(app, &doc, &f, path, &source_profile)
+    write_export_file(app, &doc, &f, path, &source_profile, publish)
 }
 
 /// Several layers, each exported with the dialog's settings `f`. `ids` are the rows in Layers

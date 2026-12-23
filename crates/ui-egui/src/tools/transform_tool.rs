@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -45,8 +46,11 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub(crate) use commit::{
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
+    transform_document, unsaved_transform,
+};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
@@ -54,7 +58,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
+pub(crate) use options_bar::{bar_key, bar_layout_key, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
 use preview::{Above, composite_image, detach_unkept_clips};
@@ -163,9 +167,11 @@ pub struct OpenPreview {
     /// A layer's session keeps `doc` and `opacity` up to date with edits made while the box is
     /// open ([`follow_edits`]); `None` for a lone mask or channel and Transform Selection.
     follow: Option<Follow>,
+    /// The part of the Background the box moves: `doc` shows the background colour where it was.
+    vacated: Option<VacatedPart>,
     /// The commit running as a background job (#1015): the moving pixels stay on screen, without
     /// the box, until it lands; Esc cancels it. The session ends with the job.
-    committing: Option<JobId>,
+    pub(crate) committing: Option<JobId>,
     /// Content-Aware Scale's live preview (cas_transform.rs).
     pub(crate) content_aware: Option<crate::cas_transform::Live>,
     /// While a smart object's stored warp is edited (begin.rs `preview_without_smart_warp`):
@@ -194,6 +200,8 @@ pub struct OpenPreview {
     resumed: Vec<(Warp, HeldWarp)>,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -232,6 +240,7 @@ impl OpenPreview {
             path: None,
             path_points: None,
             follow: None,
+            vacated: None,
             committing: None,
             content_aware: None,
             other_texels: None,
@@ -243,7 +252,13 @@ impl OpenPreview {
             redo_holds: Vec::new(),
             resumed: Vec::new(),
             sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
+    }
+
+    /// The canvas key of `doc` ([`preview_key`]), another one each time the background colour in it changed.
+    pub(crate) fn key(&self) -> u64 {
+        preview_key(self.session) + self.vacated.as_ref().map_or(0, |v| (v.changes & 0x7fff) << 24)
     }
 
     pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
@@ -440,6 +455,24 @@ fn holds_warp(t: &FreeTransform, pv: &OpenPreview) -> bool {
     pv.held.is_some() && t.session.warp().is_none()
 }
 
+/// The Background an open box moves a selected part of, and the colour its preview shows behind that part.
+struct VacatedPart {
+    /// The document as the box opened.
+    source: Arc<Document>,
+    layer: LayerId,
+    /// The colour `OpenPreview::doc` shows.
+    fill: photocraft_engine::transform_cmds::Vacated,
+    /// A colour that could not be filled in: reported once, and tried again only when the colour changes.
+    failed: Option<photocraft_engine::transform_cmds::Vacated>,
+    /// How often the colour changed while the box was open.
+    changes: u64,
+}
+
+/// The background colour while an open box shows it: a change draws the canvas again.
+pub(crate) fn vacated_colour(app: &PhotocraftApp) -> Option<[u32; 4]> {
+    app.transform_preview.as_ref().and_then(|pv| pv.vacated.as_ref()).map(|_| app.session.tools.background.map(f32::to_bits))
+}
+
 /// What [`follow_edits`] needs to rebuild the preview document.
 #[derive(Clone, Debug)]
 struct Follow {
@@ -471,6 +504,9 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
     match app.session.prefs().general.image_interpolation {
         General::Nearest => Interpolation::NearestNeighbor,
         General::Bilinear => Interpolation::Bilinear,
+        General::BicubicSmoother => Interpolation::BicubicSmoother,
+        General::BicubicSharper => Interpolation::BicubicSharper,
+        General::BicubicAutomatic => Interpolation::BicubicAutomatic,
         _ => Interpolation::Bicubic,
     }
 }
@@ -564,17 +600,30 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
     TransformTool::new(&session.session, snapped)
 }
 
+/// Escape in the session: with a Split button armed on the warp grid it only ends that mode, else it cancels the
+/// session. A commit that runs keeps Escape for itself, and a warp with no grid has nothing to split (#27832).
+fn escape(app: &mut PhotocraftApp) {
+    if warp_grid_menu(app) && app.transform_preview.as_mut().and_then(|pv| pv.split.take()).is_some() {
+        app.ctx().request_repaint();
+        return;
+    }
+    cancel(app);
+}
+
 /// Applies what the tool's keys asked for: `(apply, discard)` from `TransformTool::take_keys`.
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
-        cancel(app);
-    } else if apply {
-        commit(app);
+        escape(app);
+    } else if apply && !app.properties_transform_holds_enter {
+        apply_box(app);
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod background_selection_preview_tests;
 
 #[cfg(test)]
 mod locked_alert_text_tests;
@@ -593,3 +642,6 @@ mod smart_object_mode_bar_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
+
+#[cfg(test)]
+mod warp_split_escape_tests;

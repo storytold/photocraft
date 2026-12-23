@@ -23,6 +23,13 @@ impl PhotocraftApp {
     }
 
     fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A command waits for the open live-shape question, which applies only to the document
+        // as it was asked.
+        if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Other(why));
+        }
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
@@ -59,6 +66,10 @@ impl PhotocraftApp {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
+        // Under a filter that deselects what it hides, the layer steps go to the listed rows (#27780).
+        if let Some(result) = crate::layer_filter_ui::nav::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -84,7 +95,9 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
+        let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -284,9 +297,20 @@ impl PhotocraftApp {
             self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
         }
         let language = self.session.prefs().interface.language.clone();
+        // All Layers takes the layers the Layers panel lists, however it runs (#27747).
+        let all_layers = id == "select.allLayers";
+        if all_layers {
+            // An action step before this one may have made another document active without a sync in between.
+            crate::layer_filter_ui::per_document::follow_document(self);
+            self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
+        }
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if all_layers {
+            // A refused command did not take them; the next one is not limited by them.
+            self.session.listed_layers = None;
+        }
         if r.is_ok()
             && let Some((tip, name, occurrence)) = previous_tip
         {
@@ -334,6 +358,9 @@ impl PhotocraftApp {
 
     /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
     fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        if crate::paint_mouse::is_mixer_toggle(id) {
+            return crate::paint_mouse::run_mixer_toggle(self, id, params);
+        }
         let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
@@ -376,7 +403,14 @@ impl PhotocraftApp {
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
+            let asked = crate::dialogs::live_shape_prompt::open_question(self);
             transform_tool::commit(self);
+            // The commit asked the live-shape question (Free Transform Points on a live shape): the
+            // command waits for the answer, which applies the transform only to the document as
+            // it was asked.
+            if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(self).is_some() {
+                return Err(EngineError::Other(tl!("Answer the open question first.").into()));
+            }
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
                 // committing document, one at a time: a script, a control request or an action step
@@ -677,8 +711,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {
@@ -795,6 +830,16 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
+        let over_extras = on && !self.ui.view.extras;
+        self.ui.document_show.grid_over_extras = over_extras;
+        self.ui.document_show.defaults.grid_over_extras = over_extras;
+    }
+
+    /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
+    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
@@ -995,6 +1040,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1011,6 +1057,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1023,6 +1070,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     .find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
+            BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

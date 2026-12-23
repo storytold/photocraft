@@ -73,12 +73,6 @@ pub fn work_layer(layer: &Layer, scale: f64) -> Layer {
     l.fill_cache = None;
     l.blend = BlendMode::Normal;
     photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, scale as f32);
-    for e in &mut l.effects.items {
-        // A pattern stroke's phase is in pixels: at the work scale, as its pattern is (#16766).
-        if let Effect::Stroke(st) = e {
-            st.fill.phase = (st.fill.phase.0 * scale as f32, st.fill.phase.1 * scale as f32);
-        }
-    }
     l.effects.reference = l.effects.reference.map(|(x, y)| (x * scale, y * scale));
     l
 }
@@ -313,7 +307,7 @@ fn special_fill(l: &Layer) -> bool {
 /// group's layers and the canvas under them (`over` is associative), and a Pass Through group's
 /// layers composite straight onto the canvas (`photocraft_compose::composite` renders one with any
 /// of those apart, or mixes it back with the layers under it).
-fn joins_plainly(doc: &Document, g: &Layer) -> bool {
+pub(crate) fn joins_plainly(doc: &Document, g: &Layer) -> bool {
     matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)
         && g.visible
         && !g.clipped

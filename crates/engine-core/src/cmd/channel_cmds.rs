@@ -36,6 +36,9 @@ mod tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
 
+#[cfg(test)]
+mod reorder_history_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -137,6 +140,8 @@ mod targeting;
 mod tone_target;
 mod view;
 
+#[cfg(test)]
+mod split_names_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
 

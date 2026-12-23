@@ -7,7 +7,7 @@
 //! 3. the stroke width and the stroke type button (the framework's `StrokeCells`, which the options bar shows too);
 //! 4. Corner radius: a popover with the radius of all corners, then Top Left, Top Right, Bottom Left and Bottom Right;
 //! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
-//! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 6. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer holding one live rectangle, Window › Contextual
 //! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. Other shapes (an ellipse, a
@@ -94,6 +94,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let LayerContent::Shape(shape) = &layer.content else { return None };
     // Only a live rectangle was measured in the reference; other shapes keep no bar.
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+        return None;
+    }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
@@ -406,3 +411,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;

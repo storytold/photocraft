@@ -7,8 +7,9 @@
 //! 3. font size field, held to the engine's type size range (an entry outside it is clamped, with the range alert);
 //! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
-//! 6. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 7. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
+//! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
+//! 8. the ⋯ menu (the widget's: Hide bar, Reset bar position, Pin bar position, then More Properties).
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
@@ -256,7 +257,8 @@ fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, e
     }
 }
 
-/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
+/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, Dynamic Text, More text
+/// options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
     use super::fonts::{selected_style, styles};
@@ -375,7 +377,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
     Divider::vertical().show(ui);
 
-    // 5. More text options
+    // 5. Dynamic Text
+    super::dynamic_text::toggle(app, ui);
+
+    Divider::vertical().show(ui);
+
+    // 6. More text options
     let current = styles_at(app).map(|(c, _)| c);
     let values = MoreValues {
         leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale * unit)),
@@ -398,7 +405,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
     }
 
-    // 6. ⋯ menu
+    // 7. ⋯ menu
     cx.more_menu(ui);
 
     if let Some(alert) = alert {
