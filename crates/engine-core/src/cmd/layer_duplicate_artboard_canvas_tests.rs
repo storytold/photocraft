@@ -149,7 +149,9 @@ fn an_unlinked_mask_moves_with_the_artboard() {
 #[test]
 fn a_board_without_room_is_refused() {
     let (mut s, ids) = session(&[[2_147_483_400, 0, 100, 100]], (400, 300));
+    let state = |s: &Session| (s.documents()[1].doc.size, s.documents()[1].doc.layer_count(), s.documents()[1].doc.artboards().len());
+    let before = state(&s);
     let p = json!({"source": 0, "document": 1, "layers": [ids[0].0], "centerOutside": true});
     assert!(s.execute("layer.copyToDocument", p).is_err());
-    assert_eq!(s.documents()[1].doc.layer_count(), 0);
+    assert_eq!(state(&s), before);
 }
