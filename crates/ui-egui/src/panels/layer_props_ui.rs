@@ -70,10 +70,11 @@ fn half_step(unit: Unit, least: usize) -> f64 {
 /// half a pixel is noise. A shape's path is fractional and is scaled to exactly the typed size,
 /// so anything past the field's own rounding (half its last shown decimal) is an edit: 400.25 px
 /// typed as 400 applies, while focusing and leaving the field (which re-reads its rounded text)
-/// doesn't. `step_px` is the field's [`half_step`], in px.
+/// doesn't. `step_px` is the field's [`half_step`], in px; the
+/// 2 % over it cover the rounding of a value that stands right on the half step.
 fn edit_tolerance(layer: &Layer, step_px: f64) -> f32 {
     match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => (step_px as f32 + 1e-3).min(0.5),
+        LayerContent::Shape(sh) if !sh.path.inverted => ((step_px * 1.02) as f32).min(0.5),
         _ => 0.5,
     }
 }
