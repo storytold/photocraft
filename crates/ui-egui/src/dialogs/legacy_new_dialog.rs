@@ -19,7 +19,7 @@ use craft::ui::patterns::form_dialogs::{
 use craft::ui::pickers::{Select, UnitSelect};
 use craft::ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft::ui::runtime::requests::{ColorRequest, HostAnswer};
-use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
 use craft::ui::text::{RangeAlert, TextField, TextWords};
 use photocraft_engine::prefs::Unit;
 use serde_json::{Value, json};
@@ -530,7 +530,9 @@ impl StackDialog for LegacyNew {
             })
             .show(ui, |ui, cx, form| {
                 let before = form.clone();
-                let typed = rows(ui, cx, form, setup);
+                // One group around every row lines the controls up at one edge.
+                let mut typed = None;
+                FieldGroup::new(tl!("New").to_owned()).show(ui, |ui, _| typed = rows(ui, cx, form, setup));
                 form.settle(&before);
                 readout.set(form.bytes());
                 // The Enter that left the field raises the alert and does not also confirm the dialog.
@@ -629,7 +631,10 @@ fn rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup: &Set
     type_rows(ui, form, setup, &words);
     let alert = size_rows(ui, form, &words, &units);
     color_rows(ui, cx, form, setup, &words);
-    FieldGroup::new(tl!("Advanced").to_owned()).show(ui, |ui, _| advanced_rows(ui, form, setup, &words));
+    let advanced = Label::from(tl!("Advanced"));
+    Section::fixed(advanced.clone()).strength(HeaderStrength::Caption).id_salt("advanced").show(ui, |ui, _| {
+        FieldGroup::new(advanced).joined(true).show(ui, |ui, _| advanced_rows(ui, form, setup, &words));
+    });
     alert
 }
 

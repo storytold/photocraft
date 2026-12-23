@@ -234,6 +234,18 @@ fn the_image_size_follows_the_values() {
 }
 
 #[test]
+fn the_controls_line_up_at_one_edge() {
+    let mut h = harness(true);
+    open(&mut h);
+    let left = |name: &str| h.get_by_role_and_label(Role::ComboBox, name).rect().left();
+    let edge = left("Document Type");
+    // Color Profile and Pixel Aspect Ratio are under Advanced and share the column too.
+    for name in ["Size", "Color Mode", "Background Contents", "Color Profile", "Pixel Aspect Ratio"] {
+        assert!((left(name) - edge).abs() < 1.0, "{name} starts at {}, Document Type at {edge}", left(name));
+    }
+}
+
+#[test]
 fn tab_reaches_every_row_and_button_in_order() {
     let mut h = harness(true);
     open(&mut h);
