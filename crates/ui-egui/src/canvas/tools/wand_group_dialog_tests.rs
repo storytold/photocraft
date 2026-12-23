@@ -72,6 +72,8 @@ fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
         app.run("image.mode.grayscale", json!({})).unwrap();
         app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        // The task bar under the selection would cover the pressed point.
+        app.ui.panels.context_task_bar = false;
         app.ui.tool = Tool::MagicWand;
         app.sync_views();
         let before = app.session.active().unwrap().history.past_len();
