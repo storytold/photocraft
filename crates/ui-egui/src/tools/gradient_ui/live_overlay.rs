@@ -133,8 +133,9 @@ pub(crate) fn keep_selection(app: &PhotocraftApp, layer: LayerId, selection: Opt
     }
 }
 
-/// Selects the last colour stop of the fill layer a drag on the canvas just made, the one at the end of its line, as the
-/// reference application does (#27169). With the opacity stops shown (not measured) nothing is selected.
+/// Selects the last colour stop of the fill layer a drag on the canvas just made, the one at 100 % in most gradients, as
+/// the reference application does (#27169). With Reverse on (not measured) it is the same stop, drawn towards the start of
+/// the line. With the opacity stops shown (not measured) nothing is selected.
 pub(super) fn select_end_stop(app: &PhotocraftApp, layer: LayerId) {
     if app.ui.gradient_opacity_stops {
         return;
