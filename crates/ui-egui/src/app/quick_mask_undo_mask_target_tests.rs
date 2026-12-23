@@ -101,6 +101,36 @@ fn undoing_exit_then_enter_steps_back_through_quick_mask_to_the_mask() -> Result
     Ok(())
 }
 
+/// A click in the History panel goes past Quick Mask in one step, to the target Undo and Redo reach there.
+#[test]
+fn a_jump_past_quick_mask_targets_what_undo_and_redo_do() -> Result<(), String> {
+    let mut app = mask_targeted()?;
+    let masked = history(&app).len() - 1;
+    app.run(toolbar::QUICK_MASK, json!({}))?;
+    app.run(toolbar::QUICK_MASK, json!({}))?;
+    let jump = |app: &mut PhotocraftApp, state: usize| app.run("history.selectState", json!({"state": state}));
+    jump(&mut app, masked)?;
+    assert!(app.layer_mask_targeted(), "before Quick Mask the mask was the target");
+    jump(&mut app, masked + 1)?;
+    assert!(in_quick_mask(&app) && !mask_row_targeted(&app), "the Quick Mask is the target");
+    jump(&mut app, masked)?;
+    assert!(app.layer_mask_targeted());
+    jump(&mut app, masked + 2)?;
+    assert!(!app.layer_mask_targeted() && !mask_row_targeted(&app), "past Quick Mask the pixels are the target");
+    assert_eq!(fill_black_hits(&mut app)?, (false, true), "Fill paints the pixels");
+    // The mask's thumbnail clicked since: on the way back Quick Mask takes over from it again.
+    jump(&mut app, masked)?;
+    app.run("channel.target", json!({"channel": "composite"}))?;
+    app.run(toolbar::QUICK_MASK, json!({}))?;
+    app.run(toolbar::QUICK_MASK, json!({}))?;
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert!(app.layer_mask_targeted());
+    jump(&mut app, masked)?;
+    assert!(!app.layer_mask_targeted(), "the pixels were the target before Quick Mask");
+    Ok(())
+}
+
 #[test]
 fn undoing_enter_quick_mask_keeps_a_pixel_target() -> Result<(), String> {
     let mut app = mask_targeted()?;
