@@ -32,6 +32,11 @@ const MAX_TEXELS: u64 = 16 << 20;
 /// The most document pixels composited at full size for a reduced picture. Past it the document is reduced before the
 /// crop, its effects with it.
 const MAX_COMPOSITED: u64 = 64 << 20;
+/// A composite that took longer than this (ms) makes the dragged frame keep its last pictures until it rests, as the
+/// Properties panel's live drag does: about three frames at 60 Hz, so a machine that keeps up draws every step.
+const SLOW_MS: f64 = 50.0;
+/// How long (s) the frame rests during a slow drag before the ring is composited for it.
+const SETTLE_S: f64 = 0.25;
 
 /// The kept pictures of every canvas.
 type Kept = HashMap<CanvasHost, PastCanvas>;
@@ -45,6 +50,10 @@ struct PastCanvas {
     area: DRect,
     /// Empty where the crop refuses `area`.
     bands: Vec<Band>,
+    /// The composite took longer than [`SLOW_MS`]: a drag keeps these pictures until the frame rests.
+    slow: bool,
+    /// The frame the canvas was last asked for, and the time (s) it was first asked for.
+    moved: (DRect, f64),
 }
 
 /// What besides the document and the area decides the ring's pixels.
@@ -136,10 +145,22 @@ pub(super) fn shapes(
         let refused = kept.bands.is_empty() && region.contains_rect(&kept.area);
         refused || if roomed && !kept.bands.is_empty() { kept.area.contains_rect(&region) } else { kept.area == region }
     };
-    let kept = ctx
-        .data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get(&host).cloned())
-        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && covers(kept));
-    let past = kept.unwrap_or_else(|| {
+    let cached =
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get(&host).cloned()).filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look);
+    let now = ctx.input(|i| i.time);
+    let moved = cached.as_ref().map_or((region, now), |kept| if kept.moved.0 == region { kept.moved } else { (region, now) });
+    let wait = moved.1 + SETTLE_S - now;
+    // A drag whose last composite was slow keeps its pictures (`Band::shape` clips them to the frame) until the frame
+    // rests or the button is up; the same document and look only.
+    let hit = cached.clone().filter(covers);
+    let lagging = hit.is_none() && dragging && wait > 0.0;
+    let held = cached.clone().filter(|kept| lagging && kept.slow && !kept.bands.is_empty());
+    if held.is_some() {
+        // A frame when the frame will have rested, though no input comes: asked through the frame runtime, which runs
+        // the memoized canvas again at that time.
+        craft::ui::runtime::frame::request_repaint_after(ctx, wait.min(SETTLE_S));
+    }
+    let mut past = hit.or(held).unwrap_or_else(|| {
         let started = crate::gpu_canvas::now_ms();
         // A dragged frame changes with every move: composite some room around it, so most moves find their pixels.
         // The room may pass the largest canvas a crop makes; the frame alone may not.
@@ -153,11 +174,12 @@ pub(super) fn shapes(
             let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
             images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
         });
-        app.perf.span("crop-past-canvas", crate::gpu_canvas::now_ms() - started);
-        let past = PastCanvas { snapshot, look, area, bands };
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(host, past.clone()));
-        past
+        let took = crate::gpu_canvas::now_ms() - started;
+        app.perf.span("crop-past-canvas", took);
+        PastCanvas { snapshot, look, area, bands, slow: took > SLOW_MS, moved }
     });
+    past.moved = moved;
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(host, past.clone()));
     past.bands.iter().filter_map(|band| band.shape(view, region, look.factor)).collect()
 }
 

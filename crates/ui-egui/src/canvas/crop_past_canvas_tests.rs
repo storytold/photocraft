@@ -243,6 +243,11 @@ fn on_the_frame(app: &PhotocraftApp) -> bool {
     kept(app).0 == DRect::new(x, y, x + w, y + h)
 }
 
+/// Marks the kept pictures as composited slowly or in time.
+fn set_slow(app: &PhotocraftApp, slow: bool) {
+    app.ctx().data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get_mut(&CanvasHost::main(0)).expect("the canvas's entry").slow = slow);
+}
+
 /// A dragged frame composites some room around itself, so a small move reuses the pixels; at rest the pixels are those
 /// of the frame's own canvas.
 #[test]
@@ -274,9 +279,37 @@ fn a_drag_lays_out_canvas_paint_for_the_frame_itself() {
         doc.layers.push(layer);
         let mut app = dragged(doc);
         assert!(on_the_frame(&app), "{name}: {:?}", kept(&app).0);
+        // A first composite on a busy machine may be slow, which keeps the pictures: this test is about the area.
+        set_slow(&app, false);
         drag_to(&mut app, 23.0, 12.0);
         assert!(on_the_frame(&app), "{name}: {:?}", kept(&app).0);
     }
+}
+
+/// A drag whose composite was slow keeps its last pictures while the frame moves, and composites the frame's own area
+/// once the button is up.
+#[test]
+fn a_slow_drag_keeps_its_pictures_until_the_frame_rests() {
+    let mut styled = Layer::new("Styled", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    styled.effects.enabled = true;
+    styled.effects.items.push(stroke(4.0));
+    let mut doc = document();
+    doc.layers.push(styled);
+    let mut app = dragged(doc);
+    assert!(on_the_frame(&app), "paint that follows the canvas has no room around it");
+    let (area, texture) = kept(&app);
+    // The machine took its time over that composite.
+    set_slow(&app, true);
+    for (dx, dy) in [(23.0, 12.0), (60.0, 40.0)] {
+        drag_to(&mut app, dx, dy);
+        assert!(!on_the_frame(&app), "the frame moved on");
+        assert_eq!(kept(&app), (area, texture), "the last pictures while the frame moves");
+    }
+    let [x, y] = CANVAS.map(f64::from);
+    pointer(&mut app, ToolEvent::Up { x: x + 60.0, y: y + 40.0 });
+    crate::canvas::testing::frame(&mut app);
+    assert!(on_the_frame(&app), "the frame's own area at rest: {:?}", kept(&app).0);
+    assert_ne!(kept(&app).1, texture);
 }
 
 /// Pixels read while the scratch file failed are composited again once it reads.
