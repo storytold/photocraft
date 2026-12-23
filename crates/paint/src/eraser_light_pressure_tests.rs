@@ -296,8 +296,10 @@ fn size_jitter_does_not_turn_high_pressure_into_a_light_pressure_ceiling() {
     let mut outputs = Vec::new();
     for pressure in [0.999, 1.0] {
         let mut dabs = Vec::new();
-        DabBuilder::new(&brush)
-            .build(&StepInput { point: StrokePoint::new(20.0, 20.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0, timed: false }, &mut dabs);
+        DabBuilder::new(&brush).build(
+            &StepInput { point: StrokePoint::new(20.0, 20.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0, timed: false },
+            &mut dabs,
+        );
         assert_eq!(dabs.len(), 1);
         outputs.push(dabs[0]);
     }

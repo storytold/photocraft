@@ -656,6 +656,7 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: 0,
+                path: 0.0,
                 timed: false,
             };
             photocraft_paint::dynamics::DabBuilder::new(&b).build(&step, &mut dabs);
@@ -719,6 +720,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         wet: 1.0,
         mix: 1.0,
         pressure: 1.0,
+        path: 0.0,
         timed: false,
         fine: None,
     };

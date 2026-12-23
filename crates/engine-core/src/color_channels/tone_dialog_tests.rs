@@ -56,9 +56,9 @@ fn tone_dialog_normalization_matches_native_execution() {
                 let values: Vec<_> = (0..count).map(|i| (i as f32 + 1.0) / 7.0).chain([0.65]).collect();
                 original.fill_rect(bounds, &values);
                 let mut expected = original.clone();
-                tone::adjust(&mut expected, colors, &parsed(&raw), None, bounds).unwrap();
+                tone::adjust(&mut expected, colors, &parsed(&raw), None, bounds, None).unwrap();
                 let mut actual = original;
-                tone::adjust(&mut actual, colors, &parsed(&canonical), None, bounds).unwrap();
+                tone::adjust(&mut actual, colors, &parsed(&canonical), None, bounds, None).unwrap();
                 assert_eq!(actual, expected, "{mode:?} {depth:?} {bits} {kind}");
             }
         }

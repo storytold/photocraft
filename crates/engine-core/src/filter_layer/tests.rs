@@ -456,3 +456,23 @@ fn a_filter_layer_moved_into_a_clipping_group_keeps_the_layers_above_it() {
     assert!(!doc.layer(over).unwrap().clipped, "the layer above the filter does not clip to it");
     assert!(doc.layer(clip).unwrap().clipped && at(edge) < at(clip) && at(clip) < at(id), "the clipping group keeps its base: {order:?}");
 }
+
+/// A shape reaching past the canvas under a filter layer: the contents still render the picture that was converted.
+#[test]
+fn smart_object_contents_match_the_picture_with_a_shape_past_the_canvas() {
+    install_renderer();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "transparent"})).unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-13, -9, 50, 40], "fill": "#e53532"})).unwrap();
+    s.execute("layer.newFilterLayer.pixelate.mosaic", json!({"cellSize": 8})).unwrap();
+    let d = s.active().unwrap().doc.clone();
+    let before = composite(&d);
+    let smart = crate::cmd::smart_cmds::layers_to_smart(&d, "Shape", d.layers.to_vec()).unwrap();
+    let LayerContent::Smart(so) = &smart.content else { panic!("not a Smart Object") };
+    let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
+    let inner = crate::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let (x, y) = (so.transform.m[4] as i32, so.transform.m[5] as i32);
+    let mut cold = render(&inner, Rect::from_xywh(-x, -y, W as u32, H as u32));
+    cold.rect = d.bounds();
+    assert!(max_diff(&cold, &before) <= 1.0 / 255.0, "the contents render the converted picture");
+}

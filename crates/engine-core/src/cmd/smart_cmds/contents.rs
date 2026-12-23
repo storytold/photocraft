@@ -736,6 +736,18 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     child.name = name;
     let opened_size = child.size;
     let index = s.add_document(child, None);
+    // The contents have no Save path, but their relative links still resolve against the file
+    // they were embedded from (#12239).
+    // Only while the object still holds the embedded bytes the origin was recorded for: after
+    // Replace Contents, Relink or Convert to Linked the contents no longer come from that file,
+    // and Undo of that step puts the same bytes back.
+    let origin = s.smart_origin(parent, contents_id, &bytes);
+    if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
+        st.link_base = Some(origin);
+        // Opening looked at the links before they could be resolved: look again, so a file that changed since shows
+        // as out of date.
+        crate::link_watch::note_opened(s, index);
+    }
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
@@ -767,6 +779,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
+    // The contents' own file once they were saved as one, else the file they came from.
+    let link_base = st.link_path().map(str::to_owned);
     let bytes = Arc::new(encode_source(&child)?);
     // Drawn anew from the new contents, so with the preference of now (#28338).
     let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
@@ -818,6 +832,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.note_active_change();
     s.restore_use_order(used);
     let warnings = r?;
+    // The saved contents are still the file's contents, edited, so the origin applies to them too.
+    // The entry for the earlier bytes stays: Undo of the update puts those bytes back.
+    if let Some(origin) = link_base {
+        s.note_smart_origin(link.parent, link.contents_id, origin, &bytes);
+    }
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }

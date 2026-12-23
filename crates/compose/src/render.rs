@@ -754,7 +754,7 @@ pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     let mut cx = Ctx::for_doc(doc, &patterns);
     if let Some(mode) = alloc.render_mode() {
         cx.mode = mode;
-        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+        cx.transfer = adjust::Transfer::for_profile(mode, doc.depth, doc.icc_profile.as_ref());
     }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;

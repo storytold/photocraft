@@ -6,7 +6,7 @@
 //! snapshot already shows it.
 
 use super::open::import_result_for_open;
-use super::paths::{file_name, name_after_highest, read_file, stem};
+use super::paths::{absolute_path, file_name, name_after_highest, read_file, stem};
 use super::{Affine, Arc, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
 use crate::color_cmds::ColorExt;
 use crate::jobs::{JobCtx, OpenSource, PendingPsdPreflight, SourceFingerprint, Started};
@@ -41,9 +41,9 @@ pub(super) fn open_as_smart_object(s: &mut Session, p: &Value) -> Result<Value> 
             let bytes = Arc::new(read_file(&path)?);
             ctx.check()?;
             let outcome = decode(ctx, &name, bytes, &opts, interactive)?;
-            Ok((name, outcome))
+            Ok((name, path, outcome))
         },
-        move |s, (name, outcome)| finish(s, &name, outcome, interactive),
+        move |s, (name, path, outcome)| finish(s, &name, Some(&absolute_path(&path)), outcome, interactive),
     )
 }
 
@@ -51,7 +51,7 @@ pub(super) fn open_as_smart_object(s: &mut Session, p: &Value) -> Result<Value> 
 /// command's job again, on the file the prompt held, with File › Open's one-shot approval of that
 /// file's estimate. The result is the command's, so the file still opens as a smart object.
 pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, background: bool) -> Result<Started> {
-    let PendingPsdPreflight { name, source, fingerprint, required, confirm_damage, .. } = preflight;
+    let PendingPsdPreflight { name, source, fingerprint, required, confirm_damage, origin, .. } = preflight;
     // The prompt holds the bytes that were read, the ones that become the embedded source.
     let OpenSource::Bytes(bytes) = source else {
         return Err(EngineError::Other(format!("{name}: the file to open as a smart object is no longer held")));
@@ -76,7 +76,7 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
             let outcome = decode(ctx, &name, bytes, &opts, confirm_damage)?;
             Ok((name, outcome))
         },
-        move |s, (name, outcome)| finish(s, &name, outcome, confirm_damage),
+        move |s, (name, outcome)| finish(s, &name, origin.as_deref(), outcome, confirm_damage),
     )
 }
 
@@ -121,10 +121,11 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
     Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, damaged: interactive && damaged })))
 }
 
-/// The job's apply step: admit (or hold) the document, or queue the memory prompt.
-fn finish(s: &mut Session, file: &str, outcome: Outcome, confirm_damage: bool) -> Result<Value> {
+/// The job's apply step: admit (or hold) the document, or queue the memory prompt. `origin` is the
+/// file's absolute path, which the memory prompt keeps for the approved job.
+fn finish(s: &mut Session, file: &str, origin: Option<&str>, outcome: Outcome, confirm_damage: bool) -> Result<Value> {
     match outcome {
-        Outcome::Decoded(decoded) => apply(s, file, *decoded),
+        Outcome::Decoded(decoded) => apply(s, file, origin, *decoded),
         Outcome::NeedsApproval { required, soft_limit, hard_limit, available_ram, bytes } => {
             let source = OpenSource::Bytes(bytes);
             let fingerprint = SourceFingerprint::of(&source)?;
@@ -139,6 +140,7 @@ fn finish(s: &mut Session, file: &str, outcome: Outcome, confirm_damage: bool) -
                 available_ram,
                 confirm_damage,
                 smart_object: true,
+                origin: origin.map(str::to_string),
             })?;
             // File › Open's preflight reply, so the app shows the same prompt.
             Ok(json!({
@@ -156,7 +158,7 @@ fn finish(s: &mut Session, file: &str, outcome: Outcome, confirm_damage: bool) -
     }
 }
 
-fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Decoded) -> Result<Value> {
+fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels, bytes, damaged }: Decoded) -> Result<Value> {
     let warnings = r.warnings;
     let mut src = r.document;
     super::tag_exr_colorspace(s, file, &mut src);
@@ -173,8 +175,12 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
-    let source = SmartSource::Embedded { file_name: file.to_string(), bytes };
+    let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
     let so = SmartObject::new(source, Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(pixels));
+    // Edit Contents resolves the contents' relative links against the file they came from (#12239).
+    if let Some(origin) = origin {
+        s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
+    }
     let layer = Layer::new(layer_name, LayerContent::Smart(so));
     let layer_id = layer.id;
     crate::layer_place::insert_new(&mut doc, None, layer, Place::AutoEditable);

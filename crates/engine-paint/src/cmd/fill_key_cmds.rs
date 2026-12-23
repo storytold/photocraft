@@ -96,9 +96,15 @@ fn fill(s: &mut Session, p: &Value, cmd: &str, background: bool, preserve: bool)
         q.remove(k);
     }
     let c = if background { s.tools.background } else { s.tools.foreground };
-    q.insert("color".into(), json!([c[0], c[1], c[2], 1.0]));
     q.remove("colorCmyk");
     let role = if background { 1 } else { 0 };
+    let lab_document = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab);
+    if lab_document && c[3] >= 1.0 && matches!(s.tools.picked_role_model(role), Some((photocraft_engine_core::RoleModel::Lab, _))) {
+        // `color` is sRGB: only the swatch itself carries the Lab values it was picked as (#25356).
+        q.insert("contents".into(), json!(if background { "background" } else { "foreground" }));
+    } else {
+        q.insert("color".into(), json!([c[0], c[1], c[2], 1.0]));
+    }
     if let Some(inks) = s.tools.picked_role_cmyk(role) {
         q.insert("colorCmyk".into(), json!(inks));
     }

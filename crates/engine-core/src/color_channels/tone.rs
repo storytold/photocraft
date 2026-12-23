@@ -30,8 +30,17 @@ struct IntegerTable {
 
 /// Evaluate independent tones together, cloning each destination tile once. Untouched native
 /// samples and the surface default retain their original bytes, including NaN payloads.
-pub(super) fn adjust(surface: &mut Surface, colors: ColorChannels, adjustment: &Adjustment, selection: Option<&Surface>, bounds: Rect) -> Result<()> {
-    adjust_with(surface, colors, adjustment, selection, bounds, U16_TABLE_AREA)
+pub(super) fn adjust(
+    surface: &mut Surface,
+    colors: ColorChannels,
+    adjustment: &Adjustment,
+    selection: Option<&Surface>,
+    bounds: Rect,
+    icc: Option<&Arc<Vec<u8>>>,
+) -> Result<()> {
+    let fmt = surface.format();
+    let transfer = adjust::Transfer::for_profile(fmt.mode, fmt.sample, icc);
+    adjust_with(surface, colors, adjustment, selection, bounds, U16_TABLE_AREA, transfer)
 }
 
 /// [`adjust`] with the smallest edit area, in pixels, that builds a U16 table.
@@ -42,6 +51,7 @@ fn adjust_with(
     selection: Option<&Surface>,
     bounds: Rect,
     table_area: u64,
+    transfer: adjust::Transfer,
 ) -> Result<()> {
     let fmt = surface.format();
     if colors.indices().any(|k| k >= fmt.mode.color_channels()) {
@@ -49,7 +59,6 @@ fn adjust_with(
     }
     let mut coords: BTreeSet<_> = surface.tiles().map(|(c, _)| *c).chain(selection.into_iter().flat_map(|s| s.tiles().map(|(c, _)| *c))).collect();
     let selected_default = selection.map_or(1.0, |s| s.default_pixel().first().copied().unwrap_or(0.0)).clamp(0.0, 1.0);
-    let transfer = adjust::Transfer::for_document(fmt.mode, fmt.sample);
     let mode = if fmt.mode == ColorMode::Rgb { ColorMode::Rgb } else { ColorMode::Grayscale };
     let depth = match (fmt.sample, adjustment) {
         (SampleType::F32, _) | (SampleType::U16, Adjustment::Threshold { .. } | Adjustment::Posterize { .. }) => Some(fmt.sample),
@@ -245,7 +254,7 @@ mod tests {
         let colors = ColorChannels::from_indices([0, 2], 3).unwrap();
         for selection in [None, Some(&mask)] {
             let mut actual = source.clone();
-            adjust(&mut actual, colors, &Adjustment::Threshold { level: 0.5 }, selection, bounds).unwrap();
+            adjust(&mut actual, colors, &Adjustment::Threshold { level: 0.5 }, selection, bounds, None).unwrap();
             let pixel = actual.pixel(0, 0);
             assert_eq!(pixel, vec![1.0, -2e30, 1.0, 0.625]);
             if selection.is_some() {
@@ -313,7 +322,8 @@ mod tests {
                         let mut expected = source.clone();
                         let mut actual = source.clone();
                         super::super::adjust_reference(&mut expected, colors, adjustment, selection, bounds).unwrap();
-                        adjust_with(&mut actual, colors, adjustment, selection, bounds, table_area).unwrap();
+                        let transfer = adjust::Transfer::for_document(fmt.mode, fmt.sample);
+                        adjust_with(&mut actual, colors, adjustment, selection, bounds, table_area, transfer).unwrap();
                         assert!(expected == actual, "{mode:?} {sample:?} {adjustment:?} selection={}", selection.is_some());
                     }
                 }
