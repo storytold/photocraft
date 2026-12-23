@@ -196,6 +196,7 @@ pub fn register(install: &mut Install) {
             s.object_finder_mut().forget_doc(id);
             // The CPU compositor keeps a copy of the last Dehaze document it drew (#22746).
             photocraft_compose::forget_haze(id);
+            crate::adjust_params::forget_grain_seeds(id);
         }
     });
     // Select Subject's and Object Finder's results are keyed by pixels: free them early.

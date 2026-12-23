@@ -457,7 +457,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 _ => "Modify Adjustment".to_string(),
             };
             let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
-                let mode = doc.mode;
+                let (mode, doc_id) = (doc.mode, doc.id);
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
                 if matches!(adj, Adjustment::Unsupported { .. }) {
@@ -474,7 +474,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else if crate::adjust_params::user_keys(p).is_empty() {
                     crate::adjust_params::defaults_for_layer(kind, adj, mode)?
                 } else if matches!(adj, Adjustment::Grain { .. }) {
-                    crate::adjust_params::layer_from_params(kind, p, adj, mode, id)?
+                    crate::adjust_params::layer_from_params(kind, p, adj, mode, (doc_id, id))?
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };

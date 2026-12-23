@@ -26,7 +26,7 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let params = adjust_params::to_params(&base);
     assert_eq!(adjust_params::from_params("grain", &params, None, ColorMode::Rgb).unwrap(), base);
     let preview = |amount| {
-        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, layer).unwrap();
+        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, (doc(&s).id, layer)).unwrap();
         adjust_params::to_params(&adj)["seed"].as_i64().unwrap()
     };
     let assigned = preview(49);
@@ -51,6 +51,33 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let copied = LayerId(copied["layer"].as_u64().unwrap());
     assert_ne!(copied, layer);
     assert_eq!(adjustment_of(&s, copied), adjustment_of(&s, layer));
+}
+
+/// A file keeps its layer ids, so neither a copy open beside it nor the file opened again may get the first
+/// edit's seed a second time (#25442).
+#[test]
+fn a_first_edit_in_another_opening_of_the_layer_gets_its_own_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let mut s = session(8, "rgb");
+    let layer = grain(&mut s, json!({}));
+    s.execute("file.saveAs", json!({"path": path("a.pcraft")})).unwrap();
+    s.execute("file.close", json!({})).unwrap();
+    std::fs::copy(path("a.pcraft"), path("b.pcraft")).unwrap();
+
+    let mut first_edit = |name: &str| {
+        s.execute("file.open", json!({"path": path(name)})).unwrap();
+        assert_eq!(seed(&s, layer), 0, "{name}: the file keeps the layer's id, without a seed");
+        s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 50})).unwrap();
+        let seed = seed(&s, layer);
+        if name == "b.pcraft" {
+            s.execute("file.close", json!({"save": false})).unwrap();
+        }
+        seed
+    };
+    // a stays open beside the copy, which is opened twice.
+    let seeds = [first_edit("a.pcraft"), first_edit("b.pcraft"), first_edit("b.pcraft")];
+    assert!(seeds[0] != seeds[1] && seeds[1] != seeds[2] && seeds[0] != seeds[2], "{seeds:?}");
 }
 
 #[test]
