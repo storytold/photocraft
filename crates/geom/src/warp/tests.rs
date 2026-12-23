@@ -886,8 +886,20 @@ fn only_points_on_a_split_line_convert() {
         assert!(w.with_converted_anchor(index).is_some_and(|c| c.is_corner(index)), "{index}");
     }
     assert!(Warp::preset(WarpStyle::Arc, 30.0, w.bounds).with_converted_anchor(3).is_none());
-    // An edge point has no line across the border: its inward handle has no opposite one.
-    assert!(w.drag_handle(w.mesh.as_ref().unwrap(), 10, [3.0, 3.0]).is_none());
+    // An edge point has no line across the border: its inward handle has no opposite one, so it moves with the two
+    // points beside it and nothing else, at a smooth point and at a corner.
+    let mesh = w.mesh.as_ref().unwrap();
+    for warp in [w.clone(), w.with_converted_anchor(3).unwrap()] {
+        let out = warp.drag_handle(mesh, 10, [3.0, 3.0]).unwrap();
+        for (k, (a, b)) in mesh.points.iter().zip(&out.points).enumerate() {
+            let moved = if [9, 10, 11].contains(&k) { [a[0] + 3.0, a[1] + 3.0] } else { *a };
+            assert_eq!(*b, moved, "{k}");
+        }
+    }
+    // The grid's own corners and the points inside a patch have none to move.
+    for index in [1, 5, 7, 43, 8, 16, 49] {
+        assert!(w.drag_handle(mesh, index, [3.0, 3.0]).is_none(), "{index}");
+    }
 }
 
 #[test]

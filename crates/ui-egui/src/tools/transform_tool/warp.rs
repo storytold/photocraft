@@ -95,7 +95,8 @@ fn bezier_of(mesh: &WarpMesh) -> BezierMesh {
 }
 
 /// The mesh `edit` makes of the grid's `mesh`: the framework's own rule, but a handle of a split point of `warp` turns
-/// the opposite one with it, unless Convert Warp Anchor Point made the point a corner (#28381).
+/// the opposite one with it, unless Convert Warp Anchor Point made the point a corner (#28381); the inward handle of an
+/// edge split point has no opposite one and moves with the two points beside it.
 pub(super) fn edited_mesh(warp: &Warp, mesh: &WarpMesh, edit: &WarpEdit) -> WarpMesh {
     if let WarpEdit::Point { index, by, .. } = *edit
         && let Some(dragged) = warp.drag_handle(&bezier_of(mesh), index, [by.x, by.y])
