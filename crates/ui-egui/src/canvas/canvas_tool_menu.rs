@@ -3588,6 +3588,9 @@ mod path_selection_states_tests;
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
+mod make_selection_history_tests;
+
+#[cfg(test)]
 mod fill_path_preserve_tests;
 
 #[cfg(test)]
