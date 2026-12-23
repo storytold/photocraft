@@ -28,10 +28,16 @@ mod tests;
 /// flipped mid-session (a shell save during `actions.play`): a factor that followed it would change
 /// [`crate::filter_dialog::FilterPreviewKey`] under a finished preview and recompute it inline,
 /// the very stall this avoids.
+///
+/// Crystallize divides its cell size evenly by the factor (#27718). On the web build a size with no
+/// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
+/// its cells, and OK does not.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
-    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
-    filter_preview_view_limit(app, doc, k)
+    // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must
+    // pick it at the factor the preview runs at, not before a cap that does not divide it lowers it (#27718).
+    let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
+    crate::filter_dialog::smart_preview_factor(doc, cmd, params, k, !cfg!(target_arch = "wasm32"))
 }
 
 /// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.
