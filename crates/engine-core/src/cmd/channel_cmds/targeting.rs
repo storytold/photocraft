@@ -601,6 +601,7 @@ pub fn target_layer_mask(s: &mut Session) {
 pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
+        let n = st.doc.channels.len();
         let show_inks = t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none();
         // The single-channel document keeps its original Composite target and bindings.
         let first_ink =
@@ -629,7 +630,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
-            ChannelTarget::Alpha(i) => v.target_alpha_alone(i, &st.doc),
+            ChannelTarget::Alpha(i) => v.target_alpha_alone(i, n, colors),
         }
         fix_view_now(st);
     }
