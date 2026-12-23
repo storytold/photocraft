@@ -56,7 +56,7 @@ pub struct Held {
     /// admitted by [`photocraft_engine::file_cmds::admit_as_smart_object`].
     pub smart_object: bool,
     /// The files its smart objects came from, given back once the document is admitted.
-    pub smart_origins: Vec<photocraft_engine::SmartOrigin>,
+    pub smart_origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
 }
 
 /// Item kind in the arrival-ordered open prompt queue.

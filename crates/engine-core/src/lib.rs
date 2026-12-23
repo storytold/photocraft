@@ -159,6 +159,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
@@ -170,11 +171,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
-/// for.
-pub type SmartOrigin = (photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Weak<Vec<u8>>);
-
-pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, Opening, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -305,7 +302,7 @@ pub struct Session {
     /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
     /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
-    pub smart_origins: Vec<SmartOrigin>,
+    pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the character and paragraph style Type › Load Default Type Styles
     /// applies. New type layers don't read it.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,

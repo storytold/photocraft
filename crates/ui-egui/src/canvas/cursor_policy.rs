@@ -245,6 +245,56 @@ fn rgb8(state: &photocraft_engine::DocState) -> bool {
     state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
 }
 
+/// Whether a lock keeps `tool` from painting the pixels of the active pixel layer (#28277), in any mode and depth: Lock
+/// All on the layer or a group around it, also while hidden, for every painting tool; Lock Image Pixels on the shown
+/// layer or a group around it (an artboard's was not measured) for the tools measured with it. The Gradient makes a
+/// layer of its own there and keeps its crosshair. Lock Transparent Pixels and Lock Position block no tool. The Color
+/// Replacement tool has its own rule in [`paint_cursor_blocked`].
+pub(crate) fn lock_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let all_blocks = matches!(
+        tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::Eraser
+            | Tool::PaintBucket
+            | Tool::Gradient
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::Healing
+            | Tool::SpotHealing
+            | Tool::Remove
+            | Tool::MixerBrush
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    );
+    if !all_blocks {
+        return false;
+    }
+    let pixels_blocks = matches!(tool, Tool::Brush | Tool::Pencil | Tool::PaintBucket | Tool::Dodge | Tool::CloneStamp);
+    let Some(state) = app.session.active() else { return false };
+    let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
+    if !state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_))) {
+        return false;
+    }
+    let (all, pixels) = all_and_pixel_locks(&state.doc, path);
+    (all || (pixels_blocks && pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app))
+}
+
+/// Whether Lock All, and whether Lock Image Pixels, is on the layer at `path` or a group around it. An artboard counts
+/// for Lock All only.
+fn all_and_pixel_locks(doc: &photocraft_doc::Document, path: &[usize]) -> (bool, bool) {
+    let chain = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?));
+    chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())))
+}
+
 /// Whether `tool` would paint the pixels of the active group or artboard (#13090), shown, hidden or locked, in any
 /// mode and depth. A targeted mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its
 /// crosshair, and the Adjustment Brush paints a new layer's mask.
@@ -261,7 +311,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
 
     let tool = app.ui.tool;
     // A group has no pixels of its own (#13090): the press is refused, so the cursor says so first.
-    if group_blocks(app, tool) {
+    if group_blocks(app, tool) || lock_blocks(app, tool) {
         return true;
     }
     // These tools need a raster layer when painting the content of a Smart Object or fill layer
@@ -401,19 +451,14 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // #17788: Lock All on the layer or anything around it, also on a hidden layer, and Lock
         // Image Pixels on the shown layer or a group around it (an artboard's was not measured).
         // The active group or artboard itself counts as the layer.
-        let chain = (1..=path.len()).filter_map(|n| state.doc.layer_at(path.get(..n)?));
-        let (all, pixels) = chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())));
+        let (all, pixels) = all_and_pixel_locks(&state.doc, path);
         return (all || (pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app));
     }
     if tool == Tool::MixerBrush {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
     }
-    let blocked = match &layer.content {
-        LayerContent::Raster(_) => state.doc.locks_at(path).all,
-        LayerContent::Text(_) => matches!(tool, Tool::Brush | Tool::PaintBucket),
-        _ => false,
-    };
+    let blocked = matches!(layer.content, LayerContent::Text(_)) && matches!(tool, Tool::Brush | Tool::PaintBucket);
     blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 

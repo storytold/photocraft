@@ -359,14 +359,14 @@ impl Session {
 
     /// Takes `doc`'s smart object origins ([`Session::smart_origins`]), for a shell that holds the document back from
     /// opening: they are given back with [`Session::give_smart_origins`], or dropped with the document.
-    pub fn take_smart_origins(&mut self, doc: photocraft_doc::DocId) -> Vec<crate::SmartOrigin> {
+    pub fn take_smart_origins(&mut self, doc: photocraft_doc::DocId) -> Vec<crate::state::SmartOrigin> {
         let (taken, kept) = std::mem::take(&mut self.smart_origins).into_iter().partition(|(id, ..)| *id == doc);
         self.smart_origins = kept;
         taken
     }
 
     /// Gives origins taken with [`Session::take_smart_origins`] back to their document, admitted as `doc`.
-    pub fn give_smart_origins(&mut self, doc: photocraft_doc::DocId, origins: Vec<crate::SmartOrigin>) {
+    pub fn give_smart_origins(&mut self, doc: photocraft_doc::DocId, origins: Vec<crate::state::SmartOrigin>) {
         self.smart_origins.extend(origins.into_iter().map(|(_, contents, origin, bytes)| (doc, contents, origin, bytes)));
     }
 

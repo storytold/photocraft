@@ -439,9 +439,9 @@ pub(super) fn ensure_adjust_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32
 /// `zoom` is the view's (physical screen pixels per document pixel).
 pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f32) -> Option<(u32, u64, [u32; 2])> {
     app.live_adjust.as_ref()?;
-    let (doc_id, revision, doc) = {
+    let (doc_id, opening, revision, doc) = {
         let st = app.session.documents().get(idx)?;
-        (st.doc.id, st.revision, st.doc.clone())
+        (st.doc.id, st.opening, st.revision, st.doc.clone())
     };
     // A slow drag shows what it drew last until the pointer rests (#6978); the committed document is no preview.
     let (layer, params) = crate::adjust_preview::live_shown(app, &doc, revision)?;
@@ -484,7 +484,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         let l = proxy.layer(layer)?;
         let LayerContent::Adjustment(a) = &l.content else { return None };
         let kind = photocraft_engine::commands::adjustment_kind(a);
-        let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, proxy.mode, layer).unwrap_or_else(|_| a.clone());
+        let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, proxy.mode, (opening, layer)).unwrap_or_else(|_| a.clone());
         let mut p = (*proxy).clone();
         if let Some(lm) = p.layer_mut(layer) {
             lm.content = LayerContent::Adjustment(preview);
