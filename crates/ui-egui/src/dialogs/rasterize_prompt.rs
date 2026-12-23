@@ -419,12 +419,9 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
-    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
-    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
-    if kind != Kind::Shape
-        && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
-    {
+    // A painting tool's prompt names its step "Rasterize Layer" for every layer kind (#12888, #17562,
+    // #27756); Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
@@ -544,3 +541,7 @@ mod remove_smart_object_tests;
 #[cfg(test)]
 #[path = "gradient_smart_object_learn_more_tests.rs"]
 mod gradient_smart_object_learn_more_tests;
+
+#[cfg(test)]
+#[path = "shape_rasterize_history_tests.rs"]
+mod shape_rasterize_history_tests;
