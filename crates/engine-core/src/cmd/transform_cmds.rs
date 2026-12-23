@@ -975,9 +975,7 @@ fn apply_transform(
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
     let locks = transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
-    if locks_refuse(locks, l, lift.is_some()) {
-        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-    }
+    refuse_locked(l, locks, lift.is_some())?;
     if h.is_identity() {
         if let LayerContent::Group(g) = &mut l.content {
             for c in g.children.iter_mut() {
@@ -1095,6 +1093,15 @@ fn apply_transform(
     Ok(())
 }
 
+/// Refuses to transform `l` when `locks` ([`transform_locks`]) keep it in place: [`locks_refuse`], where
+/// `selected` says whether a selection limits the layer.
+fn refuse_locked(l: &Layer, locks: Locks, selected: bool) -> Result<()> {
+    if locks_refuse(locks, l, selected) {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    Ok(())
+}
+
 /// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
@@ -1172,7 +1179,7 @@ pub struct Vacated {
 
 impl Vacated {
     /// `None` for any layer but the Background, and without a selection: the whole Background becomes a
-    /// normal layer first.
+    /// normal layer first (Free Transform keeps it when its move rounds to none).
     pub fn of(doc: &Document, id: LayerId, background: [f32; 4]) -> Option<Self> {
         let part = doc.selection.is_some() && doc.is_background(id) && doc.layer(id).is_some_and(|l| !moves_whole(l));
         let color = in_color_table(doc, [background[0], background[1], background[2], 1.0]);
@@ -1287,13 +1294,14 @@ fn split_area(surf: &Surface, sel: &Surface, src: Rect) -> Result<(Surface, Surf
 
 /// Moves layer `id` by `affine` (document → document) as `edit.transform` does: its content, linked
 /// masks and Smart Filter mask follow, and type, shapes and smart objects re-render. The document
-/// selection is left alone.
+/// selection is left alone, and a plain move keeps its fraction ([`landing_move`] is the command's).
 pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, interp: Interp) -> Result<()> {
     transform_by_map(doc, id, &crate::smart_cmds::affine_homography(&affine), Some(affine), interp)
 }
 
-/// Moves layer `id` of the scratch document `doc` as `edit.transform` does with `h` (and `affine` when it is
-/// affine), for a live preview: sampled bilinearly, or by the nearest pixel with `nearest`. Fails as the command does.
+/// Moves layer `id` of the scratch document `doc` by `h` (and `affine` when it is affine), for a live preview:
+/// sampled bilinearly, or by the nearest pixel with `nearest`. Fails as the command does. To show what
+/// `edit.transform` commits, pass the map of [`landing_move`] where it gives one.
 pub fn preview_transform(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, nearest: bool) -> Result<()> {
     transform_by_map(doc, id, h, affine, if nearest { Interp::Nearest } else { Interp::Bilinear })
 }
@@ -1301,6 +1309,8 @@ pub fn preview_transform(doc: &mut Document, id: LayerId, h: &Homography, affine
 /// Whether `edit.transform` refuses to move layer `id` by `h` (and `affine` when it is affine) for its size: a
 /// result past the memory budget or the warp's reach. For a live preview made at a reduced size, which would pass.
 pub fn transform_too_large(doc: &Document, id: LayerId, h: &Homography, affine: Option<Affine>) -> bool {
+    let moved = landing_move(doc, id, h);
+    let (h, affine) = moved.as_ref().map_or((h, affine), |(h, a)| (h, Some(*a)));
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     doc.layer(id).is_some_and(|l| check_layer_budget(None, l, h, redraw).is_err())
 }
@@ -1689,9 +1699,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     if h.inverse().is_none() {
         return Err(bad("the transform collapses the layer"));
     }
-    let m = h.0;
-    let affine =
-        (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
+    let affine = affine_of(&h);
     let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse_all);
     // With no method named, General › Image Interpolation decides, as the options bar's menu starts.
     let default = Interp::parse_all(s.prefs().general.image_interpolation.name());
@@ -1714,6 +1722,57 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// The affine form of `h`; `None` for a perspective map.
+fn affine_of(h: &Homography) -> Option<Affine> {
+    let m = h.0;
+    (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] })
+}
+
+/// `h` with its offset on whole pixels when it only moves (no scale, turn or skew), with its affine form;
+/// `None` for any other map. The reference application puts a moved pixel layer on whole pixels, so its
+/// pixels keep their values, while a scale or turn keeps the fraction (#28955). Halves round up, also
+/// below zero, as the edges of a scale do.
+fn whole_pixel_move(h: &Homography, affine: Option<Affine>) -> Option<(Homography, Affine)> {
+    let [a, b, c, d, e, f] = affine?.m;
+    // A box given as a quad has float noise in its scale, and its offset may lie a hair below a half.
+    const NOISE: f64 = 1e-9;
+    let only_moves = [a - 1.0, b, c, d - 1.0].iter().all(|v| v.abs() < NOISE);
+    if !only_moves || h.is_identity() {
+        return None;
+    }
+    let whole = |v: f64| (v + 0.5 + NOISE).floor();
+    let moved = Affine { m: [1.0, 0.0, 0.0, 1.0, whole(e), whole(f)] };
+    Some((crate::smart_cmds::affine_homography(&moved), moved))
+}
+
+/// Does Free Transform move `l`, with every layer inside it, as pixels? Type, shapes and smart objects redraw
+/// from their source at any offset, and a frame keeps its own geometry.
+fn moves_as_pixels(l: &Layer) -> bool {
+    // An explicit stack rather than recursion: documents can nest deeply.
+    let mut stack = vec![l];
+    while let Some(l) = stack.pop() {
+        if l.frame.is_some() || matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)) {
+            return false;
+        }
+        stack.extend(l.children().into_iter().flatten());
+    }
+    true
+}
+
+/// [`whole_pixel_move`] of a box over the layers `ids` (none for a lone mask or channel). One offset for all the
+/// box moves, so nothing drifts apart: with any layer that keeps the fraction, all do.
+fn box_move(doc: &Document, ids: &[LayerId], h: &Homography, affine: Option<Affine>) -> Option<(Homography, Affine)> {
+    let as_pixels = ids.iter().filter_map(|id| doc.layer(*id)).all(moves_as_pixels);
+    if as_pixels { whole_pixel_move(h, affine) } else { None }
+}
+
+/// The map `edit.transform` moves layer `id`, and the layers linked to it, by when asked for `h`, with its affine
+/// form, when that isn't `h` itself: a plain move of pixels lands on whole pixels. Ask it of the full-size
+/// document: a preview's copy may be reduced, or hold type and smart objects as pixels.
+pub fn landing_move(doc: &Document, id: LayerId, h: &Homography) -> Option<(Homography, Affine)> {
+    box_move(doc, &box_targets(doc, &[id]), h, affine_of(h))
+}
+
 /// The edit of [`transform`]: the layers `ids` (or the lone mask or channel of `id`) and the
 /// selection outline.
 #[allow(clippy::too_many_arguments)]
@@ -1732,7 +1791,10 @@ fn transform_doc(
     let sampling = LayerInterpolation::free_transform(doc, requested, default);
     let sel = doc.selection.clone();
     let carries = lone || carries_selection(doc, ids);
-    // The selection outline moves too: price it before anything is built.
+    let moved = box_move(doc, ids, h, affine);
+    let rounds_to_none = moved.as_ref().is_some_and(|(h, _)| h.is_identity());
+    let (h, affine) = moved.as_ref().map_or((h, affine), |(h, a)| (h, Some(*a)));
+    // The selection outline moves too: price it, with the map that moves it, before anything is built.
     if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
         check_budget(sel.content_bounds(), h, "selection", sel.format())?;
     }
@@ -1782,6 +1844,12 @@ fn transform_doc(
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
+        // A move that rounds to none leaves the Background as it is; Lock All still refuses it.
+        if rounds_to_none && doc.is_background(id) {
+            let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            refuse_locked(l, transform_locks(l, group, true), doc.selection.is_some())?;
+            continue;
+        }
         // The whole Background becomes a normal layer before it transforms; a selected part of it moves
         // over the background colour and leaves it the Background.
         let fill = Vacated::of(doc, id, background);
@@ -1827,6 +1895,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod painted_bounds;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_whole_pixel_move_tests.rs"]
+mod transform_whole_pixel_move_tests;
 
 #[cfg(test)]
 #[path = "transform_background_selection_tests.rs"]
