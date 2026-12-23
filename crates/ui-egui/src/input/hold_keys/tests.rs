@@ -1248,10 +1248,24 @@ fn the_key_left_of_1_toggles_the_picture_under_an_active_alpha() {
     tap(&mut h, Key::Backtick, Modifiers::NONE);
     assert_eq!(channels_shown(&h), (vec![true; 3], alpha.clone()), "the Brush's key erases");
 
-    // A key chosen for erasing only erases.
+    // Once the user changes the keys of either command, the erase key's keys only erase.
     h.state_mut().ui.tool = Tool::Move;
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"tools.temporary.erase": "F9"}})).unwrap();
+    for (change, pressed) in [
+        (json!({"set": {"tools.temporary.erase": "F9"}}), Key::F9),
+        (json!({"alternates": {"tools.temporary.erase": ["F9"]}}), Key::F9),
+        (json!({"set": {"channel.toggleColors": ""}}), Key::Backtick),
+        (json!({"set": {"channel.toggleColors": "F9"}}), Key::Backtick),
+        (json!({"alternates": {"channel.toggleColors": ["F9"]}}), Key::Backtick),
+    ] {
+        h.state_mut().run("edit.keyboardShortcuts", json!({"reset": true})).unwrap();
+        h.state_mut().run("edit.keyboardShortcuts", change.clone()).unwrap();
+        h.run_steps(2);
+        tap(&mut h, pressed, Modifiers::NONE);
+        assert_eq!(channels_shown(&h), (vec![true; 3], alpha.clone()), "{change}");
+    }
+    // With the default keys back, the key toggles again.
+    h.state_mut().run("edit.keyboardShortcuts", json!({"reset": true})).unwrap();
     h.run_steps(2);
-    tap(&mut h, Key::F9, Modifiers::NONE);
-    assert_eq!(channels_shown(&h), (vec![true; 3], alpha));
+    tap(&mut h, Key::Backtick, Modifiers::NONE);
+    assert_eq!(channels_shown(&h), (vec![false; 3], alpha));
 }

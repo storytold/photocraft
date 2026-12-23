@@ -84,13 +84,18 @@ pub const TOGGLE_COLORS: &str = "channel.toggleColors";
 
 /// Does a press of the erase key show or hide the colour channels ([`TOGGLE_COLORS`]) instead? With every tool that
 /// doesn't erase with it. The two share one default key, which the keymap can't give two commands, so the erase key's
-/// press runs it; a key the user chose for either one does only what it was chosen for.
+/// press runs it, only while the user has changed the keys of neither: a fired command does not say which of its keys
+/// was pressed, so with a key added, moved or removed each command does only what its own keys say.
 pub fn erase_key_toggles_colors(app: &PhotocraftApp) -> bool {
     let default = crate::shortcuts::default_shortcut(ERASE);
-    !erases_while_held(app.ui.tool)
-        && crate::shortcuts::effective_shortcut(app, ERASE, default.as_deref()) == default
-        && crate::shortcuts::effective_shortcut(app, TOGGLE_COLORS, None).is_none()
-        && crate::menus::is_enabled(app, TOGGLE_COLORS)
+    let own_keys = || {
+        crate::shortcuts::effective_shortcut(app, ERASE, default.as_deref()) != default
+            || !crate::shortcuts::effective_alternates(app, ERASE).is_empty()
+            // An empty entry is a key the user removed.
+            || app.session.prefs().shortcuts.contains_key(TOGGLE_COLORS)
+            || !crate::shortcuts::effective_alternates(app, TOGGLE_COLORS).is_empty()
+    };
+    !erases_while_held(app.ui.tool) && !own_keys() && crate::menus::is_enabled(app, TOGGLE_COLORS)
 }
 
 /// Is the reposition key (the momentary Hand's key, any modifiers) down? Not while editing type,
