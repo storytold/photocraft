@@ -68,6 +68,28 @@ fn the_blocked_cursor_does_not_depend_on_the_mode_or_depth() {
     }
 }
 
+/// With Create new layer when brushing on, a Brush press on a smart object paints a new layer above it, so the Brush
+/// keeps its cursor there. The other tools, a fill layer and a locked smart object stay refused.
+#[test]
+fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
+    for command in [None, Some("image.mode.bits16")] {
+        let mut h = pixel_layer();
+        if let Some(command) = command {
+            h.state_mut().run(command, json!({})).unwrap();
+        }
+        h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
+        let brush = cursor(&mut h, Tool::Brush);
+        assert_ne!(brush, BLOCKED);
+        content_layer(&mut h, true);
+        assert_eq!(cursor(&mut h, Tool::Brush), brush, "after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, after {command:?}");
+        h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a locked smart object gets no new layer, after {command:?}");
+        content_layer(&mut h, false);
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a fill layer, after {command:?}");
+    }
+}
+
 #[test]
 fn targeting_the_fill_mask_keeps_the_existing_mask_cursor_rules() {
     let mut h = pixel_layer();
