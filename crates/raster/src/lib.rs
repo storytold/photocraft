@@ -995,6 +995,13 @@ impl Surface {
         self.scan_bounds(|t| t.content_bounds(&self.default_pixel))
     }
 
+    /// Whether any pixel differs from the default pixel, as `!content_bounds().is_empty()` says too, but this stops
+    /// at the first one instead of looking for the edges.
+    pub fn has_content(&self) -> bool {
+        let blank = self.default_pixel.repeat(TILE_SIZE as usize);
+        !blank.is_empty() && self.tiles.values().any(|t| t.bytes().chunks_exact(blank.len()).any(|row| row != blank))
+    }
+
     /// Bounds of the pixels that are not clear. When the default pixel is clear (it has alpha 0), a
     /// clear pixel is empty whatever its stored colour, so this can be tighter than
     /// `content_bounds`. Otherwise it equals `content_bounds`.
