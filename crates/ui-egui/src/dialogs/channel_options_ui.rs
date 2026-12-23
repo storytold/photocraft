@@ -9,6 +9,9 @@
 //! The Channels panel's New Channel… is the same dialog for a channel still to be made (name,
 //! Masked / Selected Areas, colour, opacity); OK runs `channel.new` (#11451).
 //!
+//! Alt on the panel's Save selection as channel button opens New Channel too; its OK runs
+//! `select.saveSelection` with the options (#29065).
+//!
 //! New Spot Channel… asks for Name and Ink Characteristics (Color, Solidity); OK runs
 //! `channel.newSpot` (from the selection, as Photoshop does) and remembers the ink.
 //!
@@ -27,6 +30,7 @@ use crate::dialogs::params;
 pub const COMMAND: &str = "channel.options";
 pub const NEW_CHANNEL: &str = "channel.new";
 pub const NEW_SPOT: &str = "channel.newSpot";
+const SAVE_SELECTION: &str = "select.saveSelection";
 
 /// Which of the five dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,7 +102,8 @@ pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
 }
 
 /// The New Channel values: Channel Options' for a channel still to be made (the next "Alpha N"
-/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`.
+/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`, or `select.saveSelection`
+/// when [`open_save_selection`] opened the dialog.
 pub fn new_channel_fields(app: &PhotocraftApp) -> Option<DialogFields> {
     let doc = &app.session.active()?.doc;
     let name = photocraft_engine::channel_cmds::next_alpha_name(doc, "Alpha");
@@ -173,6 +178,30 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
     }
     let captured = json!({ "channel": channel });
     params::open_param(app, key, fields, captured, build(key, channel))
+}
+
+/// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
+/// options, and is refused while another document is active. Refuses where `select.saveSelection`
+/// or `channel.new` does.
+pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(SAVE_SELECTION).or_else(|| app.session.disabled_reason(NEW_CHANNEL)) {
+        return Err(why);
+    }
+    let f = new_channel_fields(app).ok_or("no document open")?;
+    let document = app.session.active().map(|st| st.doc.id.0);
+    let captured = json!({ "channel": null, "command": SAVE_SELECTION, "frameDocument": document });
+    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
+}
+
+/// The command an open New Channel dialog's OK runs, with its params, when [`open_save_selection`]
+/// opened it: `select.saveSelection`, so automation is judged for what runs and not for
+/// `channel.new`. `None` for a plain New Channel or any other dialog.
+pub fn save_selection_command(app: &PhotocraftApp, key: &str, fields: &Value) -> Option<(String, Value)> {
+    if key != NEW_CHANNEL || params::captured(app, key).get("command").and_then(Value::as_str) != Some(SAVE_SELECTION) {
+        return None;
+    }
+    let fields = serde_json::from_value::<DialogFields>(fields.clone()).ok()?;
+    Some((SAVE_SELECTION.to_owned(), params(&fields, &Value::Null)))
 }
 
 /// Opens Channel Options on `channel`, or `None` if it doesn't exist.
@@ -257,7 +286,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
                 return;
             }
         }
-        app.run(&result.key, command)
+        app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command)
     };
     if let Err(e) = outcome {
         crate::dialogs::alerts::report_error(app, e);
