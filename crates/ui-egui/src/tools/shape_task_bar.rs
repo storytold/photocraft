@@ -91,7 +91,7 @@ impl Corners {
     /// The `shape.edit` patch that sets the radius of `corner` (`None`: every corner) to `r`.
     fn patch(self, corner: Option<usize>, r: f64) -> Option<Value> {
         match (self, corner) {
-            (Self::Each(_), None) => Some(json!({"radii": [r; 4]})),
+            (Self::Each(_), None) => Some(json!({"radii": [r, r, r, r]})),
             (Self::Each(mut radii), Some(i)) => {
                 *radii.get_mut(i)? = r;
                 Some(json!({"radii": radii}))
