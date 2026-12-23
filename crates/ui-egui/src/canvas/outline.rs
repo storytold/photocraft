@@ -50,28 +50,42 @@ impl<'a> SurfaceMask<'a> {
 
     /// The block side that leaves the outline inside `region`, traced every `step` pixels, about
     /// [`MAX_ANT_SEGMENTS`]; 1 when it has no more as it is. Blocks are an odd number of pixels, so that a pattern of
-    /// every second or fourth pixel is not read at the same place of each repeat, where it could be all unselected.
+    /// every second or fourth pixel is not read at the same place of each repeat. A size that reads another pattern
+    /// only between its selected pixels is passed over: the selection keeps some of its ants.
     fn block_for(&self, region: MaskRect, step: u32) -> i32 {
         let most = STEP_RANGE.1 * 4;
         let mut block = step.max(1);
-        while block < most && self.has_more_segments(region, block, block > step) {
-            block = block * 2 + 1;
+        if self.segments(region, step) <= MAX_ANT_SEGMENTS {
+            return 1;
         }
-        if block <= step { 1 } else { i32::try_from(block).unwrap_or(1) }
+        while block < most {
+            block = block * 2 + 1;
+            let side = i32::try_from(block).unwrap_or(1);
+            if (1..=MAX_ANT_SEGMENTS).contains(&SurfaceMask { block: side, ..*self }.segments(region, step)) {
+                return side;
+            }
+        }
+        i32::try_from(block).unwrap_or(1)
     }
 
-    /// Whether the outline inside `region`, read every `step` pixels (at the centres of blocks that large with
-    /// `centres`), has more than [`MAX_ANT_SEGMENTS`]. Counted row by row only until it has.
-    fn has_more_segments(&self, region: MaskRect, step: u32, centres: bool) -> bool {
-        let side = i32::try_from(step).unwrap_or(i32::MAX);
-        let start = |v: i32| if centres { v.div_euclid(side).saturating_mul(side).saturating_add(side / 2) } else { v };
-        // One more on each side: the outline runs around the selected pixels.
-        let columns = region.width().div_ceil(step) as usize + 2;
-        let (x0, mut y) = (start(region.x0).saturating_sub(side), start(region.y0));
-        let (mut above, mut row) = (vec![0.0f32; columns], vec![0.0f32; columns]);
+    /// How many segments `craft::imaging::trace::outline` draws inside `region`, traced every `step` pixels: counted
+    /// at the pixels it reads, row by row, and only until there are more than [`MAX_ANT_SEGMENTS`].
+    fn segments(&self, region: MaskRect, step: u32) -> usize {
+        let side = i32::try_from(step.max(1)).unwrap_or(i32::MAX);
+        // The centre of the cell `v` lies in. Regions start and end between cells: both are whole tiles.
+        let centre = |v: i32| v.div_euclid(side).saturating_mul(side).saturating_add(side / 2);
+        // One more cell on each side, unselected: the outline runs around the selected pixels.
+        let cells = region.width().div_ceil(step.max(1)) as usize;
+        let (mut above, mut row) = (vec![0.0f32; cells + 2], vec![0.0f32; cells + 2]);
         let mut count = 0usize;
-        for _ in 0..=region.height().div_ceil(step) {
-            self.surface.sample_row_strided(y, x0, side, 0, &mut row);
+        let rows = region.height().div_ceil(step.max(1));
+        for y in 0..=rows {
+            if y < rows {
+                let y = region.y0.saturating_add_unsigned(y.saturating_mul(step));
+                self.read_row(centre(y), centre(region.x0), step, &mut row[1..=cells]);
+            } else {
+                row.fill(0.0);
+            }
             let pairs = row.windows(2).zip(above.windows(2)).map(|(r, a)| ([r[0] > 0.5, r[1] > 0.5], [a[0] > 0.5, a[1] > 0.5]));
             for (r, a) in pairs {
                 // A vertical segment starts where the row above has no edge, a horizontal one where the pixel
@@ -79,12 +93,11 @@ impl<'a> SurfaceMask<'a> {
                 count += usize::from(r[0] != r[1] && a[0] == a[1]) + usize::from(r[1] != a[1] && r[0] == a[0]);
             }
             if count > MAX_ANT_SEGMENTS {
-                return true;
+                break;
             }
             std::mem::swap(&mut above, &mut row);
-            y = y.saturating_add(side);
         }
-        false
+        count
     }
 }
 
@@ -178,28 +191,53 @@ mod tests {
         assert_eq!(mask.block_for(mask.content_bounds(), 1), 1);
     }
 
+    /// A `w` x `h` selection of the pixels that `selected` names.
+    fn pattern(w: i32, h: i32, selected: impl Fn(i32, i32) -> bool) -> Surface {
+        let px: Vec<u8> = (0..w * h).map(|i| if selected(i % w, i / w) { 255 } else { 0 }).collect();
+        Surface::from_interleaved(PixelFormat::GRAY8, Rect::new(0, 0, w, h), &px)
+    }
+
     #[test]
     fn a_regular_pattern_is_judged_by_all_its_rows() {
-        let bytes = |w: i32, h: i32, selected: &dyn Fn(i32, i32) -> bool| -> Surface {
-            let px: Vec<u8> = (0..w * h).map(|i| if selected(i % w, i / w) { 255 } else { 0 }).collect();
-            Surface::from_interleaved(PixelFormat::GRAY8, Rect::new(0, 0, w, h), &px)
-        };
         let block = |s: &Surface| {
             let mask = SurfaceMask::new(s, 1, [1920, 1080]);
             mask.block_for(mask.content_bounds(), 1)
         };
         // Every second column: all the edges start in the first row, and there are few of them.
-        assert_eq!(block(&bytes(1920, 1080, &|x, _| x % 2 == 0)), 1);
-        assert_eq!(block(&bytes(1920, 1080, &|x, y| x % 2 == 0 && y >= 540)), 1);
+        assert_eq!(block(&pattern(1920, 1080, |x, _| x % 2 == 0)), 1);
+        assert_eq!(block(&pattern(1920, 1080, |x, y| x % 2 == 0 && y >= 540)), 1);
         // Rows without a selected pixel between scattered ones.
-        assert!(block(&bytes(1024, 1024, &|x, y| y % 16 != 0 && (x * 7 + y * 13) % 5 < 2)) > 1);
+        assert!(block(&pattern(1024, 1024, |x, y| y % 16 != 0 && (x * 7 + y * 13) % 5 < 2)) > 1);
         // A checkerboard's edges join into lines from side to side.
-        assert_eq!(block(&bytes(1024, 1024, &|x, y| (x + y) % 2 == 0)), 1);
-        // Regular dots have too many, and still show some.
-        let dots = bytes(1024, 1024, &|x, y| x % 2 == 0 && y % 2 == 0);
-        let mask = SurfaceMask::new(&dots, 1, [1024, 1024]);
-        let shown = segments(&SurfaceMask { block: block(&dots), ..mask }, 1);
-        assert!((MAX_ANT_SEGMENTS / 8..MAX_ANT_SEGMENTS * 3 / 2).contains(&shown), "{shown}");
+        assert_eq!(block(&pattern(1024, 1024, |x, y| (x + y) % 2 == 0)), 1);
+        // Regular dots have too many, and still show some: every third pixel misses the centres of 3 pixel blocks.
+        for every in [2, 3] {
+            let dots = pattern(1024, 1024, |x, y| x % every == 0 && y % every == 0);
+            let mask = SurfaceMask::new(&dots, 1, [1024, 1024]);
+            assert!(segments(&mask, 1) > MAX_ANT_SEGMENTS);
+            let shown = segments(&SurfaceMask { block: block(&dots), ..mask }, 1);
+            assert!((MAX_ANT_SEGMENTS / 8..MAX_ANT_SEGMENTS * 3 / 2).contains(&shown), "every {every}: {shown}");
+        }
+    }
+
+    /// The outline is counted at the pixels the tracer reads, so one it draws in few segments stays exact.
+    #[test]
+    fn the_outline_is_counted_as_it_is_traced() {
+        // Zoomed out, the tracer reads only the odd pixels, and all of those are selected.
+        let solid = pattern(512, 512, |x, y| (x % 2 == 1 && y % 2 == 1) || (x % 4 == 0 && y % 4 == 0));
+        let mask = SurfaceMask::new(&solid, 1, [512, 512]);
+        assert_eq!(segments(&mask, 2), 4);
+        assert_eq!(mask.block_for(mask.content_bounds(), 2), 1);
+    }
+
+    #[test]
+    fn what_lies_beside_the_view_is_not_counted() {
+        // Dots with just as many segments in view as are drawn, and more of them beside it.
+        let dots = pattern(768, 768, |x, y| x % 4 == 3 && y % 2 == 1);
+        let mask = SurfaceMask::new(&dots, 1, [768, 768]);
+        let view = MaskRect::new(256, 256, 512, 512);
+        assert_eq!(outline(&mask, view, 1).len(), MAX_ANT_SEGMENTS);
+        assert_eq!(mask.block_for(view, 1), 1);
     }
 
     #[test]
