@@ -424,6 +424,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
     let ink_colors = if ink_erase.is_some() { crate::color_channels::stroke_target(s, p)? } else { None };
     let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
+    // Auto Erase paints the background into the same ink channels as the foreground.
+    let auto_erase_bg = if paints_density(s, p, &brush) { ink_density(s, raw_bg) } else { raw_bg };
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
@@ -488,7 +490,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     surf,
                     pts.first(),
                     fg,
-                    bitmap_raw_bg.unwrap_or(raw_bg),
+                    bitmap_raw_bg.unwrap_or(auto_erase_bg),
                     bg_inks,
                     p.get("autoEraseBackground").and_then(Value::as_bool),
                 ));
@@ -598,6 +600,45 @@ fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
+/// Whether a Brush or Pencil stroke of `p` paints every ink of an 8-bit Multichannel document (#27178): the target is
+/// the first ink while all of them are targeted, or one plate of the run over them, whose `coalesce` key the engine's
+/// fan-out names `inks:…`. A stroke on one targeted ink and other depths were not measured and stay as they were.
+fn paints_every_ink(s: &Session, p: &Value) -> bool {
+    use crate::channel_cmds::{ChannelTarget, Target, target_of};
+    let (Some(st), Target::Alpha(ink)) = (s.active(), target_of(p)) else { return false };
+    st.doc.mode == photocraft_color::ColorMode::Multichannel
+        && st.doc.depth == photocraft_color::SampleType::U8
+        && st.doc.channels.get(ink).is_some_and(|c| c.spot.is_some())
+        && (is_ink_plate(p) || (st.channel_view.all_inks && st.channel_view.target == ChannelTarget::Alpha(ink)))
+}
+
+/// Whether `p` are the params the engine's fan-out over the inks gives one plate.
+fn is_ink_plate(p: &Value) -> bool {
+    p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with("inks:"))
+}
+
+/// Whether `brush` paints ink density: a [`paints_every_ink`] stroke whose mode lays the colour down as it is. The
+/// other blend modes were not measured there and keep blending as they did.
+fn paints_density(s: &Session, p: &Value, brush: &BrushSettings) -> bool {
+    use photocraft_color::BlendMode;
+    !brush.erase && matches!(brush.mode, BlendMode::Normal | BlendMode::Dissolve) && paints_every_ink(s, p)
+}
+
+/// The density an ink channel stores for the tone of `c` ([`ink_erase_tone`]).
+fn ink_density(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = ink_erase_tone(s, c);
+    [1.0 - r, 1.0 - g, 1.0 - b, a]
+}
+
+/// `brush` with its colour as the density the ink channels store, for a stroke on every ink (#27178).
+fn every_ink_brush(s: &Session, p: &Value, brush: BrushSettings) -> BrushSettings {
+    if !paints_density(s, p, &brush) {
+        return brush;
+    }
+    // As in `erase_inks`: Color Dynamics would turn the density into a hue.
+    BrushSettings { color: ink_density(s, brush.color), color_cmyk: None, color_dynamics: Default::default(), ..brush }
+}
+
 /// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
 /// which stores density, blended per channel as the dab covers it. With a colour-component selection
 /// only those inks change. Returns the damage.
@@ -684,7 +725,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     // A mask, an alpha channel or a single colour channel takes the colour as before.
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
-        return Ok(brush);
+        return Ok(every_ink_brush(s, p, brush));
     }
     let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
@@ -750,6 +791,7 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
     if brush.erase {
         return brush;
     }
+    brush = every_ink_brush(s, p, brush);
     let Some(st) = s.active() else { return brush };
     if st.doc.depth == SampleType::F32 {
         return brush;
@@ -1167,6 +1209,8 @@ pub struct LiveStroke {
     base: (photocraft_doc::DocId, u64),
     gradient_damage: Option<live_damage::Tracker>,
     initial_damage: Rect,
+    /// The other inks of a stroke on every ink (#27178), each drawn by its own stroke and shown in `doc`.
+    plates: Vec<(usize, LiveStroke)>,
 }
 
 pub use photocraft_engine_core::LiveCommit;
@@ -1229,6 +1273,7 @@ impl LiveStroke {
         }
         threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
+        let auto_erase_bg = if paints_density(s, p, &brush) { ink_density(s, s.tools.background) } else { s.tools.background };
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
@@ -1236,7 +1281,7 @@ impl LiveStroke {
                 surf,
                 pts.first(),
                 fg,
-                bitmap_raw_bg.unwrap_or(s.tools.background),
+                bitmap_raw_bg.unwrap_or(auto_erase_bg),
                 bg_inks,
                 p.get("autoEraseBackground").and_then(Value::as_bool),
             ))
@@ -1282,9 +1327,40 @@ impl LiveStroke {
             base,
             gradient_damage,
             initial_damage: Rect::EMPTY,
+            plates: Vec::new(),
         };
         live.initial_damage = live.push(&pts)?;
+        live.plates = Self::other_plates(s, cmd, p, seed)?;
+        live.show_plates();
         Ok(live)
+    }
+
+    /// The strokes the commit's fan-out paints on the inks after the first one (#27178); none for any other target.
+    fn other_plates(s: &Session, cmd: &str, p: &Value, seed: u64) -> Result<Vec<(usize, Self)>> {
+        let Some(st) = s.active().filter(|_| !is_ink_plate(p) && paints_every_ink(s, p)) else { return Ok(Vec::new()) };
+        let first = crate::channel_cmds::target_of(p);
+        let inks = st.doc.channels.iter().enumerate().filter(|(i, c)| c.spot.is_some() && crate::channel_cmds::Target::Alpha(*i) != first);
+        inks.map(|(i, _)| {
+            let mut plate = p.clone();
+            plate["target"] = json!({ "channel": i });
+            plate["coalesce"] = json!("inks:live");
+            plate["seed"] = json!(seed);
+            Ok((i, Self::begin_with(s, cmd, &plate)?))
+        })
+        .collect()
+    }
+
+    /// Put the other plates' inks into the document the canvas shows.
+    fn show_plates(&mut self) {
+        if self.plates.is_empty() {
+            return;
+        }
+        let doc = std::sync::Arc::make_mut(&mut self.doc);
+        for (i, plate) in &self.plates {
+            if let (Some(shown), Some(drawn)) = (doc.channels.get_mut(*i), plate.doc.channels.get(*i)) {
+                shown.surface = drawn.surface.clone();
+            }
+        }
     }
 
     /// The stroke as its commit would take it over (see [`LiveCommit`]).
@@ -1393,6 +1469,10 @@ impl LiveStroke {
         if let Some(tracker) = &mut self.gradient_damage {
             dmg = dmg.union(&tracker.damage(&self.doc, dmg));
         }
+        for (_, plate) in &mut self.plates {
+            dmg = dmg.union(&plate.push(pts)?);
+        }
+        self.show_plates();
         Ok(dmg)
     }
 }
@@ -2834,6 +2914,10 @@ mod pencil_color_channel_grey_tests;
 #[cfg(test)]
 #[path = "../eraser_multichannel_tests.rs"]
 mod eraser_multichannel_tests;
+
+#[cfg(test)]
+#[path = "../pencil_multichannel_tone_tests.rs"]
+mod pencil_multichannel_tone_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
