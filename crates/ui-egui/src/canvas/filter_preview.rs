@@ -457,6 +457,19 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     if k <= 1 || photocraft_compose::proxy::grain_needs_full_preview(&doc, layer) {
         return None;
     }
+    // A proxy of a document with a spatial adjustment (Clarity and Dehaze: its blurs are counted
+    // in document pixels, and the reduction can drop the brightest one), committed or previewed here, would show another picture than the result
+    // on release.
+    let spatial_preview = {
+        let l = doc.layer(layer)?;
+        let LayerContent::Adjustment(a) = &l.content else { return None };
+        let kind = photocraft_engine::commands::adjustment_kind(a);
+        let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), doc.mode).unwrap_or_else(|_| a.clone());
+        photocraft_compose::adjust::spatial_reach(&preview) > 0
+    };
+    if spatial_preview || photocraft_compose::spatial_reach_in(&doc.layers) > 0 {
+        return None;
+    }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
     if !fresh {
         // Built once per revision: the drag's first step does it, which a slow-drag check must not count as a step.
