@@ -221,6 +221,11 @@ mod channel_index {
             ("s* a", "s a", vec![0, 1]),
             ("s* a", "other a", vec![0, 1]),
             ("a b", "a* s* b", vec![0, 2, 1]),
+            ("a b", "s* a* b", vec![2, 0, 1]),
+            ("t* a b", "t* s* a* u* b", vec![0, 3, 1, 3, 2]),
+            // One of several spot channels deleted.
+            ("s* t* u* a", "s* u* a", vec![0, 2, 3]),
+            ("s* t* a", "t* a", vec![1, 2]),
             // Moved and deleted alpha channels: the place decides, as before.
             ("a b c", "c a b", vec![0, 1, 2]),
             ("a b", "b", vec![0]),

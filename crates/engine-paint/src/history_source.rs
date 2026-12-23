@@ -120,12 +120,19 @@ pub fn source_channel_index(current: &Document, source: &Document, index: usize)
     let by_length = if now > then { len.saturating_sub(was) } else { was.saturating_sub(len) }.min(count);
     let began = began((0..=count).max_by_key(|&n| (same_names(n), n == by_length)).unwrap_or(0));
     if index >= now {
-        (index - now).saturating_add(began)
-    } else if index >= began {
-        was
-    } else {
-        index
+        return (index - now).saturating_add(began);
     }
+    // The names tell which of these channels both lists hold, so which ones are new or gone. If they don't tell that of
+    // every channel (one was renamed as well), the last ones are.
+    let in_both = |list: &Document, len: usize, other: &Document, other_len: usize| -> Vec<usize> {
+        let there = |name: &str| other.channels.iter().take(other_len).any(|c| c.name == name);
+        list.channels.iter().take(len).enumerate().filter(|(_, c)| there(&c.name)).map(|(i, _)| i).collect()
+    };
+    let (kept, held) = (in_both(current, now, source, began), in_both(source, began, current, now));
+    if kept.len() == held.len() && kept.len() == now.min(began) {
+        return kept.iter().position(|&i| i == index).and_then(|k| held.get(k).copied()).unwrap_or(was);
+    }
+    if index < began { index } else { was }
 }
 
 /// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
