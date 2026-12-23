@@ -1215,7 +1215,9 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if copy {
         params["stepName"] = json!("Duplicate");
     }
-    run(app, "select.float", params);
+    if let Err(e) = app.run("select.float", params) {
+        crate::move_ui::report_float_error(app, e);
+    }
 }
 
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
