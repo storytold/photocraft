@@ -951,3 +951,14 @@ fn hostile_corners_and_drags_are_refused_or_dropped() {
     let corner = Warp { mesh: Some(broken), corners: vec![[0.5, 0.5]], ..w };
     assert!(corner.with_converted_anchor(24).is_none());
 }
+
+#[test]
+fn a_malformed_mesh_is_refused_in_both_directions() {
+    let w = two_by_two();
+    let mut mesh = w.mesh.clone().unwrap();
+    mesh.points[0] = [f64::NAN, 0.0];
+    let smooth = Warp { mesh: Some(mesh), ..w };
+    assert!(smooth.with_converted_anchor(24).is_none(), "smooth to corner");
+    let corner = Warp { corners: vec![[0.5, 0.5]], ..smooth };
+    assert!(corner.with_converted_anchor(24).is_none(), "corner to smooth");
+}

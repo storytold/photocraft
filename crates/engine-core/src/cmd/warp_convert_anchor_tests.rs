@@ -121,6 +121,34 @@ fn without_its_contents_a_smart_object_converts_only_where_nothing_moves() {
 }
 
 #[test]
+fn a_linked_file_the_path_policy_refuses_is_named_as_the_reason() {
+    let mut s = warped_smart_object();
+    s.execute(ID, json!({"at": [400, 300]})).unwrap();
+    s.edit("link a file that is not followed", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.source = photocraft_doc::SmartSource::Linked { path: "jar:logo.png".into() };
+        Ok(())
+    })
+    .unwrap();
+    let message = s.execute(ID, json!({"at": [400, 300]})).unwrap_err().to_string();
+    assert!(message.contains("jar:logo.png is not opened"), "{message}");
+}
+
+#[test]
+fn smooth_to_corner_leaves_the_rendered_pixels_alone() {
+    let mut s = warped_smart_object();
+    let cache = |s: &Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.cache.clone()
+    };
+    let before = cache(&s);
+    s.execute(ID, json!({"at": [400, 300]})).unwrap();
+    assert!(stored(&s).is_corner(24));
+    assert_eq!(cache(&s), before);
+}
+
+#[test]
 fn a_warp_without_a_split_point_is_refused() {
     let mut s = session();
     for p in [

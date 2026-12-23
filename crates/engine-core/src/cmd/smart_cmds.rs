@@ -484,7 +484,6 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement,
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
-pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -495,6 +494,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
+pub(crate) use rendering::{refresh_modified, require_refresh};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
