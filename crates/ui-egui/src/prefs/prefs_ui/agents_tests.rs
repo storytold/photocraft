@@ -37,8 +37,7 @@ fn linked_app(switch: AgentSwitch) -> (Box<PhotocraftApp>, tempfile::TempDir, Ar
     (app, dir, asked)
 }
 
-/// The link does its token and connection file work on a job queue; here it runs inline, so the
-/// pass that starts the link has started it when it returns.
+/// A link over `dir` whose file work runs inside each upkeep pass, so a check reads its result at once.
 fn link_over(dir: &std::path::Path) -> AgentLink {
     AgentLink::new(Some(dir.to_path_buf()), "PhotoCraft test").jobs(Arc::new(craft::host::InlineJobs))
 }

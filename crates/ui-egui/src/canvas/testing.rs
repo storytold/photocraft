@@ -305,9 +305,8 @@ pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modif
     settle(app);
 }
 
-/// A double click at `at`: two clicks queued one behind the other, so egui counts the presses. Each click has a frame
-/// of its own for its press and one for its release; one click with a count of 2 puts the first release and the second
-/// press in the same frame, which the path overlay's press does not follow.
+/// A double click at `at`: two clicks in a row, each press and release in a frame of its own. A click with a count of 2
+/// puts the second press in the first release's frame, which the path overlay misses (storytold/craft-libs#10849).
 pub(crate) fn double_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
     let pos = to_screen(app, at);
