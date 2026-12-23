@@ -36,7 +36,7 @@ pub(crate) const COLUMNS: usize = 4;
 /// The flyout's state between passes, kept in `TypeState::glyph_flyout`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FlyoutState {
-    /// Whether the editor was being dragged in the last pass: the pass it stops is the drag's end.
+    /// Whether the text was being dragged over in the last pass: the pass it stops is the drag's end.
     dragging: bool,
     flyout: Option<Flyout>,
 }
@@ -73,7 +73,9 @@ struct Cells {
 /// Runs after the text editor each pass: arms the flyout when the editor's drag ended on one selected character, drops
 /// it when the selection moved off that character, and shows it once the wait is over.
 pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, editor: &egui::Response) {
-    let dragging = editor.dragged_by(egui::PointerButton::Primary);
+    // The drag of the press that began the edit is the Type tool's, not the editor's (#27103).
+    let tool_drag = app.canvas_tools.type_tool.selecting.as_ref().is_some_and(|drag| drag.moved);
+    let dragging = tool_drag || editor.dragged_by(egui::PointerButton::Primary);
     let drag_ended = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging) && !dragging;
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
     let hover = app.session.prefs().type_.enable_glyph_alternates;

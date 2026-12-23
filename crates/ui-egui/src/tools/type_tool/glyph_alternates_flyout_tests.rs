@@ -119,6 +119,19 @@ fn mouse_selection_of_one_character_shows_its_alternates_four_to_a_row() {
     assert!(h.state().ui.text_edit.is_some());
 }
 
+/// #27103: the drag that also starts the edit is the Type tool's, and arms the flyout as the editor's own drag does.
+#[test]
+fn the_drag_that_starts_the_edit_shows_the_flyout_too() {
+    let (mut h, id) = editing(true);
+    super::super::commit(h.state_mut());
+    h.run_steps(30);
+    assert!(h.state().ui.text_edit.is_none(), "the type is not being edited");
+    drag_over(&mut h, id, 0, 0);
+    assert_eq!(selection(&h), (0, 1), "the drag selects the one character");
+    wait(&mut h);
+    assert!(flyout(&h), "the flyout shows after the wait");
+}
+
 #[test]
 fn no_flyout_for_a_glyph_without_alternates_or_more_than_one_character() {
     let (mut h, id) = editing(true);
