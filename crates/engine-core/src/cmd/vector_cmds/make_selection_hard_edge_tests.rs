@@ -84,8 +84,46 @@ fn a_path_on_whole_pixels_selects_the_same_pixels_as_with_anti_aliasing() {
 }
 
 #[test]
-fn the_add_command_uses_the_same_rule() {
+fn a_centre_exactly_on_a_slanted_right_edge_is_selected() {
+    let mask = hard(json!({"subpaths": [polygon(&[[0.0, 0.0], [11.0, 11.0], [0.0, 11.0]])]}));
+    for y in 0..11 {
+        assert_eq!(mask[y * 400 + y..y * 400 + y + 2], [1.0, 0.0], "row {y}");
+    }
+}
+
+/// The curve passes 0.005 px below the centre of pixel (1, 1).
+#[test]
+fn a_centre_just_inside_a_curve_is_selected() {
+    let top = 1.505 / 0.75;
+    let knots = json!([{"anchor": [0, 0], "out": [1, top]}, {"anchor": [3, 0], "in": [2, top]}]);
+    let mask = hard(json!({"subpaths": [{"closed": true, "knots": knots}]}));
+    assert_eq!(mask[400 + 1], 1.0);
+}
+
+#[test]
+fn coordinates_far_outside_the_canvas_keep_the_pixels_right() {
+    let mask = hard(json!({"subpaths": [polygon(&[[-1e20, -1e20], [100.0, 100.0], [-1e20, 100.0]])]}));
+    for y in [0, 50, 99] {
+        assert_eq!([mask[y * 400], mask[y * 400 + y + 1]], [1.0, 0.0], "row {y}");
+    }
+    // The slanted edge crosses the canvas at y = 4: row 3 is outside and row 4 inside, as with Anti-aliased on (#5195).
+    // `path.set` refuses such a path, so it is put into the document directly.
+    let mut s = session(json!({"subpaths": []}));
+    let huge = params::parse_path(&json!({"subpaths": [polygon(&[[-1e308, 3.0], [1e308, 5.0], [-1e308, 5.0]])]})).unwrap();
+    s.edit("Path", |doc, _| {
+        doc.work_path = Some(huge);
+        Ok(())
+    })
+    .unwrap();
+    let mask = run(&mut s, "path.toSelection", false);
+    assert_eq!(bounds(&mask), Some([0, 4, 400, 5]));
+}
+
+#[test]
+fn the_add_command_uses_the_same_rule_and_keeps_the_old_selection() {
     let mut s = session(json!({"subpaths": [rect(100.5, 100.5, 300.5, 200.5)]}));
-    s.execute("select.rect", json!({"x": 150, "y": 150, "width": 10, "height": 10})).unwrap();
-    assert_eq!(bounds(&run(&mut s, "path.addToSelection", false)), Some([101, 101, 301, 201]));
+    s.execute("select.rect", json!({"x": 90, "y": 150, "width": 20, "height": 10})).unwrap();
+    let mask = run(&mut s, "path.addToSelection", false);
+    assert_eq!(bounds(&mask), Some([90, 101, 301, 201]));
+    assert_eq!(mask[120 * 400 + 99..120 * 400 + 103], [0.0, 0.0, 1.0, 1.0]);
 }

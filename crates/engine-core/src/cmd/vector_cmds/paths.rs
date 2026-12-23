@@ -607,14 +607,23 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
         dir: i32,
         component: usize,
     }
-    let lines = vector::flatten_path(path, vector::DEFAULT_TOLERANCE);
+    // A centre counts or it doesn't, so curves are flattened as finely as the flattener goes, not as for soft edges.
+    const TOLERANCE: f64 = 1e-4;
+    // The rasterizer's limit: far outside every canvas, and small enough that the crossings below don't overflow.
+    const COORD_LIMIT: f64 = 1e15;
+    let clamp = |p: (f64, f64)| (p.0.clamp(-COORD_LIMIT, COORD_LIMIT), p.1.clamp(-COORD_LIMIT, COORD_LIMIT));
+    let lines = vector::flatten_path(path, TOLERANCE);
     let components = path.components();
     let mut edges = Vec::new();
     for (component, subpaths) in components.iter().enumerate() {
         for line in lines.get(subpaths.clone()).unwrap_or_default() {
             // Open subpaths are closed by a straight line, as in every fill.
             for (&a, &b) in line.pts.iter().zip(line.pts.iter().cycle().skip(1)) {
-                if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) || a.1 == b.1 {
+                if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let (a, b) = (clamp(a), clamp(b));
+                if a.1 == b.1 {
                     continue;
                 }
                 let (top, bottom, dir) = if a.1 < b.1 { (a, b, 1) } else { (b, a, -1) };
@@ -647,8 +656,9 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
         active.retain(|e| e.bottom.1 >= centre);
         crossings.clear();
         crossings.extend(active.iter().map(|e| {
-            let t = (centre - e.top.1) / (e.bottom.1 - e.top.1);
-            (e.top.0 + (e.bottom.0 - e.top.0) * t, e.dir, e.component)
+            // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
+            let near = if centre - e.top.1 <= e.bottom.1 - centre { e.top } else { e.bottom };
+            (near.0 + (e.bottom.0 - e.top.0) * (centre - near.1) / (e.bottom.1 - e.top.1), e.dir, e.component)
         }));
         crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
         winding.fill(0);
