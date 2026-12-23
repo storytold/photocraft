@@ -648,7 +648,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             shown.map(|visible| json!({"visible": visible, "shift": latched.shift, "command": latched.cmd, "alt": latched.alt}))
         }
         // A saved workspace called "Select" has this command's own id, so its entry arrives here with no params.
-        "window.workspace.select" if no_params(params) && app.workspaces.set.saved.iter().any(|w| w.id == "select") => {
+        "window.workspace.select"
+            if (params.is_null() || params.as_object().is_some_and(Map::is_empty)) && app.workspaces.set.saved.iter().any(|w| w.id == "select") =>
+        {
             select(app, "select").map(|()| json!({"workspace": app.workspaces.set.current}))
         }
         "window.workspace.select" => {

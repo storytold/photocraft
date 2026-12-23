@@ -53,3 +53,20 @@ fn the_select_command_still_takes_a_name() {
         assert_eq!(app.workspaces.set.current, id);
     }
 }
+
+#[test]
+fn only_no_params_or_an_empty_object_choose_the_workspace_by_id() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    save(&mut app, "Select").unwrap();
+    for params in [json!("x"), json!(3), json!([]), json!({"other": 1})] {
+        select(&mut app, "painting").unwrap();
+        assert!(crate::menus::invoke(&mut app, &ctx, "window.workspace.select", params.clone()).is_err(), "{params}");
+        assert_eq!(app.workspaces.set.current, "painting", "{params}");
+    }
+    for params in [Value::Null, json!({})] {
+        select(&mut app, "painting").unwrap();
+        crate::menus::invoke(&mut app, &ctx, "window.workspace.select", params).unwrap();
+        assert_eq!(app.workspaces.set.current, "select");
+    }
+}
