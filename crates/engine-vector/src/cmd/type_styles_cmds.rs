@@ -157,9 +157,18 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
-/// Refuses tracking, kerning, leading, baseline shift and scales outside the ranges of the
+/// Refuses size, tracking, kerning, leading, baseline shift and scales outside the ranges of the
 /// character style options (#28057), under the panel spelling and the model spelling.
 fn check_ranges(cmd: &str, obj: &Map<String, Value>) -> Result<()> {
+    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
+    if let Some(x) = obj.get("size") {
+        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
+    }
+    if let Some(x) = obj.get("size_pt")
+        && !x.as_f64().is_some_and(type_size_in_range)
+    {
+        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
+    }
     // These panel keys have the same ranges as in `type.setStyle`.
     for key in ["tracking", "leading", "horizontalScale", "verticalScale"] {
         if let Some(x) = obj.get(key) {
@@ -186,6 +195,18 @@ fn check_ranges(cmd: &str, obj: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
+/// The `check_params` hook for the four style `.set` and `.new` commands: `dispatch` runs it
+/// before a floating selection is dropped, so a refused range leaves the document and its
+/// History as they were. `parse_attrs` repeats the check for the commands themselves.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, "type.characterStyle.set" | "type.characterStyle.new" | "type.paragraphStyle.set" | "type.paragraphStyle.new")
+        && let Some(obj) = p.get("attrs").and_then(Value::as_object)
+    {
+        check_ranges(id, obj)?;
+    }
+    Ok(())
+}
+
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
 /// (`size_pt`, `align`: values as in `type.info`) or the Character/Paragraph panel keys of
 /// `type.setStyle` (`size`, `font`, `align`, …).
@@ -196,15 +217,6 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let char_keys: HashSet<String> = ts::char_attrs(&CharStyle::default()).keys().cloned().collect();
     let para_keys: HashSet<String> = ts::para_attrs(&ParagraphStyle::default()).keys().cloned().collect();
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
-    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
-    if let Some(x) = obj.get("size") {
-        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
-    }
-    if let Some(x) = obj.get("size_pt")
-        && !x.as_f64().is_some_and(type_size_in_range)
-    {
-        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
-    }
     check_ranges(cmd, obj)?;
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
