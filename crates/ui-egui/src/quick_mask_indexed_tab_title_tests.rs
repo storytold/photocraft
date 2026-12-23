@@ -20,9 +20,10 @@ fn indexed(app: &mut PhotocraftApp) {
 fn indexed_with_layer(name: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30, "name": "oracle", "depth": 8, "background": "transparent"})).unwrap();
-    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
     app.run("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none", "transparency": true})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
+    // An opacity below 1 makes the Index layer an ordinary one.
+    app.run("layer.setProps", json!({"layer": layer.0, "opacity": 0.5})).unwrap();
     app.run("layer.renameLayer", json!({"layer": layer.0, "name": name})).unwrap();
     app
 }

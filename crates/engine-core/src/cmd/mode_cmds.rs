@@ -618,16 +618,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
-        single_layer(
-            doc,
-            active,
-            ColorMode::Indexed,
-            &px,
-            if transparent.is_some() { "Index" } else { "Background" },
-            transparent.is_none() || index_background,
-        );
-        if index_background && let Some(layer) = doc.layers.first_mut() {
+        // With or without a transparent entry, the one layer has the Background traits.
+        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
+        if transparent.is_some() && let Some(layer) = doc.layers.first_mut() {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
@@ -1095,3 +1088,7 @@ mod image_mode_gray16_special_modes_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_index_layer_palettes_tests.rs"]
+mod mode_indexed_index_layer_palettes_tests;

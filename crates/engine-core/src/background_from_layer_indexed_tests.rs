@@ -12,8 +12,10 @@ fn indexed_background_from_layer_preserves_the_layer_palette_and_history() {
             Ok(())
         })
         .unwrap();
-    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
     session.execute("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    // The Index layer has the Background traits (#29076); an opacity below 1 makes it the ordinary layer this fixture needs.
+    let index = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.setProps", json!({"layer": index.0, "opacity": 0.5})).unwrap();
 
     let before = session.active().unwrap();
     assert_eq!(before.doc.mode, ColorMode::Indexed);

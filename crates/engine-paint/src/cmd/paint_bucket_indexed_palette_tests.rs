@@ -50,11 +50,17 @@ fn indexed(width: u32, height: u32, background: &str, areas: &[(Rect, [u8; 3])],
         Ok(())
     })
     .unwrap();
-    // With Transparency the palette is Adaptive, which keeps these few colours as exactly: since
-    // #20107 a transparent Exact conversion makes a Background, and these tests paint a layer.
+    // With Transparency the palette is Adaptive, which keeps these few colours as exactly.
     let palette = if transparency { "adaptive" } else { "exact" };
     s.execute("image.mode.indexedColor", json!({"palette": palette, "dither": "none", "forced": "none", "transparency": transparency})).unwrap();
     assert_eq!(s.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
+    if transparency {
+        // These tests paint a layer: an opacity below 1, then back, makes the Index layer ordinary.
+        let id = s.active().unwrap().active_layer.unwrap();
+        for opacity in [0.5, 1.0] {
+            s.execute("layer.setProps", json!({"layer": id.0, "opacity": opacity})).unwrap();
+        }
+    }
     s
 }
 
