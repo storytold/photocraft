@@ -1502,6 +1502,41 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+/// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
+#[test]
+fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize alone allows 3 (9 / 3 = its minimum), which 20 px cells do not divide.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4), 2);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1), 1);
+}
+
+#[test]
+fn crystallize_picks_its_divisor_at_the_factor_the_view_allows() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.25;
+    let doc = &app.session.active().unwrap().doc;
+    let limit = crate::proxy::app_factor(&app, doc);
+    assert_eq!(limit, 6);
+    // The view allows 4. A cell of 18 px divides by 6, which the view does not allow, and by 3, which 4 would not
+    // preview: the preview picks 3, not 4 with 18 / 4 = 4.5 proxy px rounded to 5 = 20 px.
+    // The web build has no view cap: the document's own 6 divides 18.
+    let expected = if cfg!(target_arch = "wasm32") { 6 } else { 3 };
+    let params = json!({"cellSize": 18.0});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.pixelate.crystallize", &params), expected);
+}
+
 #[test]
 fn warp_text_style_choice_keeps_its_label_and_the_layers_preset() {
     use egui::accesskit::Role;
