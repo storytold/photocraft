@@ -383,6 +383,8 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         sm.source = source.clone();
         sm.source_size = None;
         sm.vector_preview = vector_preview.clone();
+        // Before the render: the record is about the replaced contents.
+        crate::smart_cmds::detach_psd(&mut replacement);
         replacements.push(replacement);
     }
     // Finish every fallible render before committing any document state.
@@ -412,7 +414,6 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
                 }
             }
         }
-        crate::smart_cmds::detach_psd(replacement);
     }
     drop(sources);
     s.edit(if native { "Update Vector Contents" } else { "Update SVG Contents" }, |doc, _| {

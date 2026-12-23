@@ -31,7 +31,7 @@ pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2];
         return None;
     }
     let s = source_box(doc, sm)?;
-    let h = placement(sm);
+    let h = pixel_placement(doc, sm);
     let corners = [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])];
     let quad = corners.map(|(x, y)| {
         let (px, py) = h.apply(x, y);
@@ -41,6 +41,15 @@ pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2];
     // Twice the signed area: a collapsed box (a zero scale) has none.
     let area: f64 = (0..4).map(|i| quad[i][0] * quad[(i + 1) % 4][1] - quad[(i + 1) % 4][0] * quad[i][1]).sum();
     (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad))
+}
+
+/// Where the pixels of the smart object's contents land in the document: its [`placement`], restated
+/// for a layer a PSD places by another stored size than its contents' pixel size (#27064).
+pub fn pixel_placement(doc: &Document, sm: &SmartObject) -> Homography {
+    match super::contents::psd_units_fit(doc, sm) {
+        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+        None => placement(sm),
+    }
 }
 
 pub(crate) fn affine_homography(a: &Affine) -> Homography {
@@ -107,6 +116,10 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = stuck.first() {
         return Err(other(format!("the {name} smart filter is not supported, so the smart object's transform can't be reset")));
     }
+    // In the contents' pixels, as the re-render below places it.
+    let mut in_pixels = sm.clone();
+    super::contents::restate_keeping_record(&mut in_pixels, || preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)));
+    let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
     // is no transform: the reset keeps the object where it sits): the reference application leaves
     // the item enabled and changes nothing, adding no History state (#18286), so the document's
@@ -145,6 +158,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The History state is plural, the entry is not (#18285).
     s.edit("Reset Transforms", |doc, _| {
+        let old_raw = super::smart(doc, id)?.psd_raw.clone();
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -169,20 +183,15 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
         let size = (x1 - x0, y1 - y0);
         if let Some(layer) = doc.layer_mut(id) {
-            let mut rebased_raw = None;
+            let mut new_raw = None;
             if let LayerContent::Smart(sm) = &mut layer.content {
                 set_placement(sm, new);
-                if let Some(old_raw) = sm.psd_raw.clone()
-                    && let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(&old_raw, size)
-                {
-                    let new_raw = Arc::new(rebased);
-                    sm.psd_raw = Some(new_raw.clone());
-                    rebased_raw = Some((old_raw, new_raw));
-                }
+                super::contents::rebase_record(sm, [x0, y0, x1, y1]);
+                new_raw = sm.psd_raw.clone();
             }
             for (key, data) in &mut layer.psd_blocks {
                 if matches!(&*key, b"SoLd" | b"SoLE") {
-                    if let Some((old_raw, new_raw)) = &rebased_raw
+                    if let (Some(old_raw), Some(new_raw)) = (&old_raw, &new_raw)
                         && Arc::ptr_eq(data, old_raw)
                     {
                         *data = new_raw.clone();

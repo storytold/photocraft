@@ -482,7 +482,7 @@ use filters::{blending_options, delete_filter, edit_filters, move_filter, set_fi
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
+pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placement};
 pub use rendering::WarningRenderSources;
 pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;

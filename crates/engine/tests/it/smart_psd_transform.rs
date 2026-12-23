@@ -1,0 +1,160 @@
+//! Transforms of a PSD placed layer whose record stores another size (`Sz  `) than its contents
+//! have in pixels (#27064): only the transform may move or resize the art the file shows.
+
+use crate::smart_psd::{same_frame, session, shown, smart, with_stored_size_scaled};
+use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_engine::Session;
+use photocraft_engine::smart_cmds::{placed_box, refresh_layer};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+/// A document opened from a PSD whose placed layer stores `k` times its contents' pixel size.
+fn opened(k: f64) -> (Session, u64) {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.5, 0, 0, 0.5, 20, 12]})).unwrap();
+    let doc = photocraft_io::import("placed.psd", &with_stored_size_scaled(&s.active().unwrap().doc, k)).unwrap().document;
+    let (id, _) = smart(&doc);
+    let mut s = Session::new();
+    s.add_document(doc, None);
+    s.select_layer(LayerId(id)).unwrap();
+    (s, id)
+}
+
+fn doc(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+/// The largest difference between two renders of smart object `id`, colours weighted by alpha.
+fn difference(a: &Document, b: &Document, id: (u64, u64)) -> f32 {
+    let cache = |d: &Document, id| match &d.layer(LayerId(id)).unwrap().content {
+        LayerContent::Smart(sm) => sm.cache.clone().unwrap(),
+        _ => panic!("not a smart object"),
+    };
+    let (ca, cb) = (cache(a, id.0), cache(b, id.1));
+    let r = ca.content_bounds().union(&cb.content_bounds());
+    let (pa, pb) = (ca.read_region(r), cb.read_region(r));
+    let n = ca.format().channels();
+    pa.chunks_exact(n).zip(pb.chunks_exact(n)).flat_map(|(p, q)| (0..n - 1).map(move |c| (p[c] * p[n - 1] - q[c] * q[n - 1]).abs())).fold(0.0, f32::max)
+}
+
+fn quad(d: &Document, id: u64) -> [[f64; 2]; 4] {
+    placed_box(d, d.layer(LayerId(id)).unwrap()).expect("a placed box").1
+}
+
+fn close(a: [[f64; 2]; 4], b: [[f64; 2]; 4]) -> bool {
+    a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+#[test]
+fn a_move_keeps_the_size_of_a_layer_stored_at_another_size() {
+    for k in [0.5, 2.0] {
+        let (mut s, id) = opened(k);
+        let before = shown(doc(&s), id);
+        s.execute("edit.transform", json!({"dx": 10, "dy": 0})).unwrap();
+        let after = shown(doc(&s), id);
+        assert!(same_frame(after, before.translate(10, 0)), "stored at {k}: {before:?} moved to {after:?}");
+    }
+}
+
+#[test]
+fn the_box_opens_around_the_art_the_file_shows() {
+    for k in [0.5, 2.0] {
+        let (s, id) = opened(k);
+        let (art, q) = (shown(doc(&s), id), quad(doc(&s), id));
+        let framed = Rect::new(q[0][0].floor() as i32, q[0][1].floor() as i32, q[2][0].ceil() as i32, q[2][1].ceil() as i32);
+        let (twin, tid) = opened(1.0);
+        assert_eq!(framed.intersect(&art), art, "stored at {k}: the art {art:?} is inside its box {q:?}");
+        assert!(close(q, quad(doc(&twin), tid)), "stored at {k}: the box is the one of the same art stored at its own size");
+    }
+}
+
+/// Each transform gives the pixels and the box it gives on the same art stored at its own size, for the
+/// layer by itself, in a group that is transformed, and among several layers; a save and reopen keeps it there.
+#[test]
+fn every_transform_acts_as_on_a_layer_stored_at_its_own_size() {
+    let distort = json!({"rect": [20, 12, 60, 40], "quad": [[22, 10], [70, 16], [64, 46], [16, 38]]});
+    let cases: [(&str, Value); 6] = [
+        ("edit.transform", json!({"dx": 7, "dy": 3})),
+        ("edit.transform", json!({"scaleX": 150, "scaleY": 80})),
+        ("edit.transform", json!({"rotate": 30})),
+        ("edit.transform", distort),
+        ("edit.transform.flipHorizontal", json!({})),
+        ("edit.transform.rotate90Cw", json!({})),
+    ];
+    for inside in ["alone", "group", "several"] {
+        for (command, params) in &cases {
+            let run = |k: f64| {
+                let (mut s, id) = opened(k);
+                match inside {
+                    "group" => {
+                        s.execute("layer.groupLayers", json!({})).unwrap();
+                    }
+                    "several" => {
+                        s.execute("layer.duplicate", json!({"layer": id})).unwrap();
+                        s.execute("select.allLayers", json!({})).unwrap();
+                    }
+                    _ => {}
+                }
+                s.execute(command, params.clone()).unwrap();
+                (s, id)
+            };
+            let (twin, tid) = run(1.0);
+            for k in [0.5, 2.0] {
+                let what = format!("{command} {params} {inside}, stored at {k}");
+                let (s, id) = run(k);
+                assert!(same_frame(shown(doc(&s), id), shown(doc(&twin), tid)), "{what}: {:?} vs {:?}", shown(doc(&s), id), shown(doc(&twin), tid));
+                assert!(difference(doc(&s), doc(&twin), (id, tid)) < 0.02, "{what}: other pixels");
+                assert!(close(quad(doc(&s), id), quad(doc(&twin), tid)), "{what}: another box");
+                if inside == "alone" {
+                    let out = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap();
+                    let back = photocraft_io::import("again.psd", &out.bytes).unwrap().document;
+                    let (bid, _) = smart(&back);
+                    let mut l = back.layer(LayerId(bid)).unwrap().clone();
+                    assert!(refresh_layer(&back, &mut l).unwrap());
+                    let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
+                    let drawn = sm.cache.as_ref().unwrap().content_bounds();
+                    let want = shown(doc(&s), id);
+                    assert!(same_frame(shown(&back, bid), want) && same_frame(drawn, want), "{what}: reopened at {drawn:?}, saved at {want:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Everything that draws the layer again from its contents keeps it where the file showed it, twice in a row too.
+#[test]
+fn drawing_the_contents_again_keeps_the_frame() {
+    for k in [0.5, 2.0] {
+        let (mut s, id) = opened(k);
+        let before = shown(doc(&s), id);
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+        assert!(same_frame(shown(doc(&s), id), before), "stored at {k}: a smart filter");
+        s.execute("edit.transform", json!({"dx": 5, "dy": 0})).unwrap();
+        s.execute("edit.transform", json!({"dx": -5, "dy": 0})).unwrap();
+        assert!(same_frame(shown(doc(&s), id), before), "stored at {k}: moved there and back");
+    }
+}
+
+/// The record of a layer stored at its contents' own size stays the file's.
+#[test]
+fn a_layer_stored_at_its_own_size_keeps_its_record() {
+    let (mut s, id) = opened(1.0);
+    let before = smart(doc(&s)).1;
+    s.execute("edit.transform", json!({"dx": 10, "dy": 0})).unwrap();
+    let after = smart(doc(&s)).1;
+    assert_eq!(after.psd_raw, before.psd_raw);
+    assert_eq!(after.transform.m[..4], before.transform.m[..4], "layer {id}");
+}
+
+/// Reset Transforms goes to the contents' own pixel size, also where the stored size made the placement
+/// read as 100 % already.
+#[test]
+fn reset_transforms_goes_to_the_contents_pixel_size() {
+    let (mut s, id) = opened(0.5);
+    let before = shown(doc(&s), id);
+    s.execute("layer.smartObjects.resetTransform", json!({"layer": id})).unwrap();
+    let after = shown(doc(&s), id);
+    assert!((after.width() as i32 - 2 * before.width() as i32).abs() <= 2, "{before:?} became {after:?}, twice as large");
+}

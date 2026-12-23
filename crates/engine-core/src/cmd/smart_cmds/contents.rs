@@ -413,12 +413,45 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affi
 /// a stored size that already is the contents' pixel size (every file PhotoCraft writes), so the
 /// placement stays exactly as it was.
 pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
+    units_fit(sm, || {
+        // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
+        // its rounded display canvas must not stand in for it.
+        preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))
+    })
+}
+
+/// [`psd_units_fit`] with the contents' box from `pixels`, asked for only when there is a record.
+fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Option<(Affine, [f64; 4])> {
+    // A linked file's size is recorded once the layer was drawn from the file: from then on its
+    // placement is in the file's pixels, also when the file changes size on disk.
+    if matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some() {
+        return None;
+    }
     let stored = placed_frame(sm)?;
-    // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
-    // its rounded display canvas must not stand in for it.
-    let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
+    let pixels = pixels()?;
     let m = fit_map(stored, pixels, Fit::Contents)?;
     (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
+}
+
+/// Restates `sm`'s placement for its contents' pixels ([`psd_units_fit`]) and keeps its PSD record,
+/// whose stored size becomes the pixel size, so the two still agree and a later call changes
+/// nothing. `pixels` gives the contents' box. Every render from the contents starts here (#27064).
+pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) {
+    if let Some((m, pixels)) = units_fit(sm, pixels)
+        && rebase_record(sm, pixels)
+    {
+        compose_fit(sm, &m, None, pixels);
+    }
+}
+
+/// Makes `pixels` the stored size of `sm`'s PSD record. False when the record was left as it is.
+pub(super) fn rebase_record(sm: &mut SmartObject, [x0, y0, x1, y1]: [f64; 4]) -> bool {
+    let rebased = sm.psd_raw.as_ref().and_then(|raw| photocraft_io::smart_map::rebase_sold_size(raw, (x1 - x0, y1 - y0)));
+    let changed = rebased.is_some();
+    if let Some(raw) = rebased {
+        sm.psd_raw = Some(Arc::new(raw));
+    }
+    changed
 }
 
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
