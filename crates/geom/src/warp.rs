@@ -1178,6 +1178,101 @@ impl BezierMesh {
         }
     }
 
+    /// Whether control point `index` is a split point: an anchor on a split line, inside the grid or on its edge.
+    /// The grid's four corners are none, as no line runs on through them.
+    pub fn is_split_point(&self, index: usize) -> bool {
+        let (nx, ny) = (self.nx(), self.ny());
+        let (i, j) = (index % nx, index / nx);
+        index < self.points.len() && i.is_multiple_of(3) && j.is_multiple_of(3) && ((i > 0 && i + 1 < nx) || (j > 0 && j + 1 < ny))
+    }
+
+    /// The split point and the opposite handle of handle `index`, when a line runs through its anchor.
+    fn handle_pair(&self, index: usize) -> Option<(usize, usize)> {
+        let (nx, ny) = (self.nx(), self.ny());
+        if index >= self.points.len() {
+            return None;
+        }
+        let (i, j) = (index % nx, index / nx);
+        let anchor = |k: usize| (k + 1) / 3 * 3;
+        let pair = |k: usize, n: usize| (anchor(k) > 0 && anchor(k) + 1 < n).then(|| (anchor(k), 2 * anchor(k) - k));
+        match (i % 3, j % 3) {
+            (1 | 2, 0) => pair(i, nx).map(|(a, other)| (j * nx + a, j * nx + other)),
+            (0, 1 | 2) => pair(j, ny).map(|(a, other)| (a * nx + i, other * nx + i)),
+            _ => None,
+        }
+    }
+
+    /// Moves handle `index` by `d` with the two points beside it across its line, so the lines that cross there stay
+    /// smooth.
+    fn shift_handle(&mut self, index: usize, d: [f64; 2]) {
+        let (nx, ny) = (self.nx(), self.ny());
+        let (i, j) = (index % nx, index / nx);
+        let mut shift = |at: Option<usize>| {
+            if let Some(p) = at.and_then(|at| self.points.get_mut(at)) {
+                *p = [p[0] + d[0], p[1] + d[1]];
+            }
+        };
+        shift(Some(index));
+        if j.is_multiple_of(3) {
+            shift((j > 0).then(|| index - nx));
+            shift((j + 1 < ny).then(|| index + nx));
+        } else {
+            shift((i > 0).then(|| index - 1));
+            shift((i + 1 < nx).then(|| index + 1));
+        }
+    }
+
+    /// Drags a handle of a split point by `d`. At a smooth point the opposite handle turns by the same angle and keeps
+    /// its length, so a straight line stays straight through the point; at a `corner` it stays where it is. `None` for
+    /// any other point, a malformed mesh and a drag to non-finite coordinates.
+    pub fn with_dragged_handle(&self, index: usize, d: [f64; 2], corner: bool) -> Option<BezierMesh> {
+        if !self.is_valid() {
+            return None;
+        }
+        let (anchor, other) = self.handle_pair(index)?;
+        let from = |k: usize| [self.points[k][0] - self.points[anchor][0], self.points[k][1] - self.points[anchor][1]];
+        let (old, opposite) = (from(index), from(other));
+        let new = [old[0] + d[0], old[1] + d[1]];
+        let mut out = self.clone();
+        out.shift_handle(index, d);
+        let scale = old[0].hypot(old[1]) * new[0].hypot(new[1]);
+        // A handle that lies on its point has no direction to turn from or to.
+        if !corner && scale > 1e-12 {
+            let (cos, sin) = ((old[0] * new[0] + old[1] * new[1]) / scale, (old[0] * new[1] - old[1] * new[0]) / scale);
+            let turned = [opposite[0] * cos - opposite[1] * sin, opposite[0] * sin + opposite[1] * cos];
+            out.shift_handle(other, [turned[0] - opposite[0], turned[1] - opposite[1]]);
+        }
+        out.is_valid().then_some(out)
+    }
+
+    /// Lines up each pair of handles of split point `index`: both go onto the line through the point that runs from one
+    /// handle to the other, where they project on it. A pair that lies on such a line already stays.
+    fn align_handles(&mut self, index: usize) {
+        let nx = self.nx();
+        for step in [1, nx] {
+            // Asked of the handle after the point: only a line that runs on through the point has one before it too.
+            let Some((_, before)) = self.handle_pair(index + step).filter(|&(anchor, _)| anchor == index) else { continue };
+            let p = self.points[index];
+            let from = |k: usize| [self.points[k][0] - p[0], self.points[k][1] - p[1]];
+            let (l, r) = (from(before), from(index + step));
+            let line = [r[0] - l[0], r[1] - l[1]];
+            let length = line[0].hypot(line[1]);
+            if length <= 1e-12 {
+                continue;
+            }
+            let u = [line[0] / length, line[1] / length];
+            // A handle folded back over the other one keeps its length instead of crossing to the other side.
+            let along = |h: [f64; 2], side: f64| {
+                let on = side * (h[0] * u[0] + h[1] * u[1]);
+                side * if on > 0.0 { on } else { h[0].hypot(h[1]) }
+            };
+            for (at, h, side) in [(before, l, -1.0), (index + step, r, 1.0)] {
+                let k = along(h, side);
+                self.shift_handle(at, [u[0] * k - h[0], u[1] * k - h[1]]);
+            }
+        }
+    }
+
     /// Bounding box of the control points (the surface lies inside it).
     pub fn control_bounds(&self) -> [f64; 4] {
         self.points.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
@@ -1219,6 +1314,10 @@ pub struct Warp {
     /// A cylinder's seven `warpValues` (see [`Warp::cylinder`]); empty for other styles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<f64>,
+    /// The split points of a custom mesh that are corners, by their `(u, v)` knots; every other one is smooth
+    /// ([`Warp::is_corner`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corners: Vec<[f64; 2]>,
 }
 
 /// Relative to the magnitude so the fit's rounding at large origins isn't rejected.
@@ -1230,7 +1329,7 @@ fn point_fits(expected: [f64; 2], actual: [f64; 2]) -> bool {
 impl Warp {
     /// No warp over `bounds`.
     pub fn none(bounds: [f64; 4]) -> Warp {
-        Warp { style: WarpStyle::None, bend: 0.0, h_distort: 0.0, v_distort: 0.0, vertical: false, bounds, mesh: None, values: Vec::new() }
+        Warp { style: WarpStyle::None, bend: 0.0, h_distort: 0.0, v_distort: 0.0, vertical: false, bounds, mesh: None, values: Vec::new(), corners: Vec::new() }
     }
 
     /// A preset style.
@@ -1241,6 +1340,61 @@ impl Warp {
     /// A custom warp from a mesh.
     pub fn custom(mesh: BezierMesh, bounds: [f64; 4]) -> Warp {
         Warp { style: WarpStyle::Custom, mesh: Some(mesh), ..Warp::none(bounds) }
+    }
+
+    /// This warp with those of `corners` that are split points of its mesh as its corner points: a grid edit, a split
+    /// or the removal of one keeps the others.
+    pub fn with_corners(mut self, corners: &[[f64; 2]]) -> Warp {
+        let mut kept = Vec::new();
+        if let (WarpStyle::Custom, Some(mesh)) = (self.style, &self.mesh) {
+            let (nx, on) = (mesh.nx(), |knots: &[f64], v: f64| knots.iter().position(|k| (k - v).abs() < 1e-9));
+            for &[u, v] in corners {
+                if let (Some(i), Some(j)) = (on(&mesh.us, u), on(&mesh.vs, v))
+                    && mesh.is_split_point(3 * j * nx + 3 * i)
+                    && !kept.contains(&[mesh.us[i], mesh.vs[j]])
+                {
+                    kept.push([mesh.us[i], mesh.vs[j]]);
+                }
+            }
+        }
+        self.corners = kept;
+        self
+    }
+
+    /// The knots of split point `index` of the custom mesh.
+    fn split_point_knots(&self, index: usize) -> Option<[f64; 2]> {
+        let mesh = self.mesh.as_ref().filter(|m| self.style == WarpStyle::Custom && m.is_split_point(index))?;
+        Some([*mesh.us.get(index % mesh.nx() / 3)?, *mesh.vs.get(index / mesh.nx() / 3)?])
+    }
+
+    /// Whether the handles of split point `index` of the custom mesh move alone instead of turning together.
+    pub fn is_corner(&self, index: usize) -> bool {
+        self.split_point_knots(index).is_some_and(|at| self.corners.iter().any(|c| (c[0] - at[0]).abs() < 1e-9 && (c[1] - at[1]).abs() < 1e-9))
+    }
+
+    /// Switches split point `index` of the custom mesh between smooth and corner. Smooth to corner moves nothing; corner
+    /// to smooth lines the handles up again. `None` for any other point.
+    pub fn with_converted_anchor(&self, index: usize) -> Option<Warp> {
+        let at = self.split_point_knots(index)?;
+        let mut out = self.clone();
+        if self.is_corner(index) {
+            out.corners.retain(|c| (c[0] - at[0]).abs() >= 1e-9 || (c[1] - at[1]).abs() >= 1e-9);
+            let mesh = out.mesh.as_mut().filter(|m| m.is_valid())?;
+            mesh.align_handles(index);
+            if !mesh.is_valid() {
+                return None;
+            }
+        } else {
+            out.corners.push(at);
+        }
+        Some(out)
+    }
+
+    /// The custom mesh after a drag of handle `index` by `d` from `mesh`, a mesh of this warp's knots: the opposite
+    /// handle turns with it unless their point is a corner. `None` where no line runs through the handle's point.
+    pub fn drag_handle(&self, mesh: &BezierMesh, index: usize, d: [f64; 2]) -> Option<BezierMesh> {
+        let (anchor, _) = mesh.handle_pair(index)?;
+        mesh.with_dragged_handle(index, d, self.is_corner(anchor))
     }
 
     /// A horizontal Cylinder warp over `bounds` from its seven `warpValues` (see

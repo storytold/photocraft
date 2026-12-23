@@ -99,7 +99,7 @@ pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
         return Some(p);
     }
     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&t, p));
-    Some(Warp::custom(mesh, b))
+    Some(Warp::custom(mesh, b).with_corners(&w.corners))
 }
 
 /// A stored preset warp `w` under a placement `h` that only scales and moves, over its placed box
@@ -310,7 +310,7 @@ fn warp_layer_inner(
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
                     match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
-                        None => Some(Warp::custom(mesh, sb)),
+                        None => Some(Warp::custom(mesh, sb).with_corners(&w.corners)),
                     }
                 }
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
@@ -647,7 +647,7 @@ fn split_warp_inner(w: &Warp, at: Option<[f64; 2]>, how: Split, picked_anchor: O
     if ok && matches!(how, Split::Remove) {
         restore_default_grid(&mut mesh);
     }
-    ok.then(|| Warp::custom(mesh, w.bounds))
+    ok.then(|| Warp::custom(mesh, w.bounds).with_corners(&w.corners))
 }
 
 fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) -> bool {
@@ -746,7 +746,16 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
     if let Some(key) = ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
         return Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)")));
     }
-    // The active smart object's stored warp.
+    let (id, w, t) = stored_warp(s, cmd)?;
+    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
+    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
+    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    store_warp(s, label, id, &out)?;
+    Ok(json!({"layer": id.0, "warp": out}))
+}
+
+/// The active smart object, its stored warp (none yet: the flat one over its contents) and its placement.
+fn stored_warp(s: &Session, cmd: &str) -> Result<(LayerId, Warp, Homography)> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -759,17 +768,54 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let c = [hom_apply(&inv, [f64::from(b.x0), f64::from(b.y0)]), hom_apply(&inv, [f64::from(b.x1), f64::from(b.y1)])];
         Warp::none([c[0][0].min(c[1][0]), c[0][1].min(c[1][1]), c[0][0].max(c[1][0]), c[0][1].max(c[1][1])])
     });
-    let t = crate::smart_cmds::placement(sm);
-    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
-    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
-    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    Ok((id, w, crate::smart_cmds::placement(sm)))
+}
+
+/// Gives smart object `id` the warp `out`: one history step `label`.
+fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp) -> Result<()> {
     s.edit(label, |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
         }
         crate::smart_cmds::refresh(doc, id).map(|_| ())
-    })?;
-    Ok(json!({"layer": id.0, "warp": out}))
+    })
+}
+
+/// Edit › Transform › Convert Warp Anchor Point: switches a split point of the mesh between smooth and corner
+/// ([`Warp::with_converted_anchor`]).
+fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "edit.transform.convertWarpAnchorPoint";
+    let at = match p.get("at") {
+        None => None,
+        Some(v) => {
+            Some(v.as_array().and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])).ok_or_else(|| bad(CMD, "`at` must be a document point [x, y]"))?)
+        }
+    };
+    let inline = inline_warp(CMD, p)?;
+    let picked = p.get("_pickedAnchor").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).filter(|_| inline.is_some() && at.is_none());
+    if at.is_none() && picked.is_none() {
+        return Err(bad(CMD, "pass `at`, the document point [x, y] of the split point to convert"));
+    }
+    let (stored, w, t) = match inline {
+        Some(w) => (None, w, Homography::IDENTITY),
+        None => stored_warp(s, CMD).map(|(id, w, t)| (Some(id), w, t))?,
+    };
+    // The split point nearest to `at`, measured in the document.
+    let nearest = |at: [f64; 2]| {
+        let mesh = w.mesh.as_ref().filter(|_| w.style == WarpStyle::Custom)?;
+        let far = |i: usize| {
+            let q = hom_apply(&t, mesh.points[i]);
+            (q[0] - at[0]).hypot(q[1] - at[1])
+        };
+        (0..mesh.points.len()).filter(|&i| mesh.is_split_point(i)).min_by(|&a, &b| far(a).total_cmp(&far(b)))
+    };
+    let index = at.map_or(picked, nearest);
+    let (index, out) = index.and_then(|i| Some((i, w.with_converted_anchor(i)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
+    if let Some(id) = stored {
+        store_warp(s, "Convert Warp Anchor Point", id, &out)?;
+        return Ok(json!({"layer": id.0, "warp": out, "corner": out.is_corner(index)}));
+    }
+    Ok(json!({"warp": out, "corner": out.is_corner(index)}))
 }
 
 /// Square preset size. `"default"` is 1. Numbers outside 1..=64 are rejected, not clamped.
@@ -867,6 +913,7 @@ pub fn specs() -> Vec<CommandSpec> {
     const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A 1×1 custom mesh is divided at the thirds first (the guides drawn on the default grid), so splitWarpCrosswise on an identity custom warp returns a 4×4 mesh (knots at 0, 1/3, 1/2, 2/3 and 1), not a 2×2. A preset is fitted as one patch and split without that step."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
+    const C: &str = r##"{"at":[x,y] (document point; the split point nearest to it is converted),"warp":{…}? (the warp being edited; returned converted),"rect":[x0,y0,x1,y1]?,"mesh":{…}?,"grid":[cols,rows]?} — switches a split point, inside the grid or on its edge, between smooth (dragging a handle turns the opposite one) and corner (each handle moves alone); returns `corner`. Smooth to corner moves nothing, corner to smooth lines the handles up again. The corner points are the warp's `corners`, as [u,v] knots. Without `warp`, `mesh` or `style`, edits the active smart object's warp; a warp with no split point is refused."##;
     vec![
         CommandSpec {
             id: "edit.transform.warp",
@@ -929,6 +976,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| split(s, p, "edit.transform.removeWarpSplit", Split::Remove),
         },
         CommandSpec {
+            id: "edit.transform.convertWarpAnchorPoint",
+            label: "Convert Warp Anchor Point",
+            menu: &["Edit", "Transform"],
+            shortcut: None,
+            params: C,
+            enabled: has_layer,
+            journal: true,
+            run: convert_anchor,
+        },
+        CommandSpec {
             id: "edit.transform.warpGrid",
             label: "Warp Grid",
             menu: &[],
@@ -962,6 +1019,10 @@ mod warp_remove_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_pref_hard_edge_tests.rs"]
 mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_tests.rs"]

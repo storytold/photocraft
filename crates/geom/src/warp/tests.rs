@@ -794,3 +794,78 @@ fn a_handle_that_does_not_move_keeps_the_bend() {
         assert_eq!(w.bend_for_handle(target), 50.0, "a drag to {target:?} keeps Bend 50");
     }
 }
+
+/// A 2 × 2 grid over (100, 100)-(300, 300), its inner split point (24) at (200, 200) with handles 100/3 px long.
+fn two_by_two() -> Warp {
+    let bounds = [100.0, 100.0, 300.0, 300.0];
+    Warp::custom(BezierMesh::identity(bounds, 2, 2), bounds)
+}
+
+/// Point `k` as seen from the inner split point of [`two_by_two`].
+fn from_centre(mesh: &BezierMesh, k: usize) -> [f64; 2] {
+    [mesh.points[k][0] - mesh.points[24][0], mesh.points[k][1] - mesh.points[24][1]]
+}
+
+fn near(a: [f64; 2], b: [f64; 2], tolerance: f64) -> bool {
+    (a[0] - b[0]).abs() <= tolerance && (a[1] - b[1]).abs() <= tolerance
+}
+
+#[test]
+fn a_smooth_points_opposite_handle_turns_with_the_dragged_one_and_keeps_its_length() {
+    let w = two_by_two();
+    let mesh = w.mesh.clone().unwrap();
+    for (dragged, other, d) in [(25, 23, [0.0, -40.0]), (23, 25, [5.0, 30.0]), (31, 17, [40.0, 0.0]), (17, 31, [-20.0, 9.0])] {
+        let out = w.drag_handle(&mesh, dragged, d).unwrap();
+        let (a, b, length) = (from_centre(&out, dragged), from_centre(&out, other), from_centre(&mesh, other));
+        assert!(near(a, [from_centre(&mesh, dragged)[0] + d[0], from_centre(&mesh, dragged)[1] + d[1]], 1e-9), "{dragged} lands on the pointer");
+        assert!((a[0] * b[1] - a[1] * b[0]).abs() < 1e-6 && a[0] * b[0] + a[1] * b[1] < 0.0, "{other} is opposite {dragged}: {a:?} {b:?}");
+        assert!((b[0].hypot(b[1]) - length[0].hypot(length[1])).abs() < 1e-9, "{other} keeps its length");
+    }
+}
+
+#[test]
+fn a_corners_handles_move_alone_and_converting_back_puts_them_on_one_line() {
+    let w = two_by_two().with_converted_anchor(24).unwrap();
+    assert!(w.is_corner(24) && w.mesh == two_by_two().mesh, "smooth to corner moves nothing");
+    let before = w.mesh.clone().unwrap();
+    let dragged = w.drag_handle(&before, 25, [0.0, -40.0]).unwrap();
+    for (k, (a, b)) in dragged.points.iter().zip(&before.points).enumerate() {
+        assert!(k % 7 > 3 || a == b, "point {k}, left of or on the split line, stays");
+    }
+    let back = Warp { mesh: Some(dragged), ..w }.with_converted_anchor(24).unwrap();
+    assert!(!back.is_corner(24));
+    let mesh = back.mesh.unwrap();
+    // As measured: the line from handle to handle, (-33.3, 0) to (33.3, -40), and the handles' projections on it.
+    assert!(near(from_centre(&mesh, 25), [42.2, -25.3], 0.1), "{:?}", from_centre(&mesh, 25));
+    assert!(near(from_centre(&mesh, 23), [-24.5, 14.7], 0.1), "{:?}", from_centre(&mesh, 23));
+    assert!(near(from_centre(&mesh, 17), from_centre(&before, 17), 1e-9), "the pair across lay on a line already");
+}
+
+#[test]
+fn only_points_on_a_split_line_convert() {
+    let w = two_by_two();
+    // The grid's corners, a handle, a point inside a patch and none at all.
+    for index in [0, 6, 42, 48, 25, 8, 49, usize::MAX] {
+        assert!(w.with_converted_anchor(index).is_none(), "{index}");
+    }
+    for index in [3, 21, 24, 27, 45] {
+        assert!(w.with_converted_anchor(index).is_some_and(|c| c.is_corner(index)), "{index}");
+    }
+    assert!(Warp::preset(WarpStyle::Arc, 30.0, w.bounds).with_converted_anchor(3).is_none());
+    // An edge point has no line across the border: its inward handle has no opposite one.
+    assert!(w.drag_handle(w.mesh.as_ref().unwrap(), 10, [3.0, 3.0]).is_none());
+}
+
+#[test]
+fn hostile_corners_and_drags_are_refused_or_dropped() {
+    let w = two_by_two();
+    let kept = w.clone().with_corners(&[[f64::NAN, 0.5], [0.5, 0.5], [0.5, 0.5], [0.0, 0.0], [0.7, 0.5], [f64::INFINITY, -1.0]]);
+    assert_eq!(kept.corners, [[0.5, 0.5]], "only the split point, once");
+    let mesh = w.mesh.clone().unwrap();
+    assert!(w.drag_handle(&mesh, 25, [f64::NAN, 0.0]).is_none());
+    assert!(w.drag_handle(&mesh, 25, [f64::MAX, f64::MAX]).is_none_or(|m| m.is_valid()));
+    let broken = BezierMesh { points: mesh.points[..30].to_vec(), ..mesh };
+    assert!(w.drag_handle(&broken, 25, [1.0, 1.0]).is_none());
+    let corner = Warp { mesh: Some(broken), corners: vec![[0.5, 0.5]], ..w };
+    assert!(corner.with_converted_anchor(24).is_none());
+}

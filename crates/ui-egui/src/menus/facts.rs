@@ -115,8 +115,9 @@ struct PrefFacts<'a> {
 struct UiRuleFacts<'a> {
     tool: u64,
     /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
-    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
-    transform: Option<(u64, bool, usize, bool, bool)>,
+    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942)
+    /// or any split point (Convert Warp Anchor Point, #28381).
+    transform: Option<(u64, bool, usize, bool, (bool, bool))>,
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -289,7 +290,7 @@ impl<'a> RuleFacts<'a> {
                         t.content_aware.is_some(),
                         t.layers.len(),
                         crate::transform_tool::committing(app).is_some(),
-                        crate::transform_tool::picked_inner_anchor(app),
+                        (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                     )
                 }),
                 text_edit: ui.text_edit.as_ref(),

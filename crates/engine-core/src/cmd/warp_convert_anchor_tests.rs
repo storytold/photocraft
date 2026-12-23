@@ -1,0 +1,90 @@
+//! #28381: `edit.transform.convertWarpAnchorPoint` switches a split point of a warp between smooth and corner, on the
+//! warp being edited or on the active smart object's, and refuses a warp with nothing to convert.
+
+use super::*;
+
+const ID: &str = "edit.transform.convertWarpAnchorPoint";
+const BOX: [f64; 4] = [200.0, 150.0, 600.0, 450.0];
+
+/// An 800 x 600 document with a painted pixel layer, the active one.
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 200, "y": 150, "width": 400, "height": 300})).unwrap();
+    s.execute("edit.fill", json!({"color": "#c03020"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s
+}
+
+fn grid(n: usize) -> Warp {
+    Warp::custom(BezierMesh::identity(BOX, n, n), BOX)
+}
+
+/// Runs warp command `id` on `warp` and gives back the edited warp.
+fn run(s: &mut Session, id: &str, warp: &Warp, at: [f64; 2]) -> Warp {
+    let r = s.execute(id, json!({"warp": warp, "at": at})).unwrap();
+    serde_json::from_value(r["warp"].clone()).unwrap()
+}
+
+fn stored(s: &Session) -> Warp {
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+    sm.warp.clone().unwrap()
+}
+
+#[test]
+fn converting_twice_gives_the_smooth_point_back() {
+    let mut s = session();
+    let r = s.execute(ID, json!({"warp": grid(2), "at": [405, 290]})).unwrap();
+    assert_eq!(r["corner"], true);
+    let corner: Warp = serde_json::from_value(r["warp"].clone()).unwrap();
+    assert!(corner.is_corner(24), "the point nearest to `at`");
+    assert_eq!(corner.mesh, grid(2).mesh, "nothing moves");
+    assert_eq!(run(&mut s, ID, &corner, [400.0, 300.0]), grid(2));
+}
+
+#[test]
+fn a_corner_outlives_other_splits_and_goes_with_its_own_line() {
+    let mut s = session();
+    let corner = run(&mut s, ID, &grid(2), [400.0, 300.0]);
+    let split = run(&mut s, "edit.transform.splitWarpVertically", &corner, [300.0, 200.0]);
+    assert_eq!(split.corners, corner.corners, "a split elsewhere keeps it");
+    let removed = run(&mut s, "edit.transform.removeWarpSplit", &corner, [400.0, 200.0]);
+    assert!(removed.corners.is_empty(), "its line is gone: {:?}", removed.corners);
+}
+
+#[test]
+fn a_smart_objects_warp_is_converted_in_one_step() {
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let mut bent = grid(2);
+    bent.mesh.as_mut().unwrap().points[24][0] += 20.0;
+    s.execute("edit.transform.warp", json!({"warp": bent})).unwrap();
+    let before = stored(&s);
+    let steps = s.active().unwrap().history.past_len();
+    s.execute(ID, json!({"at": [420, 300]})).unwrap();
+    assert!(stored(&s).is_corner(24));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let st = s.active().unwrap();
+    let shown = smart_warp_doc_space(st.doc.layer(st.active_layer.unwrap()).unwrap()).unwrap();
+    assert!(shown.is_corner(24), "Warp mode opens with the corner");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s), before);
+}
+
+#[test]
+fn a_warp_without_a_split_point_is_refused() {
+    let mut s = session();
+    for p in [
+        json!({"warp": grid(1), "at": [400, 300]}),
+        json!({"warp": Warp::preset(WarpStyle::Arc, 40.0, BOX), "at": [400, 300]}),
+        json!({"warp": grid(2)}),
+        json!({"warp": grid(2), "at": "here"}),
+        json!({"warp": grid(2), "_pickedAnchor": 0}),
+        json!({"warp": grid(2), "_pickedAnchor": 9_999}),
+        json!({"at": [400, 300]}),
+    ] {
+        assert!(s.execute(ID, p.clone()).is_err(), "{p}");
+    }
+}

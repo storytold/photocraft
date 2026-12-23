@@ -64,7 +64,7 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
-pub use warp::{edit_session_warp, picked_inner_anchor, split};
+pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
@@ -423,7 +423,7 @@ impl HeldWarp {
             let (x, y) = h.apply(p[0], p[1]);
             [x, y]
         });
-        mesh.points.iter().flatten().all(|v| v.is_finite()).then(|| Warp::custom(mesh, self.warp.bounds))
+        mesh.points.iter().flatten().all(|v| v.is_finite()).then(|| Warp::custom(mesh, self.warp.bounds).with_corners(&self.warp.corners))
     }
 }
 
