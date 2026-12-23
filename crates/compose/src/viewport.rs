@@ -123,7 +123,7 @@ pub fn render_page(doc: &Document, source: Rect, factor: u32, interrupt: Interru
         return Err("viewport page is too large".into());
     }
     if k == 1 {
-        return Ok(render(doc, source));
+        return crate::render::render_interruptible(doc, source, interrupt);
     }
     if source.x0.rem_euclid(k) != 0 || source.y0.rem_euclid(k) != 0 {
         return average_page(doc, source, k, out, interrupt);
@@ -292,6 +292,24 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn full_resolution_page_can_be_cancelled_during_composition() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let doc = busy(SampleType::U8);
+        // A small edit fits in one tile, so even layers drawn straight into the backdrop
+        // must be interruptible. The larger page includes the apron and clips at the bottom.
+        for source in [Rect::new(410, 130, 510, 230), Rect::new(511, 255, 1025, 769)] {
+            let checks = AtomicUsize::new(0);
+            let cancel = || checks.fetch_add(1, Ordering::Relaxed) >= 3;
+            let result = render_page(&doc, source, 1, Interrupt::cancel_only(&cancel));
+            assert_eq!(result.err(), Some(photocraft_raster::Cancelled.to_string()));
+
+            let retry = render_page(&doc, source, 1, Interrupt::NONE).unwrap();
+            assert_eq!(retry, render(&doc, source.intersect(&doc.bounds())));
+        }
+    }
+
     #[test]
     fn rejects_invalid_sizes_and_honors_cancellation() {
         let d = Document::new("d", Size::new(86400, 43200), ColorMode::Rgb, SampleType::U8);
