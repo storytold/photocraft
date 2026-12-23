@@ -1,10 +1,13 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
-//! instead of changing pixels nobody can see. Filters are refused too (Photoshop greys the Filter
-//! menu out), and so is Fill, with a selection or without one, and Cut and Clear while there is a
-//! selection (#10476). Copy is not: Photoshop copies a hidden layer's pixels, and Paste makes a
-//! visible layer of them. A layer inside a hidden group is hidden too. An alpha channel or Quick
-//! Mask target has no layer. An Eraser stroke checks an ordinary alpha channel's own visibility instead.
+//! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too. An alpha
+//! channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha channel's
+//! own visibility instead.
+//!
+//! The filters, Fill, Stroke, Cut and Clear are refused too, and greyed in the menus (#10476, #27088).
+//! For them only the layer's own eye counts: the reference application still runs them on a layer that
+//! only its group hides. A targeted layer mask does not lift the refusal. Copy is not refused: it copies
+//! the hidden layer's pixels, and Paste makes a visible layer of them.
 
 use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
@@ -50,7 +53,7 @@ pub const COLOR_REPLACEMENT_ALPHA: &str = "Could not use the Color Replacement t
 /// [`COLOR_REPLACEMENT_MASK`].
 pub const COLOR_REPLACEMENT_COMPOSITE: &str = "Could not use the Color Replacement tool because the target channels do not cover the composite.";
 
-/// Commands that paint on, fill or move the target layer.
+/// Commands that paint on, or move, the target layer.
 const GATED: &[&str] = &[
     "paint.stroke",
     "paint.pencil",
@@ -78,12 +81,19 @@ const GATED: &[&str] = &[
     "layer.setPosition",
 ];
 
-/// The Fill commands: refused on a hidden layer with a selection or without one (#10476).
-const GATED_FILL: &[&str] =
-    &["edit.fill", "edit.fillForeground", "edit.fillBackground", "edit.fillForegroundPreserve", "edit.fillBackgroundPreserve", "edit.fillHistory"];
-
-/// Commands refused on a hidden layer only while there is a selection (#10476).
-const GATED_WITH_SELECTION: &[&str] = &["edit.cut", "edit.clear"];
+/// The Edit menu's pixel commands: refused on a layer whose own eye is off, with a selection or without one
+/// (#10476, #27088).
+const GATED_EDITS: &[&str] = &[
+    "edit.fill",
+    "edit.fillForeground",
+    "edit.fillBackground",
+    "edit.fillForegroundPreserve",
+    "edit.fillBackgroundPreserve",
+    "edit.fillHistory",
+    "edit.stroke",
+    "edit.cut",
+    "edit.clear",
+];
 
 /// Does command `id` with `params` change the target layer's pixels through a filter. Convert for
 /// Smart Filters only wraps the layer, so it is not one, and the Filter Gallery's catalogue query
@@ -94,26 +104,23 @@ fn is_filter(id: &str, params: &Value) -> bool {
         && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true))
 }
 
-/// Is command `id` with `params` refused on a hidden layer, given whether the document has a selection.
-fn gated(id: &str, params: &Value, has_selection: bool) -> bool {
-    GATED.contains(&id) || GATED_FILL.contains(&id) || is_filter(id, params) || (has_selection && GATED_WITH_SELECTION.contains(&id))
+/// Is command `id` with `params` one of the edits only the layer's own eye refuses.
+fn is_edit(id: &str, params: &Value) -> bool {
+    GATED_EDITS.contains(&id) || is_filter(id, params)
 }
 
-/// The filters that edit the layer whatever is targeted, so a channel target in their params
+/// The commands that edit the layer whatever is targeted, so a channel target in their params
 /// says nothing about what they touch (#10476 review): the render filters paint through
-/// `render_cmds::draw`, and Liquify, the lens filters, Camera Raw and Vanishing Point take their
-/// layer from `"layer"` or the active one (`lens_cmds::run_filter`, `vp_cmds`). They are the same
-/// commands `channel_cmds::follows_filter_mask` excludes, for the same reason; keep the two lists
-/// in step.
+/// `render_cmds::draw`, and Lens Correction, Adaptive Wide Angle and Vanishing Point take a layer's
+/// pixels only. Edit › Stroke strokes the layer while a channel is targeted.
 const IGNORES_TARGET: &[&str] = &[
     "filter.render.flame",
     "filter.render.tree",
     "filter.render.pictureFrame",
-    "filter.liquify",
     "filter.lensCorrection",
     "filter.adaptiveWideAngle",
-    "filter.cameraRaw",
     "filter.vanishingPoint",
+    "edit.stroke",
 ];
 
 /// Does command `id` act on the channel target in its params? Only then does such a target mean
@@ -181,10 +188,11 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    let st = s.active()?;
-    if !gated(id, params, st.doc.selection.is_some()) {
+    let edit = is_edit(id, params);
+    if !edit && !GATED.contains(&id) {
         return None;
     }
+    let st = s.active()?;
     // An Outline Fill on a new layer paints that layer, above the target, not the hidden target itself.
     if id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -205,8 +213,8 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     }
     let target = target_of(&params);
     // The painting tools and Move follow a channel target as before; the commands #10476 gates
-    // (filters, Fill, Cut, Clear) only when they act on the target in their params (#10476 review).
-    let on_channel = if GATED.contains(&id) { crate::channel_cmds::is_channel_target(&params) } else { acts_on_channel(id, &params) };
+    // (filters, Fill, Stroke, Cut, Clear) only when they act on the target in their params (#10476 review).
+    let on_channel = if edit { acts_on_channel(id, &params) } else { crate::channel_cmds::is_channel_target(&params) };
     if on_channel {
         if let Target::Alpha(index) = target {
             let eraser = matches!(id, "paint.stroke" | "paint.pencil")
@@ -220,7 +228,8 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let layer = st.doc.layer(layer_of(s, id, &params)?)?;
-    if shown(&st.doc, layer.id) {
+    let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) };
+    if visible {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
@@ -320,10 +329,10 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
     }
 }
 
-/// [`refusal`] for menu enablement: Photoshop greys a filter out on a hidden layer, while the
-/// other gated commands stay enabled and are refused when they run.
+/// [`refusal`] for menu enablement: the filters, Fill, Stroke, Cut and Clear are greyed on a hidden
+/// layer, while the painting tools' commands stay enabled and are refused when they run.
 pub fn menu_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    if is_filter(id, params) { refusal(s, id, params) } else { None }
+    if is_edit(id, params) { refusal(s, id, params) } else { None }
 }
 
 #[cfg(test)]

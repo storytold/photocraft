@@ -147,7 +147,7 @@ impl Session {
     }
 
     /// Why the command can't run now (None = it can): its own precondition, a background job
-    /// running on the active document, or a filter's hidden target layer (#10476).
+    /// running on the active document, or a hidden target layer (#10476, #27088).
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }

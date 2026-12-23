@@ -382,28 +382,18 @@ fn filters_stay_grey_where_rasterizing_would_not_help() {
 /// opens: the layer is not rasterized for a filter that would then fail.
 #[test]
 fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
-    for hide_group in [false, true] {
-        let mut app = app_with(Kind::Type);
-        let layer = app.session.active().unwrap().active_layer.unwrap();
-        if hide_group {
-            app.run("layer.groupLayers", json!({})).unwrap();
-            let group = app.session.active().unwrap().active_layer.unwrap();
-            app.run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
-            // The type layer is the active layer again, inside the hidden group.
-            app.run("layer.select", json!({"layer": layer.0})).unwrap();
-        } else {
-            app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
-        }
-        let before = past(&app);
-        for filter in [BLUR, "filter.blur.blurMore", "filter.liquify"] {
-            assert!(!crate::menus::is_enabled(&app, filter), "{filter} stays grey (group hidden: {hide_group})");
-            assert!(filter_needs(&app, filter).is_none(), "{filter}: no prompt (group hidden: {hide_group})");
-        }
-        assert!(menu(&mut app, "filter.blur.blurMore").is_err());
-        assert!(prompt(&app).is_none());
-        assert_eq!(past(&app), before, "nothing was rasterized");
-        assert_eq!(active_content(&app), "Type");
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+    let before = past(&app);
+    for filter in [BLUR, "filter.blur.blurMore", "filter.liquify"] {
+        assert!(!crate::menus::is_enabled(&app, filter), "{filter} stays grey");
+        assert!(filter_needs(&app, filter).is_none(), "{filter}: no prompt");
     }
+    assert!(menu(&mut app, "filter.blur.blurMore").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!(past(&app), before, "nothing was rasterized");
+    assert_eq!(active_content(&app), "Type");
 }
 
 /// The filter prompt offers Convert to Smart Object only where the filter runs as a smart filter

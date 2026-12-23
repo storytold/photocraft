@@ -461,6 +461,12 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Whether the menu row of `id` is live now.
+fn menu_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    rows.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(app, id), |i| i.enabled)
+}
+
 /// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
@@ -473,11 +479,12 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, chord) in representatives(h.state()) {
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read before each press: an earlier one may have hidden the layer, which greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -487,7 +494,6 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -520,7 +526,6 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, live) in displayed(h.state()) {
         if !live {
             continue;
@@ -529,6 +534,8 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read before each press: an earlier one may have hidden the layer, which greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -538,7 +545,6 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
