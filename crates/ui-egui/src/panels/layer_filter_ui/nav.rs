@@ -66,12 +66,24 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         return None;
     }
     let (layer, full) = target(app, step)?;
+    // An action being recorded keeps the navigation command, which plays on any document, not a select of this layer.
+    let recording = app.session.recording.target.take();
+    let steps = app.session.journal.len();
+    let mut failed = None;
     // Adding stops once every listed row is selected, as the engine's does with every row.
     if !(add && full) {
         let params = json!({"layer": layer.0, "mode": if add { "add" } else { "replace" }});
-        if let Err(error) = app.run_typed("layer.select", params) {
-            return Some(Err(error));
+        failed = app.run_typed("layer.select", params).err();
+    }
+    if let Some(recording) = recording {
+        app.session.journal.truncate(steps);
+        if failed.is_none() {
+            app.session.journal.push((id.to_string(), json!({})));
         }
+        app.session.recording.target = Some(recording);
+    }
+    if let Some(error) = failed {
+        return Some(Err(error));
     }
     let st = app.session.active()?;
     Some(Ok(json!({"layer": st.active_layer.map(|l| l.0), "selected": st.selected_layers().iter().map(|l| l.0).collect::<Vec<_>>()})))

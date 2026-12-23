@@ -321,6 +321,24 @@ fn a_recorded_action_has_no_step_for_the_deselection() {
     assert_eq!(stopped["steps"], 2, "the two New Layer steps: {stopped}");
 }
 
+/// A layer step the filter redirects to a listed row is recorded as the step itself, which plays on any document, not as
+/// a select of that layer by name.
+#[test]
+fn a_recorded_layer_step_keeps_the_navigation_command() {
+    let mut h = window("Top", pixel());
+    h.state_mut().run("actions.record", json!({"name": "Steps"})).unwrap();
+    let commands = ["layer.selectBelow", "layer.selectAbove", "layer.selectBottom", "layer.selectTop", "layer.addBelowToSelection"];
+    for command in commands {
+        h.state_mut().run(command, json!({})).unwrap();
+    }
+    assert_eq!(selected(h.state()), ["Bottom", "Top"], "the steps went to the listed rows, past SO");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let steps = &h.state().session.actions().list.actions()[0].steps;
+    let recorded: Vec<(&str, &Value)> = steps.iter().map(|step| (step.command.as_str(), &step.params)).collect();
+    let none = json!({});
+    assert_eq!(recorded, commands.map(|command| (command, &none)));
+}
+
 /// Under Isolate Layers a new layer stays selected, as in the reference application.
 #[test]
 fn a_new_layer_stays_selected_while_layers_are_isolated() {
