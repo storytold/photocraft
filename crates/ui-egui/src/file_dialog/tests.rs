@@ -1116,7 +1116,8 @@ fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     let linked = dir.path().join("linked.pcraft");
-    // An unknown layer is refused on the desktop path as the engine refuses it.
+    // A call that names a layer and no path reaches the desktop handler, which refuses an unknown layer with the engine's
+    // reason before it opens a picker.
     let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
     assert!(!err.is_empty());
     assert_eq!(files.open(), 0, "no picker for an unknown layer");
@@ -1127,6 +1128,27 @@ fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
         assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
     }
     assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_path() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    // A pixel layer on top is the active one: only the named layer can be what is exported.
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
+    assert_eq!(files.open(), 0);
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
+    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    // With a path the engine writes the file, and no picker opens.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("direct.pcraft");
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a, "path": out.to_str().unwrap()})).unwrap();
+    assert_eq!(files.open(), 0, "no picker when the call gives its path");
+    assert!(std::fs::metadata(&out).is_ok_and(|m| m.len() > 0));
 }
 
 #[test]

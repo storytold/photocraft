@@ -2650,7 +2650,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
     }
-    if !no_params(params) {
+    // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
+    // a `path` the engine writes it.
+    let named_export = id == "layer.smartObjects.exportContents" && params.get("path").is_none_or(Value::is_null);
+    if !no_params(params) && !named_export {
         return None;
     }
     if id == "file.export.layersToFiles"
