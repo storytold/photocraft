@@ -109,6 +109,10 @@ fn pasteboard_state_off_also_covers_a_stroke_held_back_by_the_tolerance() {
     off["pasteboardState"] = json!(false);
     click(&mut s, [-2, 16], off.clone()).unwrap();
     assert_eq!((steps(&s), pixels(&s)), (n, before.clone()));
+    // The starts a held press adds can lie on the canvas.
+    off["points"] = json!([[-2, 16], [11, 17]]);
+    stroke(&mut s, off.clone()).unwrap();
+    assert_eq!((steps(&s), pixels(&s)), (n, before.clone()), "held");
     off["tolerance"] = json!(0);
     click(&mut s, [-2, 16], off).unwrap();
     assert_ne!(pixels(&s), before, "the tolerance held it back");

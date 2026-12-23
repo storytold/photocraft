@@ -220,12 +220,27 @@ fn press_in_field_id() -> egui::Id {
 }
 
 /// Notes, before the pass handles its input, whether a primary press arrives while a text field has the keyboard:
-/// such a press ends the field's edit.
+/// such a press ends the field's edit, unless Enter or Escape earlier in the same input already did.
 pub(crate) fn note_press(ctx: &egui::Context, raw_input: &egui::RawInput) {
-    if raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. })) {
-        let editing = ctx.text_edit_focused();
+    let is_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. });
+    let ends_edit = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. });
+    if let Some(press) = raw_input.events.iter().position(is_press) {
+        let editing = ctx.text_edit_focused() && !raw_input.events.iter().take(press).any(ends_edit);
         ctx.data_mut(|data| data.insert_temp(press_in_field_id(), editing));
     }
+}
+
+/// Whether the press that starts now ended a text field's edit. Only the first press after [`note_press`] can have.
+fn take_ended_edit(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp(press_in_field_id())).unwrap_or(false)
+}
+
+/// Did the pointer stay beside the image for the whole stroke?
+fn stayed_beside_image(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
+    app.session.active().is_some_and(|st| {
+        let image = st.doc.bounds();
+        !stroke.points.iter().any(|&[x, y, _]| image.contains(x.floor() as i32, y.floor() as i32))
+    })
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
@@ -500,7 +515,6 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.clear = clear;
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
-    stroke.ended_edit = app.ctx().data(|data| data.get_temp(press_in_field_id())).unwrap_or(false);
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
     // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
     let refused = |behind| photocraft_engine::brush_cmds::refuses_stroke_mode(&app.session, &json!({"target": paint_target(app)}), behind);
@@ -582,9 +596,14 @@ impl CanvasTool for PaintTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Self { scope, state } = self;
         scope.with_app(|app| {
+            let ended_edit = take_ended_edit(app.ctx());
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
-            begin(app, state, pointer, at, cx)
+            let action = begin(app, state, pointer, at, cx);
+            if let Some(stroke) = state.stroke.as_mut() {
+                stroke.ended_edit = ended_edit;
+            }
+            action
         })
     }
 
@@ -708,7 +727,8 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.background_mouse_line = line.mouse;
             }
             // Such a click beside the image only commits the value; the engine knows whether the stroke painted (#27170).
-            if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() {
+            if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() && stayed_beside_image(app, &stroke)
+            {
                 stroke.history_params = Some(json!({"pasteboardState": false}));
             }
             super::strokes::finish(app, stroke);

@@ -457,8 +457,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // and so does one on the pasteboard (#27170).
     let on_canvas = |&[x, y, _]: &[f32; 3]| canvas.contains(x.floor() as i32, y.floor() as i32);
     let on_pasteboard = !pts.iter().any(on_canvas);
-    // `pasteboardState: false`: such a stroke adds no state, also when the tolerance alone holds it back.
-    let stateless = on_pasteboard && p.get("pasteboardState").and_then(Value::as_bool) == Some(false);
+    // `pasteboardState: false`: a stroke that writes nothing adds no state, also when the tolerance alone holds it
+    // back. The caller judges the pointer's own path: a held press adds stroke starts that can lie on the canvas.
+    let stateless = p.get("pasteboardState").and_then(Value::as_bool) == Some(false);
     let mut nothing_written = false;
     let dmg = run_stroke(s, "Art History Brush", id, p, |doc, surf, sel, lock| {
         // Not measured with a selection or Lock Transparency, which the Background always has.

@@ -113,6 +113,67 @@ fn a_fast_pasteboard_click_that_commits_a_value_only_commits() {
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n));
 }
 
+/// Sends the events at `pos` in one pass: a key press for `Some(key)`, a primary press and release for `None`.
+fn in_one_pass(h: &mut H, pos: Pos2, inputs: &[Option<Key>]) {
+    h.hover_at(pos);
+    h.run_steps(1);
+    for input in inputs {
+        for pressed in [true, false] {
+            h.input_mut().events.push(match *input {
+                Some(key) => egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE },
+                None => egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            });
+        }
+    }
+    h.run_steps(4);
+}
+
+/// Only the first press can end the edit.
+#[test]
+fn a_second_click_in_the_same_pass_is_a_stroke() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
+    in_one_pass(&mut h, pos, &[None, None]);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
+}
+
+/// Enter ended the edit, so the click after it is a stroke.
+#[test]
+fn a_click_after_enter_in_the_same_pass_is_a_stroke() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
+    in_one_pass(&mut h, pos, &[Some(Key::Enter), None]);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
+}
+
+/// A held press starts new strokes around the pointer, here some on the image, where the tolerance holds them back.
+#[test]
+fn a_held_press_beside_the_image_that_commits_a_value_keeps_the_undone_steps() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.ui.tool_options.art_history_area = 50.0;
+    app.ui.tool_options.art_history_tolerance = 100.0;
+    for color in ["#2030c0", "#c03020"] {
+        app.run("edit.fill", json!({"color": color})).unwrap();
+    }
+    assert!(app.session.undo());
+    let n = steps(&h);
+    draft(&mut h, "Opacity", "30");
+    let pos = crate::canvas::testing::to_screen(h.state(), [-2.0, 24.0]);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(40);
+    }
+    assert_eq!(steps(&h), n);
+    assert!(h.state_mut().session.redo());
+}
+
 #[test]
 fn a_drag_from_the_pasteboard_that_commits_a_value_still_paints_the_image() {
     let mut h = harness();
