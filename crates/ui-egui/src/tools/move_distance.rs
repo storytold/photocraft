@@ -118,7 +118,8 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
     Some((rect(r), rect([r[0] + d[0], r[1] + d[1], r[2] + d[0], r[3] + d[1]])))
 }
 
-/// Bounds of the single selected layer at actual size, independent of the hover measurement's target.
+/// Common bounds of the selected layers at actual size, independent of the hover measurement's target. `None` when
+/// only the Background is selected.
 fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui::Id, hover: egui::Pos2) -> Option<egui::Rect> {
     if app.ui.tool != Tool::Move
         || !app.ui.view.shows(app.active_show().smart_guides)
@@ -133,11 +134,6 @@ fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui
         return None;
     }
     let st = app.session.active()?;
-    let [layer] = st.selected_layers() else { return None };
-    if st.doc.is_background(*layer) {
-        return None;
-    }
-
     let ppp = space.pixels_per_point;
     let actual_size = |zoom: f64| (zoom * f64::from(ppp) - 1.0).abs() <= 1e-8;
     // Keep the measured 100% upright case, on displays with any interface scale.
