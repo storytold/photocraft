@@ -267,7 +267,8 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     .place(Place::anchored(Anchor::Response, Side::Below, Align::Start))
                     .resize_edges(side.union(ResizeEdges::BOTTOM))
                     .resize_corners_only()
-                    .size(DEFAULT_SIZE)
+                    // Placed by the size it opens at, so its start corner is under the icon in both reading directions.
+                    .opening_size(DEFAULT_SIZE)
                     .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
                     .bounds(bounds)
             })
