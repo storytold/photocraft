@@ -204,9 +204,8 @@ fn keep_ring(doc: &mut Document, area: DRect, canvas: DRect, factor: u32) {
     }
     // The texels along the canvas's edge reach under it.
     let margin = i32::try_from(factor).unwrap_or(i32::MAX).saturating_mul(2);
-    let inner =
-        DRect::new(canvas.x0.saturating_add(margin), canvas.y0.saturating_add(margin), canvas.x1.saturating_sub(margin), canvas.y1.saturating_sub(margin));
-    let keep = if inner.x0 < inner.x1 && inner.y0 < inner.y1 { ring(area, inner) } else { vec![area] };
+    let grown = |r: DRect| DRect::new(r.x0.saturating_sub(margin), r.y0.saturating_sub(margin), r.x1.saturating_add(margin), r.y1.saturating_add(margin));
+    let keep: Vec<DRect> = ring(area, canvas).into_iter().map(|band| grown(band).intersect(&area)).collect();
     let cut = |surface: &mut Surface| {
         let mut out = Surface::with_default(surface.format(), &surface.default_pixel());
         let shown = |at: DRect| keep.iter().any(|part| !part.intersect(&at).is_empty());
