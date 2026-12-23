@@ -857,6 +857,29 @@ fn an_edge_points_inward_handle_stays_when_the_edge_turns() {
 }
 
 #[test]
+fn a_smooth_handle_dragged_off_its_point_puts_the_opposite_one_straight_across() {
+    let w = two_by_two();
+    let mesh = w.mesh.clone().unwrap();
+    let start = from_centre(&mesh, 25);
+    let on_point = w.drag_handle(&mesh, 25, [-start[0], -start[1]]).unwrap();
+    assert_eq!(on_point.points[25], on_point.points[24]);
+    assert_eq!(on_point.points[23], mesh.points[23], "nothing to turn to");
+    let out = w.drag_handle(&on_point, 25, [0.0, -40.0]).unwrap();
+    let length = from_centre(&mesh, 23);
+    assert!(near(from_centre(&out, 25), [0.0, -40.0], 1e-9));
+    assert!(near(from_centre(&out, 23), [0.0, length[0].hypot(length[1])], 1e-9), "{:?}", from_centre(&out, 23));
+}
+
+#[test]
+fn very_long_handles_turn_without_collapsing() {
+    let mesh = BezierMesh::identity([-1e155, -1e155, 1e155, 1e155], 2, 2);
+    let out = mesh.with_dragged_handle(25, [0.0, -4e154], false).unwrap();
+    let (a, b, before) = (from_centre(&out, 25), from_centre(&out, 23), from_centre(&mesh, 23));
+    assert!((b[0].hypot(b[1]) / before[0].hypot(before[1]) - 1.0).abs() < 1e-9, "the opposite handle keeps its length: {b:?}");
+    assert!((a[0] / b[0] - a[1] / b[1]).abs() < 1e-9 && a[0] / b[0] < 0.0, "and lies opposite: {a:?} {b:?}");
+}
+
+#[test]
 fn a_corners_handles_move_alone_and_converting_back_puts_them_on_one_line() {
     let w = two_by_two().with_converted_anchor(24).unwrap();
     assert!(w.is_corner(24) && w.mesh == two_by_two().mesh, "smooth to corner moves nothing");

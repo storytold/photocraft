@@ -58,6 +58,18 @@ fn a_corner_outlives_other_splits_and_goes_with_its_own_line() {
     assert!(removed.corners.is_empty(), "its line is gone: {:?}", removed.corners);
 }
 
+#[test]
+fn another_grid_size_keeps_a_corner_that_is_still_on_a_split_line() {
+    let mut s = session();
+    let corner = run(&mut s, ID, &grid(2), [400.0, 300.0]);
+    let mut resize = |n: usize| -> Warp {
+        let r = s.execute("edit.transform.warpGrid", json!({"warp": corner, "size": n})).unwrap();
+        serde_json::from_value(r["warp"].clone()).unwrap()
+    };
+    assert_eq!(resize(4).corners, corner.corners);
+    assert!(resize(3).corners.is_empty(), "no line of a 3 x 3 grid runs through the centre");
+}
+
 /// [`session`] with the layer made a smart object whose warp has one handle of its inner split point pulled up.
 fn warped_smart_object() -> Session {
     let mut s = session();
@@ -122,4 +134,17 @@ fn a_warp_without_a_split_point_is_refused() {
     ] {
         assert!(s.execute(ID, p.clone()).is_err(), "{p}");
     }
+}
+
+#[test]
+fn options_of_an_inline_warp_are_refused_on_a_smart_object() {
+    let mut s = warped_smart_object();
+    let before = stored(&s);
+    for (key, value) in [("grid", json!([3, 3])), ("rect", json!(BOX)), ("_pickedAnchor", json!(24))] {
+        let mut args = json!({"at": [400, 300]});
+        args[key] = value;
+        let err = s.execute(ID, args).unwrap_err();
+        assert!(err.to_string().contains(&format!("`{key}` requires an inline warp")), "{err}");
+    }
+    assert_eq!(stored(&s), before);
 }
