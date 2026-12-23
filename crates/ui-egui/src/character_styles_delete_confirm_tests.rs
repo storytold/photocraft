@@ -231,6 +231,39 @@ fn an_answer_after_the_document_changed_deletes_nothing() {
     }
 }
 
+/// A playing timeline sets its frame all the time: that moves the document's revision and no style.
+#[test]
+fn yes_deletes_while_a_timeline_plays() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness();
+    h.state_mut().run("timeline.create", json!({"duration": 10, "fps": 30.0})).unwrap();
+    pick(&mut h, &["Loud", "Quiet"]);
+    trash(&mut h);
+    assert!(asks(&h, DELETE_SELECTED));
+    let revision = |h: &AppHarness| h.state().session.active().unwrap().revision;
+    let asked = revision(&h);
+    h.state_mut().run("timeline.setFrame", json!({"frame": 5})).unwrap();
+    assert_ne!(revision(&h), asked);
+    press(&mut h, Key::Enter);
+    assert_eq!(names(&h), ["Plain"]);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
+/// The panel keeps its picked row when another document comes to the front.
+#[test]
+fn a_picked_style_the_document_lacks_is_refused_without_a_question() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness();
+    pick(&mut h, &["Plain"]);
+    h.state_mut().run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    h.run_steps(4);
+    trash(&mut h);
+    assert!(!h.state().dialog_open());
+    assert!(h.state().ui.status_error, "the status bar says why");
+    let counts: Vec<usize> = h.state().session.documents().iter().map(|st| st.doc.text_styles.character.len()).collect();
+    assert_eq!(counts, [3, 0]);
+}
+
 #[test]
 fn it_asks_during_a_text_edit_and_its_keys_stay_out_of_the_text() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
