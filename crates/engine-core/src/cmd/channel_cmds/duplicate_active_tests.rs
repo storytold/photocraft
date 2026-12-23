@@ -121,6 +121,20 @@ fn two_copies_with_one_coalesce_key_are_one_state_and_undo_brings_the_earlier_ch
     assert_eq!(view(&s).target, before.target, "the channel active before the first copy");
 }
 
+/// Two moves that share one state: redo makes both changes to the view, not only the first.
+#[test]
+fn redo_of_a_joined_state_keeps_the_target_on_its_channel() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "Saved"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for to in [1, 0] {
+        s.execute("channel.move", json!({"channel": "Ink", "to": to, "coalesce": "order"})).unwrap();
+    }
+    assert_eq!((names(&s), s.active().unwrap().history.past_len()), (vec!["Ink".to_owned(), "Saved".to_owned()], steps + 1));
+    assert!(s.undo() && s.redo());
+    assert_eq!(view(&s).target, ChannelTarget::Alpha(1), "Saved is still the active channel");
+}
+
 /// Copying into another document changes what is active in neither.
 #[test]
 fn a_copy_in_another_document_is_not_made_active() {
