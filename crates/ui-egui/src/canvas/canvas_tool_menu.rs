@@ -4,7 +4,7 @@
 //! The menu is state in `UiState::canvas_tool_menu`; [`run`] shows it on the framework's menu layer
 //! every pass.
 
-use craft::behavior::{IconId, PointerButton, PressPhase};
+use craft::behavior::{CanvasView, IconId, PointerButton, PressPhase};
 use craft::draw::ui::crop::{CROP_RATIOS, CROP_SIZES, CropBarWords, CropPresetChoice, CropRatio, CropSettings, CropSizeFields};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasOutput, ContextRequest, ContextSource, MomentaryTool, ToolHostResponse};
@@ -1547,31 +1547,35 @@ fn point_menu(tool: Tool) -> bool {
 /// The path part under screen point `at` for a Freeform Pen right-click (#12837). That tool draws no path overlay, so
 /// its right-click brings no part along: the part is looked up as the overlay's press would take it, so the menu gets
 /// the same point entry as the anchor tools'.
-fn freeform_pen_hit(app: &PhotocraftApp, tool: Tool, at: Pos2) -> Option<(PathRef, BezierHit)> {
+fn freeform_pen_hit(app: &PhotocraftApp, tool: Tool, view: &CanvasView, at: Pos2) -> Option<(PathRef, BezierHit)> {
     if tool != Tool::FreeformPen {
         return None;
     }
-    overlay_hit(app, at)
+    overlay_hit(app, craft::draw::ui::BezierTool::Direct, view, at)
 }
 
-/// The path part under screen point `at`, as the path overlay's press would take it.
-fn overlay_hit(app: &PhotocraftApp, at: Pos2) -> Option<(PathRef, BezierHit)> {
-    use craft::draw::ui::{BezierOverlay, BezierTool, HandlesShown};
-    let view = crate::canvas::document_display::active_view(app)?;
-    let (paths, _) = crate::direct_select::edit_paths(app, BezierTool::Direct);
-    let selection = crate::direct_select::selection(app, BezierTool::Direct);
+/// The path part under screen point `at` of the canvas showing `view`, among the paths the overlay
+/// edits with `bezier`, as its press would take it.
+fn overlay_hit(app: &PhotocraftApp, bezier: craft::draw::ui::BezierTool, view: &CanvasView, at: Pos2) -> Option<(PathRef, BezierHit)> {
+    use craft::draw::ui::{BezierOverlay, HandlesShown};
+    let (paths, _) = crate::direct_select::edit_paths(app, bezier);
+    let selection = crate::direct_select::selection(app, bezier);
     let reach = craft::ui::runtime::env::Env::root_hit_reach(app.ctx());
-    let hit = BezierOverlay::hit_test(&paths, &selection, HandlesShown::Selected, &view, at, reach)?;
+    let hit = BezierOverlay::hit_test(&paths, &selection, HandlesShown::Selected, view, at, reach)?;
     Some((PathRef::from_key(hit.path())?, hit))
 }
 
 /// The Pen's Auto Add/Delete overlay leaves the two ends of an open subpath to the path being
-/// drawn, so it reports no hit on them: the end anchor under a right-click is looked up here.
-fn pen_end_hit(app: &PhotocraftApp, tool: Tool, at: Pos2) -> Option<(PathRef, BezierHit)> {
+/// drawn, so it reports no hit on them: the end anchor under a right-click is looked up here, among
+/// the paths that overlay edits and only while paths are shown.
+fn pen_end_hit(app: &PhotocraftApp, tool: Tool, view: &CanvasView, at: Pos2) -> Option<(PathRef, BezierHit)> {
     if tool != Tool::Pen || !app.ui.tool_options.pen_auto_add_delete {
         return None;
     }
-    let (target, hit) = overlay_hit(app, at)?;
+    if !crate::vector_ui::overlay::paths_shown(app, app.session.active().map(|st| st.doc.id)) {
+        return None;
+    }
+    let (target, hit) = overlay_hit(app, craft::draw::ui::BezierTool::AutoAddDelete, view, at)?;
     let BezierHit::Anchor { knot, .. } = hit else { return None };
     let path = crate::direct_select::path_of(app, &target)?;
     let sub = path.subpaths.get(knot.subpath)?;
@@ -1647,12 +1651,13 @@ fn pen_point_allowed(app: &PhotocraftApp, target: PathRef, hit: &BezierHit) -> b
         BezierHit::Segment { segment, .. } => segment.subpath,
         _ => return false,
     };
-    let Some(closed) = crate::direct_select::path_of(app, &target).and_then(|path| path.subpaths.get(subpath).map(|sub| sub.closed)) else {
-        return false;
-    };
+    let Some(path) = crate::direct_select::path_of(app, &target) else { return false };
+    let Some(closed) = path.subpaths.get(subpath).map(|sub| sub.closed) else { return false };
+    // The engine refuses to delete the Work Path's only anchor, so that one gets no row.
+    let only_work_anchor = target == PathRef::Work && path.subpaths.iter().map(|sub| sub.knots.len()).sum::<usize>() <= 1;
     let ds = &app.ui.direct_selection;
     let anchors_selected = ds.target == Some(target) && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
-    closed || (matches!(target, PathRef::Work | PathRef::Saved(_)) && !anchors_selected)
+    closed || (matches!(target, PathRef::Work | PathRef::Saved(_)) && !anchors_selected && !only_work_anchor)
 }
 
 /// The Pen's point entry for `hit`: the anchor tools' ([`point_at`]), except that an inner anchor
@@ -2290,10 +2295,19 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
 /// canvas's router (`paint_mouse::context_popup`) what opens, then opens it. `false` when nothing
 /// opens.
 pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
-    open_at_from(app, tool, mods, at, doc, point, ContextSource::Pointer)
+    open_at_from(app, tool, mods, at, doc, point, (ContextSource::Pointer, None))
 }
 
-fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
+fn open_at_from(
+    app: &mut PhotocraftApp,
+    tool: Tool,
+    mods: Mods,
+    at: Pos2,
+    doc: [f64; 2],
+    point: Option<(PathRef, BezierHit)>,
+    // What asked, and the view of the canvas it asked on: `None` is the active document's main canvas.
+    (source, view): (ContextSource, Option<CanvasView>),
+) -> bool {
     use crate::paint_mouse::ContextPopup;
     // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
     // Command / Ctrl keep the layer picker, as for every tool. Outside the image it was not measured,
@@ -2304,6 +2318,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
     }
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => {
+            // The Freeform Pen, and the Pen on an open path's end, bring no part along: look it up in the clicked view.
+            let point = point.or_else(|| {
+                let view = view.or_else(|| crate::canvas::document_display::active_view(app))?;
+                freeform_pen_hit(app, tool, &view, at).or_else(|| pen_end_hit(app, tool, &view, at))
+            });
             let opened = open(app, tool, kind, at, doc, point);
             if opened
                 && crate::layer_pick_ui::selection_isolate(tool, mods)
@@ -2452,7 +2471,6 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             if shape_tool_menu(tool) && !shape_menu_measured(app, tool, doc) {
                 return false;
             }
-            let point = point.or_else(|| freeform_pen_hit(app, tool, at)).or_else(|| pen_end_hit(app, tool, at));
             capture(app, &mut menu, doc, point);
             // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
             // Size, whatever its Sample setting (#11747). Picking a row later copies this colour.
@@ -3062,7 +3080,7 @@ pub(crate) fn run(
             && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
-            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source)
+            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, (request.source, Some(view)))
                 && let Some(key) = other_view_of_active(app, canvas.response.id)
                 && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
                 && menu.tool == Tool::Eyedropper

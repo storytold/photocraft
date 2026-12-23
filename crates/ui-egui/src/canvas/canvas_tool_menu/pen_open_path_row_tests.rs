@@ -74,3 +74,55 @@ fn an_open_path_with_a_selected_anchor_keeps_the_plain_list() {
     assert!(h.state().ui.canvas_tool_menu.is_some(), "the path menu is open");
     assert!(h.query_by_label("Add Anchor Point").is_none() && h.query_by_label("Delete Anchor Point").is_none());
 }
+
+/// A Pen right-click at `at` opens the path menu with no anchor row on top.
+fn assert_plain_list(app: Box<PhotocraftApp>, at: [f32; 2]) {
+    let mut h = harness(app);
+    let p = screen_of(h.state(), at);
+    right_click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().ui.canvas_tool_menu.is_some(), "the path menu is open");
+    assert!(h.query_by_label("Add Anchor Point").is_none() && h.query_by_label("Delete Anchor Point").is_none());
+}
+
+/// [`open_path`] with a Work Path of one open subpath through `knots`.
+fn with_work_path(knots: serde_json::Value) -> Box<PhotocraftApp> {
+    let mut app = open_path();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": knots}]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    app
+}
+
+#[test]
+fn a_hidden_work_paths_end_keeps_the_plain_list() {
+    let mut app = with_work_path(json!([[100, 400], [300, 400]]));
+    let doc = &app.session.active().unwrap().doc;
+    let hidden = doc.work_path.clone().map(|path| (doc.id.0, path));
+    app.ui.hidden_work_path = hidden;
+    assert_plain_list(app, [100.0, 400.0]);
+}
+
+#[test]
+fn an_open_paths_end_keeps_the_plain_list_with_target_path_off() {
+    let mut app = open_path();
+    app.ui.view.show.target_path = false;
+    assert_plain_list(app, [100.0, 100.0]);
+}
+
+#[test]
+fn the_work_paths_only_anchor_gets_no_delete_row() {
+    let mut app = with_work_path(json!([[100, 400]]));
+    app.ui.selected_path = Some("work".into());
+    assert_plain_list(app, [100.0, 400.0]);
+}
+
+#[test]
+fn an_end_is_looked_up_in_the_view_that_was_clicked() {
+    let mut h = harness(open_path());
+    let mut view = crate::canvas::document_display::active_view(h.state()).unwrap();
+    view.center.x += 60.0;
+    let at = view.to_screen(craft::behavior::kurbo::Point::new(100.0, 100.0));
+    let asked = (craft::ui::canvas::ContextSource::Pointer, Some(view));
+    assert!(super::open_at_from(h.state_mut(), Tool::Pen, craft::keymap::Mods::NONE, at, [100.0, 100.0], None, asked));
+    let point = h.state().ui.canvas_tool_menu.as_ref().and_then(|menu| menu.point.as_ref());
+    assert!(point.is_some_and(|(command, params, _)| command == "path.deleteAnchor" && params["knot"] == 0), "{point:?}");
+}
