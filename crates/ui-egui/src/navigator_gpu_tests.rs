@@ -4,6 +4,7 @@
 
 use crate::PhotocraftApp;
 use crate::canvas::document_windows;
+use crate::render_path::CpuReason;
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
@@ -135,7 +136,10 @@ fn a_mirrored_view_beside_a_plain_one_keeps_one_render_path() {
         for _ in 0..4 {
             h.run_steps(1);
             let app = h.state();
-            assert_eq!(app.render_path.current(doc.0).is_none(), on_gpu, "the front view's path: {:?}", app.render_path.current(doc.0));
+            // A software adapter (CI's runners) runs the GPU canvas too and is then the reason named.
+            let reason = app.render_path.current(doc.0);
+            let gpu_canvas = matches!(reason, None | Some(CpuReason::SoftwareAdapter));
+            assert_eq!(gpu_canvas, on_gpu, "the front view's path: {reason:?}");
             assert_eq!(app.navigator_gpu.contains_key(&doc), on_gpu, "the Navigator follows the front view");
         }
         assert_eq!(h.state().render_path.history().count(), changes, "repaints change nothing");
