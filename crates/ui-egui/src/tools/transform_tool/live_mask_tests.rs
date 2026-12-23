@@ -384,3 +384,16 @@ fn a_large_lone_mask_keeps_the_grey_preview_without_workers() {
     assert_eq!(key, vacated, "no live frame");
     assert!(!running(&app) && !live_mask_drawn(&app), "the grey values show instead");
 }
+
+/// #29102 review: a blur layer above spreads what the moving mask changes past the box.
+#[test]
+fn a_mask_moving_beneath_a_blur_layer_redraws_the_blurs_reach() {
+    let mut app = masked_app(false);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.newFilterLayer.blur.gaussianBlur", json!({"radius": 4})).unwrap();
+    app.run("layer.select", json!({"layer": layer.0})).unwrap();
+    app.sync_views();
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    redraws_all_that_changes(&mut app, (6.0, 0.0), (2.0, 0.0), (28, 16));
+}
