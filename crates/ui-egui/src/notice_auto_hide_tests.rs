@@ -35,14 +35,17 @@ fn frame_after(h: &mut H, seconds: f64) {
     h.input_mut().time = None;
 }
 
-/// Whether the notice is up: waiting for its first frame, or a card.
-fn noticed(h: &H) -> bool {
-    crate::notices::shown(h.state(), &h.ctx).iter().any(|(title, ..)| title == TITLE)
-}
-
 /// Whether the notice is a card in the window.
 fn on_screen(h: &H) -> bool {
-    noticed(h) && !h.state().ui.notices.iter().any(|notice| notice.title == TITLE)
+    let waits = h.state().ui.notices.iter().any(|notice| notice.title == TITLE);
+    !waits && crate::notices::shown(h.state(), &h.ctx).iter().any(|(title, ..)| title == TITLE)
+}
+
+/// Quick frames, for as long as a new card takes to appear and start its countdown.
+fn let_it_appear(h: &mut H) {
+    for _ in 0..5 {
+        frame_after(h, 0.1);
+    }
 }
 
 /// Posts the notice in a frame that comes after `idle` seconds, from a command that runs for `ran` seconds.
@@ -50,7 +53,6 @@ fn notice_from_command(h: &mut H, idle: f64, ran: f64) {
     crate::notices::post(h.state_mut(), TITLE, vec!["The file is cut short".into()], craft::theme::variant::Tone::Neutral, None);
     frame_after(h, idle);
     frame_after(h, ran);
-    h.run_steps(2);
 }
 
 #[test]
@@ -63,26 +65,46 @@ fn a_notice_keeps_its_whole_delay_after_a_long_command_or_a_long_idle() {
                 let mut h = app_harness(true, delay);
                 notice_from_command(&mut h, idle, ran);
                 assert!(on_screen(&h), "{case}: the notice is shown");
-                frame_after(&mut h, seconds * 0.6);
+                let_it_appear(&mut h);
+                frame_after(&mut h, seconds * 0.5);
                 assert!(on_screen(&h), "{case}: neither the idle time nor the command counts against its delay");
                 frame_after(&mut h, seconds * 0.6);
-                assert!(!noticed(&h), "{case}: it still hides once its delay is over");
+                assert!(!on_screen(&h), "{case}: it still hides once its delay is over");
             }
         }
     }
 }
 
-/// The next command starts in the frame after the one that posted the notice.
+/// The next commands start while the notice still fades in, `quick` frames after the one that posted it.
 #[test]
 fn a_notice_keeps_its_whole_delay_after_commands_in_a_row() {
-    let mut h = app_harness(true, 6);
-    crate::notices::post(h.state_mut(), TITLE, Vec::new(), craft::theme::variant::Tone::Neutral, None);
-    for ran in [0.02, 20.0, 20.0, 20.0] {
-        frame_after(&mut h, ran);
+    for quick in 1..4 {
+        let mut h = app_harness(true, 6);
+        crate::notices::post(h.state_mut(), TITLE, Vec::new(), craft::theme::variant::Tone::Neutral, None);
+        for _ in 0..quick {
+            frame_after(&mut h, 0.02);
+        }
+        frame_after(&mut h, 20.0);
+        frame_after(&mut h, 20.0);
+        let_it_appear(&mut h);
+        frame_after(&mut h, 4.0);
+        assert!(on_screen(&h), "{quick} quick frames: neither command counts against its delay");
     }
-    h.run_steps(2);
-    frame_after(&mut h, 4.0);
-    assert!(on_screen(&h), "none of the commands counts against its delay");
+}
+
+/// A slow document takes a third of a second a frame: the notice shows at once and still hides by itself.
+#[test]
+fn a_notice_shows_and_hides_while_every_frame_is_slow() {
+    for auto_hide in [true, false] {
+        let mut h = app_harness(auto_hide, 1);
+        crate::notices::post(h.state_mut(), TITLE, Vec::new(), craft::theme::variant::Tone::Neutral, None);
+        frame_after(&mut h, 0.33);
+        assert!(on_screen(&h), "auto-hide {auto_hide}: shown on the first frame");
+        for _ in 0..8 {
+            frame_after(&mut h, 0.33);
+        }
+        assert_eq!(on_screen(&h), !auto_hide, "auto-hide {auto_hide}: after 2.6 s of a 1 s delay");
+    }
 }
 
 #[test]
