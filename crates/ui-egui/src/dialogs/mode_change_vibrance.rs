@@ -17,7 +17,9 @@ struct ModeChange {
 
 pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
-    if !mode_change_warns_about_vibrance(&state.doc, command) {
+    // Grayscale of one active channel flattens, and asks its own questions (#29064).
+    let one_channel = command == "image.mode.grayscale" && photocraft_engine::color_cmds::grayscale_keeps_one_channel(state);
+    if one_channel || !mode_change_warns_about_vibrance(&state.doc, command) {
         return None;
     }
     let prompt = StandardPrompt::custom(tl!("Changing modes will discard an adjustment layer; change mode anyway?"))
