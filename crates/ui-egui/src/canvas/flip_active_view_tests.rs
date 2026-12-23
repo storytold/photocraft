@@ -92,3 +92,13 @@ fn a_flip_stays_with_its_view_in_a_floating_window_and_with_its_document() {
     activate(&mut h, second);
     assert!(mirrored(&h, second) && checked(&h), "the flip moved to the tab with its view");
 }
+
+/// `ui.window.open` opens its window through a command of its own.
+#[test]
+fn a_window_opened_by_automation_starts_unmirrored() {
+    let mut h = app_with_document();
+    invoke(&mut h, FLIP);
+    invoke(&mut h, "window.newWindowForDocument");
+    let window = h.state().ui.windows.last().expect("the window opened");
+    assert!(!window.view.flip_horizontal && checked(&h), "the new window is unmirrored, the view it came from still is");
+}
