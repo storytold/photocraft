@@ -368,3 +368,19 @@ fn a_mask_moving_past_the_canvas_redraws_the_shadow_inside_it() {
     begin(&mut app, &gpu_ctx()).unwrap();
     redraws_all_that_changes(&mut app, (-20.0, 10.0), (0.0, 20.0), (34, 16));
 }
+
+/// #29102 review: without workers (the web build) a large mask's frames would stall every drag step,
+/// so its moved box keeps the grey preview and builds nothing.
+#[test]
+fn a_large_lone_mask_keeps_the_grey_preview_without_workers() {
+    let mut app = masked_app(false);
+    app.session.set_cooperative_jobs(true);
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    all_in_background(&mut app);
+    move_box(&mut app, 6.0, 0.0);
+    let vacated = preview_key(open(&app).id);
+    let (_, key) = crate::canvas::display_doc(&mut app, 0);
+    assert_eq!(key, vacated, "no live frame");
+    assert!(!running(&app) && !live_mask_drawn(&app), "the grey values show instead");
+}

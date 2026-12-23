@@ -4,14 +4,15 @@
 
 use std::collections::VecDeque;
 
-use super::preview::PendingPreview;
+use super::preview::{PendingPreview, builds_off_thread};
 use super::{Arc, DocId, Document, Homography, Interpolation, LayerContent, LayerId, PhotocraftApp, json, preview_key};
 
 /// Preview keys of the live frames: `LIVE_MASK_BASE | id`.
 const LIVE_MASK_BASE: u64 = 1 << 43;
 
 /// A mask moving at most this many pixels builds its live frames on the UI thread, in a few
-/// milliseconds; a larger one in a background job (about 250 ms a frame at 24 MP).
+/// milliseconds; a larger one in a background job (about 250 ms a frame at 24 MP). Without workers
+/// (the web build) a larger one keeps the grey preview, whose drag builds nothing.
 const LIVE_MASK_SYNC_PIXELS: u64 = 1 << 20;
 
 /// How many frames' areas are kept for [`live_mask_damage`]: a canvas further behind redraws whole.
@@ -49,7 +50,7 @@ impl LiveMask {
 
 /// The document to show while a lone layer mask's box is open, built again only when the box or the
 /// Nearest Neighbor choice changes. `None` for other sessions, or when the frame can't be built (past
-/// the transform budget, a degenerate box): the canvas then shows the mask vacated under its grey values.
+/// the transform budget, a degenerate box, a large mask without workers): the canvas then shows the mask vacated under its grey values.
 pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let frame = app.frame;
     app.transform_preview.as_mut()?.live_mask.as_mut()?.drawn = frame;
@@ -85,6 +86,8 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     if cost <= live.sync_limit {
         let moved = build(&|| false).ok();
         show(app, want, moved);
+    } else if !builds_off_thread(app) {
+        show(app, want, None);
     } else {
         let ctx = app.ctx().clone();
         let job = PendingPreview::new(app, &ctx, live.revision, build);

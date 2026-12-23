@@ -126,6 +126,11 @@ pub(super) struct PendingPreview<T = Prepared> {
     pub(super) revision: u64,
 }
 
+/// Whether a [`PendingPreview`] builds on a worker. The web build has none: there it runs inside a frame.
+pub(super) fn builds_off_thread(app: &PhotocraftApp) -> bool {
+    !app.session.cooperative_jobs() && !cfg!(target_arch = "wasm32")
+}
+
 impl<T: Send + 'static> PendingPreview<T> {
     pub(super) fn new(
         app: &PhotocraftApp,
@@ -145,11 +150,11 @@ impl<T: Send + 'static> PendingPreview<T> {
                 repaint.request_repaint();
             }
         });
-        let inline = if app.session.cooperative_jobs() || cfg!(target_arch = "wasm32") {
-            Some(build)
-        } else {
+        let inline = if builds_off_thread(app) {
             app.framework.host().jobs().spawn("transform-preview", build);
             None
+        } else {
+            Some(build)
         };
         ctx.request_repaint();
         Self { result, inline, cancel, revision, frame: ctx.cumulative_frame_nr() }
