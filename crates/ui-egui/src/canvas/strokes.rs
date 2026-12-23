@@ -665,7 +665,10 @@ fn begin_live_stroke_seeded(app: &mut PhotocraftApp, d: &PaintStroke, seed: Opti
 /// the pass's moves, and again at the release; a second call in a pass with no new points feeds
 /// nothing.
 pub(super) fn feed_live_stroke(app: &mut PhotocraftApp, stroke: &PaintStroke) {
-    feed_live_stroke_waiting(app, stroke, LIVE_STROKE_WAIT);
+    // Still on the last frame's points, the stroke won't catch up in this one: don't wait longer.
+    let behind = app.live_stroke.as_ref().is_some_and(|l| l.paint.painting());
+    let rest_ms = if behind { 0.0 } else { app.slow_frames.rest_ms(app.perf.stage.t) };
+    feed_live_stroke_waiting(app, stroke, live_stroke_wait(rest_ms));
 }
 
 /// [`feed_live_stroke`], waiting at most `wait` for the stroke to paint (tests: not at all, to
@@ -698,8 +701,13 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
 /// brush is done well within it and shows them in the same frame, as when it painted on the UI
 /// thread; a heavy one shows them in a later frame instead of holding this one up. Tests wait for
 /// every step, so they see each one.
-const LIVE_STROKE_WAIT: std::time::Duration = if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(LIVE_STROKE_WAIT_MS) };
-const LIVE_STROKE_WAIT_MS: u64 = 6;
+///
+/// A step that misses the wait shows a whole frame later. So where frames are slow anyway
+/// (`rest_ms`, [`crate::frame_stages::SlowFrames::rest_ms`]) the wait is up to half of one. The
+/// upper limit keeps a heavy brush from freezing the cursor.
+fn live_stroke_wait(rest_ms: f64) -> std::time::Duration {
+    if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_secs_f64((rest_ms / 2.0).clamp(6.0, 200.0) / 1000.0) }
+}
 
 /// Record painted steps on the live stroke. A failed one says why on the status bar and drops the
 /// live stroke (the commit then renders the stroke itself), except the Mixer Brush's, which keeps
@@ -915,11 +923,15 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
 pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
+    // All of it is the frame's stroke time: waiting for the stroke's thread, points it hasn't
+    // painted yet and the commit. Set, not added to: a feed in here has counted itself already.
+    let (started, before) = (crate::gpu_canvas::now_ms(), app.perf.stage.stroke_ms);
     let connects = crate::stroke_constraint::connects(stroke.tool);
     commit(app, stroke);
     if connects {
         app.last_stroke_history = StrokeHistory::current(app);
     }
+    app.perf.stage.stroke_ms = before + crate::gpu_canvas::now_ms() - started;
 }
 
 fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
@@ -1106,9 +1118,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     {
         app.session.clear_live_stroke();
     }
-    let started = crate::gpu_canvas::now_ms();
     let result = app.run(stroke_command(app, d.tool), p);
-    app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
     let Ok(r) = result else { return (None, false) };
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
