@@ -110,6 +110,24 @@ fn painting_waits_for_rasterize() {
     assert!(s.active().unwrap().doc.layer(id).unwrap().generative.is_some());
 }
 
+/// The Magic Eraser and the Background Eraser wait for Rasterize as painting does (#28184).
+#[test]
+fn the_colour_aware_erasers_wait_for_rasterize() {
+    let erasers = [("paint.magicEraser", json!({"x": 30, "y": 30})), ("paint.backgroundEraser", json!({"points": [[30, 30]], "size": 8, "hardness": 1.0}))];
+    for (command, params) in erasers {
+        let (mut s, id) = generative_doc();
+        let steps = s.active().unwrap().history.past_len();
+        let refused = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(refused.contains("rasterized"), "{command}: {refused}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{command}: no History step");
+        assert_eq!(shown(&s, id).rgba(30, 30), RED, "{command}: nothing was erased");
+
+        s.execute("layer.rasterize.layer", json!({})).unwrap();
+        s.execute(command, params).unwrap();
+        assert_eq!(shown(&s, id).rgba(30, 30)[3], 0.0, "{command}: erases the rasterized layer");
+    }
+}
+
 /// A filter would change only the variation showing, and picking another one would lose it: like
 /// painting, it waits for Rasterize, which `rasterize: true` runs first.
 #[test]

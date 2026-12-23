@@ -94,6 +94,12 @@ fn pixels_locked(doc: &Document, l: &Layer) -> Option<EngineError> {
     (locks.pixels || locks.all).then(|| EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)))
 }
 
+/// A generative layer's pixels are one of its variations: erased, they would no longer be, so
+/// both erasers refuse it as painting does until it is rasterized (#28184).
+fn generative_refused(l: &Layer) -> Option<EngineError> {
+    l.generative.as_ref().map(|_| EngineError::Other(photocraft_engine_core::generative_cmds::PAINT_REFUSAL.into()))
+}
+
 fn damage(s: &mut Session, dmg: Rect, erased: bool) -> Value {
     if !dmg.is_empty() {
         s.hint_damage(dmg);
@@ -143,7 +149,7 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     let id = active_pixel_layer(s, p, CMD)?;
     {
         let d = s.active().ok_or(EngineError::NoDocument)?;
-        if let Some(e) = d.doc.layer(id).and_then(|l| pixels_locked(&d.doc, l)) {
+        if let Some(e) = d.doc.layer(id).and_then(|l| pixels_locked(&d.doc, l).or_else(|| generative_refused(l))) {
             return Err(e);
         }
         // Clicking off the canvas erases nothing (and records no history step).
@@ -380,7 +386,7 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     // Lock transparent pixels is no refusal: the reference application erases to transparency
     // anyway and leaves the lock on.
-    if let Some(e) = pixels_locked(&d.doc, l) {
+    if let Some(e) = pixels_locked(&d.doc, l).or_else(|| generative_refused(l)) {
         return Err(e);
     }
     let colors = crate::color_channels::target(s, p)?;
