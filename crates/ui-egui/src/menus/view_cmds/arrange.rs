@@ -87,9 +87,9 @@ pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<ViewKey> {
     ArrangeSpace::new(area, area.size() * 0.5, step, app.session.active_index().and_then(|idx| front_key(app, idx)))
 }
 
-/// Float All in Windows' cascade: each window about 11 points right of and 24 points below the one before, as the
-/// reference application measures it (#16892). A new document that opens in a floating window keeps the theme's
-/// square step (`size.window.cascade`).
+/// The cascade of Float All in Windows and Cascade: each window about 11 points right of and 24 points below the one
+/// before, as the reference application measures it (#16892, #28370). A new document that opens in a floating window
+/// keeps the theme's square step (`size.window.cascade`).
 const FLOAT_ALL_STEP: egui::Vec2 = egui::vec2(11.0, 24.0);
 
 /// The room a floating document window takes round its document's picture, in points: its title and status bars, the
@@ -158,7 +158,10 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
 /// right and down. A window takes its document's chrome on top of the picture (`with_chrome`) only for Float All, a
 /// newly opened one keeps the picture's own size.
 fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, place: impl Fn(u64) -> bool) {
-    let space = space(app);
+    let mut space = space(app);
+    if with_chrome {
+        space.area = area_without_strip(app, space.area);
+    }
     let pixels_per_point = app.ctx().pixels_per_point();
     let sizes: Vec<Option<egui::Vec2>> = app
         .ui
@@ -174,21 +177,74 @@ fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, p
             })
         })
         .collect();
+    cascade_windows(app, space.area, step, sizes);
+}
+
+/// `area`, the document area on the desktop, up to where it starts once no document is docked: the tab strip goes with
+/// its last tab, but the area laid out last still lies below it while Float All in Windows runs (#28370).
+fn area_without_strip(app: &PhotocraftApp, mut area: egui::Rect) -> egui::Rect {
+    let docked = app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty());
+    if let Some(strip) = app.dock_drop_rect.filter(|_| !docked && app.jobs.opens.is_empty()) {
+        area.min.y = area.min.y.min(strip.min.y + desktop_origin(app).y);
+    }
+    area
+}
+
+/// Steps the floating windows down and across `area` in their order, `step` apart. Each takes its size of `sizes`; one
+/// without a size stays as it stands, and the next one steps from it.
+fn cascade_windows(app: &mut PhotocraftApp, area: egui::Rect, step: egui::Vec2, sizes: Vec<Option<egui::Vec2>>) {
     let mut previous = None;
     for ((_, rect), size) in app.ui.document_windows.floating.iter_mut().zip(sizes) {
         if let Some(size) = size {
             *rect = previous.map_or_else(
-                || egui::Rect::from_min_size(space.area.min, size),
+                || egui::Rect::from_min_size(area.min, size),
                 |prior: egui::Rect| {
                     // The framework's cascade takes one step for both axes: each axis takes its own.
-                    let across = cascade(prior, size, space.area, step.x).min.x;
-                    let down = cascade(prior, size, space.area, step.y).min.y;
+                    let across = cascade(prior, size, area, step.x).min.x;
+                    let down = cascade(prior, size, area, step.y).min.y;
                     egui::Rect::from_min_size(egui::pos2(across, down), size)
                 },
             );
         }
         previous = Some(*rect);
     }
+}
+
+/// The sizes Tile took from the floating windows: per window id, the size it had and the one Tile gave it.
+type TiledSizes = std::collections::HashMap<u64, (egui::Vec2, egui::Vec2)>;
+
+fn tiled_sizes_key() -> egui::Id {
+    egui::Id::unique("floating document windows' sizes before Tile")
+}
+
+/// The size Cascade gives each floating window: the one it has, or while it still has the size Tile gave it, the one
+/// it had before.
+fn sizes_before_tile(app: &PhotocraftApp) -> Vec<(u64, egui::Vec2)> {
+    // The window system may round a window's size to its pixels.
+    const ROUNDING: f32 = 2.0;
+    let tiled = app.ctx().data(|d| d.get_temp::<TiledSizes>(tiled_sizes_key())).unwrap_or_default();
+    let size = |id: u64, now: egui::Vec2| match tiled.get(&id) {
+        Some((before, tile)) if (now - *tile).abs().max_elem() < ROUNDING => *before,
+        _ => now,
+    };
+    app.ui.document_windows.floating.iter().map(|(group, rect)| (group.id, size(group.id, rect.size()))).collect()
+}
+
+/// Remembers the sizes the floating windows had `before` Tile resized them, for Cascade.
+fn remember_tiled(app: &PhotocraftApp, before: &[(u64, egui::Vec2)]) {
+    let tile = |id: u64| app.ui.document_windows.floating.iter().find(|(group, _)| group.id == id).map(|(_, rect)| rect.size());
+    let tiled: TiledSizes = before.iter().filter_map(|(id, size)| Some((*id, (*size, tile(*id)?)))).collect();
+    app.ctx().data_mut(|d| d.insert_temp(tiled_sizes_key(), tiled));
+}
+
+/// Cascade: the floating windows step from the document area's top left as Float All in Windows places them, each at
+/// its own size, as the reference application does (#28370). The framework's cascade gives them all one size.
+fn cascade_floating(app: &mut PhotocraftApp) {
+    let area = area_without_strip(app, space(app).area);
+    let sizes = sizes_before_tile(app).into_iter().map(|(_, size)| Some(size)).collect();
+    // Given back once: a window that gets Tile's size again later has it from the user.
+    app.ctx().data_mut(|d| d.remove::<TiledSizes>(tiled_sizes_key()));
+    cascade_windows(app, area, FLOAT_ALL_STEP, sizes);
 }
 
 /// The Window › Arrange items: the framework's layouts and window commands over `app.ui.document_windows`, and the
@@ -206,6 +262,11 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if matches!(command, ArrangeCommands::NewWindowForDocument) {
         return new_window(app, k);
     }
+    if matches!(command, ArrangeCommands::Cascade) {
+        cascade_floating(app);
+        return Ok(json!({"arrange": k}));
+    }
+    let before_tile = matches!(command, ArrangeCommands::Tile).then(|| sizes_before_tile(app));
     let mut space = space(app);
     if matches!(command, ArrangeCommands::FloatInWindow)
         && let Some(idx) = app.session.active_index()
@@ -250,6 +311,9 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     }
     if matches!(command, ArrangeCommands::FloatInWindow) {
         show_last_tab(app);
+    }
+    if let Some(before) = before_tile {
+        remember_tiled(app, &before);
     }
     crate::canvas::document_area::apply_arranged(app, arranged);
     match arranged {

@@ -15,6 +15,7 @@ const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
 const MASK_PAINT: [Tool; 10] =
     [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::PaintBucket, Tool::CloneStamp, Tool::Blur, Tool::Dodge, Tool::Smudge, Tool::SpotHealing, Tool::MixerBrush];
 const MASK_REFUSED: [Tool; 3] = [Tool::BackgroundEraser, Tool::MagicEraser, Tool::ColorReplacement];
+const RETOUCH: [Tool; 6] = [Tool::Healing, Tool::PatternStamp, Tool::Sharpen, Tool::Burn, Tool::Sponge, Tool::ArtHistoryBrush];
 const CONTROLS: [Tool; 4] = [Tool::Gradient, Tool::Move, Tool::RectMarquee, Tool::Eyedropper];
 
 fn pixel_layer() -> AppHarness {
@@ -47,11 +48,45 @@ fn smart_object_and_fill_content_show_the_blocked_cursor_for_the_measured_tools(
         let mut h = pixel_layer();
         let controls = CONTROLS.map(|tool| cursor(&mut h, tool));
         content_layer(&mut h, smart);
-        for tool in MASK_PAINT.into_iter().chain(MASK_REFUSED).chain([Tool::HistoryBrush]) {
+        for tool in MASK_PAINT.into_iter().chain(MASK_REFUSED).chain(RETOUCH).chain([Tool::HistoryBrush]) {
             assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}");
             assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed);
         }
         assert_eq!(CONTROLS.map(|tool| cursor(&mut h, tool)), controls, "the other tools keep their cursors");
+    }
+}
+
+#[test]
+fn the_blocked_cursor_does_not_depend_on_the_mode_or_depth() {
+    for (command, smart) in [("image.mode.bits16", true), ("image.mode.cmyk", true), ("image.mode.bits32", false)] {
+        let mut h = pixel_layer();
+        h.state_mut().run(command, json!({})).unwrap();
+        content_layer(&mut h, smart);
+        for tool in [Tool::Brush, Tool::Healing] {
+            assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}, after {command}");
+        }
+    }
+}
+
+/// With Create new layer when brushing on, a Brush press on a smart object paints a new layer above it, so the Brush
+/// keeps its cursor there. The other tools, a fill layer and a locked smart object stay refused.
+#[test]
+fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
+    for command in [None, Some("image.mode.bits16")] {
+        let mut h = pixel_layer();
+        if let Some(command) = command {
+            h.state_mut().run(command, json!({})).unwrap();
+        }
+        h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
+        let brush = cursor(&mut h, Tool::Brush);
+        assert_ne!(brush, BLOCKED);
+        content_layer(&mut h, true);
+        assert_eq!(cursor(&mut h, Tool::Brush), brush, "after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, after {command:?}");
+        h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a locked smart object gets no new layer, after {command:?}");
+        content_layer(&mut h, false);
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a fill layer, after {command:?}");
     }
 }
 
