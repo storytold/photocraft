@@ -314,8 +314,15 @@ fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
     let back = photocraft_io::import("masked.psd", &psd.bytes).unwrap().document;
     let shape = back.layers.iter().find_map(|l| if let LayerContent::Shape(shape) = &l.content { Some(shape) } else { None });
     assert_eq!(opacity(shape.expect("opens as a shape").fill.as_ref()).0, curve);
-    let own = photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(gradient));
-    assert_eq!(opacity(own.as_ref()).0, straight);
+    let through = |fill: &Fill| photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(fill)).unwrap();
+    let mut own = gradient.clone();
+    let Fill::Gradient { opacity_stops, .. } = &mut own else { unreachable!() };
+    *opacity_stops = straight.clone();
+    assert_eq!(opacity(Some(&through(&own))).0, straight);
+    // The masked layer's fill pasted into such a shape: its record would come back with the straight ramp.
+    let Fill::Gradient { opacity_stops, interpolation, .. } = through(gradient) else { panic!("not a gradient") };
+    let same = |(a, b): (&(f32, f32), &(f32, f32))| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+    assert!(interpolation.is_none() && opacity_stops.len() == curve.len() && opacity_stops.iter().zip(&curve).all(same), "{opacity_stops:?}");
 }
 
 /// A white layer with the overlay `src`, drawn with the opacity stops `opacity`, written to a PSD and read back.

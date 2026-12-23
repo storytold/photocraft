@@ -290,9 +290,9 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
         && colour_alpha_round_trips(src)
 }
 
-/// [`interpolation_matches`] for a layer effect: a file's record gives an effect the shared opacity curve, so an effect
-/// whose stops follow a fill layer's curve must be saved with those stops (#27126).
-pub fn effect_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+/// [`interpolation_matches`] for a layer effect and for the fill and stroke a shape stores itself: a file's record gives
+/// them the shared opacity curve, so one whose stops follow a fill layer's curve must be saved with those stops (#27126).
+pub fn shared_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     interpolation_matches(src, stops, opacity) && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
 }
 

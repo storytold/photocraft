@@ -615,12 +615,20 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
 
 /// Serializes a fill to its block.
 pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
-    let (k, d) = fill_to_desc(f);
+    let (k, d) = fill_desc(f, crate::gradient_bake::interpolation_matches);
     (k, VersionedDescriptor::new(d).to_bytes())
 }
 
-/// A fill as (block key, descriptor with class `null`).
+/// The fill or stroke a shape stores itself, as (block key, descriptor with class `null`). Its gradient's record brings
+/// the shared opacity curve back, so a gradient with a fill layer's curve is written as its stops (#27126).
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
+    fill_desc(f, crate::gradient_bake::shared_interpolation_matches)
+}
+
+/// Whether a gradient with this record, these colour stops and these opacity stops is written as its record.
+type KeepsRecord = fn(&GradientInterpolation, &[(f32, Color)], &[(f32, f32)]) -> bool;
+
+fn fill_desc(f: &Fill, keeps_record: KeepsRecord) -> ([u8; 4], Descriptor) {
     match f {
         Fill::Solid(c) => (*b"SoCo", Descriptor::new("null").with("Clr ", Value::Descriptor(color_to_desc_with_pc_alpha(c)))),
         Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
@@ -636,7 +644,7 @@ pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
                 d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
             }
             // Photoshop's own gradient while the render stops are still it baked (#13557).
-            match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
+            match interpolation.as_ref().filter(|src| keeps_record(src, stops, opacity_stops)) {
                 Some(src) => {
                     d = d
                         .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))
