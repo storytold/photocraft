@@ -63,6 +63,19 @@ fn a_refused_run_is_not_what_last_filter_repeats() {
 }
 
 #[test]
+fn a_refused_run_leaves_a_floating_selection_floating() {
+    let (mut s, paint, empty) = session();
+    runs(&mut s, json!({"layer": paint.0}));
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    for id in [DE_INTERLACE, "filter.lastFilter"] {
+        refused(&mut s, id, json!({"layer": empty.0}));
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{id}");
+    }
+}
+
+#[test]
 fn a_mask_channel_or_quick_mask_target_and_a_smart_object_still_run() {
     let (mut s, paint, _) = session();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();

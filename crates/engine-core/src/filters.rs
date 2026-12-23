@@ -434,6 +434,22 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+/// De-Interlace refuses a call whose target is a pixel layer with nothing on it (#28016). `Session::admit` asks too,
+/// so a refused call leaves a floating selection floating.
+pub(crate) fn deinterlace_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    if let Some(LayerContent::Raster(surface)) = s.active().and_then(|d| d.doc.layer(layer)).map(|l| &l.content)
+        && surface.default_is_clear()
+        && surface.covered_bounds().is_empty()
+    {
+        return Err(EngineError::Other(FILTER_EMPTY_AREA.into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -460,15 +476,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    let colors = crate::color_channels::target(s, p)?;
-    if id == "filter.video.deInterlace"
-        && colors.is_none()
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active()
-            .and_then(|d| d.doc.layer(layer))
-            .is_some_and(|l| matches!(&l.content, LayerContent::Raster(surf) if surf.default_is_clear() && surf.covered_bounds().is_empty()))
-    {
-        return Err(EngineError::Other(FILTER_EMPTY_AREA.into()));
+    if id == "filter.video.deInterlace" {
+        deinterlace_refusal(s, p)?;
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
@@ -476,6 +485,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
+    let colors = crate::color_channels::target(s, p)?;
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
