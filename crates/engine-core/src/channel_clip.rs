@@ -92,7 +92,7 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let mut surface = Surface::new(fmt);
     surface.try_write_region(area, &px)?;
     surface.prune();
-    if surface.content_bounds().is_empty() {
+    if surface.covered_bounds().is_empty() {
         return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
     }
     // The copied area, with the empty pixels in it, places the paste in another document.
@@ -239,7 +239,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         surface.try_write_region(r, &out)?;
     }
     surface.prune();
-    if surface.content_bounds().is_empty() {
+    if surface.covered_bounds().is_empty() {
         return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
     }
     *s.clipboard = Some(Clip {

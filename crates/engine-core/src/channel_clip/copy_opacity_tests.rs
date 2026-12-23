@@ -83,3 +83,23 @@ fn several_channels_of_a_half_transparent_layer_mix_in_by_half() {
     assert_near(p[0], RED / 2.0, "red");
     assert_near(p[1], GREEN / 2.0, "green");
 }
+
+#[test]
+fn a_copy_that_selects_only_empty_pixels_is_refused_and_keeps_the_clipboard() {
+    for target in [json!({"channel": "red"}), json!({"colors": [0, 1]})] {
+        let mut s = session(8);
+        copy_all(&mut s, target.clone());
+        let before = s.clipboard.as_ref().unwrap().surface.clone();
+        // Two corners around the square: its opaque pixels lie in the selection's bounds, unselected.
+        s.edit("corners", |doc, _| {
+            let mut m = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            m.fill_rect(Rect::new(0, 0, 4, 4), &[1.0]);
+            m.fill_rect(Rect::new(50, 34, 54, 38), &[1.0]);
+            doc.selection = Some(m);
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.execute("edit.copy", json!({})).is_err(), "{target}");
+        assert!(s.clipboard.as_ref().unwrap().surface == before, "{target}: the earlier clipboard stays");
+    }
+}
