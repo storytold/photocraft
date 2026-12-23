@@ -169,7 +169,7 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
 
 /// The Background layer and the types a layer kind has no checkbox for take no such variable; a layer holds one variable
 /// per type (#26715). The kinds this was not measured for (gradient and pattern fills, adjustments other than Levels,
-/// artboards, frames, video layers) still take every type.
+/// artboards, frames, video layers) still take every type; a filter layer every type but text, which it can't hold.
 fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef]) -> std::result::Result<(), String> {
     let label = match kind {
         VarKind::Visibility => "Visibility",
@@ -187,6 +187,7 @@ fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef
         LayerContent::Text(_) => (false, true),
         LayerContent::Adjustment(Adjustment::Levels { .. }) | LayerContent::Smart(_) => (false, false),
         LayerContent::Group(g) if g.artboard.is_none() && g.frame_stroke.is_none() => (false, false),
+        LayerContent::Filter(_) => (true, false),
         _ => (true, true),
     };
     let offered = match kind {

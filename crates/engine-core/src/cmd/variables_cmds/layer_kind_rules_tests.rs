@@ -2,7 +2,7 @@
 //! the Background layer, and a second variable of one type on a layer. A refusal changes nothing.
 
 use super::*;
-use photocraft_doc::{Artboard, ShapeLayer, SmartObject, TextLayer};
+use photocraft_doc::{Artboard, FilterLayer, ShapeLayer, SmartObject, TextLayer};
 use photocraft_geom::Rect;
 
 const DEFINE: &str = "image.variables.define";
@@ -67,6 +67,9 @@ fn each_layer_kind_takes_only_the_types_offered_for_it() {
     check(Layer::new("levels layer", LayerContent::Adjustment(Adjustment::identity_levels())), &["visibility"]);
     check(Layer::new("smart layer", LayerContent::Smart(smart)), &["visibility"]);
     check(group, &["visibility"]);
+    // Not measured apart from text: only a text layer holds one.
+    let blur = FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Value::Null };
+    check(Layer::new("filter layer", LayerContent::Filter(blur)), &["visibility", "pixelReplacement"]);
 }
 
 #[test]
