@@ -535,10 +535,13 @@ pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::
     use craft::behavior::geometry::Homography;
     use craft::imaging::ui::transform_preview::resample;
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
-    if crate::frame_tool::frame_transform(t) || t.session.phase() != TransformPhase::Box || t.session.warp().is_some() {
+    if crate::frame_tool::frame_transform(t) {
         return None;
     }
     let in_place = InPlaceSource::new(app);
+    if in_place.is_none() && (t.session.phase() != TransformPhase::Box || t.session.warp().is_some()) {
+        return None;
+    }
     let quad = match &in_place {
         Some(source) => source.quad()?,
         None => texture_quad(t, pv),

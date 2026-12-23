@@ -256,9 +256,9 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// Pass Through one the compositor renders apart, below 100% Fill say, or mixes back with the
 /// layers under it, below 100% Opacity or through a mask), and for layers whose pixels the canvas
 /// can't give the mode's result over: under an adjustment layer (the preview document holds it, so
-/// its render is adjusted already and the moving pixels blended over it would not be) and under a
-/// layer of the document that is not drawn over the box (a blend mode, say), which the commit
-/// applies over the blended result, not under it. Those keep the bare pixels.
+/// its render is adjusted already and the moving pixels blended over it would not be), which keep
+/// the bare pixels, and under a layer that blends with them, where the box composites the whole
+/// stack with the layer in its place instead (`transform_tool::in_place`, #27067).
 fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
     let blends_alone = |l: &Layer| {
         !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve)

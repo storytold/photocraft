@@ -292,9 +292,9 @@ struct Several {
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
     /// Each moving layer on its own over `rect`, from the bottom up, when a shown layer that
-    /// stays lies between two of them in the stack (#17842): the preview then composites the
-    /// stack with them where the box puts them ([`preview::StackSource`]), so the layer between
-    /// keeps its place. `None` otherwise: one texture moves over the layers it covers.
+    /// stays lies between two of them in the stack (#17842) or blends over them (#27067): the
+    /// preview then composites the stack with them where the box puts them
+    /// ([`preview::StackSource`]), so that layer keeps its place. `None` otherwise: one texture moves over the layers it covers.
     stack: Option<Vec<(LayerId, egui::ColorImage)>>,
 }
 

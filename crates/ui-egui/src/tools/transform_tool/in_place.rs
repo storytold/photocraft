@@ -4,7 +4,8 @@
 //! the commit shows as long as those pixels are drawn over whatever is under them. Two boxes need
 //! more. A Pass Through group whose children blend with (or adjust) the layers under the group is
 //! no single picture: flattened, it previews isolated. And Content-Aware Scale's result keeps the
-//! layer's blend mode, masks, style and the layers over it. For those the document itself is
+//! layer's blend mode, masks, style and the layers over it. A layer under one that blends with it
+//! (#27067) would hide that one, drawn over the document. For those the document itself is
 //! composited with the content moved, by the compositor that draws the canvas, and drawn over the
 //! canvas through the framework's styled preview, which keeps it until the box or the document
 //! changes and lowers its resolution to stay within the time a drag allows.
@@ -12,13 +13,15 @@
 //! The composite is drawn over the document under the box with Normal blending. Where that
 //! document is partly transparent, a change of its colours alone (an adjustment in the group) can't
 //! be drawn that way and shows after the commit only. The scaled pixels are the preview's 8-bit
-//! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit.
+//! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit; so are the
+//! pixels of a layer under one that blends with it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::Interpolation;
-use craft::imaging::ui::transform_preview::{PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource};
+use craft::imaging::ui::transform_preview::{PreviewMap, PreviewMesh, PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource, resample};
+use craft::ui::canvas::PixelRect;
 use egui::ColorImage;
 use photocraft_algo::transform::Homography;
 use photocraft_color::{BlendMode, ColorMode};
@@ -27,8 +30,9 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
-use super::preview::{SourcePixels, composite_at, hide_ids, over_under, par_rows, plain};
+use super::preview::{SourcePixels, composite_at, hide_ids, moved_over, over_under, par_rows, plain};
 use crate::PhotocraftApp;
+use crate::state::SessionWarp;
 
 /// The rows [`write_scaled`] samples before it writes them.
 const BAND_ROWS: i32 = 256;
@@ -114,6 +118,32 @@ enum Change<'a> {
     Group { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
     /// Content-Aware Scale's result (`textures`) written over `to`.
     Scaled { textures: &'a PreviewTextures, to: Rect },
+    /// A layer's moving texels (`textures`), where `place` puts them.
+    Moved {
+        textures: &'a PreviewTextures,
+        place: Place,
+        nearest: bool,
+        /// Whether the texels have all of the layer's masks in them, not only the linked ones.
+        masked: bool,
+        /// The document columns the commit keeps ([`super::committed_columns`]).
+        columns: Option<(f64, f64)>,
+    },
+}
+
+/// Where the box puts the moving texels.
+enum Place {
+    Quad([Point; 4]),
+    /// A warp: its mesh over the whole texture.
+    Mesh(PreviewMesh),
+}
+
+impl Place {
+    fn points(&self) -> &[Point] {
+        match self {
+            Self::Quad(quad) => quad,
+            Self::Mesh(mesh) => &mesh.points,
+        }
+    }
 }
 
 /// The open box's content in its place, as the framework's styled preview composites it.
@@ -141,7 +171,7 @@ impl<'a> InPlaceSource<'a> {
     pub(super) fn new(app: &'a PhotocraftApp) -> Option<Self> {
         use std::hash::{Hash, Hasher};
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
-        if !pv.ready() || t.selection || t.target.is_some() || t.path.is_some() || !t.layers.is_empty() || t.session.warp().is_some() {
+        if !pv.ready() || t.selection || t.target.is_some() || t.path.is_some() || !t.layers.is_empty() {
             return None;
         }
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
@@ -166,10 +196,37 @@ impl<'a> InPlaceSource<'a> {
             let scaled = live.shown(t).map(|(textures, _)| textures);
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
-        } else {
-            if !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
+        } else if t.session.warp().is_some() || !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
+            if !super::has_uncovered_over(&st.doc, id) {
                 return None;
             }
+            unfiltered = &[];
+            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let mesh = |w: &SessionWarp, frame| Place::Mesh(PreviewMap::mesh(&w.mesh, frame).build(1.0, [1.0, 1.0]));
+            // As the box draws the texels on their own (`draw::show_preview`).
+            let (place, textures, warped) = if let Some(w) = t.session.warp() {
+                (mesh(w, t.session.rect()), &pv.textures, true)
+            } else if let Some(w) = super::held_warp(t, pv) {
+                let b = w.bounds;
+                let place = mesh(&SessionWarp::new(w, false), craft::behavior::kurbo::Rect::new(b[0], b[1], b[2], b[3]));
+                (place, pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture), true)
+            } else {
+                (Place::Quad(super::draw::texture_quad(t, pv)), &pv.textures, false)
+            };
+            let columns = if warped { None } else { super::committed_columns(app) };
+            (x0, y0, x1, y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for p in place.points() {
+                if !p.x.is_finite() || !p.y.is_finite() {
+                    return None;
+                }
+                (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+                (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
+            }
+            (nearest, textures.size()).hash(&mut hasher);
+            // Warp's texels of a flattened layer carry its unlinked masks as well.
+            let masked = warped && !matches!(layer.content, LayerContent::Raster(_));
+            (Change::Moved { textures, place, nearest, masked, columns }, false)
+        } else {
             let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
             nearest.hash(&mut hasher);
             let rect = t.rect_array();
@@ -249,6 +306,16 @@ impl<'a> InPlaceSource<'a> {
                 hide_ids(self.covering, &mut doc.layers);
                 doc
             }
+            Change::Moved { masked, .. } => {
+                let mut doc = self.doc.clone();
+                hide_ids(self.covering, &mut doc.layers);
+                // The document under the box shows what a selection leaves of the layer, else hides it.
+                let rest = self.under.layer(self.layer).filter(|l| l.visible).and_then(Layer::surface);
+                if let Some(l) = doc.layer_mut(self.layer) {
+                    clear_for_moved(l, rest, *masked);
+                }
+                doc
+            }
         };
         // Reduced, shapes are drawn from their pixels: the path would draw them at full size.
         let reducible = crate::canvas::channel_view::proxy_matches(&doc) && !has_path_drawn_shape(&doc.layers);
@@ -257,7 +324,8 @@ impl<'a> InPlaceSource<'a> {
             super::preview::show_unfiltered(group, self.unfiltered);
             as_pixels(group, reduced);
         }
-        let mut under = doc.clone();
+        // A moved layer's stay as they are, with the layers clipped to it, which show only on it.
+        let mut under = if matches!(self.change, Change::Moved { .. }) { self.under.clone() } else { doc.clone() };
         if let (Change::Group { .. }, Some(group)) = (&self.change, under.layer_mut(self.layer)) {
             group.visible = false;
         }
@@ -295,6 +363,17 @@ impl<'a> InPlaceSource<'a> {
                 let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
                 if let Some(s) = doc.layer_mut(self.layer).and_then(Layer::surface_mut) {
                     write_scaled(s, textures, *to, k, shown.inflate(reach));
+                }
+            }
+            Change::Moved { textures, place, nearest, columns, .. } => {
+                let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
+                let moved = moved_pixels(textures, place, *nearest, *columns, k, shown.inflate(reach));
+                if let Some(l) = doc.layer_mut(self.layer) {
+                    let rest = l.children_mut().and_then(|c| (!c.is_empty()).then(|| c.remove(0)));
+                    l.content = LayerContent::Raster(moved);
+                    if let Some(rest) = rest {
+                        moved_over(l, rest);
+                    }
                 }
             }
         }
@@ -450,6 +529,127 @@ fn as_pixels(layer: &mut Layer, shapes: bool) {
     for child in layer.children_mut().into_iter().flatten() {
         as_pixels(child, shapes);
     }
+}
+
+/// Empties the moving layer `l` for its moved pixels, which carry its linked masks (and the others when
+/// `masked`); the rest of its look stays on it. `rest`, what a selection leaves of it, becomes its one
+/// child, with the linked masks.
+fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
+    let empty = || LayerContent::Raster(Surface::new(photocraft_color::PixelFormat::RGBA8));
+    let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| masked || v.linked));
+    l.content = match rest {
+        Some(surface) => {
+            let mut rest = Layer::new(l.name.clone(), LayerContent::Raster(surface.clone()));
+            (rest.mask, rest.vector_mask) = linked;
+            Layer::group(l.name.clone(), vec![rest]).content
+        }
+        None => empty(),
+    };
+    l.fill_cache = None;
+    l.frame = None;
+    l.video = None;
+    l.generative = None;
+    if l.blend == BlendMode::PassThrough {
+        l.blend = BlendMode::Normal;
+    }
+}
+
+/// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`.
+fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect) -> Surface {
+    let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    let at: Vec<Point> = place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect();
+    let (x0, y0, x1, y1) = at.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
+    // A smooth edge fades over half a texel outside it.
+    let r = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1).intersect(&within);
+    let source_scale = match place {
+        Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
+        Place::Mesh(_) => 1.0,
+    };
+    let level = PreviewTextures::choose((1.0 / k) as f32, source_scale, nearest).level;
+    let Some((image, uv)) = textures.level_image(level).filter(|_| !r.is_empty()) else { return surface };
+    let mut texels = match (place, at.as_slice()) {
+        (Place::Quad(_), &[a, b, c, d]) => {
+            let quad = [a, b, c, d];
+            let Some(to_unit) = craft::behavior::geometry::Homography::unit_to_quad(quad).and_then(|h| h.inverse()) else { return surface };
+            let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
+            resample(&image, uv, &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), nearest).texels
+        }
+        (Place::Mesh(mesh), _) => mesh_texels(&image, uv, mesh, &at, r, nearest),
+        _ => return surface,
+    };
+    if let Some((left, right)) = columns {
+        for row in texels.chunks_mut(r.width().max(1) as usize) {
+            for (i, texel) in row.iter_mut().enumerate() {
+                let centre = (f64::from(r.x0) + i as f64 + 0.5) * k;
+                if centre < left || centre > right {
+                    *texel = [0.0; 4];
+                }
+            }
+        }
+    }
+    surface.write_region(r, texels.as_flattened());
+    surface
+}
+
+/// `image` (premultiplied, of which `uv` covers the source) drawn over `r` through the triangles of `mesh`
+/// with its vertices at `points`, in drawing order: straight texels, row by row.
+fn mesh_texels(image: &ColorImage, uv: [f32; 2], mesh: &PreviewMesh, points: &[Point], r: Rect, nearest: bool) -> Vec<[f32; 4]> {
+    let (width, [iw, ih]) = (r.width() as usize, image.size);
+    let mut out = vec![[0.0f32; 4]; width * r.height() as usize];
+    if iw == 0 || ih == 0 {
+        return out;
+    }
+    let texel = |x: f64, y: f64| {
+        let (x, y) = (x.clamp(0.0, (iw - 1) as f64) as usize, y.clamp(0.0, (ih - 1) as f64) as usize);
+        image.pixels.get(y * iw + x).map_or([0.0; 4], |c| c.to_array().map(f32::from))
+    };
+    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        let corner = |i: u32| Some((*points.get(i as usize)?, *mesh.uv.get(i as usize)?));
+        let (Some((a, ta)), Some((b, tb)), Some((c, tc))) = (corner(a), corner(b), corner(c)) else { continue };
+        let area = (b - a).cross(c - a);
+        if !area.is_finite() || area == 0.0 {
+            continue;
+        }
+        let span = |p: [f64; 3], from: i32, to: i32| {
+            let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+            ((lo - 0.5).ceil().max(f64::from(from)) as i32, (hi - 0.5).floor().min(f64::from(to - 1)) as i32)
+        };
+        let ((x0, x1), (y0, y1)) = (span([a.x, b.x, c.x], r.x0, r.x1), span([a.y, b.y, c.y], r.y0, r.y1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (u, v) = ((c - b).cross(p - b) / area, (a - c).cross(p - c) / area);
+                let w = 1.0 - u - v;
+                // A pixel on an edge two triangles share takes the later one's texel, which is the same.
+                if u < -1e-9 || v < -1e-9 || w < -1e-9 {
+                    continue;
+                }
+                let s = |i: usize, side: usize| (u * f64::from(ta[i]) + v * f64::from(tb[i]) + w * f64::from(tc[i])) * f64::from(uv[i]) * side as f64;
+                let (tx, ty) = (s(0, iw), s(1, ih));
+                let premultiplied = if nearest {
+                    texel(tx, ty)
+                } else {
+                    let (tx, ty) = (tx - 0.5, ty - 0.5);
+                    let (fx, fy) = ((tx - tx.floor()) as f32, (ty - ty.floor()) as f32);
+                    let (tx, ty) = (tx.floor(), ty.floor());
+                    let (p, q, s, t) = (texel(tx, ty), texel(tx + 1.0, ty), texel(tx, ty + 1.0), texel(tx + 1.0, ty + 1.0));
+                    [0, 1, 2, 3].map(|i| {
+                        let (top, bottom) = (p[i] + (q[i] - p[i]) * fx, s[i] + (t[i] - s[i]) * fx);
+                        top + (bottom - top) * fy
+                    })
+                };
+                let alpha = premultiplied[3];
+                // A fold's transparent part leaves what is under it.
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let Some(o) = out.get_mut((y - r.y0) as usize * width + (x - r.x0) as usize) else { continue };
+                let straight = |i: usize| (premultiplied[i] / alpha).clamp(0.0, 1.0);
+                *o = [straight(0), straight(1), straight(2), (alpha / 255.0).clamp(0.0, 1.0)];
+            }
+        }
+    }
+    out
 }
 
 /// Writes Content-Aware Scale's result over `to` (document pixels) into `surface`, a layer reduced

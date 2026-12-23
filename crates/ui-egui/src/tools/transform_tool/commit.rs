@@ -736,7 +736,9 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         c.hide_in(&mut pd);
         // A layer composited only for its unlinked mask (#4560) is styled already, but its texels
         // still hold the adjustments over it, which the group's composite now applies itself.
-        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && !pv.bare {
+        // So does one that a layer over it now blends with: it is composited in its place (#27067).
+        let moving = LayerId(t.layer);
+        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::has_uncovered_over(&st.doc, moving)) && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
             pv.bare = true;
@@ -744,9 +746,10 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
     }
     // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
-    // which the composite now applies: prepare them again without, over the same rectangle.
+    // which the composite now applies: prepare them again without, over the same rectangle. So do
+    // a pixel layer's, once they are adjusted.
     if let Some((b, max_side)) = bare
-        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
+        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)) || super::preview::adjusts(&st.doc, l.id))
     {
         let mut doc = (*st.doc).clone();
         if let Some(l) = doc.layer_mut(moving.id) {
@@ -767,7 +770,13 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
             Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered)
         });
-        if now.layers != sv.moving.layers {
+        let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
+        if blended {
+            sv.stack = Some(Vec::new());
+            let session = pv.session;
+            pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
+        }
+        if blended || now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);
         }
