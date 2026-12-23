@@ -367,7 +367,14 @@ impl Several {
             .fold(extent, |a, b| a.union(&b));
         self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
         if self.stack.is_some() {
-            let alone = self.ids.iter().map(|id| (*id, composite_image(&preview::alone(&self.moving, *id), self.rect, self.max_side).0)).collect();
+            let alone = self
+                .ids
+                .iter()
+                .map(|id| {
+                    let lifted = self.lifted.iter().any(|(l, _)| l == id);
+                    (*id, composite_image(&preview::alone(&self.moving, *id, lifted), self.rect, self.max_side).0)
+                })
+                .collect();
             self.stack = Some(alone);
         }
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);

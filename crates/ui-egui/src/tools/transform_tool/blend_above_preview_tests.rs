@@ -4,7 +4,7 @@
 use photocraft_color::BlendMode;
 use photocraft_doc::{Adjustment, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
-use photocraft_geom::warp::{Warp, WarpStyle};
+use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
 use serde_json::json;
 
 use super::in_place_preview_tests::{add, compare, document, edit, pixels};
@@ -181,6 +181,118 @@ fn a_blend_mode_set_above_the_open_box_shows() {
     compare(&mut app, 1.0);
 }
 
+/// Back under a Normal layer the moving pixels are drawn on their own again, with the adjustment over them; a
+/// selection's too.
+#[test]
+fn a_blend_mode_taken_back_above_the_open_box_shows() {
+    for selection in [false, true] {
+        for opened in [BlendMode::Normal, BlendMode::Multiply] {
+            let (mut app, _) = stacked(moving(), vec![invert(), band(opened)]);
+            let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+            if selection {
+                app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 32})).unwrap();
+            }
+            open_box(&mut app);
+            move_box(&mut app, 40.0, 44.0);
+            edit(&mut app, above, |l| l.blend = BlendMode::Multiply);
+            follow_edits(&mut app);
+            assert!(styled_composite(&app, 1.0).is_some(), "selection: {selection}, opened under {opened:?}");
+            if opened == BlendMode::Multiply {
+                edit(&mut app, above, |l| l.blend = BlendMode::Normal);
+                follow_edits(&mut app);
+                assert!(styled_composite(&app, 1.0).is_none(), "selection: {selection}");
+            }
+            compare(&mut app, 1.0);
+        }
+    }
+}
+
+/// The colour picked while the box is open shows where the selected part of the Background was.
+#[test]
+fn a_background_colour_picked_under_a_blended_layer_shows() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Multiply)]);
+    let background = app.session.active().unwrap().doc.layers.first().unwrap().id;
+    app.session.execute("layer.select", json!({ "layer": background.0 })).unwrap();
+    app.session.execute("select.rect", json!({"x": 50, "y": 100, "width": 100, "height": 40})).unwrap();
+    open_box(&mut app);
+    drag(&mut app, Drag::Turned);
+    assert!(styled_composite(&app, 1.0).is_some());
+    app.session.tools.background = [0.8, 0.1, 0.1, 1.0];
+    follow_edits(&mut app);
+    compare(&mut app, 1.0);
+}
+
+/// Warp's texels of a smart object hold its unlinked mask, which the box's composite lays on instead: what the box
+/// showed before Warp does not change what Warp shows.
+#[test]
+fn warp_shows_the_same_after_the_box_was_shown() {
+    let warped = |box_shown: bool| {
+        let (mut app, id) = stacked(moving(), vec![band(BlendMode::Multiply)]);
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap_or(id);
+        edit(&mut app, id, |l| {
+            let mut mask = LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(0, 60, 200, 160), &[0.0]);
+            mask.linked = false;
+            l.mask = Some(mask);
+        });
+        open_box(&mut app);
+        if box_shown {
+            assert!(styled_composite(&app, 1.0).is_some());
+        }
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+        let b = app.ui.transform.as_ref().unwrap().rect_array();
+        set_warp(&mut app, Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [x, y + 30.0]), b));
+        styled_composite(&app, 1.0).expect("composited in its place").0.pixels
+    };
+    assert!(warped(true) == warped(false));
+}
+
+/// A warp folded over itself shows both see-through parts, and a flat one no line where its triangles meet.
+#[test]
+fn a_see_through_layer_folded_by_a_warp_shows_both_parts() {
+    for folded in [false, true] {
+        let l = pixels("moving", Rect::new(20, 20, 120, 80), [0.3, 0.4, 1.0, 0.5]);
+        let (mut app, _) = stacked(l, vec![band(BlendMode::Multiply)]);
+        open_box(&mut app);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+        let b = app.ui.transform.as_ref().unwrap().rect_array();
+        let mut mesh = BezierMesh::identity(b, 1, 1);
+        if folded {
+            // The right side turned back past the middle.
+            mesh = mesh.map_points(|[x, y]| [if x > 100.0 { 40.0 } else { x + (x - 20.0) * 0.8 }, y]);
+        }
+        set_warp(&mut app, Warp::custom(mesh, b));
+        assert!(styled_composite(&app, 1.0).is_some());
+        compare(&mut app, 1.0);
+    }
+}
+
+/// The opacity and style of a layer apply once to its moved pixels and what stays under them.
+#[test]
+fn several_selected_parts_take_their_layers_look_once() {
+    let mut app = document();
+    let mut l = moving();
+    l.opacity = 0.5;
+    l.effects.items = vec![photocraft_doc::Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 0.5),
+        color: photocraft_color::Color::rgb(0.9, 0.6, 0.1),
+    }];
+    l.effects.enabled = true;
+    let a = add(&mut app, l);
+    let b = add(&mut app, pixels("second", Rect::new(110, 20, 150, 80), [0.9, 0.3, 0.3, 1.0]));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 50})).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 12.0, 20.0);
+    assert!(styled_composite(&app, 1.0).is_some());
+    compare(&mut app, 1.0);
+}
+
 /// Normal and adjustment layers above, alone or in groups, keep the moving texture.
 #[test]
 fn normal_and_adjustment_layers_above_keep_the_moving_texture() {
@@ -188,6 +300,7 @@ fn normal_and_adjustment_layers_above_keep_the_moving_texture() {
         vec![band(BlendMode::Normal), invert()],
         vec![grouped(BlendMode::Normal, vec![band(BlendMode::Normal)])],
         vec![grouped(BlendMode::PassThrough, vec![invert()])],
+        vec![band(BlendMode::Normal), grouped(BlendMode::PassThrough, vec![invert()])],
     ];
     for (i, above) in aboves.into_iter().enumerate() {
         let (mut app, _) = stacked(moving(), above);

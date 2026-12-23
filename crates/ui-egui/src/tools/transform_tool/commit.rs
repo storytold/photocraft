@@ -738,16 +738,38 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // still hold the adjustments over it, which the group's composite now applies itself.
         // So does one that a layer over it now blends with: it is composited in its place (#27067).
         let moving = LayerId(t.layer);
-        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::has_uncovered_over(&st.doc, moving)) && !pv.bare {
+        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::has_uncovered_over(&st.doc, moving);
+        if blends && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
             pv.bare = true;
             bare = Some(c.frame());
+        } else if pv.bare && !super::preview::bare_texels(&st.doc, moving, Some(c)) {
+            // Nothing composites the layer any more: its texels carry the adjustments over it again.
+            pv.bare = false;
+            bare = Some(c.frame());
+        }
+    }
+    // The selected pixels of a layer are composited only under a layer that blends with them.
+    let moving = LayerId(t.layer);
+    let lifts = t.layers.is_empty() && pv.clip.is_none() && pv.content_aware.is_none() && !follow.hidden.contains(&moving);
+    if let Some(a) = pv.above.as_ref().filter(|_| lifts)
+        && pv.bare != super::has_uncovered_over(&st.doc, moving)
+    {
+        pv.bare = !pv.bare;
+        if super::preview::adjusts(&st.doc, moving)
+            && let Some(lifted) = super::preview::lifted_pixels(&st.doc, moving)
+        {
+            let [x0, y0, x1, y1] = t.rect_array().map(|v| v.round() as i32);
+            let frame = photocraft_geom::Rect::new(x0, y0, x1, y1);
+            let (image, uv) = super::preview::preview_image(&st.doc, moving, Some(&lifted), frame, a.max_side(), pv.bare, &[]);
+            let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+            pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
         }
     }
     // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
     // which the composite now applies: prepare them again without, over the same rectangle. So do
-    // a pixel layer's, once they are adjusted.
+    // a pixel layer's, once they are adjusted. And with the adjustments when the composite is gone.
     if let Some((b, max_side)) = bare
         && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)) || super::preview::adjusts(&st.doc, l.id))
     {
@@ -759,7 +781,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         super::clip::show_with_ancestors(&mut doc, moving.id);
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
         // Smart objects stay without their smart filters.
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true, &pv.unfiltered);
+        let flat = super::preview::Flat::box_phase(pv.bare, true);
+        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }

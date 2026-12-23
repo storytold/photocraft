@@ -30,7 +30,7 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
-use super::preview::{SourcePixels, composite_at, hide_ids, moved_over, over_under, par_rows, plain};
+use super::preview::{SourcePixels, composite_at, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
 use crate::state::SessionWarp;
 
@@ -100,8 +100,8 @@ fn refuses(doc: &Document, id: LayerId, rect: [f64; 4], quad: [[f64; 2]; 4]) -> 
 /// The document a composite is made from, `k` times smaller than the real one.
 struct Stack {
     revision: u64,
-    /// Whether the group's smart objects show without their smart filters.
-    unfiltered: bool,
+    /// What else the documents were made for ([`InPlaceSource::stack_kind`]).
+    kind: StackKind,
     k: u32,
     /// Whether the document can be reduced; one that can't is kept at full size for every scale.
     reducible: bool,
@@ -110,6 +110,17 @@ struct Stack {
     doc: Document,
     /// What the canvas shows under the box.
     under: Document,
+}
+
+/// What a [`Stack`] is made for besides the document's revision and scale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StackKind {
+    /// Whether the group's smart objects show without their smart filters.
+    unfiltered: bool,
+    /// For [`Change::Moved`], whose stack holds no content of the layer: its `masked`.
+    moved: Option<bool>,
+    /// The colours shown so far where a part of the Background was: `under` holds the last one.
+    vacated: u64,
 }
 
 /// How the box changes its content.
@@ -163,6 +174,8 @@ pub(super) struct InPlaceSource<'a> {
     /// The document area the box changes; empty when none of it is on the canvas.
     area: Rect,
     doc_revision: u64,
+    /// [`StackKind::vacated`].
+    vacated: u64,
     revision: u64,
 }
 
@@ -185,7 +198,8 @@ impl<'a> InPlaceSource<'a> {
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // The budget (Memory Usage) decides what the commit refuses, and can change while the box is open.
-        (st.revision, pv.session, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
+        let vacated = pv.vacated.as_ref().map_or(0, |v| v.changes);
+        (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
         let mut unfiltered = pv.unfiltered.as_slice();
         let (change, everywhere) = if let Some(live) = &pv.content_aware {
             if scaled_pixels_draw_alone(&st.doc, id) {
@@ -278,6 +292,7 @@ impl<'a> InPlaceSource<'a> {
             change,
             area,
             doc_revision: st.revision,
+            vacated,
             revision: hasher.finish(),
         })
     }
@@ -289,13 +304,18 @@ impl<'a> InPlaceSource<'a> {
         (!r.is_empty()).then(|| [at(r.x0, r.y0), at(r.x1, r.y0), at(r.x1, r.y1), at(r.x0, r.y1)])
     }
 
+    fn stack_kind(&self) -> StackKind {
+        let moved = if let Change::Moved { masked, .. } = self.change { Some(masked) } else { None };
+        StackKind { unfiltered: !self.unfiltered.is_empty(), moved, vacated: self.vacated }
+    }
+
     /// The documents to composite at `scale` work pixels per document pixel.
     fn stack(&self, scale: f64) -> Arc<Stack> {
         let k = if scale.is_finite() && scale > 0.0 { (1.0 / scale + 1e-6).floor().clamp(1.0, 4096.0) as u32 } else { 1 };
         let mut stacks = self.kept.stacks.lock().unwrap_or_else(PoisonError::into_inner);
         stacks.retain(|s| s.revision == self.doc_revision);
-        let unfiltered = !self.unfiltered.is_empty();
-        if let Some(s) = stacks.iter().find(|s| s.unfiltered == unfiltered && (s.k == k || !s.reducible)) {
+        let kind = self.stack_kind();
+        if let Some(s) = stacks.iter().find(|s| s.kind == kind && (s.k == k || !s.reducible)) {
             return Arc::clone(s);
         }
         let mut doc = match &self.change {
@@ -333,7 +353,7 @@ impl<'a> InPlaceSource<'a> {
             doc = photocraft_compose::proxy::proxy_document(&doc, k);
             under = photocraft_compose::proxy::proxy_document(&under, k);
         }
-        let stack = Arc::new(Stack { revision: self.doc_revision, unfiltered, k: if reduced { k } else { 1 }, reducible, doc, under });
+        let stack = Arc::new(Stack { revision: self.doc_revision, kind, k: if reduced { k } else { 1 }, reducible, doc, under });
         // The canvas's scale changes between a drag and rest, and the Navigator has its own.
         if stacks.len() >= 3 {
             stacks.remove(0);
@@ -369,11 +389,7 @@ impl<'a> InPlaceSource<'a> {
                 let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
                 let moved = moved_pixels(textures, place, *nearest, *columns, k, shown.inflate(reach));
                 if let Some(l) = doc.layer_mut(self.layer) {
-                    let rest = l.children_mut().and_then(|c| (!c.is_empty()).then(|| c.remove(0)));
-                    l.content = LayerContent::Raster(moved);
-                    if let Some(rest) = rest {
-                        moved_over(l, rest);
-                    }
+                    put_moved(l, moved);
                 }
             }
         }
@@ -534,7 +550,7 @@ fn as_pixels(layer: &mut Layer, shapes: bool) {
 /// Empties the moving layer `l` for its moved pixels, which carry its linked masks (and the others when
 /// `masked`); the rest of its look stays on it. `rest`, what a selection leaves of it, becomes its one
 /// child, with the linked masks.
-fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
+pub(super) fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
     let empty = || LayerContent::Raster(Surface::new(photocraft_color::PixelFormat::RGBA8));
     let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| masked || v.linked));
     l.content = match rest {
@@ -552,6 +568,16 @@ fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
     if l.blend == BlendMode::PassThrough {
         l.blend = BlendMode::Normal;
     }
+}
+
+/// Gives `l`, emptied by [`clear_for_moved`], its moved pixels: over what a selection leaves of it, the two as a
+/// group that takes the look `l` has.
+pub(super) fn put_moved(l: &mut Layer, moved: Surface) {
+    let rest = l.children_mut().and_then(|c| (!c.is_empty()).then(|| c.remove(0)));
+    l.content = match rest {
+        Some(rest) => Layer::group(l.name.clone(), vec![rest, Layer::new(l.name.clone(), LayerContent::Raster(moved))]).content,
+        None => LayerContent::Raster(moved),
+    };
 }
 
 /// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`.
@@ -592,7 +618,7 @@ fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, column
 }
 
 /// `image` (premultiplied, of which `uv` covers the source) drawn over `r` through the triangles of `mesh`
-/// with its vertices at `points`, in drawing order: straight texels, row by row.
+/// with its vertices at `points`, in drawing order, a fold's parts over each other: straight texels, row by row.
 fn mesh_texels(image: &ColorImage, uv: [f32; 2], mesh: &PreviewMesh, points: &[Point], r: Rect, nearest: bool) -> Vec<[f32; 4]> {
     let (width, [iw, ih]) = (r.width() as usize, image.size);
     let mut out = vec![[0.0f32; 4]; width * r.height() as usize];
@@ -610,6 +636,8 @@ fn mesh_texels(image: &ColorImage, uv: [f32; 2], mesh: &PreviewMesh, points: &[P
         if !area.is_finite() || area == 0.0 {
             continue;
         }
+        // Counter-clockwise, so two triangles beside each other run their shared edge in opposite directions.
+        let ([b, c], [tb, tc], area) = if area < 0.0 { ([c, b], [tc, tb], -area) } else { ([b, c], [tb, tc], area) };
         let span = |p: [f64; 3], from: i32, to: i32| {
             let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
             ((lo - 0.5).ceil().max(f64::from(from)) as i32, (hi - 0.5).floor().min(f64::from(to - 1)) as i32)
@@ -618,12 +646,8 @@ fn mesh_texels(image: &ColorImage, uv: [f32; 2], mesh: &PreviewMesh, points: &[P
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let p = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-                let (u, v) = ((c - b).cross(p - b) / area, (a - c).cross(p - c) / area);
-                let w = 1.0 - u - v;
-                // A pixel on an edge two triangles share takes the later one's texel, which is the same.
-                if u < -1e-9 || v < -1e-9 || w < -1e-9 {
-                    continue;
-                }
+                let (Some(u), Some(v), Some(w)) = (inside_edge(b, c, p), inside_edge(c, a, p), inside_edge(a, b, p)) else { continue };
+                let (u, v, w) = (u / area, v / area, w / area);
                 let s = |i: usize, side: usize| (u * f64::from(ta[i]) + v * f64::from(tb[i]) + w * f64::from(tc[i])) * f64::from(uv[i]) * side as f64;
                 let (tx, ty) = (s(0, iw), s(1, ih));
                 let premultiplied = if nearest {
@@ -644,12 +668,29 @@ fn mesh_texels(image: &ColorImage, uv: [f32; 2], mesh: &PreviewMesh, points: &[P
                     continue;
                 }
                 let Some(o) = out.get_mut((y - r.y0) as usize * width + (x - r.x0) as usize) else { continue };
-                let straight = |i: usize| (premultiplied[i] / alpha).clamp(0.0, 1.0);
-                *o = [straight(0), straight(1), straight(2), (alpha / 255.0).clamp(0.0, 1.0)];
+                let keep = 1.0 - (alpha / 255.0).clamp(0.0, 1.0);
+                *o = [0, 1, 2, 3].map(|i| premultiplied[i] / 255.0 + o[i] * keep);
             }
         }
     }
+    for [r, g, b, a] in &mut out {
+        if *a > 0.0 {
+            [*r, *g, *b] = [*r, *g, *b].map(|v| (v / *a).clamp(0.0, 1.0));
+            *a = a.min(1.0);
+        }
+    }
     out
+}
+
+/// Twice the area of `from`, `to` and `p` when `p` is on the inner side of that edge of a counter-clockwise
+/// triangle. A point on the edge belongs to one of the two triangles that share it, so a see-through pixel
+/// there isn't drawn twice: the edge is measured from the same end for both.
+fn inside_edge(from: Point, to: Point, p: Point) -> Option<f64> {
+    let first = (from.y, from.x) < (to.y, to.x);
+    let (a, b) = if first { (from, to) } else { (to, from) };
+    let side = (b - a).cross(p - a);
+    let side = if first { side } else { -side };
+    (side > 0.0 || (side == 0.0 && first)).then_some(side.abs())
 }
 
 /// Writes Content-Aware Scale's result over `to` (document pixels) into `surface`, a layer reduced
