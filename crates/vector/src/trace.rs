@@ -1,7 +1,8 @@
 //! Coverage mask → path ("Make Work Path" from a selection).
 //!
 //! 1. Marching squares at level 0.5 over pixel centres (linear interpolation along cell edges,
-//!    saddles resolved with the cell average) gives closed, non-intersecting contours.
+//!    saddles resolved with the cell average) gives closed, non-intersecting contours. A
+//!    hard-edged saddle joins its two inside pixels only if they already belong to one area.
 //! 2. Corners are found where the direction over a ±1.5 px window turns by more than 60°.
 //! 3. Each run between corners is fitted with cubic Béziers by least squares with Newton
 //!    reparameterisation, splitting at the worst point until within `tolerance` (P. J.
@@ -15,7 +16,7 @@
 //! run segment by segment, every segment as long as one cubic follows the trace, ending on a
 //! turning point in x or y (a wave's peak, a circle's top) where one is in reach.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use photocraft_doc::{Knot, Path, PathOp, Subpath};
 use photocraft_geom::{Point, Rect};
@@ -65,6 +66,19 @@ pub fn contours(values: &[f32], rect: Rect, outside: f32) -> Vec<Vec<P>> {
     };
     // Segments from edge -> edge, oriented with the inside on the left (y down).
     let mut next: HashMap<(i64, i64, u8), (i64, i64, u8)> = HashMap::new();
+    // Whether the diagonal inside pixels `a` and `b` of the cell at (cx, cy) are joined. With
+    // hard edges the cell average is a tie, so separate areas stay separate, while an area that
+    // already connects elsewhere stays joined (which keeps holes touching at a corner apart).
+    let mut areas: Option<Vec<u32>> = None;
+    let mut joined = |cx: i64, cy: i64, a: (i64, i64), b: (i64, i64)| -> bool {
+        let cell = [get(cx, cy), get(cx + 1, cy), get(cx + 1, cy + 1), get(cx, cy + 1)];
+        if cell.iter().any(|&v| v > 0.0 && v < 1.0) {
+            return cell.iter().sum::<f32>() / 4.0 >= lvl;
+        }
+        let areas = areas.get_or_insert_with(|| label_areas(w, h, |x, y| get(x, y) >= lvl));
+        let at = |p: (i64, i64)| areas.get(((p.1 + 1) * (w + 2) + p.0 + 1) as usize);
+        at(a) == at(b)
+    };
     for cy in -1..h {
         for cx in -1..w {
             let tl = get(cx, cy) >= lvl;
@@ -89,8 +103,7 @@ pub fn contours(values: &[f32], rect: Rect, outside: f32) -> Vec<Vec<P>> {
                 3 => seg(left, right),
                 4 => seg(right, bottom),
                 5 => {
-                    let centre = (get(cx, cy) + get(cx + 1, cy) + get(cx + 1, cy + 1) + get(cx, cy + 1)) / 4.0;
-                    if centre >= lvl {
+                    if joined(cx, cy, (cx, cy), (cx + 1, cy + 1)) {
                         seg(left, bottom);
                         seg(right, top);
                     } else {
@@ -103,8 +116,7 @@ pub fn contours(values: &[f32], rect: Rect, outside: f32) -> Vec<Vec<P>> {
                 8 => seg(bottom, left),
                 9 => seg(bottom, top),
                 10 => {
-                    let centre = (get(cx, cy) + get(cx + 1, cy) + get(cx + 1, cy + 1) + get(cx, cy + 1)) / 4.0;
-                    if centre >= lvl {
+                    if joined(cx, cy, (cx + 1, cy), (cx, cy + 1)) {
                         seg(top, left);
                         seg(bottom, right);
                     } else {
@@ -144,6 +156,33 @@ pub fn contours(values: &[f32], rect: Rect, outside: f32) -> Vec<Vec<P>> {
         }
     }
     out
+}
+
+/// Labels the edge-connected areas of inside pixels, over the `w` x `h` grid plus a one-pixel
+/// border. Pixel (x, y) is at `(y + 1) * (w + 2) + x + 1`; 0 means not inside.
+fn label_areas(w: i64, h: i64, inside: impl Fn(i64, i64) -> bool) -> Vec<u32> {
+    let mut labels = vec![0; ((w + 2) * (h + 2)) as usize];
+    // Breadth first, so the queue holds only the edge of the filled part, not most of the area.
+    let mut queue = VecDeque::new();
+    let mut count = 0;
+    for sy in -1..=h {
+        for sx in -1..=w {
+            count += 1;
+            queue.push_back((sx, sy));
+            while let Some((x, y)) = queue.pop_front() {
+                if x < -1 || y < -1 || x > w || y > h || !inside(x, y) {
+                    continue;
+                }
+                if let Some(label) = labels.get_mut(((y + 1) * (w + 2) + x + 1) as usize)
+                    && *label == 0
+                {
+                    *label = count;
+                    queue.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
+                }
+            }
+        }
+    }
+    labels
 }
 
 fn sub(a: P, b: P) -> P {
@@ -973,3 +1012,7 @@ mod tests {
 #[cfg(test)]
 #[path = "trace_freeform_anchor_tests.rs"]
 mod trace_freeform_anchor_tests;
+
+#[cfg(test)]
+#[path = "trace_touching_areas_tests.rs"]
+mod trace_touching_areas_tests;
