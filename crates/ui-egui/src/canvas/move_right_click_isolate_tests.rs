@@ -1,6 +1,8 @@
 //! #27740: a plain right-click with the Move tool lists the layers under the pointer, a
 //! separator and Isolate Layers.
 
+use craft::keymap::Mods;
+use craft::ui::canvas::ContextSource;
 use egui::Modifiers;
 use serde_json::json;
 
@@ -58,4 +60,13 @@ fn move_right_click_with_ctrl_or_shift_keeps_the_plain_list() {
         assert_eq!(items.len(), 2, "{mods:?}");
         assert!(items.iter().all(|item| item.value().is_none_or(|id| id != ISOLATE)), "{mods:?}");
     }
+}
+
+/// A macOS Control-click arrives with only `ctrl` set: the same gesture as a plain right-click.
+#[test]
+fn move_macos_control_click_ends_with_isolate_layers() {
+    let mut app = app();
+    let mods = Mods { ctrl: true, ..Mods::NONE };
+    let popup = crate::paint_mouse::context_popup(&mut app, Tool::Move, mods, HIT, ContextSource::Pointer);
+    assert!(matches!(popup, Some(crate::paint_mouse::ContextPopup::Menu(canvas_tool_menu::MenuKind::Layers { isolate: true, .. }))));
 }

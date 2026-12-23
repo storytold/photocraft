@@ -654,8 +654,8 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
         if !layers.is_empty() {
             // Gradient Ctrl(+Shift)+right-click (#17509) and a plain Move right-click (#27740) end
-            // with Isolate Layers like the Frame tool.
-            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods) || (tool == Tool::Move && mods == Mods::NONE);
+            // with Isolate Layers like the Frame tool. A macOS Control-click is a plain right-click.
+            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods) || (tool == Tool::Move && Mods { ctrl: false, ..mods } == Mods::NONE);
             return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate }));
         }
         return (!mods.cmd && menu::pasteboard_at(app, tool, doc)).then_some(ContextPopup::Menu(MenuKind::Pasteboard));
