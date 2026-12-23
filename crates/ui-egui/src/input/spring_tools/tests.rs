@@ -164,6 +164,23 @@ fn a_brush_preset_survives_a_letter_held_with_the_pen_eraser_end() {
     assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "back on the Brush");
 }
 
+/// The pen tip comes back before the letter is released: the letter gives back the Brush, not the Eraser.
+#[test]
+fn a_letter_held_over_the_pen_eraser_end_gives_the_brush_back_after_the_tip_returns() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen tip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Gradient, "the letter is still held");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
 /// Flipping the pen ends the letter's hold, so the letter's tool stays and the Brush preset is no longer the chosen one.
 #[test]
 fn flipping_the_pen_while_a_letter_is_held_keeps_its_tool_and_clears_the_brush_preset() {
