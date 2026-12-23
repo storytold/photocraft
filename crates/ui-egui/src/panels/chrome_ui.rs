@@ -7,7 +7,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{RecentSort, RecentView};
 use craft::ui::text::InvalidZoom;
-use photocraft_doc::{Document, LayerContent};
+use photocraft_doc::{ColorMode, Document, LayerContent};
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -168,16 +168,32 @@ pub fn fmt_bytes(b: u64) -> String {
 pub fn document_sizes(doc: &Document) -> (u64, u64) {
     let bpc = (doc.depth.bits() / 8).max(1) as u64;
     let channels = doc.mode.color_channels().max(1) as u64;
-    let flat = doc.size.width as u64 * doc.size.height as u64 * channels * bpc;
+    let (width, height) = (doc.size.width as u64, doc.size.height as u64);
+    // Indexed and Bitmap are stored expanded for editing; flattened, they are one index byte or one bit per pixel.
+    // Bitmap widths that are not a multiple of 8 were not measured, so they keep the general formula.
+    let flat = match doc.mode {
+        ColorMode::Bitmap if width.is_multiple_of(8) => (width / 8) * height,
+        ColorMode::Indexed => width * height,
+        _ => width * height * channels * bpc,
+    };
+    let background = doc.background().map(|l| l.id);
     let mut layered = 0u64;
     for (_, _, l) in doc.walk() {
-        if let LayerContent::Raster(s) = &l.content {
+        if Some(l.id) == background {
+            continue;
+        }
+        let surface = match &l.content {
+            LayerContent::Raster(s) => Some(s),
+            LayerContent::Smart(s) => s.cache.as_ref(),
+            _ => None,
+        };
+        if let Some(s) = surface {
             // Layers carry transparency on top of the colour channels; clip to the canvas.
             let r = s.tile_bounds().intersect(&doc.bounds());
             layered += r.width() as u64 * r.height() as u64 * (channels + 1) * bpc;
         }
     }
-    (flat, layered.max(flat))
+    (flat, layered)
 }
 
 /// The document's colour profile as the status bar names it.
@@ -354,10 +370,10 @@ mod tests {
     }
 
     #[test]
-    fn document_sizes_match_photoshop_rounding() {
-        // 2400 x 1500 x 3 bytes = 10.3M flattened, as Photoshop shows.
+    fn document_sizes_use_compact_units() {
+        // 2400 x 1500 x 3 bytes = 10.3M flattened; a lone Background adds nothing to the layered size.
         let (flat, layered) = document_sizes(&doc());
-        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "13.7M".to_owned()));
+        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "0.0K".to_owned()));
         assert_eq!(fmt_bytes(512 * 1024), "512.0K");
     }
 
@@ -438,3 +454,7 @@ mod home_auto_show_pref_tests;
 #[cfg(test)]
 #[path = "../home_latch_between_frames_tests.rs"]
 mod home_latch_between_frames_tests;
+
+#[cfg(test)]
+#[path = "status_bar_document_sizes_values_tests.rs"]
+mod status_bar_document_sizes_values_tests;
