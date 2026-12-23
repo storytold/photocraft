@@ -59,12 +59,15 @@ pub(super) fn rebake_layer(edited: Fill, before: &Fill, original: &Fill) -> Fill
     rebake_with(edited, before, original, gradient_bake::bake_fill_opacity)
 }
 
+/// The opacity stops that draw a record, if its transparency needs any: a fill layer's or the shared ones.
+type BakeOpacity = fn(&GradientInterpolation) -> Option<Vec<(f32, f32)>>;
+
 /// `edited` (a [`source_view`] of `original`, as `before`, with edits) as a fill again. When
 /// nothing baking depends on changed, the original stops are kept exactly (geometry edits don't
 /// bake again); else the view's stops become Photoshop's gradient and are baked. A gradient
 /// that is plain again (Classic, Smoothness 0, not Lab) drops its record: its stops and
 /// midpoints render as they are. `bake_opacity` gives the opacity stops to draw.
-fn rebake_with(mut edited: Fill, before: &Fill, original: &Fill, bake_opacity: fn(&GradientInterpolation) -> Option<Vec<(f32, f32)>>) -> Fill {
+fn rebake_with(mut edited: Fill, before: &Fill, original: &Fill, bake_opacity: BakeOpacity) -> Fill {
     let unchanged = bake_inputs(&edited) == bake_inputs(before);
     let Fill::Gradient { stops, midpoints, opacity_stops, interpolation, .. } = &mut edited else { return edited };
     if unchanged {

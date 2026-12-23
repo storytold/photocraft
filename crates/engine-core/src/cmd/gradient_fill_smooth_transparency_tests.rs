@@ -316,7 +316,7 @@ fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
     assert_eq!(opacity(shape.expect("opens as a shape").fill.as_ref()).0, curve);
     let through = |fill: &Fill| photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(fill)).unwrap();
     let mut own = gradient.clone();
-    let Fill::Gradient { opacity_stops, .. } = &mut own else { unreachable!() };
+    let Fill::Gradient { opacity_stops, .. } = &mut own else { panic!("not a gradient") };
     *opacity_stops = straight.clone();
     assert_eq!(opacity(Some(&through(&own))).0, straight);
     // The masked layer's fill pasted into such a shape: its record would come back with the straight ramp.
