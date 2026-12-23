@@ -661,11 +661,32 @@ pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Doc
     Ok(shown)
 }
 
+/// The reference application's History names for two steps, which Redefine records one after the other (#27592).
+const CLEAR_CHARACTER_OVERRIDES: &str = "Clear Character Overrides";
+const MODIFY_CHARACTER_STYLE: &str = "Modify named Character Style";
+
+/// Whether the active layer is type with text in the character style `id`.
+fn active_layer_uses(s: &Session, id: u32) -> bool {
+    let text = s.active().and_then(|st| text_of(&st.doc, st.active_layer?));
+    text.is_some_and(|t| t.char_runs().iter().any(|run| run.style.style_sheet == Some(id)))
+}
+
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
+    let state = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    let before = state(s);
     let (st, id) = prepare_options(styles(s)?, p, paragraph)?;
     let layers = commit(s, "Style Options", st, &[], Op::default())?;
     let mut v = list(s, &json!({}), paragraph)?;
     v["layers"] = json!(layers);
+    // A style of a layer that isn't active was not measured and keeps the name (#27592), and so does a state that an
+    // earlier command made and this one joined.
+    if !paragraph
+        && state(s) != before
+        && active_layer_uses(s, id)
+        && let Some(st) = s.active_mut()
+    {
+        st.history.set_current_label(MODIFY_CHARACTER_STYLE);
+    }
     v["id"] = json!(id);
     Ok(v)
 }
@@ -685,7 +706,13 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         Op { set_char: Some(r), clear_char: clear, ..Op::default() }
     };
-    let n = commit(s, if paragraph { "Apply Paragraph Style" } else { "Apply Character Style" }, st, &target, op)?;
+    // None and several layers at once were not measured and keep the name (#27592).
+    let label = match (r, target.as_slice()) {
+        _ if paragraph => "Apply Paragraph Style",
+        (Some(_), [_]) => "Apply named Character Style",
+        _ => "Apply Character Style",
+    };
+    let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
 }
 
@@ -693,7 +720,9 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     let st = styles(s)?;
     let target = target_ranges(s, p)?;
     let op = if paragraph { Op { clear_para: true, clear_char: true, ..Op::default() } } else { Op { clear_char: true, ..Op::default() } };
-    let n = commit(s, "Clear Override", st, &target, op)?;
+    // In a text edit it was not measured and keeps the name (#27592).
+    let label = if paragraph || s.coalesce_request.is_some() { "Clear Override" } else { CLEAR_CHARACTER_OVERRIDES };
+    let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
@@ -721,6 +750,20 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
+    // Two states, as in the reference application: the text lets go of its overrides, then the style takes them
+    // (#27592). In a text edit, which wasn't measured, it stays one.
+    if !paragraph && s.coalesce_request.is_none() {
+        let old = styles(s)?;
+        let cleared = commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { set_char: Some(Some(id)), clear_char: true, ..Op::default() })?;
+        return match commit(s, MODIFY_CHARACTER_STYLE, st, &[], Op::default()) {
+            // The second step changes no text when the style already had its look.
+            Ok(n) => Ok(json!({ "id": id, "layers": n.max(cleared), "current": current(s, p) })),
+            Err(error) => {
+                s.rollback();
+                Err(error)
+            }
+        };
+    }
     let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     let n = commit(s, if paragraph { "Redefine Paragraph Style" } else { "Redefine Character Style" }, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
@@ -804,5 +847,8 @@ pub fn specs() -> Vec<CommandSpec> {
     v
 }
 
+#[cfg(test)]
+#[path = "../character_styles_history_names_tests.rs"]
+mod character_styles_history_names_tests;
 #[cfg(test)]
 mod tests;
