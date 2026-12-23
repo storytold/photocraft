@@ -92,7 +92,7 @@ fn ran(h: &H, id: &str) -> usize {
 fn modified_clicks_select_several_presets_and_load_none() {
     for view in VIEWS {
         let mut h = app(view);
-        let states = h.state().session.active().expect("the document").history.len();
+        let states = h.state().session.active().expect("the document").history.past_len();
         click(&mut h, "Ink", Modifiers::NONE);
         click(&mut h, "Pencil", Modifiers::COMMAND);
         assert_eq!(selected(&h), ["Ink", "Pencil"], "{view:?}: a Ctrl click adds");
@@ -107,7 +107,7 @@ fn modified_clicks_select_several_presets_and_load_none() {
         click(&mut h, "Wash", Modifiers::NONE);
         assert_eq!(selected(&h), ["Wash"], "{view:?}: a plain click selects one preset");
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Wash"), "{view:?}: and loads it");
-        assert_eq!(h.state().session.active().expect("the document").history.len(), states, "{view:?}: no history state");
+        assert_eq!(h.state().session.active().expect("the document").history.past_len(), states, "{view:?}: no history state");
     }
 }
 
