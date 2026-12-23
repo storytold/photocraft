@@ -1429,8 +1429,9 @@ impl Warp {
         Some(out)
     }
 
-    /// The custom mesh after a drag of handle `index` by `d` from `mesh`, a mesh of this warp's knots: the opposite
-    /// handle turns with it unless their point is a corner. `None` where no line runs through the handle's point.
+    /// The custom mesh after a drag of handle `index` by `d` from `mesh`, a mesh of this warp's knots: unless their point
+    /// is a corner, the opposite handle turns with it, and inside the grid the crossing line's two handles too. `None`
+    /// where no line runs through the handle's point.
     pub fn drag_handle(&self, mesh: &BezierMesh, index: usize, d: [f64; 2]) -> Option<BezierMesh> {
         let (anchor, _) = mesh.handle_pair(index)?;
         mesh.with_dragged_handle(index, d, self.is_corner(anchor))
