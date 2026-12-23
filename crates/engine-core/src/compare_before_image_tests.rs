@@ -49,10 +49,10 @@ fn before(s: &Session) -> Arc<Document> {
 
 /// The bounds of the pixels of the composite closest to `colour`, a pure red or green.
 fn bounds(doc: &Document, colour: [f32; 4]) -> Rect {
-    let px = photocraft_compose::flatten(doc).px;
+    let flat = photocraft_compose::flatten(doc);
     let w = doc.size.width as usize;
     let mut out = Rect::EMPTY;
-    for (i, _) in px.iter().enumerate().filter(|(_, p)| p.iter().zip(colour).all(|(a, b)| (a - b).abs() < 0.5)) {
+    for (i, _) in flat.px.iter().enumerate().filter(|(_, p)| p.iter().zip(colour).all(|(a, b)| (a - b).abs() < 0.5)) {
         let at = Rect::from_xywh((i % w) as i32, (i / w) as i32, 1, 1);
         out = if out.is_empty() { at } else { out.union(&at) };
     }
