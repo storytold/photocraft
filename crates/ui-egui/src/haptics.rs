@@ -61,7 +61,9 @@ pub(crate) fn selection(app: &PhotocraftApp) -> Option<Surface> {
 /// Pulses for a selection command that changed the selection from `before` and left one. A command that went to the
 /// background hasn't selected anything yet: its pulse comes when the job lands ([`on_job_event`]).
 pub(crate) fn on_selection(app: &PhotocraftApp, before: Option<&Surface>, result: &Result<Value, String>) {
-    if app.services.haptics.is_some() && selection_pulses(app, before, result) {
+    // Comparing the selections reads their pixels: only when a pulse can play.
+    let on = app.services.haptics.is_some() && app.session.prefs().enhanced_controls.haptic_feedback;
+    if on && selection_pulses(app, before, result) {
         play(app, Waveform::Success);
     }
 }
