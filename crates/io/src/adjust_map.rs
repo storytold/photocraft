@@ -622,7 +622,8 @@ fn versioned(d: &[u8]) -> Option<Descriptor> {
 /// key (every file from before the key existed, and legacy layers since) means Use Legacy on.
 fn parse_vibrance(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
-    let get = |k: &str| desc_num(&desc, k).unwrap_or(0.0).clamp(-100.0, 100.0);
+    // A NaN number (a `doub` from a file) reads as 0, like a missing key, so it never reaches the model.
+    let get = |k: &str| desc_num(&desc, k).filter(|v| !v.is_nan()).unwrap_or(0.0).clamp(-100.0, 100.0);
     Some(Adjustment::Vibrance {
         vibrance: get("vibrance"),
         saturation: get("Strt"),
@@ -919,3 +920,6 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod vibrance_zero_values_tests;
