@@ -232,6 +232,9 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -563,6 +566,18 @@ fn makes_selection(params: &Value) -> bool {
     })
 }
 
+/// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
+/// (#27244). An alpha channel or the Quick Mask, which hold no palette colours, still do, and
+/// catalogue queries answer.
+fn indexed_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let lists = id.ends_with(".list") || (id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
+    (id.starts_with("filter.")
+        && !lists
+        && !channel_cmds::is_channel_target(params)
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed))
+    .then_some("not available in Indexed Color mode")
+}
+
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
 /// Image › Adjustments, all but Invert (#10484), filter plug-ins included (`plugin.run`; the
 /// other `plugin.*` commands manage plug-ins). Catalogue queries still answer.
@@ -665,3 +680,7 @@ mod bitmap_mode_tests {
         assert!(s.execute("image.adjustments.colorLookup.list", json!({})).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../box_blur_indexed_tests.rs"]
+mod box_blur_indexed_tests;
