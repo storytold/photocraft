@@ -5915,3 +5915,23 @@ fn scaled_text_on_an_open_ended_path_keeps_its_start() {
         assert!((start(align, 1.5) - start(align, 1.0)).abs() < 0.01, "{align:?}");
     }
 }
+
+/// #27106: kerning on the space that hangs left of a right-to-left line does not move the line.
+#[test]
+fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
+    let mut e = TextEngine::new();
+    // The override makes the Latin word right-to-left, so no fallback font is needed.
+    let text = "\u{202E}abc ";
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let runs = vec![TextRun { len: text.len() - 1, style: base.clone() }, TextRun { len: 1, style: CharStyle { kern: 400.0, ..base } }];
+    let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 };
+    for (shape, width) in [(TextShape::Point, 0.0), (boxed, 300.0)] {
+        for (align, factor) in [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0), (TextAlign::JustifyCenter, 0.5)] {
+            let t = TextLayer { text: text.into(), runs: runs.clone(), shape: shape.clone(), ..Default::default() };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+            let word = l.clusters.iter().filter(|c| c.advance > 0.0 && text.get(c.range.clone()) != Some(" "));
+            let (x0, x1) = word.fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)));
+            assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.01, "{shape:?} {align:?}: ink {x0}..{x1}");
+        }
+    }
+}

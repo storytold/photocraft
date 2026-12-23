@@ -955,9 +955,11 @@ impl Para<'_> {
         let growth = if counted { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
         // An extreme horizontal scale overflows the width it adds; the line start stays finite.
         let finite_or = |v: f32, or: f32| if v.is_finite() { v } else { or };
-        let line_extra = finite_or(line_kern + growth, finite_or(line_kern, 0.0));
-        let kerning = finite_or(line_kern, 0.0);
-        let dx = self.line_start(f, &m, adv, LineExtra { line_kern: line_extra, kerning, hang: finite_or(hang, 0.0), stretched });
+        // The hanging space's kerning is part of what hangs, not of the width the line is placed by.
+        let kerning = finite_or(line_kern - hang_kern, 0.0);
+        let line_extra = finite_or(kerning + growth, kerning);
+        let hang = finite_or(hang + hang_kern, 0.0);
+        let dx = self.line_start(f, &m, adv, LineExtra { line_kern: line_extra, kerning, hang, stretched });
         let dx = finite_or(dx, self.line_origin + self.indent_start);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
@@ -992,7 +994,7 @@ impl Para<'_> {
         self.follow_justified_text(&mut out.glyphs[g0..], &mut out.decorations[d0..], &state.owners, &slots, env.vertical, justified_added);
         // A right-to-left line's hanging whitespace (with its kerning) sits left of its ink and
         // outside its extent, like a left-to-right line's trailing whitespace on the right.
-        let x0 = dx + m.offset + finite_or(hang + hang_kern, 0.0);
+        let x0 = dx + m.offset + hang;
         // Parley start-aligns lines it leaves unjustified, placing an RTL line at the right edge;
         // once justification stretches it, pull its start back to the box's left edge so it fills
         // the box instead of overflowing past the right edge.
