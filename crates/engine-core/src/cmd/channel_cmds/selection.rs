@@ -144,9 +144,10 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     load_channel(s, p, false)
 }
 
-/// [`load_selection`]; with `report_weak` the result also says whether no pixel ended up more than half selected
-/// (`noPixelsAbove50Percent`), for the keys that load a channel (#18436).
-pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Result<Value> {
+/// [`load_selection`]. The result says when the selection has no pixel more than half selected
+/// (`noPixelsAbove50Percent`, #29168); with `always_report`, for the keys that load a channel, it always has the field,
+/// also true when nothing is selected (#18436).
+pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> Result<Value> {
     let cmd = "select.loadSelection";
     let mode = match operation(p, "operation") {
         "new" | "replace" => SelectionMode::Replace,
@@ -251,12 +252,16 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
         move |s, selection| {
             // Nothing more than half selected: the reference application warns that the edges won't show, after
             // recording the step (#18436); the shell shows that warning.
-            let weak = report_weak && selection.as_ref().is_none_or(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, area));
+            let weak = selection.as_ref().is_none_or(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, area));
             let selected = s.edit(&label_owned, |doc, _| {
                 doc.selection = selection;
                 Ok(doc.selection.is_some())
             })?;
-            Ok(if report_weak { json!({ "selected": selected, "noPixelsAbove50Percent": weak }) } else { json!({ "selected": selected }) })
+            Ok(if always_report || (weak && selected) {
+                json!({ "selected": selected, "noPixelsAbove50Percent": weak })
+            } else {
+                json!({ "selected": selected })
+            })
         },
     )
 }

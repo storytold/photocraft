@@ -296,7 +296,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: Channel
                 Row::LayerMask => json!({ "channel": "mask", "layer": masked_layer(app), "operation": operation.name() }),
                 _ => json!({ "channel": key.reference(), "operation": operation.name() }),
             };
-            let _ = app.run("select.loadSelection", params);
+            run_load(app, params);
         }
         ChannelsEvent::Rename { key: Row::Alpha(index), text, .. } => {
             let _ = app.run("channel.rename", json!({ "channel": index, "name": text }));
@@ -408,10 +408,23 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     }
 }
 
+/// Loads a channel as a selection and warns when no pixel ends up more than half selected, as the channel keys do
+/// (#29168). A background load warns when it lands (`jobs_ui`).
+fn run_load(app: &mut PhotocraftApp, params: Value) {
+    let Ok(reply) = app.run("select.loadSelection", params) else { return };
+    match crate::jobs_ui::pending_job(&reply) {
+        Some(job) => app.jobs.panel_channel_loads.push(job),
+        None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
+    }
+}
+
 /// Runs what `button` does to `key`: a footer click on the targeted row, or the row dropped on it.
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
     if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
+        if button == ChannelsFooterButton::LoadSelection {
+            return run_load(app, params);
+        }
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
         let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
@@ -586,6 +599,10 @@ mod channels_quick_mask_footer_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_weak_selection_tests.rs"]
+mod channels_weak_selection_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_shortcuts_tests.rs"]
