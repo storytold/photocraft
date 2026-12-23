@@ -4,7 +4,7 @@
 //! channel thumbnails, histograms, file previews), where a full-resolution composite of a 200 MP
 //! document would cost seconds and gigabytes.
 
-use photocraft_doc::{Document, Layer, LayerContent, Size, SmartObject};
+use photocraft_doc::{BlendMode, Document, Effect, Layer, LayerContent, Size, SmartObject};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
@@ -53,8 +53,9 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
 }
 
 /// `s` reduced by `k` as [`downsample`], each pixel the average of the `k` × `k` it stands for, colour weighted by
-/// alpha: fine texture keeps its look instead of turning to noise.
-pub fn downsample_average(s: &Surface, k: u32) -> Surface {
+/// alpha: fine texture keeps its look instead of turning to noise. `size` is the document's: a last column or row that
+/// is only partly in the document averages that part, so an opaque layer stays opaque up to the edge.
+pub fn downsample_average(s: &Surface, k: u32, size: Size) -> Surface {
     if k <= 1 {
         return s.clone();
     }
@@ -63,6 +64,11 @@ pub fn downsample_average(s: &Surface, k: u32) -> Surface {
     let b = s.tile_bounds();
     let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
     let small = Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1));
+    // How many of the pixels of column (or row) `at` lie before the document's `end`; all, off the document.
+    let within = |at: i32, end: u32| match i64::from(end) - i64::from(at) * i64::from(k) {
+        left if (1..i64::from(k)).contains(&left) => left as usize,
+        _ => k as usize,
+    };
     let average = |r: Rect| -> Option<(Rect, Vec<f32>)> {
         let from = Rect::new(r.x0.saturating_mul(k), r.y0.saturating_mul(k), r.x1.saturating_mul(k), r.y1.saturating_mul(k));
         if !s.has_tiles_in(from) {
@@ -71,28 +77,32 @@ pub fn downsample_average(s: &Surface, k: u32) -> Surface {
         let w = r.width() as usize * n;
         let mut out = vec![0.0f32; w * r.height() as usize];
         let mut row = vec![0.0f32; from.width() as usize * n];
-        for (y, line) in (from.y0..from.y1).zip((0..out.len()).step_by(w).flat_map(|at| std::iter::repeat_n(at, k as usize))) {
-            row.fill(0.0);
-            s.read_samples_into(Rect::new(from.x0, y, from.x1, y.saturating_add(1)), &mut row);
-            for (sum, cell) in out[line..line + w].chunks_exact_mut(n).zip(row.chunks_exact(n * k as usize)) {
-                for px in cell.chunks_exact(n) {
-                    let a = if alpha { px[n - 1] } else { 1.0 };
-                    let (color, last) = sum.split_at_mut(n - usize::from(alpha));
-                    color.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * a);
-                    last.iter_mut().for_each(|sum| *sum += a);
+        let cols: Vec<usize> = (r.x0..r.x1).map(|x| within(x, size.width)).collect();
+        for (line, at) in out.chunks_exact_mut(w).zip(r.y0..r.y1) {
+            let rows = within(at, size.height);
+            for y in (at.saturating_mul(k)..).take(rows) {
+                row.fill(0.0);
+                s.read_samples_into(Rect::new(from.x0, y, from.x1, y.saturating_add(1)), &mut row);
+                for ((sum, cell), &cols) in line.chunks_exact_mut(n).zip(row.chunks_exact(n * k as usize)).zip(&cols) {
+                    for px in cell.chunks_exact(n).take(cols) {
+                        let a = if alpha { px[n - 1] } else { 1.0 };
+                        let (color, last) = sum.split_at_mut(n - usize::from(alpha));
+                        color.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * a);
+                        last.iter_mut().for_each(|sum| *sum += a);
+                    }
                 }
             }
-        }
-        let count = (k * k) as f32;
-        for px in out.chunks_exact_mut(n) {
-            let (color, last) = px.split_at_mut(n - usize::from(alpha));
-            let weight = last.first().copied().unwrap_or(count);
-            color.iter_mut().for_each(|v| *v = if weight > 0.0 { *v / weight } else { 0.0 });
-            last.iter_mut().for_each(|v| *v /= count);
+            for (px, &cols) in line.chunks_exact_mut(n).zip(&cols) {
+                let count = (cols * rows) as f32;
+                let (color, last) = px.split_at_mut(n - usize::from(alpha));
+                let weight = last.first().copied().unwrap_or(count);
+                color.iter_mut().for_each(|v| *v = if weight > 0.0 { *v / weight } else { 0.0 });
+                last.iter_mut().for_each(|v| *v /= count);
+            }
         }
         Some((r, out))
     };
-    let tiles = small.tiles().map(|c| c.rect());
+    let tiles = small.tiles().map(|c| c.rect().intersect(&small));
     #[cfg(not(target_arch = "wasm32"))]
     let tiles: Vec<_> = {
         use rayon::prelude::*;
@@ -224,16 +234,30 @@ pub fn proxy_faithful(doc: &Document) -> bool {
     })
 }
 
+/// The blend modes an effect draws with.
+fn effect_blends(e: &Effect) -> [BlendMode; 2] {
+    let one = match e {
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => &s.common,
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => &g.common,
+        Effect::Stroke(s) => &s.common,
+        Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => common,
+        Effect::Satin(s) => &s.common,
+        Effect::BevelEmboss(b) => return [b.highlight.blend, b.shadow.blend],
+    };
+    [one.blend; 2]
+}
+
 /// Whether `doc` reduced by averaging ([`downsample_average`]), with its layer effects and vector masks scaled along,
 /// looks like its composite reduced: not where a layer works on single pixels (Threshold, Posterize, Hard Mix,
 /// Dissolve, Grain, an index into a palette) or reaches a distance that stays in document pixels (filter layers, Clarity
 /// and Dehaze).
 pub fn average_faithful(doc: &Document) -> bool {
-    use photocraft_color::{BlendMode, ColorMode};
-    use photocraft_doc::Adjustment;
+    use photocraft_doc::{Adjustment, ColorMode};
+    let by_pixel = |blend: BlendMode| matches!(blend, BlendMode::HardMix | BlendMode::Dissolve);
     doc.mode != ColorMode::Indexed
         && crate::visible_layers(&doc.layers).iter().all(|l| {
-            !matches!(l.blend, BlendMode::HardMix | BlendMode::Dissolve)
+            !by_pixel(l.blend)
+                && !(l.effects.enabled && l.effects.items.iter().filter(|e| e.enabled()).flat_map(effect_blends).any(by_pixel))
                 && !needs_grain_grid(l, None)
                 && !crate::filter_layer::is_filter(l)
                 && !matches!(&l.content, LayerContent::Adjustment(a)
@@ -246,7 +270,7 @@ mod tests {
     use super::*;
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
-    use photocraft_doc::{Effect, Fill, GradientStyle, LayerMask};
+    use photocraft_doc::{Fill, FxCommon, GradientStyle, LayerMask};
 
     fn two_colors(size: Size, depth: SampleType) -> Document {
         let mut doc = Document::new("mask", size, ColorMode::Rgb, depth);
@@ -310,7 +334,7 @@ mod tests {
                 s.fill_rect(Rect::new(x, 0, x + 2, 4), &[1.0, 0.0, 0.0, 1.0]);
                 s.fill_rect(Rect::new(x + 2, 0, x + 3, 2), &[0.0, 0.0, 1.0, 1.0]);
             }
-            let d = downsample_average(&s, 4);
+            let d = downsample_average(&s, 4, Size::new(512, 512));
             for x in [-1, 64] {
                 let px = d.pixel(x, 0);
                 let near = px.iter().zip([0.8, 0.0, 0.2, 0.625]).all(|(a, b)| (a - b).abs() < 0.003);
@@ -319,7 +343,40 @@ mod tests {
             assert_eq!(d.pixel(0, 0)[3], 0.0, "{depth:?}");
         }
         let mask = LayerMask::reveal_all().surface;
-        assert_eq!(downsample_average(&mask, 4).pixel(3, 3), vec![1.0], "a missing tile stays the default");
+        assert_eq!(downsample_average(&mask, 4, Size::new(512, 512)).pixel(3, 3), vec![1.0], "a missing tile stays the default");
+    }
+
+    #[test]
+    fn averaging_keeps_a_document_s_edge_opaque_when_k_does_not_divide_its_size() {
+        for (format, px) in [(PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0][..]), (PixelFormat::GRAY8, &[1.0])] {
+            let mut s = Surface::new(format);
+            s.fill_rect(Rect::new(0, 0, 10, 7), px);
+            let d = downsample_average(&s, 4, Size::new(10, 7));
+            for (x, y) in [(1, 0), (2, 0), (1, 1), (2, 1)] {
+                assert_eq!(d.pixel(x, y), px, "at {x}, {y}");
+            }
+            assert_ne!(downsample_average(&s, 4, Size::new(12, 8)).pixel(2, 1), px, "inside the document the layer's own edge is soft");
+        }
+    }
+
+    #[test]
+    fn a_blend_that_works_on_single_pixels_rules_out_averaging_in_layers_and_their_effects() {
+        let doc = |layer, effect| {
+            let mut doc = two_colors(Size::new(32, 16), SampleType::U8);
+            let l = &mut doc.layers[1];
+            l.blend = layer;
+            l.effects.enabled = true;
+            l.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(effect, 1.0), color: Color::BLACK }];
+            doc
+        };
+        assert!(average_faithful(&doc(BlendMode::Normal, BlendMode::Multiply)));
+        for by_pixel in [BlendMode::Dissolve, BlendMode::HardMix] {
+            assert!(!average_faithful(&doc(by_pixel, BlendMode::Normal)));
+            let mut overlay = doc(BlendMode::Normal, by_pixel);
+            assert!(!average_faithful(&overlay));
+            overlay.layers[1].effects.items[0].set_enabled(false);
+            assert!(average_faithful(&overlay), "an effect switched off draws nothing");
+        }
     }
 
     #[test]

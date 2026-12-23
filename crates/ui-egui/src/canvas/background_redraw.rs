@@ -359,6 +359,12 @@ pub(crate) fn preview_document_with(doc: &Document, k: u32, shrink: &mut dyn FnM
                 if let Some(st) = &mut sh.stroke {
                     st.width /= k;
                 }
+                for paint in sh.fill.iter_mut().chain(sh.stroke.as_mut().map(|st| &mut st.paint)) {
+                    if let Fill::Pattern { scale, phase, .. } = paint {
+                        *scale /= k;
+                        *phase = (phase.0 / k, phase.1 / k);
+                    }
+                }
             }
             LayerContent::Group(g) => {
                 for c in &mut g.children {

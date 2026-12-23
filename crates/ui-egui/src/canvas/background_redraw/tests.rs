@@ -202,6 +202,27 @@ fn the_reduced_document_scales_what_is_measured_in_document_pixels() {
     assert!(matches!(&doc.layers[1].effects.items[0], Effect::DropShadow(sh) if sh.size == 16.0));
 }
 
+/// A shape is drawn again from its path at the reduced size, with its patterns' tiles at full size.
+#[test]
+fn a_reduced_shape_s_patterns_shrink_with_it() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
+    use photocraft_doc::{Fill, Layer, LayerContent, Size};
+    let pattern = || Fill::Pattern { name: "dots".into(), scale: 2.0, id: String::new(), angle: 30.0, link: true, phase: (8.0, -4.0) };
+    let mut doc = photocraft_doc::Document::new("d", Size::new(800, 600), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+    let shape = ShapeLayer {
+        path: Path::new(vec![Subpath::polygon(&[(40.0, 40.0), (400.0, 40.0), (400.0, 320.0)])]),
+        fill: Some(pattern()),
+        stroke: Some(ShapeStroke { paint: pattern(), ..Default::default() }),
+        ..Default::default()
+    };
+    doc.layers.push(Layer::new("shape", LayerContent::Shape(shape)));
+    let p = preview_document(&doc, 4);
+    let LayerContent::Shape(sh) = &p.layers[0].content else { panic!("a shape") };
+    for paint in [sh.fill.as_ref().expect("fill"), &sh.stroke.as_ref().expect("stroke").paint] {
+        assert!(matches!(paint, Fill::Pattern { scale: 0.5, phase: (2.0, -1.0), angle: 30.0, .. }), "{paint:?}");
+    }
+}
+
 #[test]
 fn the_reduced_document_keeps_a_frame_s_mask_on_its_reduced_outline() {
     // A frame's vector mask is its outline, which the proxy already redraws at the reduced

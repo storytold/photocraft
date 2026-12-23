@@ -544,6 +544,11 @@ fn a_costly_drag_shows_the_view_reduced_until_the_release() {
             assert_eq!(size, document, "{case}: Threshold needs the document's own pixels");
         } else {
             assert!(size.width < 1500 && size.height < 1500, "{case}: about the size of the window, not {size:?}");
+            let mut revision = |zoom| {
+                let shown = Some((zoom, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(&mut app, &ctx, 0, None, None, shown).unwrap().source(&app).revision()
+            };
+            assert_ne!(revision(0.5), revision(0.25), "{case}: the same area at another size");
         }
         testing::release(&mut app, [2200.0, 1000.0], m);
         assert_eq!(look(&mut app), (document, [true, false]), "{case}: after the release");

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use photocraft_doc::{DocId, Document};
+use photocraft_doc::{DocId, Document, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -19,6 +19,8 @@ const COSTLY_PX: u64 = 4_000_000;
 pub(crate) struct DragPicture {
     doc: DocId,
     copies: Vec<ReducedCopy>,
+    /// The scratch read-error generation the copies were made at: one made from an unreadable tile is not kept.
+    reads: u64,
 }
 
 /// A layer's reduced pixels, kept while the drag leaves them as they are or only moves them.
@@ -31,17 +33,27 @@ struct ReducedCopy {
 }
 
 impl DragPicture {
+    fn new(doc: DocId) -> Self {
+        DragPicture { doc, copies: Vec::new(), reads: crate::scratch_reads::generation() }
+    }
+
     fn reduced(&mut self, doc: &Document, k: u32) -> Document {
         let mut doc = doc.clone();
         // Not part of the picture.
         (doc.selection, doc.quick_mask) = (None, None);
+        let reads = crate::scratch_reads::generation();
+        if reads != self.reads {
+            self.copies.clear();
+            self.reads = reads;
+        }
         self.copies.iter_mut().for_each(|c| c.used = false);
-        let small = preview_document_with(&doc, k, &mut |s, k| self.copy(s, k));
-        self.copies.retain(|c| c.used);
+        let small = preview_document_with(&doc, k, &mut |s, k| self.copy(s, k, doc.size));
+        // Another pane may show the document at another zoom, from copies of its own.
+        self.copies.retain(|c| c.used || c.k != k);
         small
     }
 
-    fn copy(&mut self, s: &Surface, k: u32) -> Surface {
+    fn copy(&mut self, s: &Surface, k: u32, size: Size) -> Surface {
         let from = s.shifted_from();
         if let Some(c) = self.copies.iter_mut().find(|c| (c.from.0, c.k) == (from.0, k)) {
             c.used = true;
@@ -51,7 +63,7 @@ impl DragPicture {
                 (dx, dy) => c.small.translated(dx, dy, c.small.tile_bounds()),
             };
         }
-        let small = photocraft_compose::proxy::downsample_average(s, k);
+        let small = photocraft_compose::proxy::downsample_average(s, k, size);
         self.copies.push(ReducedCopy { from, k, small: small.clone(), used: true });
         small
     }
@@ -96,11 +108,32 @@ pub(super) fn show_part(
         if changed < COSTLY_PX.max(2 * part.size().area()) {
             return None;
         }
-        app.drag_picture = Some(DragPicture { doc: p.id, copies: Vec::new() });
+        app.drag_picture = Some(DragPicture::new(p.id));
     }
     if k > 1 {
         p.doc = Arc::new(app.drag_picture.as_mut()?.reduced(&p.doc, k as u32));
     }
     (p.bounds, p.reduced) = (area, true);
     Some(part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_doc::{Color, ColorMode, SampleType};
+
+    /// The kept copies serve the next step, also when another pane shows the document at another zoom in between, but
+    /// not after a tile failed to read or read again: they may hold its placeholder zeros.
+    #[test]
+    fn copies_are_kept_for_each_zoom_until_a_scratch_read_error() {
+        let doc = Document::with_background("d", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut drag = DragPicture::new(doc.id);
+        let drawn = |drag: &mut DragPicture| drag.reduced(&doc, 4).layers[0].surface().unwrap().pixel(3, 3)[0];
+        assert_eq!(drawn(&mut drag), 1.0);
+        drag.copies[0].small.fill_rect(Rect::new(0, 0, 16, 16), &[0.0; 4]);
+        drag.reduced(&doc, 8);
+        assert_eq!(drawn(&mut drag), 0.0, "the kept copy is used");
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        assert_eq!(drawn(&mut drag), 1.0, "made again from the layer");
+    }
 }

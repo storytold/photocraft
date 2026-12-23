@@ -231,7 +231,8 @@ impl CompositePrep {
         let seen = app.raster_logs.get(&cache_key(p.id, output)).and_then(|l| l.composite.entries.back()).map(|(_, s)| (s.revision, s.key));
         let part = shown.filter(|_| !sampled).zip(seen).and_then(|(shown, seen)| super::drag_picture::show_part(app, ctx, idx, &mut p, seen, shown));
         let shown = Shown::of(&p, p.display_key, sampled);
-        let revision = shown.revision(p.id, 0);
+        // A part's size follows the zoom, also over the same area.
+        let revision = shown.revision(p.id, part.map_or(0, |part| (u64::from(part.width()) << 32) | u64::from(part.height())));
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
         Some(CompositePrep { idx, picture: p, display, revision, log_key, sampled, part })
