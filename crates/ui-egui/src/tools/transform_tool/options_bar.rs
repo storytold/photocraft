@@ -457,7 +457,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
 /// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    super::warp::set_reset_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }
