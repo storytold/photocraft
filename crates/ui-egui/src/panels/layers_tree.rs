@@ -118,6 +118,8 @@ struct LayersFacts<'a> {
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
@@ -164,6 +166,7 @@ pub(crate) fn model(
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
+        simplified_menus: app.session.prefs().interface.simplified_layer_menus,
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
@@ -247,6 +250,8 @@ pub(crate) struct PhotoLayers {
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
     /// blending badge follow it before OK (#14861).
     #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
@@ -298,6 +303,7 @@ impl PhotoLayers {
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
+            simplified_menus: app.session.prefs().interface.simplified_layer_menus,
             live: crate::layer_style::live_document(app, st.doc.id),
         }
     }
@@ -761,10 +767,11 @@ impl LayerTree for PhotoLayers {
     }
 
     fn label_color_menu_title(&self, target: &MenuTarget<LayerId>) -> Option<Label> {
-        // The group menus call it Color, as the reference does; the other layer menus keep Label Color.
+        // The group menus and the short pixel layer menu call it Color, as the reference does; the others keep Label Color.
         let MenuKind::Layer(id) = menu_kind(self, target) else { return None };
         let l = self.layer(&id)?;
-        crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self)).then(|| tl!("Color").to_string().into())
+        let color = simplified_row(self, target, id).is_some() || crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self));
+        color.then(|| tl!("Color").to_string().into())
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -809,6 +816,11 @@ fn no_thumbnails(app: &PhotocraftApp) -> bool {
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
 fn selection_has_group(tree: &PhotoLayers) -> bool {
     tree.selected.iter().filter_map(|id| tree.layer(id)).any(crate::layer_menu_ui::plain_group)
+}
+
+/// The short menu of a right-click on the name of the single layer `id` ([`crate::layer_menu_ui::simplified_entries`]).
+fn simplified_row(tree: &PhotoLayers, target: &MenuTarget<LayerId>, id: LayerId) -> Option<Vec<crate::layer_menu_ui::Entry>> {
+    if target.part.is_some() || target.on_selection { None } else { crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id) }
 }
 
 /// Which menu a right-click at a target opens.
@@ -1165,6 +1177,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             // the measured short Background menus (#18165) keep their rows.
             let name_layer =
                 target.part.is_none() && !target.on_selection && !short_background && !crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group);
+            if let Some(entries) = simplified_row(tree, target, id) {
+                return commands(entries, false, Some(l)).into_iter().map(|entry| shortcut_row(app, entry)).collect();
+            }
             let mut out = commands(
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
                 target.on_selection,
