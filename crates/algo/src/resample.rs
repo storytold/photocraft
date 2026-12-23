@@ -1004,12 +1004,17 @@ pub fn translate_surface(s: &Surface, dx: i32, dy: i32) -> Surface {
     s.translated(dx, dy, s.content_bounds())
 }
 
-/// Keeps only the pixels inside `keep` (others become the default pixel).
+/// Keeps only the pixels inside `keep` (others become the default pixel). Tiles wholly inside are shared, not copied, and
+/// a missing tile stays missing.
 pub fn crop_surface(s: &Surface, keep: Rect) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let r = s.content_bounds().intersect(&keep);
-    if !r.is_empty() {
-        out.write_interleaved(r, &s.to_interleaved(r));
+    for (at, tile) in s.tiles() {
+        let part = at.rect().intersect(&keep);
+        if part == at.rect() {
+            out.put_tiles([(*at, std::sync::Arc::clone(tile))]);
+        } else if !part.is_empty() {
+            out.write_interleaved(part, &s.to_interleaved(part));
+        }
     }
     out
 }
