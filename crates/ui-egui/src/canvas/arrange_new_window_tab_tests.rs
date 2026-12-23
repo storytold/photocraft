@@ -82,6 +82,8 @@ fn near(a: f32, b: f32) -> bool {
 
 #[test]
 fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
+    // The tab titles are written with the shared number format, which another test sets for its own run.
+    let _format = crate::i18n::lock_shared_number_format();
     let mut h = six_documents();
     assert_eq!(tab_names(&h), ["W1", "W2", "W3", "W4", "W5", "W6"]);
     invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();

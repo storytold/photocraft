@@ -17,6 +17,8 @@ fn zoom_label_uses_the_regions_decimal_separator() {
 
 #[test]
 fn tab_title_writes_the_zoom_as_the_system_region_does() {
+    // The title and the expected zoom both read the shared number format, which another test sets for its own run.
+    let _format = crate::i18n::lock_shared_number_format();
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30, "name": "doc"})).unwrap();
     app.sync_views();
