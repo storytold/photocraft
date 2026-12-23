@@ -91,14 +91,19 @@ impl Session {
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
-    /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, then the
+    /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
+    /// filters would change, the precondition (on a named layer for commands that take one), a job
+    /// running on the document, a hidden target of the painting tools and Move, then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
+        }
+        // Before the precondition: showing the layer comes first, whatever else its kind refuses (#27088).
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
         }
         // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
         if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
@@ -146,8 +151,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): its own precondition, a background job
-    /// running on the active document, or a hidden target layer (#10476, #27088).
+    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
+    /// precondition, or a background job running on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
@@ -163,10 +168,10 @@ impl Session {
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
-        self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone()))
-            .err()
+        hidden_target::menu_refusal(self, id, params)
+            .map(String::from)
+            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
-            .or_else(|| hidden_target::menu_refusal(self, id, params).map(String::from))
     }
 
     /// Why a background job on the active document stops `id` now, if one does. The Frame tool's

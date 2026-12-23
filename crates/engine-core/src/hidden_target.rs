@@ -95,13 +95,18 @@ const GATED_EDITS: &[&str] = &[
     "edit.clear",
 ];
 
+/// The filters whose `newLayer` puts their result on a new layer above the target.
+const DRAWS_ON_NEW_LAYER: &[&str] = &["filter.render.flame", "filter.render.tree", "filter.render.pictureFrame", "filter.vanishingPoint"];
+
 /// Does command `id` with `params` change the target layer's pixels through a filter. Convert for
 /// Smart Filters only wraps the layer, so it is not one, and the Filter Gallery's catalogue query
-/// (`{"list": true}`) reads nothing, as the Bitmap-mode check also lets it through.
+/// (`{"list": true}`) reads nothing, as the Bitmap-mode check also lets it through. A filter told to
+/// draw on a new layer leaves the target alone, like Outline Fill's `newLayer`.
 fn is_filter(id: &str, params: &Value) -> bool {
     id.starts_with("filter.")
         && id != "filter.convertForSmartFilters"
         && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true))
+        && !(DRAWS_ON_NEW_LAYER.contains(&id) && params.get("newLayer").and_then(Value::as_bool) == Some(true))
 }
 
 /// Is command `id` with `params` one of the edits only the layer's own eye refuses.

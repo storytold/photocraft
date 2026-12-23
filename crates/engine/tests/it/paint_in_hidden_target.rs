@@ -291,3 +291,32 @@ fn a_layer_hidden_only_by_its_group_still_takes_the_edits() {
         s.execute(cmd, p).unwrap_or_else(|e| panic!("{cmd}: {e}"));
     }
 }
+
+/// CodeRabbit on #29146: a hidden type layer names the hidden layer, not its kind, in the refusal and
+/// in the menu's reason; showing the layer is what makes the filter available again.
+#[test]
+fn a_hidden_type_layer_is_refused_as_hidden() {
+    let (mut s, _) = session();
+    s.execute("type.create", json!({"text": "Hi", "x": 10, "y": 40})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    for cmd in ["filter.blur.blurMore", "edit.fill", "edit.stroke", "edit.cut"] {
+        let e = s.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd}: {e}");
+        assert_eq!(s.disabled_reason(cmd).as_deref(), Some(HIDDEN), "{cmd}");
+    }
+}
+
+/// CodeRabbit on #29146: a render filter told to draw on a new layer leaves the hidden layer alone, so it runs.
+#[test]
+fn a_render_filter_on_a_new_layer_runs_over_a_hidden_one() {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    let frame = |new: bool| json!({"frame": 13, "newLayer": new});
+    assert!(s.execute("filter.render.pictureFrame", frame(false)).unwrap_err().to_string().contains(HIDDEN));
+    let made = s.execute("filter.render.pictureFrame", frame(true)).unwrap();
+    assert_ne!(made["layer"].as_u64(), Some(id), "drawn on a new layer");
+    s.execute("layer.setProps", json!({"layer": made["layer"], "visible": false})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+    assert_eq!(pixel(&mut s), json!([0.0, 1.0, 0.0, 1.0]), "the hidden layer kept its pixels");
+}
