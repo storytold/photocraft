@@ -111,6 +111,37 @@ fn a_jump_that_only_changes_the_eyes_redraws_the_canvas() {
     assert!(st.last_damage.is_none_or(|damage| damage == st.doc.bounds()), "{:?}", st.last_damage);
 }
 
+/// The states before and after a Color Sampler share one document, but the jump ends the view of a layer mask.
+#[test]
+fn a_jump_over_a_color_sampler_that_ends_a_mask_view_redraws_the_canvas() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    run(&mut s, &[("layer.duplicate", json!({})), ("layer.layerMask.revealAll", json!({}))]);
+    let masked = s.active().unwrap().active_layer.unwrap().0;
+    run(&mut s, &[("layer.select", json!({"layer": background}))]);
+    s.edit_color_samplers("New Color Sampler", vec![[1.0, 1.0]]).unwrap();
+    run(&mut s, &[("layer.select", json!({"layer": masked})), ("view.layerMask", json!({"mode": "gray"}))]);
+    assert!(s.active().unwrap().channel_view.layer_mask.is_some());
+    let past = s.active().unwrap().history.past_len();
+    select(&mut s, past - 1);
+    let st = s.active().unwrap();
+    assert!(st.channel_view.layer_mask.is_none(), "the layer without the mask is active again");
+    assert!(st.last_damage.is_none_or(|damage| damage == st.doc.bounds()), "{:?}", st.last_damage);
+}
+
+/// The mask was targeted before the step: the tools paint on it again, as the Channels panel shows.
+#[test]
+fn a_jump_back_to_the_mask_target_makes_the_tools_paint_on_the_mask() {
+    let mut s = session();
+    run(&mut s, &[("layer.duplicate", json!({})), ("layer.layerMask.revealAll", json!({}))]);
+    run(&mut s, &[("channel.target", json!({"channel": "mask"})), ("channel.new", json!({})), marquee()]);
+    assert!(!s.tools.mask_targeted, "the new channel is what is painted on");
+    let past = s.active().unwrap().history.past_len();
+    select(&mut s, past - 2);
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::LayerMask);
+    assert!(s.tools.mask_targeted);
+}
+
 /// A state passed on the way holds no layer mask: the target the mask had is dropped there, as repeated Undo does, and
 /// stays dropped when a state with a mask is reached again.
 #[test]

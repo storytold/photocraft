@@ -53,7 +53,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     let start = st.doc.clone();
     let mut doc = start.clone();
     let mut stepped = false;
-    let eyes = eyes_of(st);
+    let (eyes, channel) = (eyes_of(st), st.channel_view.target);
     let mut at = past;
     while at != target {
         // History Options: visibility changes that are not history states stay as they are,
@@ -106,13 +106,23 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
     // Other eyes change the picture anywhere, also between two states with the same pixels.
-    let damage = if eyes_of(st) == eyes { damage } else { None };
-    st.finish_history_move(view_only, keep_clean, damage);
+    let other_eyes = eyes_of(st) != eyes;
+    st.finish_history_move(view_only, keep_clean, if other_eyes { None } else { damage });
+    if view_only && other_eyes {
+        // Two states that share a document were recorded as nothing to draw.
+        st.last_damage = None;
+        st.record_damage();
+    }
+    let (label, other_channel) = (st.history.entries().pop(), st.channel_view.target != channel);
+    if other_channel {
+        // The jump can target or leave the layer mask: the tools paint where the panel shows.
+        s.sync_tools_mask_target();
+    }
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));
     }
-    Ok(json!({ "state": target, "changed": true, "current": st.history.entries().last() }))
+    Ok(json!({ "state": target, "changed": true, "current": label }))
 }
 
 fn can_select(s: &Session) -> std::result::Result<(), String> {
