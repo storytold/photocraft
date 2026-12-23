@@ -446,6 +446,13 @@ pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine,
     })
 }
 
+/// [`psd_units_fit`] for a caller that has measured the contents' box already (`measured`, from
+/// [`source_box`]): the fit comes from that measurement instead of reading the source again, so a
+/// linked file replaced in between can't give the two different sizes.
+pub(super) fn psd_units_fit_measured(doc: &Document, sm: &SmartObject, measured: [f64; 4]) -> Option<(Affine, [f64; 4])> {
+    units_fit(sm, || preview_frame_box(doc, sm).or(Some(measured)))
+}
+
 /// [`psd_units_fit`] with the contents' box from `pixels`, asked for only when there is a record.
 fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Option<(Affine, [f64; 4])> {
     // A linked file's size is recorded once the layer was drawn from the file: from then on its

@@ -817,6 +817,16 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
     // Placement, record and pixels change together: callers keep the layer when the render fails.
     let mut updated = sm.clone();
     restate_for_render(doc, &mut updated, &name, &original, &bytes);
+    // A PSD layer linked to a file on disk is drawn from the file now: its placement and record are
+    // in the file's pixels from here on, so a later resize of the file must not restate them again.
+    if matches!(updated.source, SmartSource::Linked { .. })
+        && updated.source_size.is_none()
+        && updated.psd_raw.is_some()
+        && super::source::embedded_source_bytes(&doc.metadata, &updated.source).is_none()
+        && let Some([x0, y0, x1, y1]) = display_box(doc, &updated, &name, &bytes)
+    {
+        updated.source_size = Some(Size::new((x1 - x0) as u32, (y1 - y0) as u32));
+    }
     let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
     if updated.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;

@@ -60,8 +60,9 @@ pub(crate) fn pixel_transform(doc: &Document, sm: &SmartObject) -> Affine {
 /// The box of the smart object's contents in the units its [`placement`] and warp are in: the
 /// contents' pixels, or the stored size of a PSD record that still differs from them (#27064).
 pub(crate) fn placement_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    // Measured once: the fit is made from this very box, as a linked file read twice may have changed.
     let b = source_box(doc, sm)?;
-    let Some((m, _)) = super::contents::psd_units_fit(doc, sm) else { return Some(b) };
+    let Some((m, _)) = super::contents::psd_units_fit_measured(doc, sm, b) else { return Some(b) };
     let h = affine_homography(&m);
     let ((x0, y0), (x1, y1)) = (h.apply(b[0], b[1]), h.apply(b[2], b[3]));
     Some([x0, y0, x1, y1])

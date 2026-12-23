@@ -972,3 +972,40 @@ fn a_preset_warp_follows_a_replacement_of_another_shape_as_a_mesh() {
     assert_eq!(fitted_preset([0.0, 0.0, 20.0, 20.0], [0.0, 0.0, 20.0, 21.0], false).style, WarpStyle::Custom);
     assert_eq!(fitted_preset([0.0, 0.0, 20.0, 10.0], [0.0, 0.0, 1.0, 1.0], false).style, WarpStyle::Custom);
 }
+
+/// An ordinary redraw of a PSD layer linked to a file on disk puts its placement in the file's
+/// pixels for good: when the file is resized afterwards, a later redraw does not restate it again.
+#[test]
+fn a_redraw_of_a_linked_psd_layer_records_the_size_it_restated_for() {
+    let dir = temp_dir("linked-restate");
+    let path = png(&dir, "linked.png", 40, 20);
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "linked-uuid",
+        placed: "linked-placed",
+        transform: Affine { m: [1.0, 0.0, 0.0, 1.0, 10.0, 20.0] },
+        perspective: None,
+        size: (80.0, 40.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+    let mut sm = SmartObject::new(SmartSource::Linked { path: path.clone() }, parsed.transform, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let mut doc = (*session(8).active().unwrap().doc).clone();
+    let layer = Layer::new("Linked", LayerContent::Smart(sm));
+    let id = layer.id;
+    doc.layers.push(layer);
+
+    assert!(refresh(&mut doc, id).unwrap());
+    let first = smart_of(&doc, id);
+    assert_eq!(first.source_size, Some(Size::new(40, 20)), "the redraw records the file's size");
+    assert_eq!(first.transform.m[..4], [2.0, 0.0, 0.0, 2.0], "restated for the file's pixels: the 80 × 40 frame it showed");
+
+    // The file is replaced by one of another size: its pixels are placed as they are.
+    std::fs::copy(png(&dir, "bigger.png", 60, 30), &path).unwrap();
+    assert!(refresh(&mut doc, id).unwrap());
+    assert_eq!(smart_of(&doc, id).transform, first.transform, "not restated again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
