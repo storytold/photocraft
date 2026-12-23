@@ -99,6 +99,14 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
     }
 }
 
+/// Slice Select's own pointer (#26587): the solid arrow with the Slice tool's knife below right of it, the hotspot on
+/// the arrow's tip, over every slice and the pasteboard; with `plus` (Alt held over the selected slice) a "+" at the
+/// knife's lower right. The handles of the selected user slice keep their resize arrows.
+pub(crate) fn slice_select_cursor(plus: bool) -> Cursor {
+    let badge = plus.then_some(CursorBadge::Add);
+    Cursor::Painted(PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Slice), badge))
+}
+
 /// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
 /// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
 /// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
