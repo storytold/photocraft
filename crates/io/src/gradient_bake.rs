@@ -122,6 +122,12 @@ fn eval(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, t: f32, m: Method)
     }
     // From here `stops[i + 1]` and the tangents' `n - 2` are in range: `i < n - 1` and `n >= 2`.
     let i = stops.windows(2).position(|w| t >= w[0].0 && t <= w[1].0).unwrap_or(0);
+    eval_in(stops, mids, smooth, i, t, m)
+}
+
+/// [`eval`] inside segment `i` (`i + 1 < stops.len()`), for a caller that already walks the segments.
+fn eval_in(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, i: usize, t: f32, m: Method) -> [f32; 3] {
+    let n = stops.len();
     let (t0, t1) = (stops[i].0, stops[i + 1].0);
     let h = (t1 - t0).max(1e-6);
     let mut u = (t - t0) / h;
@@ -773,11 +779,14 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoot
     let oklab = matches!(method, Method::Smooth | Method::Perceptual);
     let points: Vec<(f32, [f32; 3])> = sorted.iter().map(|(t, c)| (*t, if oklab { linear_to_oklab(*c) } else { *c })).collect();
     let mut out = Vec::new();
-    for (ends, colours) in points.windows(2).zip(sorted.windows(2)) {
+    // With many segments the short-segment minimum shrinks, so the samples stay near `STEPS` plus
+    // a couple per authored stop instead of growing by `MIN_STEPS` for each.
+    let min_steps = (STEPS / points.len().saturating_sub(1).max(1) as f32).floor().clamp(2.0, MIN_STEPS);
+    for (i, (ends, colours)) in points.windows(2).zip(sorted.windows(2)).enumerate() {
         let ([(t0, p0), (t1, p1)], [(_, first), _]) = (ends, colours) else { continue };
         // The stop itself, exactly: at coincident stops this is what makes the hard step.
         out.push((*t0, luminance(*first)));
-        let steps = if t1 > t0 { ((t1 - t0) * STEPS).ceil().max(MIN_STEPS) as usize } else { 0 };
+        let steps = if t1 > t0 { ((t1 - t0) * STEPS).ceil().max(min_steps) as usize } else { 0 };
         for k in 1..steps {
             let u = k as f32 / steps as f32;
             let t = t0 + (t1 - t0) * u;
@@ -785,7 +794,8 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoot
                 let e = deep_mask_smooth_ease(u);
                 std::array::from_fn(|c| p0[c] + (p1[c] - p0[c]) * e)
             } else {
-                eval(&points, &[], unit(smoothness), t, method)
+                // This segment, not a search of all of them for every sample.
+                eval_in(&points, &[], unit(smoothness), i, t, method)
             };
             out.push((t, luminance(if oklab { oklab_to_linear(p) } else { p })));
         }

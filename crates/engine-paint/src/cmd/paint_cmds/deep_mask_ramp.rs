@@ -130,9 +130,12 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
         None => merged.clone(),
     };
     // The opacity has its own sample positions, also outside the colour stops: a narrow notch would
-    // fall between the colours' samples. Coincident colour stops stay as they are.
+    // fall between the colours' samples. Coincident colour stops stay as they are. An opacity that
+    // never changes (transparency off, or fully opaque) has nothing to place.
+    let opacity_varies = fade.windows(2).any(|w| w[0].1[3] != w[1].1[3]);
     let between: Vec<(f32, f32)> = fade
         .iter()
+        .filter(|_| opacity_varies)
         .filter(|(t, _)| (0.0..=1.0).contains(t))
         .filter_map(|(t, _)| {
             let i = ramp.partition_point(|(at, _)| at < t);
@@ -146,14 +149,45 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
         .collect();
     ramp.extend(between);
     ramp.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The ramp is sorted, so the opacity is read in one ordered pass over its stops.
+    let mut alpha = OrderedOpacity::new(&fade);
     Ok(Some(
         ramp.into_iter()
             .map(|(t, y)| {
                 let g = levels.level(y);
-                (t, [g, g, g, photocraft_algo::paint::sample_stops(&fade, t)[3]])
+                (t, [g, g, g, alpha.at(t)])
             })
             .collect(),
     ))
+}
+
+/// The opacity of sorted stops at ascending positions: [`photocraft_algo::paint::sample_stops`]'s
+/// value (the first stop up to its position, the last one after it, a step where stops coincide),
+/// with the segment carried forward instead of searched again for each position.
+struct OrderedOpacity<'a> {
+    stops: &'a [(f32, [f32; 4])],
+    /// The end of the segment the last position fell in.
+    end: usize,
+}
+
+impl<'a> OrderedOpacity<'a> {
+    fn new(stops: &'a [(f32, [f32; 4])]) -> Self {
+        Self { stops, end: 1 }
+    }
+
+    fn at(&mut self, t: f32) -> f32 {
+        let stops = self.stops;
+        let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return 0.0 };
+        if stops.len() < 2 || t <= first.0 {
+            return first.1[3];
+        }
+        while self.end < stops.len() && t > stops[self.end].0 {
+            self.end += 1;
+        }
+        let Some((a, b)) = stops.get(self.end).zip(stops.get(self.end - 1)).map(|(b, a)| (a, b)) else { return last.1[3] };
+        let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+        a.1[3] + (b.1[3] - a.1[3]) * k
+    }
 }
 
 /// The gradient's colour stops and its opacity stops, apart and not yet converted.
