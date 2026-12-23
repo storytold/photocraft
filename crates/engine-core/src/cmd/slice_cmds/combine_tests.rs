@@ -23,6 +23,8 @@ fn ids(s: &Session) -> Vec<u32> {
 #[test]
 fn two_user_slices_become_one_of_their_bounding_box_with_the_lower_ones_id_and_place() {
     let (mut s, [a, b, c]) = three_slices();
+    s.execute("slice.set", json!({"slice": a, "name": "kept", "url": "a.html"})).unwrap();
+    s.execute("slice.set", json!({"slice": b, "name": "dropped", "url": "b.html"})).unwrap();
     let before = s.active().unwrap().history.past_len();
     let r = s.execute("slice.combine", json!({"slices": [a, b]})).unwrap();
     assert_eq!(r["slice"], json!(a));
@@ -31,10 +33,24 @@ fn two_user_slices_become_one_of_their_bounding_box_with_the_lower_ones_id_and_p
     let combined = st.doc.slices.get(a).unwrap();
     assert_eq!(combined.rect, Rect::new(100, 50, 450, 200));
     assert_eq!(combined.origin, SliceOrigin::User);
+    assert_eq!((combined.name.as_str(), combined.url.as_str()), ("kept", "a.html"), "the kept slice keeps its own options");
     assert_eq!(st.history.past_len(), before + 1);
     assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Combine Slices"));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(ids(&s), vec![a, b, c]);
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.slices.get(a).unwrap().rect, Rect::new(100, 100, 250, 200), "A returns to its original rect");
+    assert_eq!(st.doc.slices.get(b).unwrap().rect, Rect::new(300, 50, 450, 150), "B returns to its original rect");
+    assert_eq!(st.doc.slices.get(b).unwrap().name, "dropped");
+}
+
+#[test]
+fn the_order_of_the_ids_does_not_change_which_slice_is_kept() {
+    let (mut s, [a, b, c]) = three_slices();
+    let r = s.execute("slice.combine", json!({"slices": [b, a]})).unwrap();
+    assert_eq!(r["slice"], json!(a), "the lower slice keeps its id whichever id comes first");
+    assert_eq!(ids(&s), vec![a, c], "A keeps its place under C");
+    assert_eq!(s.active().unwrap().doc.slices.get(a).unwrap().rect, Rect::new(100, 50, 450, 200));
 }
 
 #[test]
