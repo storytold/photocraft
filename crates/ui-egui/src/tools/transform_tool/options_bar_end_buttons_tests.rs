@@ -16,14 +16,18 @@ fn cancel_and_commit_follow_the_last_setting_and_work_at_any_width() {
     for (command, last, cancel, commit) in phases {
         for (width, accept) in [(2400.0, false), (2400.0, true), (1000.0, false), (1000.0, true)] {
             let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-            let layer = app.session.active().unwrap().active_layer.unwrap();
-            let before = frame_of(&app, layer).unwrap();
+            let before = app.session.active().unwrap().history.past_len();
             let mut h = harness(app, egui::vec2(width, 750.0));
             h.run_steps(4);
             let ctx = h.ctx.clone();
             crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
             h.run_steps(4);
-            move_box(h.state_mut(), 8.0, 0.0);
+            if command == "edit.freeTransform" {
+                move_box(h.state_mut(), 8.0, 0.0);
+            } else {
+                let bent = Warp::preset(WarpStyle::Arc, 50.0, rect_of(open(h.state())));
+                set_warp(h.state_mut(), bent);
+            }
             h.run_steps(4);
 
             let cancel = h.get_by_role_and_label(Role::Button, cancel);
@@ -41,8 +45,8 @@ fn cancel_and_commit_follow_the_last_setting_and_work_at_any_width() {
             }
             h.run_steps(4);
             assert!(h.state().ui.transform.is_none(), "{command} at {width}: the button ends the transform");
-            let expected = if accept { before.translate(8, 0) } else { before };
-            assert_eq!(frame_of(h.state(), layer), Some(expected), "{command} at {width}");
+            let steps = h.state().session.active().unwrap().history.past_len() - before;
+            assert_eq!(steps, usize::from(accept), "{command} at {width}: only Commit changes the layer");
         }
     }
 }
