@@ -1,10 +1,11 @@
 //! #27079: with the crop frame past the canvas, the default mode shows the layers' pixels there as the applied crop
 //! leaves them, on the GPU canvas and on the CPU one; Classic Mode and the other tools show the canvas alone.
 
-use photocraft_doc::{BlendMode, Color, ColorMode, Layer, LayerMask, SampleType, Size};
+use photocraft_doc::{BlendMode, Color, ColorMode, LayerMask, SampleType, Size};
 use serde_json::json;
 
 use super::*;
+use crate::canvas::ToolEvent;
 use crate::state::Tool;
 
 type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
@@ -54,19 +55,21 @@ fn document() -> Document {
 fn harness(gpu: bool, delete: bool) -> Option<Harness> {
     let mut session = Session::new();
     session.add_document(document(), None);
-    let builder = std::panic::catch_unwind(|| {
-        egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
-            .with_size(egui::vec2(1400.0, 900.0))
-            .with_pixels_per_point(1.0)
-            .with_max_steps(64)
-            .wgpu_setup(crate::gpu_canvas::wgpu_setup())
-    });
-    let Ok(builder) = builder else {
-        eprintln!("skipping: no GPU adapter");
-        return None;
-    };
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        builder.build_eframe(move |cc| {
+    // Only a missing adapter skips: a panic while the app is built fails the test.
+    match std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) {
+        Ok(_) => {}
+        Err(error) if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() => std::panic::resume_unwind(error),
+        Err(_) => {
+            eprintln!("skipping: no GPU adapter");
+            return None;
+        }
+    }
+    let mut h = egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .with_max_steps(64)
+        .wgpu_setup(crate::gpu_canvas::wgpu_setup())
+        .build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
             if let Some(rs) = cc.wgpu_render_state.as_ref().filter(|_| gpu) {
@@ -77,12 +80,7 @@ fn harness(gpu: bool, delete: bool) -> Option<Harness> {
             app.ui.tool_options.crop.delete_pixels = delete;
             app.sync_views();
             app
-        })
-    }));
-    let Ok(mut h) = built else {
-        eprintln!("skipping: no GPU adapter");
-        return None;
-    };
+        });
     // After the app is built: it starts with its own colours.
     h.state_mut().session.tools.background = NEW_AREA;
     h.run_steps(8);
@@ -199,39 +197,130 @@ fn classic_mode_and_other_tools_show_nothing_past_the_canvas() {
     assert!(hand[0].abs_diff(hand[1]) < 40, "the Hand tool shows the pasteboard: {hand:?}");
 }
 
-/// A dragged frame composites some room around itself, so a small move reuses the pixels; at rest the pixels are those
-/// of the frame's own canvas.
-#[test]
-fn a_drag_reuses_its_pixels_until_the_frame_rests() {
-    use crate::canvas::{ToolEvent, tool_event};
-
+/// The app on `doc` with the Crop tool and its bottom right corner held 20 x 10 px past the canvas.
+fn dragged(doc: Document) -> Box<PhotocraftApp> {
     let mut session = Session::new();
-    session.add_document(document(), None);
+    session.add_document(doc, None);
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.ui.tool = Tool::Crop;
     app.ui.extras.snap = false;
     crate::canvas::testing::frame(&mut app);
-    let none = egui::Modifiers::NONE;
-    let kept = |app: &PhotocraftApp| {
-        let past = app
-            .ctx()
-            .data(|d| d.get_temp::<PastCanvas>(egui::Id::unique(("crop-past-canvas", CanvasHost::main(0).canvas_id()))))
-            .expect("pixels past the canvas");
-        (past.area, past.bands[0].texture.id())
-    };
     let [x, y] = CANVAS.map(f64::from);
-    tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, none);
-    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
-    tool_event(&mut app, ToolEvent::Move { x: x + 20.0, y: y + 10.0, pressure: 1.0 }, none);
+    pointer(&mut app, ToolEvent::Move { x, y, pressure: 1.0 });
+    pointer(&mut app, ToolEvent::Down { x, y, pressure: 1.0 });
+    drag_to(&mut app, 20.0, 10.0);
+    app
+}
+
+fn pointer(app: &mut PhotocraftApp, event: ToolEvent) {
+    crate::canvas::tool_event(app, event, egui::Modifiers::NONE);
+}
+
+/// Moves the held corner to `dx`, `dy` past the canvas's.
+fn drag_to(app: &mut PhotocraftApp, dx: f64, dy: f64) {
+    let [x, y] = CANVAS.map(f64::from);
+    pointer(app, ToolEvent::Move { x: x + dx, y: y + dy, pressure: 1.0 });
+}
+
+/// The area the kept pictures were composited on, and the first one's texture.
+fn kept(app: &PhotocraftApp) -> (DRect, egui::TextureId) {
+    let id = egui::Id::unique(("crop-past-canvas", CanvasHost::main(0).canvas_id()));
+    let past = app.ctx().data(|d| d.get_temp::<PastCanvas>(id)).expect("pixels past the canvas");
+    (past.area, past.bands[0].texture.id())
+}
+
+/// Whether the pictures were composited on the frame's own canvas, with no room around it.
+fn on_the_frame(app: &PhotocraftApp) -> bool {
+    let (area, frame) = (kept(app).0, crate::crop_ui::frame(app).unwrap().rect);
+    area.x1 == frame.x1.ceil() as i32 && area.y1 == frame.y1.ceil() as i32
+}
+
+/// A dragged frame composites some room around itself, so a small move reuses the pixels; at rest the pixels are those
+/// of the frame's own canvas.
+#[test]
+fn a_drag_reuses_its_pixels_until_the_frame_rests() {
+    let mut app = dragged(document());
     let (first, before) = (crate::crop_ui::frame(&app).unwrap(), kept(&app));
-    tool_event(&mut app, ToolEvent::Move { x: x + 23.0, y: y + 12.0, pressure: 1.0 }, none);
+    assert!(!on_the_frame(&app), "room around the dragged frame");
+    drag_to(&mut app, 23.0, 12.0);
     assert_ne!(crate::crop_ui::frame(&app).unwrap(), first, "the frame moved on");
     assert_eq!(kept(&app), before, "the same pixels");
-    tool_event(&mut app, ToolEvent::Up { x: x + 23.0, y: y + 12.0 }, none);
+    let [x, y] = CANVAS.map(f64::from);
+    pointer(&mut app, ToolEvent::Up { x: x + 23.0, y: y + 12.0 });
     crate::canvas::testing::frame(&mut app);
-    let frame = crate::crop_ui::frame(&app).unwrap().rect;
-    let area = kept(&app).0;
-    assert!(area.x1 == frame.x1.ceil() as i32 && area.y1 == frame.y1.ceil() as i32, "at rest the frame's own canvas: {area:?}, {frame:?}");
+    assert!(on_the_frame(&app), "at rest the frame's own canvas: {:?}", kept(&app).0);
+}
+
+/// A gradient laid out from the canvas changes with every frame: the drag shows it as the crop to that frame would.
+#[test]
+fn a_drag_lays_out_canvas_paint_for_the_frame_itself() {
+    let mut doc = document();
+    let fill = Fill::gradient(vec![(0.0, Color::WHITE), (1.0, Color::BLACK)], 0.0, 1.0, photocraft_doc::GradientStyle::Linear, false);
+    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill)));
+    let mut app = dragged(doc);
+    assert!(on_the_frame(&app), "{:?}", kept(&app).0);
+    drag_to(&mut app, 23.0, 12.0);
+    assert!(on_the_frame(&app), "{:?}", kept(&app).0);
+}
+
+/// Pixels read while the scratch file failed are composited again once it reads.
+#[test]
+fn recovered_scratch_reads_composite_the_pixels_again() {
+    let mut app = dragged(document());
+    let before = kept(&app).1;
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    drag_to(&mut app, 21.0, 10.0);
+    assert_ne!(kept(&app).1, before);
+}
+
+fn look(factor: u32) -> Look {
+    Look { key: 0, fill: None, factor, sampled: false }
+}
+
+/// The crop copies the ring's pixels, not the picture inside the canvas; an effect still gets its whole layer.
+#[test]
+fn the_scratch_copy_leaves_out_the_picture_inside_the_canvas() {
+    let canvas = DRect::from_xywh(0, 0, 400, 300);
+    let area = DRect::from_xywh(0, 0, 440, 300);
+    let mut doc = Document::new("big", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, 0, 420, 300), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let alpha = |doc: &Document, x: i32| photocraft_compose::render(doc, DRect::from_xywh(x, 150, 1, 1)).px[0][3];
+    let plain = Scratch::new(&doc, area, canvas, look(1)).unwrap().doc;
+    assert_eq!([200, 410, 430].map(|x| alpha(&plain, x)), [0.0, 1.0, 0.0], "only the ring's own pixels");
+    doc.layers[0].effects.items.push(stroke(4.0));
+    let styled = Scratch::new(&doc, area, canvas, look(1)).unwrap().doc;
+    assert_eq!(alpha(&styled, 200), 1.0, "the effect reads the whole layer");
+}
+
+fn stroke(size: f32) -> Effect {
+    Effect::Stroke(photocraft_doc::effects::StrokeFx {
+        common: photocraft_doc::effects::FxCommon::new(BlendMode::Normal, 1.0),
+        size,
+        position: photocraft_doc::effects::StrokePosition::Outside,
+        paint: FxPaint::Color(Color::BLACK),
+        overprint: false,
+        fill: Default::default(),
+    })
+}
+
+/// A ring too large to composite at full size is reduced before the crop, and its effects shrink with it.
+#[test]
+fn effects_keep_their_size_in_a_ring_past_the_budget() {
+    let canvas = DRect::from_xywh(0, 0, 400, 400);
+    let area = DRect::from_xywh(0, 0, 9600, 9600);
+    assert!(ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED);
+    let mut doc = Document::new("large", Size::new(400, 400), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Styled", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(1600, 1600, 640, 640), &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.items.push(stroke(64.0));
+    doc.layers.push(layer);
+    let scratch = Scratch::new(&doc, area, canvas, look(16)).unwrap();
+    assert!(scratch.doc.size.width < 1000, "reduced before the crop: {:?}", scratch.doc.size);
+    let alpha = |x: i32| photocraft_compose::render(&scratch.doc, DRect::from_xywh(x / 16, 120, 1, 1)).px[0][3];
+    assert!(alpha(1900) > 0.9 && alpha(1568) > 0.9, "the layer and its stroke");
+    assert!(alpha(1440) < 0.1, "nothing past the 64 px stroke");
 }
 
 /// The largest frame a crop takes stays within the texture side and the texel budget, however far the view is zoomed in.

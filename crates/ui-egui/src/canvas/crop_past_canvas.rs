@@ -8,8 +8,11 @@ use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas::PixelRect;
 use egui::{ColorImage, Shape, TextureFilter, TextureHandle, TextureOptions, pos2};
+use photocraft_doc::effects::FxPaint;
+use photocraft_doc::{Effect, Fill, Layer, LayerContent};
 use photocraft_engine::Session;
 use photocraft_geom::Rect as DRect;
+use photocraft_raster::Surface;
 use serde_json::json;
 
 use super::channel_view::Overlay;
@@ -23,9 +26,11 @@ mod tests;
 
 /// The most texels the ring's pictures hold together: past it they are reduced further than the zoom asks for.
 const MAX_TEXELS: u64 = 16 << 20;
-/// The most document pixels composited at full size for a reduced picture. Past it the picture comes from a downsampled
-/// copy of the document, also where its effects do not scale exactly.
+/// The most document pixels composited at full size for a reduced picture. Past it the document is reduced before the
+/// crop, its effects with it.
 const MAX_COMPOSITED: u64 = 64 << 20;
+/// The largest canvas whose drag composites every frame anew where its paint follows the canvas ([`paints_by_canvas`]).
+const MAX_EXACT_DRAG: u64 = 16 << 20;
 
 /// The ring's pictures, kept per canvas while the frame reaches past the document.
 #[derive(Clone)]
@@ -80,26 +85,27 @@ pub(super) fn shapes(
     let (display, display_key) = canvas_display(app, &doc, output);
     let overlay_key = Overlay::of(app, host.idx, &doc, output).map_or(0, |overlay| overlay.key.rotate_left(23));
     let look = Look {
-        key: preview_key ^ display_key ^ overlay_key,
+        key: crate::scratch_reads::with(preview_key ^ display_key ^ overlay_key),
         fill: crate::crop_ui::grown_fill(app, &committed),
         factor: factor(region, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side)),
         sampled: app.ui.view.pixel_art_preview,
     };
-    let dragging = app.canvas_tools.crop.tool.dragging();
+    // Room around a dragged frame would lay out paint that follows the canvas for the wrong canvas.
+    let roomed = app.canvas_tools.crop.tool.dragging() && (pixels(&canvas) > MAX_EXACT_DRAG || !paints_by_canvas(&doc.layers));
     let snapshot = Arc::downgrade(&committed);
     let kept = ctx
         .data(|d| d.get_temp::<PastCanvas>(id))
-        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && if dragging { kept.area.contains_rect(&region) } else { kept.area == region });
+        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && if roomed { kept.area.contains_rect(&region) } else { kept.area == region });
     let past = kept.unwrap_or_else(|| {
         let started = crate::gpu_canvas::now_ms();
         // A dragged frame changes with every move: composite some room around it, so most moves find their pixels.
         // The room may pass the largest canvas a crop makes; the frame alone may not.
-        let room = dragging.then(|| roomy(region, canvas));
-        let cropped = room.into_iter().chain([region]).find_map(|area| cropped(&doc, area, look.fill).map(|cropped| (area, cropped)));
-        let area = cropped.as_ref().map_or(region, |(area, _)| *area);
-        let bands = cropped.map_or_else(Vec::new, |(area, cropped)| {
-            let overlay = Overlay::of(app, host.idx, &cropped, output);
-            let images = images(&cropped, area, canvas, look, |buf| display_image(display.as_deref(), buf), overlay.as_ref());
+        let room = roomed.then(|| roomy(region, canvas));
+        let scratch = room.into_iter().chain([region]).find_map(|area| Scratch::new(&doc, area, canvas, look).map(|scratch| (area, scratch)));
+        let area = scratch.as_ref().map_or(region, |(area, _)| *area);
+        let bands = scratch.map_or_else(Vec::new, |(area, scratch)| {
+            let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
+            let images = scratch.images(&ring(area, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref());
             let magnification = TextureFilter::Nearest;
             let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
             images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
@@ -115,9 +121,12 @@ pub(super) fn shapes(
 /// `doc` as Crop leaves it on the canvas `area`: the command itself on a copy, so masks, fills, shapes, effects and the
 /// Background's new area come out as they do when the frame is applied. Without a `fill` the crop keeps the pixels
 /// outside, which leaves the new area transparent. `None` when the command refuses the area.
-fn cropped(doc: &Document, area: DRect, fill: Option<[f32; 4]>) -> Option<Arc<Document>> {
+fn cropped(mut doc: Document, area: DRect, fill: Option<[f32; 4]>) -> Option<Arc<Document>> {
+    // Neither shows in the picture, and opening a document with stamps reads its linked files' metadata.
+    doc.metadata.linked_stamps.clear();
+    doc.selection = None;
     let mut session = Session::new();
-    session.add_document(doc.clone(), None);
+    session.add_document(doc, None);
     if let Some(color) = fill {
         session.tools.background = color;
     }
@@ -126,47 +135,124 @@ fn cropped(doc: &Document, area: DRect, fill: Option<[f32; 4]>) -> Option<Arc<Do
     session.active().map(|st| Arc::clone(&st.doc))
 }
 
-/// The pictures of `area` outside `canvas`: the document area each shows, the document pixel its first texel starts at,
-/// and its texels. `cropped` holds `area` from (0, 0).
-fn images(
-    cropped: &Document,
-    area: DRect,
-    canvas: DRect,
-    look: Look,
-    display: impl Fn(&photocraft_compose::Buffer) -> ColorImage,
-    overlay: Option<&Overlay>,
-) -> Vec<(DRect, [i32; 2], ColorImage)> {
-    let bands = ring(area, canvas);
-    let k = i32::try_from(look.factor).unwrap_or(i32::MAX).max(1);
-    let composited: u64 = bands.iter().map(pixels).sum();
-    let small = look.factor > 1 && (composited > MAX_COMPOSITED || (!look.sampled && photocraft_compose::proxy::proxy_faithful(cropped)));
-    let proxy = small.then(|| photocraft_compose::proxy::proxy_document(cropped, look.factor));
+/// Whether some visible paint among `layers` is laid out from the canvas, so another canvas changes its pixels.
+fn paints_by_canvas(layers: &[Layer]) -> bool {
+    let laid_out = |fill: &Fill| matches!(fill, Fill::Gradient { .. } | Fill::Pattern { .. });
+    layers.iter().filter(|layer| layer.visible).any(|layer| {
+        let content = match &layer.content {
+            LayerContent::Fill(fill) => laid_out(fill),
+            LayerContent::Shape(shape) => shape.fill.iter().chain(shape.stroke.as_ref().map(|stroke| &stroke.paint)).any(laid_out),
+            LayerContent::Group(group) => group.artboard.is_some() || paints_by_canvas(&group.children),
+            _ => false,
+        };
+        content
+            || layer.effects.items.iter().any(|effect| match effect {
+                Effect::PatternOverlay { link, .. } => !link,
+                Effect::Stroke(stroke) => matches!(stroke.paint, FxPaint::Pattern { .. }) && !stroke.fill.link,
+                Effect::BevelEmboss(bevel) => bevel.texture.is_some(),
+                _ => false,
+            })
+    })
+}
+
+/// Cuts the pixel layers, their masks and the channels of `doc` down to what the ring of `area` around `canvas` shows
+/// at `factor` document pixels per texel, so the crop copies the ring and not the whole document. Only where each
+/// pixel comes from the pixels at its own place: effects and filters reach further, and read their layer's bounds.
+fn keep_ring(doc: &mut Document, area: DRect, canvas: DRect, factor: u32) {
+    if !photocraft_compose::proxy::proxy_faithful(doc) {
+        return;
+    }
+    // The texels along the canvas's edge reach under it.
+    let margin = i32::try_from(factor).unwrap_or(i32::MAX).saturating_mul(2);
+    let inner =
+        DRect::new(canvas.x0.saturating_add(margin), canvas.y0.saturating_add(margin), canvas.x1.saturating_sub(margin), canvas.y1.saturating_sub(margin));
+    let keep = if inner.x0 < inner.x1 && inner.y0 < inner.y1 { ring(area, inner) } else { vec![area] };
+    let cut = |surface: &mut Surface| {
+        let content = surface.content_bounds();
+        let mut out = Surface::with_default(surface.format(), &surface.default_pixel());
+        for part in keep.iter().map(|part| part.intersect(&content)).filter(|part| !part.is_empty()) {
+            out.write_interleaved(part, &surface.to_interleaved(part));
+        }
+        *surface = out;
+    };
+    photocraft_engine::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
+        if let LayerContent::Raster(surface) = &mut layer.content {
+            cut(surface);
+            // A feather reads the mask around each pixel.
+            if let Some(mask) = layer.mask.as_mut().filter(|mask| mask.feather <= 0.0) {
+                cut(&mut mask.surface);
+            }
+        }
+    });
+    for channel in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+        cut(&mut channel.surface);
+    }
+}
+
+/// `outer` in cells of `k` document pixels: every cell it touches.
+fn cells(outer: DRect, k: i32) -> DRect {
     let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
-    bands
-        .into_iter()
-        .map(|band| {
-            let own = band.translate(-area.x0, -area.y0);
-            // Whole texels, counted from the area's corner. They may reach under the canvas, never past the area.
-            let cells = DRect::new(own.x0.div_euclid(k), own.y0.div_euclid(k), up(own.x1), up(own.y1));
-            let (doc, rect, factor) = match &proxy {
-                Some(proxy) => (proxy, cells, 1),
-                None => {
-                    let whole = DRect::new(cells.x0 * k, cells.y0 * k, cells.x1.saturating_mul(k), cells.y1.saturating_mul(k));
-                    (cropped, whole.intersect(&cropped.bounds()), look.factor)
-                }
+    DRect::new(outer.x0.div_euclid(k), outer.y0.div_euclid(k), up(outer.x1), up(outer.y1))
+}
+
+/// The cropped copy the ring's pictures are composited from.
+struct Scratch {
+    doc: Arc<Document>,
+    /// The document pixel at the copy's origin.
+    origin: [i32; 2],
+    /// The copy holds one pixel per texel instead of the document's own.
+    reduced: bool,
+}
+
+impl Scratch {
+    /// `doc` as Crop leaves it on the canvas `area`, for the ring around `canvas`. `None` when the command refuses it.
+    fn new(doc: &Document, area: DRect, canvas: DRect, look: Look) -> Option<Self> {
+        let k = i32::try_from(look.factor).unwrap_or(i32::MAX).max(1);
+        let mut doc = doc.clone();
+        keep_ring(&mut doc, area, canvas, look.factor);
+        if k > 1 && ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED {
+            let small = cells(area, k);
+            let doc = cropped(super::background_redraw::preview_document(&doc, look.factor), small, look.fill)?;
+            return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
+        }
+        let whole = cropped(doc, area, look.fill)?;
+        let reduced = k > 1 && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
+        let doc = if reduced { Arc::new(photocraft_compose::proxy::proxy_document(&whole, look.factor)) } else { whole };
+        Some(Self { doc, origin: [area.x0, area.y0], reduced })
+    }
+
+    /// The pictures of `bands`: the document area each shows, the document pixel its first texel starts at, and its
+    /// texels.
+    fn images(
+        &self,
+        bands: &[DRect],
+        look: Look,
+        display: impl Fn(&photocraft_compose::Buffer) -> ColorImage,
+        overlay: Option<&Overlay>,
+    ) -> Vec<(DRect, [i32; 2], ColorImage)> {
+        let k = i32::try_from(look.factor).unwrap_or(i32::MAX).max(1);
+        let [x0, y0] = self.origin;
+        let picture = |band: &DRect| {
+            // Whole texels, counted from the copy's corner. They may reach under the canvas, never past the copy.
+            let cells = cells(band.translate(-x0, -y0), k);
+            let (rect, factor) = if self.reduced {
+                (cells, 1)
+            } else {
+                let whole = DRect::new(cells.x0 * k, cells.y0 * k, cells.x1.saturating_mul(k), cells.y1.saturating_mul(k));
+                (whole.intersect(&self.doc.bounds()), look.factor)
             };
-            let buf =
-                if look.sampled { photocraft_compose::render_sampled_by(doc, rect, factor) } else { photocraft_compose::render_reduced_by(doc, rect, factor) };
-            let mut image = display(&buf);
+            let render = if look.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
+            let mut image = display(&render(&self.doc, rect, factor));
             // A channel or mask view covers the picture inside the canvas, so it does here.
-            if let Some(over) = overlay.and_then(|overlay| overlay.render(doc, rect, factor)) {
+            if let Some(over) = overlay.and_then(|overlay| overlay.render(&self.doc, rect, factor)) {
                 for (under, over) in image.pixels.iter_mut().zip(over) {
                     *under = under.blend(over);
                 }
             }
-            (band, [area.x0 + cells.x0 * k, area.y0 + cells.y0 * k], image)
-        })
-        .collect()
+            (*band, [x0 + cells.x0 * k, y0 + cells.y0 * k], image)
+        };
+        bands.iter().map(picture).collect()
+    }
 }
 
 impl Band {
