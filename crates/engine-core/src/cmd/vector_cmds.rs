@@ -453,3 +453,6 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod make_selection_script_values_tests;
