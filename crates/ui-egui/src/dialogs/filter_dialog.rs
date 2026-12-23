@@ -617,6 +617,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     _ => p,
                 };
             }
+            name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
             }
@@ -1015,6 +1016,18 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
+/// Feather's texts, not the ones made from its parameter keys (#27217).
+fn name_feather_row(command: &str, p: &mut Param) {
+    if command != "select.modify.feather" {
+        return;
+    }
+    match p.key.as_str() {
+        "radius" => p.label = Label::from(tl!("Feather Radius")),
+        "applyAtCanvasBounds" => p.label = Label::from(tl!("Apply effect at canvas bounds")),
+        _ => {}
+    }
+}
+
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
@@ -1023,6 +1036,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
+    }
+    if command == "select.modify.feather" {
+        return Label::from(tl!("Feather Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -2706,6 +2722,9 @@ mod define_brush_name_length_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
+#[cfg(test)]
+#[path = "feather_selection_labels_tests.rs"]
+mod feather_selection_labels_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
