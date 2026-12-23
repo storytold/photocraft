@@ -42,6 +42,8 @@ pub mod faces;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
+#[cfg(test)]
+mod filter_gallery_texture_selection_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;

@@ -1348,6 +1348,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let size = patch_size(e);
             let rel = g("relief") / 25.0;
             let src = Win { r: win.r, w, h, c: win.c.clone() };
+            // The grid starts at the corner of the selection (the canvas's without one).
+            let (ox, oy) = (ctx.bounds.x0, ctx.bounds.y0);
             let hv = |x: f32, y: f32| {
                 let (bx, by) = ((x / size).floor() as i32, (y / size).floor() as i32);
                 let (u, v) = (x.rem_euclid(size), y.rem_euclid(size));
@@ -1356,9 +1358,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (fx, fy) = ((x - ox) as f32 + 0.5, (y - oy) as f32 + 0.5);
                 let (bx, by) = ((fx / size).floor(), (fy / size).floor());
-                let c = src.at(((bx + 0.5) * size) as i32, ((by + 0.5) * size) as i32);
+                let c = src.at(ox + ((bx + 0.5) * size) as i32, oy + ((by + 0.5) * size) as i32);
                 let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
                 win.c[i] = map(c, |v| v * (1.0 + s));
             }
@@ -1384,7 +1386,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => {
+            // The texture starts at the corner of the selection: shade in coordinates counted from there.
+            let (r, b) = (win.r, ctx.bounds);
+            win.r = Rect::new(r.x0 - b.x0, r.y0 - b.y0, r.x1 - b.x0, r.y1 - b.y0);
+            texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
+            win.r = r;
+        }
         _ => return false,
     }
     true
