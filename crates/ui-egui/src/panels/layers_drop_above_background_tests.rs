@@ -47,6 +47,10 @@ fn panel(rows: Rows) -> H {
     s.execute("layer.new.layer", json!({"name": "X"})).unwrap();
     let groups: &[&str] = if matches!(rows, Rows::TwoOpenGroups) { &["Lower", "Upper"] } else { &["Upper"] };
     for group in groups {
+        // Moving a layer into a group makes it active, and a new group goes beside the active layer; select "X" so
+        // that each group is created at the top level, above it.
+        let x = id(&s, "X");
+        s.execute("layer.select", json!({"layer": x})).unwrap();
         s.execute("layer.new.group", json!({"name": group})).unwrap();
         for n in 1..=3 {
             let name = format!("{group} {n}");
