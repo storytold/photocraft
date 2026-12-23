@@ -1,7 +1,8 @@
 //! #25451: with the Move tool, a press on an artboard's name label selects the board and the Artboard tool, which takes
-//! the press's drag; the labels show the arrow with the move cross and an empty spot of a board the plain arrow. The
-//! presses that were not measured (⇧, a locked board, one of several selected boards) and those off the labels stay the
-//! Move tool's. Driven through the canvas's real presses, moves and releases.
+//! the press's drag; the labels show the arrow with the move cross and an empty spot of a board the plain arrow, also
+//! with a selection (outside it a press there draws a marquee). The presses that were not measured (⇧, a locked board,
+//! one of several selected boards) and those off the labels stay the Move tool's. Driven through the canvas's real
+//! presses, moves and releases.
 
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use egui::Modifiers;
@@ -131,7 +132,9 @@ fn a_label_shows_the_move_cross_and_an_empty_spot_of_a_board_the_plain_arrow() {
     assert_eq!(d.cursor([150.0, 150.0]), cross, "over a layer in the board");
     assert_eq!(d.cursor([500.0, 600.0]), cross, "off the boards");
     d.app.run("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
-    assert_eq!(d.cursor([350.0, 350.0]), cross, "with selected pixels: a drag there moves them");
+    let arrow = Some(Cursor::System(CursorIcon::Default));
+    assert_eq!(d.cursor([350.0, 350.0]), arrow, "with selected pixels, outside them: a press there draws a marquee");
+    assert_eq!(d.cursor([120.0, 120.0]), arrow, "inside the selection: a drag moves the selected pixels");
     d.app.run("select.deselect", json!({})).unwrap();
     d.app.ui.tool_options.move_auto_select = false;
     assert_eq!(d.cursor([350.0, 350.0]), cross, "Auto-Select off: a drag there moves the selected layer");
