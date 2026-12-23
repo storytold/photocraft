@@ -165,10 +165,84 @@ fn a_copy_off_the_canvas_keeps_its_place() {
     scene.s.set_active(0);
     let rect = Rect::from_xywh(700, 500, 40, 20);
     let layer = add(&mut scene.s, "Off", rect);
-    for active in [scene.outside, scene.one] {
-        let id = duplicate(&mut scene.s, active, &[layer], json!({}))[0];
+    for (active, more) in [(scene.outside, json!({})), (scene.one, json!({})), (scene.outside, json!({"artboard": null}))] {
+        let id = duplicate(&mut scene.s, active, &[layer], more)[0];
         assert_eq!(bounds(&scene.s, id), rect, "never centred");
         assert_eq!(siblings(&scene.s, id).0, None);
+    }
+}
+
+/// Not measured, so it goes as other new content does: past a hidden artboard, and not into a locked one.
+#[test]
+fn a_hidden_or_locked_artboard_does_not_get_the_copy() {
+    let hidden: fn(&mut Layer) = |l| l.visible = false;
+    let locked: [fn(&mut Layer); 5] =
+        [|l| l.locks.all = true, |l| l.locks.pixels = true, |l| l.locks.transparency = true, |l| l.locks.position = true, |l| l.locks.artboard = true];
+    // A copy only Two would take, and one both would, where Two is the topmost.
+    let (on_two, on_both) = (Rect::from_xywh(350, 150, 20, 20), Rect::from_xywh(150, 100, 200, 100));
+    let cases = [(hidden, on_two, Goes::TopLevel), (hidden, on_both, Goes::One)];
+    let locked = locked.into_iter().flat_map(|lock| [(lock, on_two, Goes::TopLevel), (lock, on_both, Goes::TopLevel)]);
+    for (n, (change, rect, goes)) in cases.into_iter().chain(locked).enumerate() {
+        let mut scene = scene();
+        let two = scene.two;
+        scene
+            .s
+            .edit("change Two", |doc, _| {
+                change(doc.layer_mut(two).unwrap());
+                Ok(())
+            })
+            .unwrap();
+        scene.s.set_active(0);
+        let layer = add(&mut scene.s, "Copy", rect);
+        let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+        assert_eq!(bounds(&scene.s, id), rect, "case {n}");
+        assert_eq!(siblings(&scene.s, id).0, (goes == Goes::One).then_some(scene.one), "case {n}");
+    }
+}
+
+/// The destination can be edited while the copy is made as a job: its artboards count as they are when the copy lands.
+#[test]
+fn an_artboard_deleted_or_moved_while_the_copy_is_made_does_not_get_it() {
+    for deleted in [true, false] {
+        let mut scene = scene();
+        let (one, two) = (scene.one, scene.two);
+        scene.s.execute("layer.select", json!({"layer": scene.outside.0})).unwrap();
+        scene.s.set_active(0);
+        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(350, 150, 20, 20));
+        let started = scene.s.start("layer.copyToDocument", json!({"document": 1, "layers": [layer.0], "centerOutside": true, "activate": false}));
+        let crate::jobs::Started::Job(job) = started.unwrap() else { panic!("the copy is made as a job") };
+        scene.s.set_active(1);
+        scene
+            .s
+            .edit("change the boards", |doc, _| {
+                if deleted {
+                    doc.layers.retain(|l| l.id != two);
+                } else {
+                    // The two change places.
+                    for (board, x) in [(one, 300), (two, 0)] {
+                        doc.layer_mut(board).and_then(Layer::artboard_mut).unwrap().rect = Rect::from_xywh(x, 100, 200, 150);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let started = std::time::Instant::now();
+        let event = loop {
+            if let Some(event) = scene.s.poll_jobs().into_iter().find(|event| event.id == job) {
+                break event;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(60), "the copy did not land");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+        let id = scene.s.documents()[1].active_layer.unwrap();
+        assert_eq!(boards(&scene.s).layer(id).unwrap().name, "Copy");
+        let (board, layers) = siblings(&scene.s, id);
+        assert_eq!(board, (!deleted).then_some(one));
+        if deleted {
+            let at = |id: LayerId| layers.iter().position(|l| *l == id).unwrap();
+            assert_eq!(at(id), at(scene.outside) + 1, "directly above the active layer");
+        }
     }
 }
 
@@ -206,6 +280,8 @@ fn the_other_destinations_and_copies_keep_their_placement() {
         assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
         assert!(centred(bounds(&scene.s, id), two), "{:?}", bounds(&scene.s, id));
     }
+    let id = duplicate(&mut scene.s, on_two, &[off], json!({"artboard": null}))[0];
+    assert!(centred(bounds(&scene.s, id), canvas), "{:?}", bounds(&scene.s, id));
     // Several layers at once, and a group.
     let ids = duplicate(&mut scene.s, scene.outside, &[off, off_too], json!({}));
     let joint = bounds(&scene.s, ids[0]).union(&bounds(&scene.s, ids[1]));

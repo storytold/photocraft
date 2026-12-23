@@ -548,13 +548,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     // Duplicate Layer's Artboard = Canvas with the destination's active layer outside every artboard, or an artboard
     // itself active: one layer is never centred, and its place picks its artboard (#27138). Several layers or a group,
-    // and a layer without pixel bounds, were not measured.
-    let active_board = dest_active.filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_some()));
+    // and a layer without pixel bounds, were not measured. `destination_artboard` takes null as no artboard, too.
     let by_place = center_outside
         && board.is_none()
-        && p.get("artboard").is_none()
+        && p.get("artboard").is_none_or(Value::is_null)
         && ddoc.has_artboards()
-        && dest_active.is_some_and(|a| active_board.is_some() || ddoc.artboard_of(a).is_none())
+        && dest_active.is_some_and(|a| ddoc.layer(a).is_some_and(|l| l.artboard().is_some()) || ddoc.artboard_of(a).is_none())
         && matches!(copies.layers.as_slice(), [l] if !matches!(l.content, LayerContent::Group(_)));
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
@@ -571,8 +570,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (content, content, false)
     };
-    let by_place = by_place && !measured.is_empty();
-    let outside = outside && !by_place;
+    let by_place = (by_place && !measured.is_empty()).then_some(measured);
+    let outside = outside && by_place.is_none();
     let (dx, dy) = if let Some((_, b)) = board {
         let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
         let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
@@ -600,9 +599,6 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
         return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
     }
-    let landing = if by_place { board_taking(&ddoc, measured, dx, dy) } else { board };
-    // Kept out of every artboard, the copy goes directly above an active one even where its centre is on a board.
-    let place = if by_place && active_board.is_some() { crate::layer_place::Place::AboveArtboard } else { crate::layer_place::Place::AutoEditable };
     let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
@@ -622,12 +618,13 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             translate_copies(&mut copies, &work_dest, dx, dy);
             Ok(copies)
         },
-        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), landing, place, activate),
+        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, by_place, activate),
     )
 }
 
 /// The second half of [`copy_to_document`], once the copies are converted and placed: insert them
-/// in the destination as one history step and select them there.
+/// in the destination as one history step and select them there. `by_place`: the source bounds of
+/// one layer whose place in the destination picks its artboard (#27138), instead of `board`.
 #[allow(clippy::too_many_arguments)]
 fn land_copies(
     s: &mut Session,
@@ -639,7 +636,7 @@ fn land_copies(
     label: &str,
     (dx, dy): (i32, i32),
     board: Option<(LayerId, Rect)>,
-    first_place: crate::layer_place::Place,
+    by_place: Option<Rect>,
     activate: bool,
 ) -> Result<Value> {
     // The documents may have moved in the tab list while the job ran: find them again by id.
@@ -652,6 +649,16 @@ fn land_copies(
     if (live.mode, live.depth, &live.icc_profile) != (ddoc.mode, ddoc.depth, &ddoc.icc_profile) {
         return Err(bad("the destination's mode, bit depth or colour profile changed while the layers were copied; copy them again"));
     }
+    // Its artboards are looked at as they are now, too: one may have gone, moved or been locked.
+    let (board, first_place) = match by_place {
+        Some(bounds) => {
+            // Kept out of every artboard, the copy goes directly above an active one even where its centre is on a board.
+            let on_board = s.documents()[dest].active_layer.and_then(|a| live.layer(a)).is_some_and(|l| l.artboard().is_some());
+            let place = if on_board { crate::layer_place::Place::AboveArtboard } else { crate::layer_place::Place::AutoEditable };
+            (board_taking(live, bounds, dx, dy), place)
+        }
+        None => (board, crate::layer_place::Place::AutoEditable),
+    };
     // Type takes the destination's resolution and styles as they are now: either may have
     // changed while the job ran, and a style id taken from the job's snapshot could already be
     // one the destination has added since.
@@ -842,7 +849,9 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
 }
 
 /// The topmost artboard of `ddoc` whose rectangle takes more than a tenth of the width and more than a tenth of the
-/// height of `bounds` moved by `dx`, `dy`, as measured in the reference application (#27138).
+/// height of `bounds` moved by `dx`, `dy`, as measured in the reference application (#27138). Hidden and locked
+/// artboards were not measured. As for other new content ([`crate::layer_place::Place::AutoEditable`]), a hidden one is
+/// passed over and a locked one keeps the copy out.
 fn board_taking(ddoc: &Document, bounds: Rect, dx: i32, dy: i32) -> Option<(LayerId, Rect)> {
     // Tenfold in i64: exact, and out of reach of any coordinate.
     let takes = |(a0, a1): (i32, i32), (b0, b1): (i32, i32), d: i32| {
@@ -850,7 +859,10 @@ fn board_taking(ddoc: &Document, bounds: Rect, dx: i32, dy: i32) -> Option<(Laye
         10 * (a1.min(i64::from(b1)) - a0.max(i64::from(b0))) > a1 - a0
     };
     let on = |b: Rect| takes((bounds.x0, bounds.x1), (b.x0, b.x1), dx) && takes((bounds.y0, bounds.y1), (b.y0, b.y1), dy);
-    ddoc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).find(|(_, rect)| on(*rect))
+    let (id, _, board) = ddoc.artboards().into_iter().rev().find(|(id, _, board)| on(board.rect) && ddoc.layer(*id).is_some_and(|l| l.visible))?;
+    let locks = &ddoc.layer(id)?.locks;
+    let locked = locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard;
+    (!locked).then_some((id, board.rect))
 }
 
 /// The destination's artboard `artboard` names (#14613), with its rectangle; `None` when the param is absent or
