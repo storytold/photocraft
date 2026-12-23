@@ -72,6 +72,8 @@ fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut TypeInse
     };
     update(&mut next, t);
     app.ui.type_insertion_style = Some(next);
+    // A style waiting at the caret leaves the revision the paste's name is keyed to.
+    app.ctx().data_mut(|data| data.remove::<PasteLabel>(paste_label_key()));
     true
 }
 
@@ -507,7 +509,8 @@ pub(crate) fn with_plain_paste_availability<R>(app: &mut PhotocraftApp, body: im
 }
 
 /// The name Edit > Undo takes after a paste into the open edit. It is kept beside the history step, which the paste
-/// shares with the rest of the edit, and holds only while nothing else changes the document.
+/// shares with the rest of the edit, and holds only while nothing else changes the document or the style waiting at the
+/// caret.
 #[derive(Clone)]
 struct PasteLabel {
     name: &'static str,

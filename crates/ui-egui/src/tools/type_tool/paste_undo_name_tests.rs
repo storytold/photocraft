@@ -36,6 +36,18 @@ fn a_paste_names_the_undo_entry_until_the_next_edit() {
 }
 
 #[test]
+fn a_style_change_at_the_caret_drops_the_name() {
+    let (app, _) = editing();
+    let mut app = frames(app, vec![egui::Event::Paste("xy".into())]);
+    assert_eq!(menu_undo(&app), "Undo Paste Text");
+    let revision = app.session.active().unwrap().revision;
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.increaseSize", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().revision, revision, "the size waits at the caret");
+    assert_ne!(menu_undo(&app), "Undo Paste Text");
+}
+
+#[test]
 fn leaving_the_type_layer_drops_the_name() {
     let (app, _) = editing();
     let mut app = frames(app, vec![egui::Event::Paste("xy".into())]);
