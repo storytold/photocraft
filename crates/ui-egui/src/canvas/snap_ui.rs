@@ -17,7 +17,7 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
-use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, target_rect_of};
+use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, stroked_path_rect, target_rect_of};
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
@@ -323,6 +323,7 @@ fn build(
                 if let Some(geometry) = point_type_guides(doc, l) {
                     add_point_type_targets(&mut t, geometry, r);
                 } else {
+                    let r = stroked_path_rect(doc, l).unwrap_or(r);
                     t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
                 }
             }
@@ -545,6 +546,13 @@ pub(crate) fn tree_rect(doc: &photocraft_doc::Document, id: LayerId) -> Option<[
     (!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from))
 }
 
+/// [`tree_rect`] as a Move-tool drag of layer `id` snaps it: a stroked shape by its path (#28922).
+/// A group that holds one is not measured and keeps its whole box.
+pub(crate) fn snapping_rect(doc: &photocraft_doc::Document, id: LayerId) -> Option<[f64; 4]> {
+    let shown = tree_rect(doc, id)?;
+    Some(doc.layer(id).and_then(|l| stroked_path_rect(doc, l)).unwrap_or(shown))
+}
+
 /// The boards a Move-tool drag outlines in the Smart Guides colour (#25459), in document units: each artboard in the
 /// drag at its place `by` from where it started, and each other board, when an edge or the centre of the two lines up
 /// on either axis. Empty with Smart Guides off (View › Show › Smart Guides, or View › Extras) or when nothing lines up.
@@ -614,6 +622,9 @@ mod snap_start_position_opposite_edge_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
+#[cfg(test)]
+#[path = "snap_stroked_shape_tests.rs"]
+mod snap_stroked_shape_tests;
 #[cfg(test)]
 mod tests;
 
