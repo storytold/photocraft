@@ -1,6 +1,6 @@
 //! #10893: a floating document window, Float in Window's and New Window for Document's alike, stays in front of the
 //! main window, so a click on the toolbar, the options bar or a panel no longer sends it behind. #27049: it also stays
-//! there under a dialog of the main window, which shows above both, and while another app is active.
+//! there under a dialog of the main window, which shows above both, and on Windows and X11 while another app is active.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -76,8 +76,8 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, hidden: &Hidden, focused: bool) 
     output.textures_delta.clear();
 }
 
-/// Runs each OS window's pass as the desktop does, unfocused, and records the level every titled one (a document
-/// window, not a popup window of its layers) was built with.
+/// Runs each OS window's pass as the desktop does, unfocused, and records how every titled one (a document window, or a
+/// window that shows a layer of the main window) was built.
 fn native_windows() -> (Levels, Hidden) {
     let levels = Levels::default();
     let seen = Rc::clone(&levels);
@@ -181,7 +181,10 @@ fn a_dialog_shows_above_the_floating_document_windows_which_stay_in_front_of_the
     for built in &documents {
         assert!(built.in_front_of_main(), "a dialog previews on the document, which stays above the main window: {built:?}");
     }
-    assert!(layers.iter().any(Built::in_front_of_main), "the dialog shows above the documents: {layers:?}");
+    assert!(
+        layers.iter().any(Built::in_front_of_main),
+        "the dialog has a window of its own in front of the main window, which craft-libs keeps above the documents: {layers:?}"
+    );
     let ids: Vec<_> = floated.app.framework.dialogs.stack().ids().collect();
     for id in ids {
         floated.app.framework.dialogs.cancel_by_id(&floated.ctx, id);
