@@ -35,3 +35,28 @@ fn closing_another_document_keeps_the_active_one() {
     assert!(s.close(4).is_some());
     assert_eq!(active_name(&s), "B");
 }
+
+#[test]
+fn a_visit_that_is_put_back_does_not_count_as_use() {
+    let mut s = opened();
+    assert!(s.set_active(1));
+    assert!(s.set_active(2));
+    let used = s.use_order();
+    assert!(s.set_active(0));
+    assert!(s.set_active(2));
+    s.restore_use_order(used);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "B");
+}
+
+#[test]
+fn a_document_listed_for_the_neighbour_choice_closes_to_the_next_tab() {
+    let mut s = opened();
+    for index in [4, 2, 0, 3, 1] {
+        assert!(s.set_active(index));
+    }
+    let apart = s.active().map(|st| st.doc.id).into_iter().collect();
+    s.set_neighbour_close_documents(apart);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "C");
+}

@@ -117,6 +117,24 @@ impl Session {
         }
     }
 
+    /// The order of use, for a caller that makes another document active for its own work and then goes back:
+    /// [`Self::restore_use_order`] undoes what the visit recorded.
+    pub fn use_order(&self) -> Vec<photocraft_doc::DocId> {
+        self.used_order.clone()
+    }
+
+    /// Put back an order taken with [`Self::use_order`], once the caller's own document is active again.
+    pub fn restore_use_order(&mut self, order: Vec<photocraft_doc::DocId>) {
+        self.used_order = order;
+        self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
+        self.note_used();
+    }
+
+    /// The documents whose close keeps the neighbouring-tab choice in place of the order of use.
+    pub fn set_neighbour_close_documents(&mut self, documents: Vec<photocraft_doc::DocId>) {
+        self.neighbour_close_documents = documents;
+    }
+
     /// The active document and its active layer, for [`Self::note_layer_change`].
     pub(crate) fn active_layer_stamp(&self) -> Option<(photocraft_doc::DocId, Option<LayerId>)> {
         self.active().map(|st| (st.doc.id, st.active_layer))
@@ -362,7 +380,11 @@ impl Session {
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
         self.used_order.retain(|&id| id != d.doc.id);
-        let recent = self.used_order.iter().rev().find_map(|&id| self.docs.iter().position(|st| st.doc.id == id));
+        let recent = if self.neighbour_close_documents.contains(&d.doc.id) {
+            None
+        } else {
+            self.used_order.iter().rev().find_map(|&id| self.docs.iter().position(|st| st.doc.id == id))
+        };
         self.active = if self.docs.is_empty() {
             None
         } else {

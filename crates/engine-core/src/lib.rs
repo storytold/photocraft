@@ -233,6 +233,8 @@ pub struct Session {
     /// Documents in the order they were last active, most recent last: closing the active one goes
     /// back along it.
     used_order: Vec<photocraft_doc::DocId>,
+    /// Documents whose close keeps the neighbouring-tab choice: the shell's floating windows and arranged panes.
+    neighbour_close_documents: Vec<photocraft_doc::DocId>,
     active: Option<usize>,
     /// Monotonic counter, bumped whenever a different document becomes active (including a
     /// switch away and back inside one pass). UI work that must not cross documents (control

@@ -1284,11 +1284,13 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
                 if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                    let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
+                    s.restore_use_order(used);
                 }
                 Ok(result)
             },

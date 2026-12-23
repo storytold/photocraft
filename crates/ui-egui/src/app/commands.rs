@@ -962,6 +962,14 @@ impl PhotocraftApp {
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;
+        // Closing in a floating window or an arranged pane keeps the neighbouring-tab choice.
+        let windows = &self.ui.document_windows;
+        let panes = windows.arrangement.is_some() && windows.docked.len() > 1;
+        let mut apart: Vec<DocId> = windows.floating.iter().flat_map(|(group, _)| group.documents.iter().map(|key| key.doc)).collect();
+        if panes {
+            apart.extend(windows.docked.iter().flat_map(|group| group.documents.iter().map(|key| key.doc)));
+        }
+        self.session.set_neighbour_close_documents(apart);
         self.sync_mask_targets();
         // With no document left, no canvas paints the Levels clipping display to drop its cache.
         if self.session.documents().is_empty() {
