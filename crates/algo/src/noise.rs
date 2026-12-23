@@ -43,7 +43,9 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
         // Integer storage clamps on write; float surfaces keep the value.
         if mono {
             let v = value(0);
-            for pv in px.iter_mut().take(cc) {
+            // In Lab it is the lightness that gets the noise: a and b hold the colour (#27284).
+            let noisy = if ctx.mode == photocraft_color::ColorMode::Lab { cc.min(1) } else { cc };
+            for pv in px.iter_mut().take(noisy) {
                 *pv += v;
             }
         } else {
