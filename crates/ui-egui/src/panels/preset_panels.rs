@@ -16,6 +16,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod clone_offsets;
 pub(crate) mod clone_source;
+pub(crate) mod new_gradient_preset;
 pub(crate) mod new_tool_preset;
 pub(crate) mod tool_preset_sets;
 pub(crate) mod tool_presets;

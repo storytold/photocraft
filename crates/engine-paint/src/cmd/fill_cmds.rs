@@ -687,6 +687,9 @@ mod mode_by_document_tests;
 mod threshold_mode_tests;
 
 #[cfg(test)]
+mod lab_partial_opacity_tests;
+
+#[cfg(test)]
 mod pattern_phase_tests;
 
 #[cfg(test)]
