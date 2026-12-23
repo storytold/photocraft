@@ -78,7 +78,7 @@ fn several_channels_masks_and_the_quick_mask_select_the_paste_too() {
 
     run(&mut s, "select.deselect", json!({}));
     run(&mut s, "channel.target", json!({"channel": "composite"}));
-    run(&mut s, "select.quickMask", json!({}));
+    run(&mut s, "select.editInQuickMaskMode", json!({}));
     run(&mut s, "edit.paste", json!({"target": "quickMask"}));
     assert_eq!(selected(&s), Some(SQUARE), "Quick Mask");
 }
