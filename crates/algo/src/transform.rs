@@ -970,8 +970,10 @@ fn warp(
     // than soft fractional edge coverage, measured for reductions and enlargements at every depth
     // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
     // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
-    // too thin to round to a pixel (not measured) keeps its faint pixels rather than vanishing,
-    // except in an 8-bit reduction.
+    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
+    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
+    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
+    // still lose them when no destination pixel centre falls in its thin footprint.
     let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
     let hard_edged = match mode {
         WarpMode::SmartCache => reduced_8_bit,
