@@ -179,13 +179,6 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         Some(source) => overlay.cursor_tool(source),
         None => overlay,
     };
-    // Direct Selection's own arrow (`DirectSelectionPass`), also as Path Selection's ⌘: the overlay keeps the press's
-    // for the whole drag (#27047).
-    let overlay = match app.ui.tool {
-        Tool::DirectSelection => overlay.host_cursor(crate::canvas::cursor_policy::direct_selection_cursor(mods, false)),
-        Tool::PathSelection => overlay.host_cursor(crate::canvas::cursor_policy::path_selection_cursor(app, mods, None, false)),
-        _ => overlay,
-    };
     let output = overlay.show_at(ui, at);
     Some(BezierShown { output, refs })
 }

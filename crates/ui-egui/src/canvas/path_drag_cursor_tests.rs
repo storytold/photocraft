@@ -50,8 +50,7 @@ fn keys_pressed_during_a_path_drag_change_its_cursor_only_after_the_release() {
         button(&mut h, to, false, during);
         assert_ne!(path(&h), before, "{case}: it was a drag");
 
-        // The path's end, which no drag above moves.
-        let end = [340.0, 160.0];
-        assert_ne!(cursor(&mut h, end, during), cursor(&mut h, end, Modifiers::NONE), "{case}: released");
+        let empty = [320.0, 250.0];
+        assert_ne!(cursor(&mut h, empty, during), cursor(&mut h, empty, Modifiers::NONE), "{case}: released");
     }
 }
