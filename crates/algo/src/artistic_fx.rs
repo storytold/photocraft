@@ -20,7 +20,7 @@ use crate::artistic::GalleryFilter as F;
 use crate::cutout;
 use crate::fxutil::{box_blur_n, cell_point, gauss_blur_n, gauss_box_radii, rgba, set_rgba};
 use crate::image::Image;
-use crate::noise::hash01;
+use crate::noise::{hash01, median};
 
 type Px = [f32; 3];
 
@@ -448,7 +448,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
-        F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + gs(g("edgeWidth") * 0.4) + 2,
+        F::GlowingEdges => glow_median_radius(g("smoothness")) + gs(g("edgeWidth") * 0.4) + 2,
         F::Craquelure => 0,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
         F::StainedGlass => (glass_cell(e) * 2.5).ceil() as i32 + 2,
@@ -1201,6 +1201,29 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     true
 }
 
+/// Radius of Glowing Edges' median: a window about Smoothness pixels wide, so 1 does no smoothing.
+fn glow_median_radius(smoothness: f32) -> i32 {
+    (smoothness / 2.0) as i32
+}
+
+/// Per-channel median over a disc: drops small details and rounds corners, keeping straight edges
+/// sharp. The window's border pixels repeat outwards, so the image border never becomes an edge.
+fn median3(win: &mut Win, radius: i32) {
+    if radius <= 0 {
+        return;
+    }
+    let area = win.r.inflate(radius);
+    let mut padded = Image::new(area, 3);
+    let pw = area.width() as usize;
+    for (i, px) in padded.data.chunks_exact_mut(3).enumerate() {
+        px.copy_from_slice(&win.at(area.x0 + (i % pw) as i32, area.y0 + (i / pw) as i32));
+    }
+    let smoothed = median(&padded, win.r, radius as f32, None);
+    for (p, m) in win.c.iter_mut().zip(smoothed.chunks_exact(3)) {
+        p.copy_from_slice(m);
+    }
+}
+
 /// Stylize and Texture filters.
 fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1208,7 +1231,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::GlowingEdges => {
-            blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
+            median3(win, glow_median_radius(g("smoothness")));
             let mut e3 = vec![[0.0f32; 3]; win.c.len()];
             for c in 0..3 {
                 let plane: Vec<f32> = win.c.iter().map(|p| p[c]).collect();
