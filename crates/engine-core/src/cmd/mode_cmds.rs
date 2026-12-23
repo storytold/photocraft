@@ -987,7 +987,10 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     }
     inks.truncate(n);
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
-    s.edit("Duotone", |doc, _| {
+    // Converting is "Duotone"; changing the inks of a document that is already Duotone is "Duotone Options", as the
+    // reference names them (#29021).
+    let already = s.active().is_some_and(|st| st.doc.mode == ColorMode::Duotone);
+    s.edit(if already { "Duotone Options" } else { "Duotone" }, |doc, _| {
         doc.mode = ColorMode::Duotone;
         doc.duotone = Some(Duotone { inks, psd_raw: None });
         doc.color_table = None;
@@ -1095,3 +1098,7 @@ mod image_mode_gray16_special_modes_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_history_name_tests.rs"]
+mod duotone_history_name_tests;
