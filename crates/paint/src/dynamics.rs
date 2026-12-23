@@ -1064,7 +1064,7 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
-fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
+pub fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
     if !sd.enabled || sd.size.control != Control::PenTilt {
         return 1.0;
@@ -1551,13 +1551,7 @@ impl BackgroundEraserSpacing {
         );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
-            self.last = Some(BackgroundEraserStamp {
-                at,
-                radius: f64::from(tip.radius),
-                short_radius: f64::from((tip.radius * tip.roundness * tip.height_factor()).max(0.5)),
-                sin,
-                cos,
-            });
+            self.last = Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from(tip.half_height()), sin, cos });
             walker.step += 1;
         }
         true

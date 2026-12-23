@@ -259,6 +259,12 @@ impl Dab {
     pub fn height_factor(&self) -> f32 {
         if self.height.is_finite() { self.height.clamp(1.0, 3.0) } else { 1.0 }
     }
+
+    /// Half the tip's painted height along its own vertical axis, in pixels: at least half a
+    /// pixel before the stretch, as the renderer draws it.
+    pub fn half_height(&self) -> f32 {
+        (self.radius * self.roundness).max(0.5) * self.height_factor()
+    }
 }
 
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).

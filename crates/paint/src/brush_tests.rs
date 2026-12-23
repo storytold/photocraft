@@ -1682,6 +1682,21 @@ fn a_tall_tip_is_not_clipped_by_its_bounds() {
 }
 
 #[test]
+fn a_stretched_thin_tip_keeps_its_drawn_height_everywhere() {
+    // The renderer floors the half height at 0.5 px, then stretches it: the Mixer load reaches as far.
+    let thin = Dab { roundness: 0.01, height: 3.0, ..Dab::round(Point::new(40.0, 40.0), 10.0, 1.0) };
+    let load = vec![[1.0; 4]; 64 * 64];
+    assert!(crate::mixer::load_at(&load, &thin, 40.0, 41.2)[3] > 0.0);
+    // A small Pencil tip is always the full square, so its roundness must not shift the stretched one.
+    let pencil = BrushSettings { size: 2.0, aliased: true, ..brush() };
+    let rows = |roundness: f32| {
+        let d = Dab { roundness, height: 3.0, ..Dab::round(Point::new(40.0, 40.0), 1.0, 1.0) };
+        raster(&pencil, &d)
+    };
+    assert_eq!(rows(0.1), rows(1.0));
+}
+
+#[test]
 fn tilt_scale_height_is_capped_and_survives_bad_values() {
     let mk = |size: f32, scale: f32| BrushSettings {
         size,

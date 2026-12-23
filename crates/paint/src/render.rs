@@ -145,13 +145,13 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
 /// Brush Projection retains its existing center: these extents do not include its compression.
 /// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
-fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let height_factor = d.height_factor();
     let round = height_factor == 1.0 && (!enlarged || d.roundness >= 1.0);
     if round || d.radius <= 0.0 || d.proj_scale < 0.999 {
         return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
     }
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0) * height_factor;
+    let ro = if height_factor == 1.0 { d.roundness.max(0.5 / d.radius).min(1.0) } else { dab_axes(d, true, sampled).0 };
     let (sn, cs) = d.angle.sin_cos();
     let width = 2.0 * d.radius * cs.hypot(ro * sn);
     let height = 2.0 * d.radius * sn.hypot(ro * cs);
@@ -664,7 +664,8 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) =
+            if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure), mips.is_some()) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
