@@ -32,6 +32,7 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::shell::OpeningCard;
 use craft::ui::style::TypeRole;
 use photocraft_doc::DocId;
+use photocraft_engine::Opening;
 use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, JobId, JobInfo, JobOutcome, OPEN_JOB, OpenSource, Started};
 use serde_json::{Value, json};
 
@@ -76,9 +77,11 @@ pub(crate) struct OpenBatch {
     base: usize,
     /// The `seq` of every member whose document is in place.
     opened: Vec<usize>,
-    /// The member with the highest `seq` whose document is in place, and that document: the one the
-    /// set leaves active, whichever order the opens finish in (#28779).
-    last: Option<(usize, DocId)>,
+    /// Every member whose document has been made active ([`keep_last_active`]): its `seq`, the document
+    /// and which opening of it, so a closed tab whose id a later open reuses is not mistaken for it. The
+    /// one with the highest `seq` still open is the one the set leaves active, whichever order the opens
+    /// finish in (#28779).
+    activated: Vec<(usize, DocId, Opening)>,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -437,7 +440,7 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), last: None, failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), activated: Vec::new(), failures: Vec::new() });
     id
 }
 
@@ -475,19 +478,27 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     }
 }
 
-/// A member of a set has opened and been made active ([`after_open`]): the set's last member opened so
-/// far stays the active document, so a member that finishes after a later one does not take over from it.
-/// A later member whose document has since been closed no longer counts.
+/// A member of a set has opened and been made active ([`after_open`]): the set's last member still open
+/// stays the active document, so a member that finishes after a later one does not take over from it.
+/// Members whose tab has been closed no longer count, whether or not another open has since reused the
+/// document's id.
 pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>, document: DocId) {
     let Some(order) = order else { return };
+    let Some(opening) = app.session.documents().iter().find(|st| st.doc.id == document).map(|st| st.opening) else { return };
     let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) else { return };
-    let later = batch.last.filter(|(seq, _)| *seq > order.seq).map(|(_, doc)| doc);
-    match later.and_then(|doc| app.session.documents().iter().position(|st| st.doc.id == doc)) {
-        Some(index) => {
-            app.session.set_active(index);
-            app.sync_views();
-        }
-        None => batch.last = Some((order.seq, document)),
+    batch.activated.push((order.seq, document, opening));
+    let session = &app.session;
+    let last = batch
+        .activated
+        .iter()
+        .filter(|(_, doc, opening)| session.documents().iter().any(|st| st.doc.id == *doc && st.opening == *opening))
+        .max_by_key(|(seq, _, _)| *seq)
+        .map(|(_, doc, _)| *doc);
+    if let Some(last) = last.filter(|last| *last != document)
+        && let Some(index) = session.documents().iter().position(|st| st.doc.id == last)
+    {
+        app.session.set_active(index);
+        app.sync_views();
     }
 }
 

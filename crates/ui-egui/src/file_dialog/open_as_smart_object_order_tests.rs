@@ -86,6 +86,59 @@ fn an_unreadable_file_does_not_stop_the_others() {
 }
 
 /// A member that finishes after a later one does not take the active document from it, whichever order the opens
+/// finish in. When the later member's tab is closed the last one still open stays active, also when another open has
+/// reused the closed document's id.
+#[test]
+fn a_member_finishing_late_leaves_the_last_picked_open_document_active() {
+    let (mut app, _files) = app_with(true);
+    for _ in 0..3 {
+        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    }
+    let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let order = |seq| Some(crate::jobs_ui::OpenOrder { batch, seq });
+    let finish = |app: &mut PhotocraftApp, seq: usize| {
+        // As `after_open` does: the member that just opened becomes active.
+        app.session.set_active(seq);
+        crate::jobs_ui::keep_last_active(app, order(seq), ids[seq]);
+    };
+    // The second and third picks finish first, then the first, which does not take over.
+    finish(&mut app, 2);
+    finish(&mut app, 1);
+    finish(&mut app, 0);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[2]));
+    // The last pick closed: the second, still open, is active when a member finishes late.
+    app.session.close(2);
+    app.session.set_active(0);
+    crate::jobs_ui::keep_last_active(&mut app, order(0), ids[0]);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[1]));
+}
+
+/// A closed member whose document id comes back with another opening is not a member of the set.
+#[test]
+fn a_reopened_document_with_a_closed_members_id_is_not_taken_for_it() {
+    let (mut app, _files) = app_with(true);
+    for _ in 0..2 {
+        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    }
+    let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let order = |seq| Some(crate::jobs_ui::OpenOrder { batch, seq });
+    app.session.set_active(1);
+    crate::jobs_ui::keep_last_active(&mut app, order(1), ids[1]);
+    // Member 1 is closed and its document comes back, as a new opening, under the same id.
+    let mut reopened =
+        photocraft_doc::Document::new("again", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    reopened.id = ids[1];
+    app.session.close(1);
+    app.session.add_document(reopened, None);
+    assert_eq!(app.session.documents().len(), 2);
+    app.session.set_active(0);
+    crate::jobs_ui::keep_last_active(&mut app, order(0), ids[0]);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[0]), "the reopened document is not the member");
+}
+
+/// A member that finishes after a later one does not take the active document from it, whichever order the opens
 /// finish in; a later member that has been closed no longer counts.
 #[test]
 fn a_member_finishing_late_leaves_the_last_picked_active() {
