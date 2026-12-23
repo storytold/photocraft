@@ -177,6 +177,8 @@ pub struct EditState {
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,
+    /// Color Balance Preserve Luminosity last changed in layer Properties or a confirmed image adjustment.
+    pub color_balance_preserve_luminosity: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------------------------
