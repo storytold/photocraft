@@ -178,3 +178,26 @@ fn a_new_sample_size_over_the_same_box_is_judged_again() {
         assert_eq!(eyedropper_finds_color(&mut app, [0.5, 0.5]), finds, "the hover: {size:?}");
     }
 }
+
+/// Paint that only just rounds to a colour, or only just does not, is judged as the press does, not by rounded means.
+#[test]
+fn paint_at_the_cutoff_is_judged_as_the_press_does() {
+    // 510 of 510 × 510 pixels are the least that count. 120 of 300 × 220 do not, but would in the middle of the box alone.
+    let least = [Rect::new(496, 0, 505, 56), Rect::new(496, 56, 502, 57)];
+    let middle = [Rect::new(150, 110, 160, 122)];
+    for (size, paint, zoom, at, finds) in [((510, 510), &least[..], 0.1, [255.5, 255.5], true), ((300, 220), &middle[..], 0.02, [150.5, 110.5], false)] {
+        let mut doc = painted(510, None);
+        (doc.size.width, doc.size.height) = size;
+        let layer = doc.walk()[0].2.id;
+        for paint in paint {
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(*paint, &[1.0, 0.0, 0.0, 1.0]);
+        }
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.add_document(doc, None);
+        app.sync_views();
+        app.ui.views[0].zoom = zoom;
+        app.ui.tool_options.eyedropper.size = SampleSize::Avg101;
+        assert_eq!(eyedropper_color(&mut app, at).is_some(), finds, "the press: {size:?}");
+        assert_eq!(eyedropper_finds_color(&mut app, at), finds, "the hover: {size:?}");
+    }
+}

@@ -20,6 +20,9 @@ const CELL: u32 = 16;
 /// The side of the tiles [`Coverage`] is composited in, a whole number of cells.
 const TILE: u32 = 256;
 
+/// How far a sum of [`Coverage`] cells can be off, as a share of it: their means are rounded to `f32`.
+const ROUNDING: f64 = 1e-4;
+
 /// The open documents (a closed document's id and revision can come back with another file), document, revision, active
 /// layer and sampled layers an answer holds for.
 type Key = (u64, DocId, u64, Option<LayerId>, SampleLayers);
@@ -52,9 +55,11 @@ pub(super) fn eyedropper_finds_color(app: &mut PhotocraftApp, [x, y]: [f64; 2]) 
                 alpha(zoom) > 0.0
             } else {
                 // Over paint the middle of the box settles it without the map: a sixteenth of its side, at most 256 pixels.
+                // Its alpha is rounded already, up by half a level at most.
                 let near = (zoom * 16.0).max(f64::from(size + 1) / 256.0).min(1.0);
                 let middle = sample_rect_at(x, y, size, Some(near), st.doc.bounds()).map_or(0.0, area);
-                reaches_a_level(st, alpha(near) * middle / area(rect)) || kept.coverage.finds(st, source, rect)
+                reaches_a_level(st, (alpha(near) - half_a_level(st)) * middle / area(rect))
+                    || kept.coverage.finds(st, source, rect).unwrap_or_else(|| alpha(zoom) > 0.0)
             };
             kept.last = Some((size, rect, found));
             found
@@ -68,13 +73,18 @@ fn area(r: Rect) -> f64 {
     f64::from(r.width()) * f64::from(r.height())
 }
 
+/// Half the smallest alpha the document's depth can store, which is where a sample's mean alpha rounds to zero.
+fn half_a_level(st: &DocState) -> f64 {
+    match st.doc.depth {
+        photocraft_color::SampleType::U8 => 0.5 / 255.0,
+        photocraft_color::SampleType::U16 => 0.5 / 65_535.0,
+        photocraft_color::SampleType::F32 => 0.0,
+    }
+}
+
 /// Whether a mean alpha is still above zero once rounded to the document's depth, as the sample is.
 fn reaches_a_level(st: &DocState, alpha: f64) -> bool {
-    match st.doc.depth {
-        photocraft_color::SampleType::U8 => alpha * 255.0 >= 0.5,
-        photocraft_color::SampleType::U16 => alpha * 65_535.0 >= 0.5,
-        photocraft_color::SampleType::F32 => alpha > 0.0,
-    }
+    alpha > 0.0 && alpha >= half_a_level(st)
 }
 
 /// The mean alpha of the sampled layers' composite in square cells counted from the canvas' corner, composited tile by
@@ -92,12 +102,13 @@ impl Coverage {
 
     /// Whether the mean alpha over `rect`, a part of the canvas, reaches a level. The cells inside `rect` count as they
     /// are. Of the cells its edge cuts, the map can't tell which part holds the paint: when that matters, the strips they
-    /// cover, less than a cell wide, are composited.
-    fn finds(&mut self, st: &DocState, source: SampleLayers, rect: Rect) -> bool {
-        let Some(doc) = sampled_document(&st.doc, st.active_layer, source) else { return false };
+    /// cover, less than a cell wide, are composited. `None` when the total is too close to the level for the map.
+    fn finds(&mut self, st: &DocState, source: SampleLayers, rect: Rect) -> Option<bool> {
+        let Some(doc) = sampled_document(&st.doc, st.active_layer, source) else { return Some(false) };
         let (x0, x1) = (self.canvas.x0.abs_diff(rect.x0), self.canvas.x0.abs_diff(rect.x1));
         let (y0, y1) = (self.canvas.y0.abs_diff(rect.y0), self.canvas.y0.abs_diff(rect.y1));
-        let reaches = |alpha: f64| reaches_a_level(st, alpha / area(rect).max(1.0));
+        let surely = |paint: f64| reaches_a_level(st, paint * (1.0 - ROUNDING) / area(rect).max(1.0));
+        let maybe = |paint: f64| reaches_a_level(st, paint * (1.0 + ROUNDING) / area(rect).max(1.0));
         let columns = x0 / TILE..x1.div_ceil(TILE);
         let (mut inside, mut edge) = (0.0, 0.0);
         for row in y0 / TILE..y1.div_ceil(TILE) {
@@ -111,12 +122,12 @@ impl Coverage {
                 }
             }
             // Most paint settles it within a row or two of tiles.
-            if reaches(inside) {
-                return true;
+            if surely(inside) {
+                return Some(true);
             }
         }
-        if !reaches(inside + edge) {
-            return false;
+        if !maybe(inside + edge) {
+            return Some(false);
         }
         // The whole cells inside `rect`, and the strips around them.
         let up = |v: u32| v.div_ceil(CELL) * CELL;
@@ -132,7 +143,8 @@ impl Coverage {
             Rect::new(right, top, rect.x1, bottom),
         ];
         let paint = |strip: &Rect| -> f64 { photocraft_compose::render(&doc, *strip).px.iter().map(|p| f64::from(p[3])).filter(|a| a.is_finite()).sum() };
-        reaches(inside + strips.iter().filter(|strip| !strip.is_empty()).map(paint).sum::<f64>())
+        let total = inside + strips.iter().filter(|strip| !strip.is_empty()).map(paint).sum::<f64>();
+        (surely(total) == maybe(total)).then(|| surely(total))
     }
 
     /// Composites the tiles of `columns` in `row` that are not there yet, neighbours together.
