@@ -5,9 +5,12 @@
 use craft::ui::contract::MemoProps;
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::runtime::env::Label;
 use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use photocraft_geom::warp::{StyleWarp, WarpStyle};
+
+use crate::PhotocraftApp;
 
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
