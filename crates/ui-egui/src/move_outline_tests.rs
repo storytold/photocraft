@@ -45,6 +45,7 @@ fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
         doc_size: [64, 64],
         rotation: 0.0,
         zoom_animating: false,
+        zoom_jumping: false,
         zoom_anchor: None,
         zoom_from: None,
     }];

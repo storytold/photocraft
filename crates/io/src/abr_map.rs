@@ -1,4 +1,4 @@
-//! Photoshop brushes (`.abr`) → brush presets.
+//! Photoshop brushes (`.abr`) → brush presets; [`export`] writes them.
 //!
 //! [`craft_psd::abr`] reads the file; this module maps its tips and `brushPreset`
 //! descriptors onto [`BrushSettings`] (Brush Tip Shape, Shape Dynamics, Scattering, Texture,
@@ -7,18 +7,25 @@
 //! [`AbrImport::warnings`] instead of being dropped silently. Descriptor key names follow the
 //! publicly documented ABR v6+ layout.
 
-use std::collections::BTreeSet;
+pub mod export;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft_psd::abr::{self, AbrFile, AbrSample, LegacyTip};
 use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
+use photocraft_color::BlendMode;
 use photocraft_paint::{
     BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
     TipShape, Transfer,
 };
 
+use crate::effects_map::blend_from_id;
+
 /// Largest sampled tip edge kept as is; bigger tips are downsampled to it.
 pub const MAX_TIP_EDGE: u32 = 2500;
+/// Longest group name an import takes: every preset carries a copy of it.
+pub const MAX_GROUP_NAME_BYTES: usize = 256;
 /// Largest texture pattern edge kept as is; bigger patterns are downsampled to it.
 pub const MAX_PATTERN_EDGE: u32 = 1024;
 
@@ -36,6 +43,18 @@ pub struct AbrImport {
 /// that group, the way Photoshop's Import Brushes puts them in a folder named after the file.
 pub fn read_abr(bytes: &[u8], group: &str) -> Result<AbrImport, String> {
     read_abr_with(bytes, group, &photocraft_raster::Interrupt::NONE)
+}
+
+/// Truncate `group` to at most [`MAX_GROUP_NAME_BYTES`] bytes on a UTF-8 character boundary.
+fn bound_group_name(group: &str) -> &str {
+    if group.len() <= MAX_GROUP_NAME_BYTES {
+        return group;
+    }
+    let mut end = MAX_GROUP_NAME_BYTES;
+    while !group.is_char_boundary(end) {
+        end -= 1;
+    }
+    &group[..end]
 }
 
 /// [`read_abr`] that checks `ctl` before each brush (and reports progress): a cancelled import
@@ -57,6 +76,7 @@ pub fn map_file(f: &AbrFile, group: &str) -> AbrImport {
 
 /// [`map_file`] that checks `ctl` before each brush.
 pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrupt) -> Result<AbrImport, photocraft_raster::Cancelled> {
+    let group = bound_group_name(group);
     let mut out = AbrImport { version: f.version, warnings: f.warnings.clone(), ..Default::default() };
     let mut m = Mapper { file: f, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default() };
     let total = f.legacy.len().max(f.samples.len()).max(f.presets.len()).max(1) as f32;
@@ -69,9 +89,10 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
         // Legacy records carry tip settings, with no options-bar tool settings to capture.
         for (i, b) in f.legacy.iter().enumerate() {
             step(i)?;
-            let spacing = if b.spacing == 0 { 0.25 } else { f32::from(b.spacing) / 100.0 };
+            // 1..1000 %, as the descriptor brushes are clamped: the raw percent goes up to 65535.
+            let spacing = if b.spacing == 0 { 0.25 } else { (f32::from(b.spacing) / 100.0).clamp(0.01, 10.0) };
             let base = BrushSettings { pressure_size: false, spacing, ..Default::default() };
-            let (brush, default_name) = match &b.tip {
+            let (mut brush, default_name) = match &b.tip {
                 LegacyTip::Computed { diameter, hardness, angle, roundness } => (
                     BrushSettings {
                         size: f32::from((*diameter).max(1)),
@@ -87,7 +108,12 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                     (BrushSettings { size, tip: tip.into(), aliased: !b.anti_alias, ..base }, format!("Sampled Brush {}", i + 1))
                 }
             };
-            let name = if b.name.trim().is_empty() { default_name } else { b.name.trim().to_string() };
+            let own_name = Some(b.name.trim()).filter(|n| !n.is_empty()).map(str::to_string);
+            if !matches!(*brush.tip, TipShape::Round) {
+                // The made-up default names the preset, not the tip (#20184).
+                brush.tip_name.clone_from(&own_name);
+            }
+            let name = own_name.unwrap_or(default_name);
             out.presets.push(BrushPreset {
                 name,
                 brush,
@@ -113,9 +139,14 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             });
         }
     } else {
+        let mut unsupported: BTreeMap<UnsupportedTip, Vec<String>> = BTreeMap::new();
         for (i, d) in f.presets.iter().enumerate() {
             step(i)?;
             let name = text(d, "Nm  ").filter(|n| !n.trim().is_empty()).map(|n| n.trim().to_string()).unwrap_or_else(|| format!("Brush {}", i + 1));
+            if let Some(kind) = obj(d, "Brsh").and_then(unsupported_tip) {
+                unsupported.entry(kind).or_default().push(name);
+                continue;
+            }
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
@@ -128,13 +159,24 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                         builtin: false,
                         group: group.to_string(),
                         folder,
-                        captures: PresetCaptures { tool_settings: obj(d, "toolOptions").is_some(), ..Default::default() },
+                        captures: PresetCaptures {
+                            size: boolean(d, "useBrushSize").unwrap_or(true),
+                            tool_settings: obj(d, "toolOptions").is_some(),
+                            ..Default::default()
+                        },
                     });
                 }
                 None => {
                     m.warnings.insert(format!("\"{name}\": its sampled tip is missing from the file; skipped"));
                 }
             }
+        }
+        for (kind, names) in unsupported {
+            let tip = kind.label();
+            let count = names.len();
+            let noun = if count == 1 { "preset" } else { "presets" };
+            let quoted = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+            out.warnings.push(format!("{count} {tip} tip {noun} skipped ({tip} tips are not supported): {quoted}"));
         }
     }
     out.warnings.extend(m.warnings);
@@ -143,6 +185,50 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
     }
     ctl.progress(1.0);
     Ok(out)
+}
+
+/// Brush tip kinds that PhotoCraft does not implement yet (#25339, #1660).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UnsupportedTip {
+    Bristle,
+    Erodible,
+    Airbrush,
+}
+
+impl UnsupportedTip {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bristle => "bristle",
+            Self::Erodible => "erodible",
+            Self::Airbrush => "airbrush",
+        }
+    }
+}
+
+/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
+    if t.class_id.is("dBrush") {
+        return Some(UnsupportedTip::Bristle);
+    }
+    if !t.class_id.is("dTips") {
+        return None;
+    }
+    match num(t, "dtipsType").map(|v| v as i64) {
+        Some(1) => Some(UnsupportedTip::Airbrush),
+        Some(0) => Some(UnsupportedTip::Erodible),
+        _ => {
+            if get(t, "dtipsErodibleTipHeightMap").is_some() || get(t, "dtipsErodibleTipCustomized").is_some() {
+                Some(UnsupportedTip::Erodible)
+            } else if ["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
+                .iter()
+                .any(|k| get(t, k).is_some())
+            {
+                Some(UnsupportedTip::Airbrush)
+            } else {
+                Some(UnsupportedTip::Erodible)
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ descriptor helpers
@@ -256,6 +342,7 @@ const KNOWN: &[&str] = &[
     "Nose",
     "Rpt ",
     "useLegacy",
+    "useBrushSize",
     "useBrushPose",
     "overridePoseAngle",
     "overridePoseTiltX",
@@ -275,6 +362,13 @@ struct Mapper<'a> {
     /// Tips already converted, by sample: presets can name one sample thousands of times, and a
     /// tile clones by sharing its data.
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
+}
+
+/// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
+/// for a computed or an unnamed tip.
+fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
+    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
 }
 
 impl Mapper<'_> {
@@ -332,17 +426,25 @@ impl Mapper<'_> {
         Some((tip, Some(size)))
     }
 
-    fn pattern(&mut self, t: &Descriptor) -> Pattern {
+    /// A preset's texture (downsampled to [`MAX_PATTERN_EDGE`]) and how many times smaller it is
+    /// than in the file.
+    fn pattern(&mut self, t: &Descriptor) -> (Pattern, f32) {
         let id = text(t, "Idnt").unwrap_or_default();
         let name = text(t, "Nm  ").unwrap_or_default();
         let found =
             self.file.patterns.iter().find(|p| !id.is_empty() && p.id == id).or_else(|| self.file.patterns.iter().find(|p| !name.is_empty() && p.name == name));
-        match found.and_then(pattern_tile) {
-            Some(tile) => Pattern::Tile(tile),
+        match found.and_then(|p| Some((pattern_tile(p)?, p.width.max(p.height)))) {
+            Some((tile, edge)) => {
+                let reduced = edge as f32 / tile.width.max(tile.height) as f32;
+                if reduced > 1.0 {
+                    self.warnings.insert(format!("textures larger than {MAX_PATTERN_EDGE} px were downsampled"));
+                }
+                (Pattern::Tile(tile), reduced)
+            }
             None => {
                 let label = if name.is_empty() { id } else { name };
                 self.warnings.insert(format!("texture pattern \"{label}\" is not embedded in the file; a procedural paper texture stands in"));
-                Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: 1 }
+                (Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: 1 }, 1.0)
             }
         }
     }
@@ -376,8 +478,9 @@ impl Mapper<'_> {
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
             let (tip, sampled_size) = self.tip_shape(t)?;
+            b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(1.0, 5000.0);
+            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {
                 b.hardness = v.clamp(0.0, 1.0);
             }
@@ -431,7 +534,14 @@ impl Mapper<'_> {
             dj.minimum = pct(d, "minimumDepth").unwrap_or(dj.minimum).clamp(0.0, 1.0);
             t.depth_jitter = dj;
             if let Some(p) = obj(d, "Txtr") {
-                b.texture.pattern = self.pattern(p);
+                let (pattern, reduced) = self.pattern(p);
+                b.texture.pattern = pattern;
+                // A reduced tile repeats as often as the full one did when it is drawn larger.
+                let scale = b.texture.scale * reduced;
+                b.texture.scale = scale.min(10.0);
+                if scale > 10.0 {
+                    self.warnings.insert("a large texture is drawn smaller than in the file: its scale is over 1000%".into());
+                }
             }
         }
         b.protect_texture = boolean(d, "protectTexture").unwrap_or(false);
@@ -442,7 +552,7 @@ impl Mapper<'_> {
                 match self.tip_shape(t) {
                     Some((tip, sampled_size)) => {
                         dual.tip = tip;
-                        dual.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(dual.size).clamp(1.0, 5000.0);
+                        dual.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(dual.size).clamp(0.01, 5000.0);
                     }
                     None => {
                         self.warnings.insert("a dual brush tip is missing from the file; a round tip stands in".into());
@@ -534,16 +644,17 @@ impl Mapper<'_> {
                 b.smoothing.adjust_for_zoom = v;
             }
             self.mixer_options(to, &mut b.mixer);
-            if mask_blend_is_set(to) {
-                self.warnings.insert("tool blend modes stored with presets are not applied".into());
+            if let Some(mode) = enum_value(to, "Md  ") {
+                match blend_from_id(mode.as_bytes()).filter(|m| *m != BlendMode::PassThrough) {
+                    Some(mode) => b.mode = mode,
+                    None => {
+                        self.warnings.insert(format!("the tool blend mode \"{mode}\" isn't known; Normal stands in"));
+                    }
+                }
             }
         }
         Some(b)
     }
-}
-
-fn mask_blend_is_set(to: &Descriptor) -> bool {
-    enum_value(to, "Md  ").is_some_and(|m| m != "Nrml")
 }
 
 /// Box-downsample a `w × h` plane so neither side exceeds `max`.
@@ -629,6 +740,10 @@ fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
 mod tests;
 
 #[cfg(test)]
+#[path = "abr_unsupported_tip_warning_tests.rs"]
+mod abr_unsupported_tip_warning_tests;
+
+#[cfg(test)]
 mod fit_tests {
     use super::fit;
 
@@ -698,6 +813,27 @@ mod preset_capture_tests {
         }
     }
 
+    /// A sampled tip is named by the file's tip name, not by the preset that uses it (#20184).
+    #[test]
+    fn abr_sampled_tip_name_is_the_tips_own_name() {
+        use craft_psd::descriptor::UnicodeString;
+        let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+        let sample = AbrSample { id: "tip-id".into(), width: 1, height: 1, depth: 8, data: vec![255] };
+        let preset = |tip_name: Option<&str>| {
+            let mut brsh = Descriptor::new("sampledBrush").with("sampledData", text("tip-id"));
+            if let Some(n) = tip_name {
+                brsh = brsh.with("Nm  ", text(n));
+            }
+            Descriptor::new("brushPreset").with("Nm  ", text("Preset name")).with("Brsh", Value::Descriptor(brsh))
+        };
+        let file = AbrFile { version: 6, samples: vec![sample], presets: vec![preset(Some("Leaf tip")), preset(None)], ..Default::default() };
+        let imported = map_file(&file, "Synthetic");
+        let [named, unnamed] = imported.presets.as_slice() else { panic!("two presets: {:?}", imported.warnings) };
+        assert_eq!(named.name, "Preset name");
+        assert_eq!(named.brush.tip_display_name(), "Leaf tip");
+        assert_eq!(unnamed.brush.tip_display_name(), "Sampled Brush");
+    }
+
     #[test]
     fn abr_with_explicit_tool_options_keeps_applying_them() {
         let options = Descriptor::new("currentToolOptions").with("Opct", Value::Integer(30)).with("flow", Value::Integer(40));
@@ -707,5 +843,16 @@ mod preset_capture_tests {
         let picked = preset.picked_over(&current());
         assert_eq!((picked.opacity, picked.flow, picked.pressure_size, picked.pressure_opacity), (0.3, 0.4, false, false));
         assert_eq!(picked.mode, preset.brush.mode, "existing tool-option import semantics are unchanged");
+    }
+
+    #[test]
+    fn long_group_name_is_truncated_at_a_character_boundary() {
+        let file = AbrFile { version: 6, presets: vec![tip()], ..Default::default() };
+        let cjk = "筆".repeat(100);
+        let imported = map_file(&file, &cjk);
+        let [preset] = imported.presets.as_slice() else { panic!("one synthetic preset") };
+        assert_eq!(preset.group.len(), 255);
+        assert_eq!(preset.group, "筆".repeat(85));
+        assert!(preset.group.len() <= MAX_GROUP_NAME_BYTES);
     }
 }

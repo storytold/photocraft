@@ -364,10 +364,62 @@ fn dropping_back_on_the_source_copies_nothing() {
 }
 
 #[test]
-fn a_layers_panel_drag_with_floating_windows() {
+fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
+    // dest-doc has two tabs (Window › Arrange › New Window), its second view in front. Layers dragged over the first
+    // tab show the first view, not the document's front view.
+    let (mut h, paint) = harness();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    h.run_steps(2);
+    // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    super::over_tab(h.state_mut(), &ctx, first);
+    assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
+}
+
+#[test]
+fn a_tiled_drop_target_is_the_view_under_the_pointer() {
+    // source-doc, dest-doc's first view and its second view (in front) side by side. The drop target over the first
+    // view's pane is that view, not the document's front view: the release activates it (#21700 review).
     let (mut h, _) = harness();
     let ctx = h.ctx.clone();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.threeUpVertical", json!({})).unwrap();
+    h.run_steps(3);
+    let cells = crate::canvas::document_area::arranged_view_cells(h.state(), h.state().last_canvas_rect).expect("the views are tiled");
+    assert_eq!(cells.len(), 3, "{cells:?}");
+    for (host, d, rect) in cells {
+        let (view, index, _) = super::target_at(h.state(), rect.center()).expect("a pane is a drop target");
+        assert_eq!((index, view.view), (d, host.view), "the pane's own view");
+    }
+}
+
+/// Float All in Windows with document 1 in front (the active document's window comes last), then document 0 active.
+fn float_all_with_dest_in_front(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    h.state_mut().session.set_active(0);
+}
+
+#[test]
+fn a_layers_panel_drag_with_floating_windows() {
+    let (mut h, _) = harness();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2, "2 floating windows before drag");
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
@@ -379,7 +431,8 @@ fn a_layers_panel_drag_with_floating_windows() {
     h.event(egui::Event::PointerMoved(row + vec2(-50.0, 0.0)));
     h.run_steps(2);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
-    let dest_rect = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&h.state().session.documents()[1].doc.id)).unwrap().1;
+    let dest_rect =
+        h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.iter().any(|k| k.doc == h.state().session.documents()[1].doc.id)).unwrap().1;
     let target_center = dest_rect.center();
     h.event(egui::Event::PointerMoved(target_center));
     h.run_steps(2);
@@ -574,8 +627,7 @@ fn a_move_drag_from_docked_to_floating_viewport_transfers_layer() {
 #[test]
 fn drop_target_at_uses_maximized_bounds_for_maximized_floating_window() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -617,14 +669,13 @@ fn drop_target_at_uses_maximized_bounds_for_maximized_floating_window() {
     assert!(max_rect.contains(p), "point is inside the maximized window rectangle");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target, Some((1, None)), "drop hits the maximized floating window despite stale normal placement rect");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "drop hits the maximized floating window despite stale normal placement rect");
 }
 
 #[test]
 fn drop_target_at_skips_minimized_floating_windows() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -662,14 +713,13 @@ fn drop_target_at_skips_minimized_floating_windows() {
 
     let p = normal_rect.center();
     let target = super::target_at(h.state(), p);
-    assert_ne!(target.map(|(d, _)| d), Some(1), "drop should not target a minimized floating window");
+    assert_ne!(target.map(|(_, d, _)| d), Some(1), "drop should not target a minimized floating window");
 }
 
 #[test]
 fn drop_target_at_translates_root_pointer_to_desktop_coordinates() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -703,7 +753,7 @@ fn drop_target_at_translates_root_pointer_to_desktop_coordinates() {
     assert!(desktop_bounds.contains(p + root_origin.to_vec2()), "translated desktop point is inside bounds");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target, Some((1, None)), "drop hits the floating window using translated desktop coordinates");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "drop hits the floating window using translated desktop coordinates");
 }
 
 #[test]
@@ -752,8 +802,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
 #[test]
 fn drop_target_at_ignores_floating_canvas_when_outside_window_bounds() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -788,14 +837,13 @@ fn drop_target_at_ignores_floating_canvas_when_outside_window_bounds() {
     // but desktop_p (100, 100) is outside window 1's desktop bounds (1500, 500).
     let p = egui::pos2(100.0, 100.0);
     let target = super::target_at(h.state(), p);
-    assert_ne!(target.map(|(d, _)| d), Some(1), "drop at (100, 100) must not hit floating window located at (1500, 500)");
+    assert_ne!(target.map(|(_, d, _)| d), Some(1), "drop at (100, 100) must not hit floating window located at (1500, 500)");
 }
 
 #[test]
 fn drop_target_at_uses_root_pointer_for_embedded_floating_windows() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -816,7 +864,7 @@ fn drop_target_at_uses_root_pointer_for_embedded_floating_windows() {
     assert!(!embedded_rect.contains(p + root_origin.to_vec2()), "desktop_p is outside embedded_rect");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target.map(|(d, _)| d), Some(1), "drop hits embedded floating window using root-local coordinates");
+    assert_eq!(target.map(|(_, d, _)| d), Some(1), "drop hits embedded floating window using root-local coordinates");
 }
 
 fn same_size_harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
@@ -907,8 +955,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
 #[test]
 fn floating_window_frame_drop_centres_on_same_size_document() {
     let (mut h, _) = same_size_harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -919,7 +966,7 @@ fn floating_window_frame_drop_centres_on_same_size_document() {
     // Verify target_at returns (1, None) for frame point outside canvas
     let frame_point = dest_rect.min + vec2(50.0, 5.0);
     let target = super::target_at(h.state(), frame_point);
-    assert_eq!(target, Some((1, None)), "frame point hits floating window frame chrome without canvas point");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "frame point hits floating window frame chrome without canvas point");
 
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
     drag_along(&mut h, &[row, frame_point], Modifiers::NONE);
@@ -1028,16 +1075,16 @@ fn drop_target_at_prefers_most_recently_focused_floating_window_without_reorderi
     h.state_mut().ui.document_windows.floating[1].1 = overlap;
     let id0 = h.state().ui.document_windows.floating[0].0.id;
     let id1 = h.state().ui.document_windows.floating[1].0.id;
-    let doc0 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[0].0.documents[0]).unwrap();
-    let doc1 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[1].0.documents[0]).unwrap();
+    let doc0 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[0].0.documents[0].doc).unwrap();
+    let doc1 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[1].0.documents[0].doc).unwrap();
 
     // Without prior focus, reverse creation order selects the second floating window.
-    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc1));
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(_, d, _)| d), Some(doc1));
 
     // Raising the first floating window in focus stacking selects it on overlap while keeping `floating` order intact.
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id1));
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id0));
-    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc0));
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(_, d, _)| d), Some(doc0));
     let order: Vec<u64> = h.state().ui.document_windows.floating.iter().map(|(g, _)| g.id).collect();
     assert_eq!(order, vec![id0, id1], "floating window order must remain stable across focus changes");
 }
@@ -1075,9 +1122,9 @@ fn drop_target_at_prefers_main_canvas_over_native_floating_window_behind_root() 
     // When the floating window is in front of ROOT, it wins on overlap.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(group_id));
-    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(1));
+    assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(1));
 
     // When ROOT is raised in front of the native floating window, the main canvas wins instead.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
-    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(0));
+    assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(0));
 }

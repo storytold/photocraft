@@ -2,6 +2,7 @@
 
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::{ActionsHost, ShortcutChoice};
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{Session, actions_cmds};
 use serde_json::Value;
 
@@ -31,7 +32,11 @@ impl<'a> PhotoActions<'a> {
 impl ActionsHost for PhotoActions<'_> {
     fn step_label(&self, step: &ActionStep) -> String {
         let (id, params) = (step.command.as_str(), &step.params);
-        if id == "actions.play" {
+        if actions_cmds::browse_file_step(id, params).is_some() {
+            // A script file run through Browse… while recording (#13849). PLAN: its "File: <path>" detail line needs a
+            // step detail in craft-libs' `ActionsHost`.
+            tl!("Scripts").to_owned()
+        } else if id == "actions.play" {
             let target = params.get("action").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default();
             format!("{}: {target}", label_of(id))
         } else if id == "layer.select" {
@@ -61,7 +66,10 @@ impl ActionsHost for PhotoActions<'_> {
     }
 
     fn shortcut(&self, action: &Action) -> Option<ShortcutChoice> {
-        let text = self.session.prefs().shortcuts.get(&shortcut_id(&action.name))?;
+        // The row the panel shows `action` in: its own function key, where another action has its name.
+        let list = self.session.actions().list.actions();
+        let row = list.iter().position(|each| std::ptr::eq(each, action)).or_else(|| list.iter().position(|each| each == action))?;
+        let text = self.session.prefs().shortcuts.get(&shortcut_id(list, row)?)?;
         let (key, shift, command) = photocraft_engine::atn_cmds::parse_function_key(text)?;
         // The framework's chord names F1 to F12 only.
         u8::try_from(key).ok().filter(|k| *k <= 12).map(|key| ShortcutChoice::new(key, shift, command))

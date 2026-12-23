@@ -115,8 +115,8 @@ fn alt_at_the_press_subtracts_a_pentagon_drawn_from_the_centre() {
     assert_eq!(shape.path.subpaths.len(), 2);
     let added = &shape.path.subpaths[1];
     assert_eq!(added.op, PathOp::Subtract);
-    // The press is the centre: the box 350,150 to 550,350.
-    assert_box(bounds(added), pentagon([450.0, 250.0], 100.0), "a pentagon centred on the press");
+    // The press is the centre: the box 350,150 to 550,350, which the polygon fills (#13298).
+    assert_box(bounds(added), [350.0, 150.0, 550.0, 350.0], "a polygon filling the box centred on the press");
     assert_eq!(alpha(&app, IN_BOTH.0, IN_BOTH.1), 0.0, "cut out of Polygon 1");
     assert_eq!(alpha(&app, ONLY_POLYGON_1.0, ONLY_POLYGON_1.1), 1.0, "the rest of Polygon 1 stays");
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "no eyedropper: the foreground stays black");
@@ -155,9 +155,8 @@ fn modifiers_pressed_after_the_start_only_constrain_and_make_polygon_2() {
         let want = if rest.shift {
             pentagon(centre, r)
         } else {
-            // Inscribed in the 200 × 160 box's ellipse.
-            let p = pentagon([0.0, 0.0], 1.0);
-            [centre[0] + 100.0 * p[0], centre[1] + 80.0 * p[1], centre[0] + 100.0 * p[2], centre[1] + 80.0 * p[3]]
+            // Without ⇧ the polygon fills the 200 × 160 box (#13298).
+            [centre[0] - 100.0, centre[1] - 80.0, centre[0] + 100.0, centre[1] + 80.0]
         };
         assert_box(bounds(&shape.path.subpaths[0]), want, &format!("{rest:?}"));
     }
@@ -175,12 +174,12 @@ fn unmeasured_cases_keep_making_a_new_layer() {
     assert_eq!(counts(&app).0, layers + 1, "a pixel layer: a new shape layer");
     assert_eq!(active(&app).1.path.subpaths.len(), 1);
 
-    // Another shape tool.
+    // Star remains outside press-time path operations; Ellipse has its own measured rule (#13227).
     let mut app = self::app();
-    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool = Tool::Star;
     let (layers, _) = counts(&app);
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "the Ellipse tool: a new shape layer");
+    assert_eq!(counts(&app).0, layers + 1, "the Star tool: a new shape layer");
 
     // Two shape layers selected.
     let mut app = self::app();

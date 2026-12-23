@@ -21,6 +21,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::move_tool::MoveLayerDrag;
+use crate::state::ViewKey;
 
 /// The layers being dragged and where from.
 #[derive(Clone, Debug)]
@@ -305,12 +306,14 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
     true
 }
 
-pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
+pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
+    let Some(index) = crate::canvas::tabs::document_index(app, view.doc) else { return };
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
-    if app.session.active_index() != Some(index) {
-        app.session.set_active(index);
+    // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
+    if crate::canvas::document_windows::active_key(app) != Some(view) {
+        crate::canvas::document_windows::activate_view(app, view);
     }
     app.jobs.focus = None;
     let status = pointer_status(app, ctx);
@@ -339,7 +342,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
             clear(ctx);
             retire_released_viewports(app, ctx);
         } else if let Some(p) = status.pos
-            && let Some((dest, _)) = target
+            && let Some((_, dest, _)) = target
             && app.session.documents().get(dest).is_some_and(|st| st.doc.id != t.source)
         {
             if t.grab.is_some() {
@@ -353,7 +356,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(dest) = crate::canvas::tabs::document_index(app, dest_doc) {
             drop(app, ctx, dest, drop_target, status.shift);
         }
-    } else if let Some((dest, at)) = target {
+    } else if let Some((_, dest, at)) = target {
         drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
@@ -378,7 +381,7 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(pos) = status.pos else { return };
-    let Some((dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
+    let Some((view, dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
     let Some(dest_doc) = app.session.documents().get(dest).map(|st| st.doc.id) else { return };
     if arm_move_transfer(app, ctx, dest) {
         let drop_target = at.map_or(DropTarget::Frame, DropTarget::Canvas);
@@ -388,69 +391,79 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 d.insert_temp(key(), t);
             }
         });
-        if app.session.active_index() != Some(dest) {
-            app.session.set_active(dest);
+        // The pane's or window's own view: one of a document's two views shows the one released over (#16893).
+        if crate::canvas::document_windows::active_key(app) != Some(view) {
+            crate::canvas::document_windows::activate_view(app, view);
         }
         app.jobs.focus = None;
     }
 }
 
-/// Hit-test the main canvas (arranged tiles or single docked document) at root screen point `p`.
-fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+/// A drop target: the view under the pointer, its document's index and the document point there.
+type Target = (ViewKey, usize, Option<[f64; 2]>);
+
+/// Hit-test the main canvas (arranged tiles or the single canvas) at root screen point `p`: the view
+/// there, which need not be its document's front view (#16893).
+fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<Target> {
     if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
         return None;
     }
-    // The document point under `p` in the view document `d`'s main canvas showed last, rulers' inset included.
-    let doc_point = |d: usize| -> Option<[f64; 2]> {
-        let view = ToolHost::shown_space(app.ctx(), CanvasHost::main(d).canvas_id())?.view;
+    // The document point under `p` in the view `host` showed last, rulers' inset included.
+    let doc_point = |host: CanvasHost| -> Option<[f64; 2]> {
+        let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
         let at = view.to_doc(p);
         Some([at.x, at.y])
     };
-    match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
-        Some(cells) => cells.into_iter().find(|(_, r)| r.contains(p)).map(|(d, _)| (d, doc_point(d))),
+    match crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).and_then(|(host, d, _)| {
+            let doc = app.session.documents().get(d)?.doc.id;
+            Some((ViewKey { doc, view: host.view }, d, doc_point(host)))
+        }),
+        // The single canvas: the view it shows, which need not be its document's front view (that one may float).
         None => {
-            let d = crate::canvas::document_area::single_canvas_document(app)?;
-            Some((d, doc_point(d)))
+            let key = crate::canvas::document_area::single_canvas_key(app)?;
+            let d = crate::canvas::tabs::document_index(app, key.doc)?;
+            Some((key, d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
         }
     }
 }
 
-/// Hit-test a native OS floating window `idx` at desktop point `desktop_p`.
-fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+/// Hit-test a native OS floating window `idx` at desktop point `desktop_p`: the view it shows.
+fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<Target> {
     let (group, _) = app.ui.document_windows.floating.get(idx)?;
     if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
         return None;
     }
     let facts = crate::canvas::document_windows::viewport_facts(app.ctx(), group.id)?;
     let shown = group.shown.or_else(|| group.documents.first().copied())?;
-    let d = crate::canvas::tabs::document_index(app, shown)?;
+    let d = crate::canvas::tabs::document_index(app, shown.doc)?;
     let bounds = facts.outer.unwrap_or(facts.inner);
     if !bounds.contains(desktop_p) {
         return None;
     }
-    let host = CanvasHost { idx: d, window: Some(group.id) };
+    let host = CanvasHost { idx: d, window: Some(group.id), view: shown.view };
     let local_p = desktop_p - facts.inner.min.to_vec2();
     if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
         && space.view.rect.contains(local_p)
     {
         let at = space.view.to_doc(local_p);
-        return Some((d, Some([at.x, at.y])));
+        return Some((shown, d, Some([at.x, at.y])));
     }
-    Some((d, None))
+    Some((shown, d, None))
 }
 
-/// The document under screen point `p` and the document point there. Arranged tiles and floating
-/// windows use their own view transform, so selected pixels and plain layers both land at the
-/// visible drop point.
+/// The view and document under screen point `p` and the document point there. Arranged tiles and
+/// floating windows use their own view transform, so selected pixels and plain layers both land at
+/// the visible drop point.
 #[cfg(test)]
-fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<Target> {
     target_at_with_viewport(app, p, None)
 }
 
 /// Like [`target_at`], preferring the native floating window that directly received a pointer
 /// release (`release_vp`), since the OS already determined it is frontmost under the pointer even
 /// when the main window still holds keyboard focus during a drag.
-fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Option<egui::ViewportId>) -> Option<(usize, Option<[f64; 2]>)> {
+fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Option<egui::ViewportId>) -> Option<Target> {
     let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
     // Full-screen modes put floating document windows away and show the active document in the main canvas.
     if crate::canvas::document_windows::full_screen_shows_active(app) {
@@ -479,16 +492,16 @@ fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Optio
             continue;
         }
         let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
-        let Some(d) = crate::canvas::tabs::document_index(app, shown) else { continue };
+        let Some(d) = crate::canvas::tabs::document_index(app, shown.doc) else { continue };
         if window_rect.contains(p) {
-            let host = CanvasHost { idx: d, window: Some(group.id) };
+            let host = CanvasHost { idx: d, window: Some(group.id), view: shown.view };
             if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
                 && space.view.rect.contains(p)
             {
                 let at = space.view.to_doc(p);
-                return Some((d, Some([at.x, at.y])));
+                return Some((shown, d, Some([at.x, at.y])));
             }
-            return Some((d, None));
+            return Some((shown, d, None));
         }
     }
     // Walk native OS floating windows and the main window (`None`) front-to-back by focus stacking,

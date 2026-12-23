@@ -60,6 +60,7 @@ fn sample_effects() -> Vec<Effect> {
             position: StrokePosition::Inside,
             paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         }),
         Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Multiply, 0.5),
@@ -67,6 +68,7 @@ fn sample_effects() -> Vec<Effect> {
             position: StrokePosition::Center,
             paint: FxPaint::Gradient(g.clone()),
             overprint: true,
+            fill: Default::default(),
         }),
         Effect::ColorOverlay { common: FxCommon::new(BlendMode::Overlay, 0.5), color: Color::rgb(0.0, 0.0, 1.0) },
         Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: g, dither: true, interpolation: None },
@@ -176,9 +178,9 @@ fn lfx2_roundtrip_all_kinds() {
     let (master, back) = parse_lfx2(&data).unwrap();
     assert!(!master);
     approx(&fx, &back);
-    // Kind order is canonical: shadows first ... strokes last.
-    assert!(matches!(back[0], Effect::DropShadow(_)));
-    assert!(matches!(back.last().unwrap(), Effect::Stroke(_)));
+    // Kind order is Photoshop's canonical list order: bevel first ... drop shadow last.
+    assert!(matches!(back[0], Effect::BevelEmboss(_)));
+    assert!(matches!(back.last().unwrap(), Effect::DropShadow(_)));
 }
 
 #[test]
@@ -190,6 +192,7 @@ fn stroke_overprint_is_read_and_written() {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::BLACK),
             overprint,
+            fill: Default::default(),
         })];
         let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
         let [Effect::Stroke(s)] = back.as_slice() else { panic!("{back:?}") };
@@ -202,6 +205,39 @@ fn stroke_overprint_is_read_and_written() {
     let (_, back) = parse_lfx2(&data).unwrap();
     let [Effect::Stroke(s)] = back.as_slice() else { panic!("{back:?}") };
     assert!(!s.overprint);
+}
+
+/// #16766: a gradient stroke's Dither, Align with Layer and Method, and a pattern stroke's Link with Layer and phase,
+/// come back from a save; a stroke with the default settings keeps them.
+#[test]
+fn stroke_fill_settings_round_trip() {
+    let source = GradientInterpolation::new("perceptual", 100.0, vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))]);
+    let gradient = Gradient { stops: crate::gradient_bake::bake_interpolation(&source), align: false, ..Gradient::default() };
+    let stroke = |paint: FxPaint, fill: StrokeFill| {
+        Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size: 3.0, position: StrokePosition::Outside, paint, overprint: false, fill })
+    };
+    let pattern = FxPaint::Pattern { name: "Bubbles".into(), id: "bubbles-id".into(), scale: 0.5 };
+    let fx = [
+        stroke(FxPaint::Gradient(gradient), StrokeFill { dither: true, interpolation: Some(source), ..StrokeFill::default() }),
+        stroke(pattern.clone(), StrokeFill { link: false, phase: (3.0, -2.0), ..StrokeFill::default() }),
+    ];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
+    let [Effect::Stroke(g), Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert!(g.fill.dither, "Dither");
+    assert!(matches!(&g.paint, FxPaint::Gradient(back) if !back.align), "Align with Layer: {:?}", g.paint);
+    assert_eq!(g.fill.interpolation.as_ref().map(|s| s.method.as_str()), Some("perceptual"), "Method");
+    assert!(!p.fill.link, "Link with Layer");
+    assert_eq!(p.fill.phase, (3.0, -2.0), "phase");
+
+    let hostile = [stroke(pattern.clone(), StrokeFill { phase: (f32::NAN, f32::INFINITY), ..StrokeFill::default() })];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &hostile)).unwrap();
+    let [Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert_eq!(p.fill.phase, (0.0, 0.0), "a non-finite phase is not read");
+
+    let plain = [stroke(FxPaint::Gradient(Gradient::default()), StrokeFill::default()), stroke(pattern, StrokeFill::default())];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &plain)).unwrap();
+    let [Effect::Stroke(g), Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert_eq!((&g.fill, &p.fill), (&StrokeFill::default(), &StrokeFill::default()), "Dither off, no recorded method, linked");
 }
 
 #[test]
@@ -281,6 +317,7 @@ fn long_string_blend_ids_parse() {
     let mut data = 0u32.to_be_bytes().to_vec();
     data.extend(VersionedDescriptor { version: 16, descriptor: d }.to_bytes());
     let (_, fx) = parse_lfx2(&data).unwrap();
+    // Parsed in the canonical kind order: the bevel's two modes, the overlay, the shadow.
     let modes: Vec<BlendMode> = fx
         .iter()
         .flat_map(|e| match e {
@@ -290,7 +327,7 @@ fn long_string_blend_ids_parse() {
             _ => vec![],
         })
         .collect();
-    assert_eq!(modes, vec![BlendMode::LinearBurn, BlendMode::ColorDodge, BlendMode::ColorBurn, BlendMode::Hue]);
+    assert_eq!(modes, vec![BlendMode::ColorDodge, BlendMode::ColorBurn, BlendMode::Hue, BlendMode::LinearBurn]);
     for (m, n) in BLEND_LONG_NAMES {
         assert_eq!(blend_from_id(n.as_bytes()), Some(m));
     }
@@ -408,6 +445,41 @@ fn lrfx_drop_shadow() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// lrFX records land in Photoshop's canonical list order — drop shadow last — whatever order
+/// the file stored them in, as the descriptor import does.
+#[test]
+fn lrfx_parses_into_canonical_order() {
+    // version 0, count 2: drop shadow first, colour overlay second — the reverse of the list.
+    let mut d = vec![0, 0, 0, 2];
+    d.extend_from_slice(b"8BIMdsdw");
+    let mut rec = Vec::new();
+    rec.extend_from_slice(&2u32.to_be_bytes()); // version
+    rec.extend_from_slice(&(7u32 << 16).to_be_bytes()); // blur (16.16)
+    rec.extend_from_slice(&0u32.to_be_bytes()); // intensity
+    rec.extend_from_slice(&(90u32 << 16).to_be_bytes()); // angle
+    rec.extend_from_slice(&(4u32 << 16).to_be_bytes()); // distance
+    rec.extend_from_slice(&[0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]); // color: red
+    rec.extend_from_slice(b"8BIMmul ");
+    rec.extend_from_slice(&[1, 1, 128]);
+    rec.extend_from_slice(&[0; 10]);
+    d.extend_from_slice(&(rec.len() as u32).to_be_bytes());
+    d.extend(rec);
+    // Colour overlay record: version, blend key, colour, opacity, enabled.
+    d.extend_from_slice(b"8BIMsofi");
+    let mut rec = Vec::new();
+    rec.extend_from_slice(&2u32.to_be_bytes()); // version
+    rec.extend_from_slice(b"mul "); // blend key
+    rec.extend_from_slice(&[0; 4]); // filler
+    rec.extend_from_slice(&0u16.to_be_bytes()); // colour space
+    rec.extend_from_slice(&[0xff, 0xff, 0, 0, 0, 0]); // RGB components
+    rec.extend_from_slice(&[0, 0]); // padding up to the opacity byte
+    rec.extend_from_slice(&[255, 1]); // opacity, enabled
+    d.extend_from_slice(&(rec.len() as u32).to_be_bytes());
+    d.extend(rec);
+    let (_, fx) = parse_lrfx(&d).unwrap();
+    assert_eq!(fx.iter().map(Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }
 
 /// CodeRabbit on #9590: inputs closer than `f32::EPSILON` but distinct are still a span. A point

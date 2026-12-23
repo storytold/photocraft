@@ -53,6 +53,27 @@ fn assert_released(app: &mut PhotocraftApp) {
 }
 
 #[test]
+fn action_play_typo_preserves_waiting_desktop_playback() {
+    let mut app = app_with("step", 1, true);
+    let ctx = app.ctx().clone();
+    let played = app.run("actions.play", json!({"action": "Three"})).unwrap();
+    assert_eq!(played["ran"], 1);
+    let timer = app.paused_playbacks.timer.unwrap();
+    let history = app.session.active().unwrap().history.past_len();
+
+    let err = app.run("actions.play", json!({"action": "Three", "form": 1})).unwrap_err();
+    assert!(err.contains("unknown parameter `form`"), "{err}");
+    assert_eq!(app.paused_playbacks.timer.unwrap().due, timer.due);
+    assert_eq!(names(&app), ["A"]);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    next_step(&mut app, &ctx);
+    next_step(&mut app, &ctx);
+    assert_eq!(names(&app), ["A", "B", "C"]);
+    assert_idle(&app);
+}
+
+#[test]
 fn step_by_step_plays_every_step_from_one_play_with_a_frame_between() {
     for single in [true, false] {
         let mut app = app_with("step", 1, single);

@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `edit_menu_cmds` tests: 15 test(s).
+//! Tests that run paint commands, moved from the engine-core `edit_menu_cmds` tests: 17 test(s).
 
 mod fade_visibility_tests {
     use photocraft_engine::Session;
@@ -63,7 +63,7 @@ mod fade_visibility_tests {
                 assert_eq!(pixel(&s, paint), sharp, "{hide} undoable={undoable}: 0 % fades the blur away");
                 assert!(!visible(&s, bg), "{hide} undoable={undoable}: Fade leaves the Background hidden");
                 assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Gaussian Blur"));
-                assert!(!s.is_enabled("edit.fade"), "{hide} undoable={undoable}: Fade can't repeat");
+                assert!(s.is_enabled("edit.fade"), "{hide} undoable={undoable}: fading again replaces the Fade (#13804)");
             }
         }
     }
@@ -192,10 +192,10 @@ mod tests {
             s.execute("edit.fade", json!({"opacity": 25})).unwrap();
             let v = px(&s, 5, 5);
             assert!((v[0] - 0.75).abs() < 0.01, "depth {depth}: {v:?}");
-            // One history step, labelled after the faded command, and Fade can't repeat.
+            // One history step, labelled after the faded command; fading again would replace it (#13804).
             assert_eq!(s.active().unwrap().history.past_len(), undo_steps + 1);
             assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Fill"));
-            assert!(!s.is_enabled("edit.fade"));
+            assert!(s.is_enabled("edit.fade"));
             s.undo();
             assert_eq!(px(&s, 5, 5)[0], 0.0);
         }
@@ -331,6 +331,22 @@ mod tests {
         Path::new(vec![Subpath::polygon(&[(x, y), (x + w, y), (x + w, y + w), (x, y + w)])])
     }
 
+    /// With only a saved path in the document, a call that names it is not refused by the precondition, which looked at
+    /// the implicit path only (CodeRabbit on #16186).
+    #[test]
+    fn define_custom_shape_accepts_a_named_saved_path() {
+        let mut s = session(8);
+        s.edit("saved", |doc, _| {
+            doc.paths.push(photocraft_doc::NamedPath { name: "Badge".into(), path: square_path(4.0, 4.0, 10.0), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        assert!(!s.is_enabled("edit.defineCustomShape"), "nothing is targeted without a name");
+        s.execute("edit.defineCustomShape", json!({"path": "Badge", "name": "From Badge"})).unwrap();
+        assert_eq!(custom_shapes(&s).len(), 1);
+        assert!(s.execute("edit.defineCustomShape", json!({"path": "Missing"})).is_err(), "an unknown name is still refused");
+    }
+
     #[test]
     fn define_custom_shape_and_preset_manager() {
         let mut s = session(8);
@@ -397,5 +413,66 @@ mod tests {
         s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
         s.execute("edit.defineBrushPreset", json!({})).unwrap();
         assert!(s.tools.presets.iter().any(|b| b.name == "Sampled Brush 1"));
+    }
+}
+
+mod tests_2 {
+    use photocraft_engine::Session;
+    use photocraft_engine::edit_menu_cmds::{FadePreview, fade_preview};
+    use serde_json::json;
+
+    fn session(depth: u32) -> Session {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth, "background": "white"})).unwrap();
+        s
+    }
+
+    fn px(s: &Session, x: i32, y: i32) -> Vec<f32> {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)
+    }
+
+    /// #15603: Fade in a blend mode after a step that ran inside a selection changed the whole layer.
+    /// Outside the selection the step left the pixels as they were, but a pixel blended with itself
+    /// changes in most modes (Multiply darkens grey). Fade now leaves the pixels outside alone, at every
+    /// depth, in the dialog's preview as on OK.
+    #[test]
+    fn fade_in_a_blend_mode_stays_inside_the_steps_selection() {
+        for depth in [8, 16, 32] {
+            let mut s = session(depth);
+            s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+            s.execute("image.adjustments.invert", json!({})).unwrap();
+            let (inside, outside) = (px(&s, 5, 5)[0], px(&s, 30, 30)[0]);
+            let p = json!({"opacity": 100, "mode": "multiply"});
+            let id = s.active().unwrap().active_layer.unwrap();
+            let shown = fade_preview(&s, &p).and_then(FadePreview::render).unwrap().layer(id).unwrap().surface().unwrap().pixel(30, 30)[0];
+            s.execute("edit.fade", p).unwrap();
+            assert!((px(&s, 30, 30)[0] - outside).abs() < 1e-6, "depth {depth}: outside the selection stays {outside}, got {}", px(&s, 30, 30)[0]);
+            assert!((shown - outside).abs() < 1e-6, "depth {depth}: the preview agrees, got {shown}");
+            // Inside, Multiply of the grey and its inverse, as before.
+            let want = outside * inside;
+            assert!((px(&s, 5, 5)[0] - want).abs() < 0.01, "depth {depth}: inside {} want {want}", px(&s, 5, 5)[0]);
+        }
+    }
+
+    /// A step that changes pixels outside the selection it ends with (Content-Aware Move fills the old
+    /// place and moves the selection to the new one) still fades there: 0 % Multiply puts every pixel
+    /// back as it was before the step, the old place included.
+    #[test]
+    fn fade_still_reaches_pixels_a_step_changed_outside_its_selection() {
+        let mut s = session(8);
+        s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+        s.execute("select.rect", json!({"x": 6, "y": 6, "width": 8, "height": 8})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.rect", json!({"x": 4, "y": 4, "width": 12, "height": 12})).unwrap();
+        let before: Vec<Vec<f32>> = [(10, 10), (40, 10), (60, 40)].iter().map(|&(x, y)| px(&s, x, y)).collect();
+        s.execute("paint.contentAwareMove", json!({"offset": [30, 0]})).unwrap();
+        assert_ne!(px(&s, 10, 10), before[0], "the old place was filled");
+        s.execute("edit.fade", json!({"opacity": 0, "mode": "multiply"})).unwrap();
+        for (i, &(x, y)) in [(10, 10), (40, 10), (60, 40)].iter().enumerate() {
+            let got = px(&s, x, y);
+            assert!(got.iter().zip(&before[i]).all(|(a, b)| (a - b).abs() < 1e-6), "{x},{y}: {got:?} want {:?}", before[i]);
+        }
     }
 }

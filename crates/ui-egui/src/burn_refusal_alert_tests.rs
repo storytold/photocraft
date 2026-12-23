@@ -72,13 +72,11 @@ fn the_brush_and_the_other_tools_keep_todays_behaviour() {
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
-    // The Blur tool has no layer alerts yet (the Dodge tool has them since #12685): the status bar says a hidden
-    // target.
+    // Blur also reports a hidden pixel layer at press time (#12653).
     let mut app = self::app(Tool::Blur);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::Blur), None);
+    assert_eq!(alerts(&app), ["Could not use the blur tool because the target layer is hidden."]);
+    assert_eq!(tool_name(&app, Tool::Blur), Some("blur tool"));
 }

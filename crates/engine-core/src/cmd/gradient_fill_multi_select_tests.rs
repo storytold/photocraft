@@ -106,6 +106,17 @@ fn the_upper_layer_active_gives_the_same_slot() {
 fn one_selected_layer_keeps_the_fill_above_the_active_layer() {
     let mut s = session(8);
     let lower = id(s.execute("layer.new.layer", json!({"name": "Lower"})).unwrap());
+    // `Lower` has pixels: a live gradient turns an empty pixel layer into the fill in place (#12015).
+    s.edit("pixels", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.layer_mut(lower)
+            .unwrap()
+            .surface_mut()
+            .unwrap()
+            .fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
+        Ok(())
+    })
+    .unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.execute("layer.select", json!({"layer": lower.0})).unwrap();
 

@@ -107,7 +107,7 @@ fn a_cube_shows_its_orders_and_a_click_changes_them() {
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
     h.state_mut().run("layer.setAdjustment", json!({"layer": layer, "data": swap2(), "fileName": "swap2.cube"})).unwrap();
     frames(&mut h, 3);
-    assert!(h.query_by_label("Data Order").is_some() && h.query_by_label("Table Order").is_some());
+    assert!(h.query_all_by_label("Data Order").next().is_some() && h.query_all_by_label("Table Order").next().is_some());
     assert_eq!(orders(&h), Some((false, false)));
     let data_bgr = h.query_all_by_label("BGR").next().expect("Data Order's BGR").rect().center();
     h.event(egui::Event::PointerMoved(data_bgr));

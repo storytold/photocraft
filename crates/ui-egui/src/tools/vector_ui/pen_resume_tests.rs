@@ -368,7 +368,8 @@ fn a_refused_pen_redo_keeps_the_path_claimed_by_its_document() {
     let owner = app.ui.pen_doc;
     assert!(app.ui.pen.is_some() && owner.is_some());
     app.automation_input = true;
-    app.services.automation_command = Some(Box::new(|id, _| if id == "edit.redo" { Err("denied".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.redo" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }));
     assert!(pen_finish_on_redo(&mut app).is_err());
     assert!(app.ui.pen.is_some());
     assert_eq!(app.ui.pen_doc, owner, "the path given back still belongs to its document");

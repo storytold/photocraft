@@ -57,8 +57,8 @@ fn an_omitted_mode_stays_normal_and_paints_over_the_red() {
 
 #[test]
 fn an_unknown_mode_is_an_error_naming_it_and_paints_nothing() {
-    // `clear` too: the Classic gradient's Mode list has no Clear.
-    for mode in ["behnd", "clear"] {
+    // `clear` is a scripted mode now (#17532); a misspelt one is still unknown.
+    for mode in ["behnd", "cleer"] {
         let mut s = red_half();
         let err = drag(&mut s, json!({"mode": mode})).expect_err(mode).to_string();
         assert!(err.contains(mode), "{mode}: {err}");

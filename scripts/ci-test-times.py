@@ -3,7 +3,9 @@
 
     python3 scripts/ci-test-times.py <run-id> [--repo storytold/photocraft] [--force]
 
-The gate's build job balances its per-shard archives by these times (xtask/src/shards.rs). Take a
+The Linux gate's build job balances its per-shard archives by these times (xtask/src/shards.rs); the
+Windows shards split their one archive by test-name hash and read none of them, so this script does
+not read the Windows jobs and keeps any `windows` rows as they are. Take a
 completed main run, which runs every test; refresh after large test changes. The script refuses other
 runs (pull requests can omit packages from the desktop tests) and incomplete runs unless given --force.
 A forced refresh warns when it accepts a run the script would otherwise reject.
@@ -41,7 +43,6 @@ JOBS_PER_PAGE = 100
 JOBS = {
     'linux': re.compile(r'^gate / test (\d+)/(\d+) \(ubuntu-[^)]+\)$'),
     'linux-cluster': re.compile(r'^gate / test (\d+)/(\d+) \(artcraft-k8s-main\)$'),
-    'windows': re.compile(r'^windows / test (\d+)/(\d+) \(windows'),
 }
 # Colour codes; the API's logs carry the escape character, which `gh run view --log` prints as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
@@ -52,8 +53,9 @@ BOUNDARY = re.compile(
     r'|Summary\s+\[\s*[\d.]+s\]\s+(?P<total>\d+) tests? run: (?P<passed>\d+) passed\b)', re.MULTILINE
 )
 HEADER = """\
-# Test times of the CI gate's shards, which the build job balances its per-shard archives by
-# (xtask/src/shards.rs). Written by scripts/ci-test-times.py; refresh it after large test changes.
+# Test times of the CI gate's shards, which the Linux gate's build job balances its per-shard archives
+# by (xtask/src/shards.rs). The `windows` rows feed no job: windows-xwin-gate.yml splits its six shards
+# by test-name hash. Written by scripts/ci-test-times.py; refresh it after large test changes.
 # A missing or stale row only costs balance: the build's own test listing decides which tests run.
 # `linux` rows are from GitHub's hosted runners (pull requests), `linux-cluster` rows from main's
 # self-hosted cluster runners.

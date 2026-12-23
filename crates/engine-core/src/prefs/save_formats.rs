@@ -55,10 +55,17 @@ pub fn required(id: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Orders")]
+#[serde(from = "StoredOrders")]
 pub struct SaveFormats {
     pub enabled: Vec<String>,
     pub disabled: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredOrders {
+    enabled: Vec<String>,
+    disabled: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +73,16 @@ pub struct SaveFormats {
 struct Orders {
     enabled: Vec<String>,
     disabled: Vec<String>,
+}
+
+pub(super) fn validate_input_shape(value: &Value) -> std::result::Result<(), String> {
+    serde_json::from_value::<Orders>(value.clone()).map(|_| ()).map_err(|error| error.to_string())
+}
+
+impl From<StoredOrders> for SaveFormats {
+    fn from(StoredOrders { enabled, disabled }: StoredOrders) -> Self {
+        Orders { enabled, disabled }.into()
+    }
 }
 
 impl Orders {
@@ -117,4 +134,43 @@ pub(super) fn command(session: &mut Session, params: &Value) -> Result<Value> {
     let reply = json!(&formats);
     session.prefs.edit(|prefs| prefs.save_formats = formats);
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::{Preferences, SavedPrefs};
+
+    #[test]
+    fn stored_orders_preserve_known_formats_when_new_fields_are_present() {
+        let saved = json!({"saveFormats": {"enabled": ["gif", "psd"], "disabled": ["jpg"], "futureField": true}});
+        let loaded: SavedPrefs = serde_json::from_value(saved).unwrap();
+        let loaded = loaded.prefs.save_formats;
+        assert_eq!(&loaded.enabled[..2], ["gif", "psd"]);
+        assert_eq!(loaded.disabled, ["jpg"]);
+        assert!(loaded.enabled.iter().any(|id| id == "psb"));
+    }
+
+    #[test]
+    fn stored_orders_accept_missing_lists_and_keep_the_list_that_exists() {
+        let saved: SavedPrefs = serde_json::from_value(json!({"saveFormats": {"enabled": ["gif", "psd"]}})).unwrap();
+        let enabled_only = saved.prefs.save_formats;
+        assert_eq!(&enabled_only.enabled[..2], ["gif", "psd"]);
+        assert!(enabled_only.disabled.is_empty());
+
+        let saved: SavedPrefs = serde_json::from_value(json!({"saveFormats": {"disabled": ["jpg", "gif"]}})).unwrap();
+        let disabled_only = saved.prefs.save_formats;
+        assert_eq!(disabled_only.disabled, ["jpg", "gif"]);
+        assert!(!disabled_only.enabled.iter().any(|id| id == "jpg" || id == "gif"));
+        assert!(disabled_only.enabled.iter().any(|id| id == "psd"));
+    }
+
+    #[test]
+    fn setting_save_formats_rejects_missing_or_unknown_fields() {
+        let mut prefs = Preferences::default();
+        let original = prefs.save_formats.clone();
+        assert!(prefs.set("saveFormats", json!({"enabled": ["psd"]})).is_err());
+        assert!(prefs.set("saveFormats", json!({"enabled": [], "disabled": [], "futureField": true})).is_err());
+        assert_eq!(prefs.save_formats, original);
+    }
 }

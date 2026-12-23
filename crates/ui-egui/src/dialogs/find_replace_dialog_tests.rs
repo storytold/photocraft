@@ -364,7 +364,7 @@ fn a_warning_keeps_the_control_policy_when_answered_in_the_ui() {
     set_field(&mut app, "find", json!("cat")).unwrap();
     set_field(&mut app, "replace", json!("dog")).unwrap();
     assert!(command(&mut app, "changeAll").unwrap()["warning"].is_string());
-    app.services.automation_command = Some(Box::new(|_, _| Err("replacement denied".into())));
+    app.services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("replacement denied".into()))));
 
     assert_eq!(answer(&mut app, WarningChoice::Skip, false).unwrap_err(), "replacement denied");
     assert_eq!(text(&app, visible), "cat");

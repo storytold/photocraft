@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 use serde_json::{Value, json};
 
-use super::{RAW_SAVE_IMAGES, RawSaveInput, save_raw_images};
+use super::{RAW_SAVE_IMAGES, RawSaveInput, encode_jpeg_to_limit, save_raw_images};
 use crate::jobs::JobCtx;
 
 const SIZE: (usize, usize) = (48, 32);
@@ -140,6 +140,35 @@ fn stop_saving_ends_before_the_next_raw_and_still_reports() {
     let report = save_raw_images(crate::session().prefs(), &inputs, &Default::default(), &ctx);
     assert_eq!(report["stopped"], true);
     assert_eq!(report["files"], json!([]), "nothing is written after the stop");
+}
+
+#[test]
+fn jpeg_size_search_stops_after_a_cancelled_encode() {
+    use photocraft_codecs::{ChannelLayout, Format, Image, encode};
+
+    let size = 128;
+    let pixels = (0..size * size).map(|i| ((i * 31 + i / 7) % 251) as u8).collect();
+    let image = Image::from_u8(size, size, ChannelLayout::Gray, pixels).unwrap();
+
+    let stopped = JobCtx::new();
+    stopped.cancel();
+    let result = encode_jpeg_to_limit(12, 1, &stopped, |_| panic!("a cancelled search started an encode"));
+    assert!(matches!(result, Err(crate::EngineError::Cancelled)));
+
+    for limit_kb in [1, 64] {
+        let ctx = JobCtx::new();
+        let mut attempted = Vec::new();
+        let result = encode_jpeg_to_limit(12, limit_kb, &ctx, |quality| {
+            attempted.push(quality);
+            let bytes = encode(&image, Format::Jpeg, &Default::default()).unwrap();
+            // Exercise both a retry and a fitting result without needing a timing race.
+            assert_eq!(bytes.len() as u64 > u64::from(limit_kb) * 1024, limit_kb == 1);
+            ctx.cancel();
+            Ok(bytes)
+        });
+        assert!(matches!(result, Err(crate::EngineError::Cancelled)));
+        assert_eq!(attempted, [12], "nothing is encoded again after Stop Saving");
+    }
 }
 
 #[test]

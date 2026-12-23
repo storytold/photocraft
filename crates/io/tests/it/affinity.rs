@@ -311,6 +311,37 @@ mod native {
     }
 
     #[test]
+    fn native_affinity_without_text_imports_with_the_text_engine_held() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let bytes = document(Method::Stored);
+        let held = photocraft_text::shared().lock().unwrap_or_else(|error| error.into_inner());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let result = import("native.af", &bytes);
+            let _ = done_tx.send(());
+            result
+        });
+
+        let started = started_rx.recv_timeout(Duration::from_secs(10));
+        let observed = started.is_ok() && done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
+        // As in the PSD lock test, release even on timeout before joining or asserting.
+        drop(held);
+        let imported = worker.join().expect("import worker panicked").expect("native Affinity import failed");
+        assert!(started.is_ok(), "worker never acknowledged the import");
+        assert!(observed, "a text-free native Affinity import waited for the held text engine");
+        assert!(imported.source_read_only && !imported.preview_only);
+        let board = &imported.document.layers[0];
+        assert_eq!(board.name, "Board");
+        let ring = &board.children().unwrap()[0];
+        assert_eq!(ring.name, "Ring");
+        assert!(matches!(ring.content, LayerContent::Shape(_)));
+    }
+
+    #[test]
     fn a_damaged_native_document_falls_back_to_its_preview_with_the_reason() {
         let mut bytes = document(Method::Zlib);
         bytes[80] ^= 0xFF;

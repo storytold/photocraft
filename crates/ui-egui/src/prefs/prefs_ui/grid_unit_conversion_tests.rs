@@ -24,6 +24,7 @@ fn window(unit: &str, spacing: f64) -> H {
             )
             .unwrap();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        app.use_en_us_number_region();
         open_preferences(&mut app, "guidesGridAndSlices");
         app
     });

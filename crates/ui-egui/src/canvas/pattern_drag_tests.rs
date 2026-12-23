@@ -47,7 +47,6 @@ fn pattern_drag_app(depth: u64, create: bool) -> (Box<PhotocraftApp>, craft::ui:
     };
     let dialog = if create { crate::pattern_fill_ui::open_new(&mut app).unwrap() } else { crate::pattern_fill_ui::open(&mut app).unwrap() };
     frame(&mut app);
-    clear_of_dialogs(&mut app, [20.0, 15.0]);
     (app, dialog, layer)
 }
 
@@ -139,6 +138,7 @@ fn a_linked_pattern_fill_drag_moves_in_document_space_at_any_view() {
 #[test]
 fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards() {
     let (mut app, dialog, _) = pattern_drag_app(8, false);
+    clear_of_dialogs(&mut app, [20.0, 15.0]);
     let start = [20.0, 15.0];
     let delta = [5.0, 3.0];
     let before = app.session.active().unwrap().doc.clone();
@@ -177,6 +177,7 @@ fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards()
 #[test]
 fn a_pattern_drag_ends_on_a_nested_dialog_or_unlink_and_pan_wins() {
     let (mut app, dialog, _) = pattern_drag_app(8, false);
+    clear_of_dialogs(&mut app, [20.0, 15.0]);
     let start = [20.0, 15.0];
     let step = |d: f64| off(start, [d, 0.0]);
     move_to(&mut app, start, NONE);

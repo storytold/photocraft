@@ -51,11 +51,13 @@ fn makes_the_layer_the_background_at_the_bottom() {
         s.tools.background = [0.0, 0.0, 1.0, 1.0];
         s.execute("layer.select", json!({"layer": a.0})).unwrap();
         assert!(s.is_enabled("layer.new.backgroundFromLayer"), "{depth}");
-        assert_eq!(s.execute("layer.new.backgroundFromLayer", json!({})).unwrap()["layer"], a.0);
-        assert_eq!(order(&s), [a, l0, b], "{depth}: drops to the bottom");
+        // The layer takes over the identity of the Background Layer from Background turned into `l0` (#17804).
+        let background = LayerId(s.execute("layer.new.backgroundFromLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        assert_ne!(background, a, "{depth}: not the layer's own id");
+        assert_eq!(order(&s), [background, l0, b], "{depth}: drops to the bottom");
         let l = &doc(&s).layers[0];
         assert!(doc(&s).is_background(l.id) && l.name == "Background", "{depth}");
-        assert_eq!(s.active().unwrap().active_layer, Some(a));
+        assert_eq!(s.active().unwrap().active_layer, Some(background));
         // Its pixels stay; transparency takes the background colour (blue).
         let red = pixel(&s, 3, 3);
         let blue = pixel(&s, 10, 10);
@@ -71,7 +73,7 @@ fn makes_the_layer_the_background_at_the_bottom() {
         let l = doc(&s).layer(a).unwrap();
         assert!(!doc(&s).is_background(l.id) && l.name == "A");
         assert!(s.redo());
-        assert_eq!(order(&s), [a, l0, b], "{depth}");
+        assert_eq!(order(&s), [background, l0, b], "{depth}");
         assert!(doc(&s).is_background(doc(&s).layers[0].id));
     }
 }
@@ -83,9 +85,9 @@ fn a_layer_in_a_group_leaves_it_and_keeps_its_look() {
     s.execute("layer.groupLayers", json!({})).unwrap();
     s.execute("layer.setProps", json!({"layer": b.0, "opacity": 0.5, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
-    s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+    let background = LayerId(s.execute("layer.new.backgroundFromLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
     let d = doc(&s);
-    assert_eq!(d.layers[0].id, b);
+    assert_eq!(d.layers[0].id, background);
     assert!(d.layers[1..].iter().all(|l| l.id != b));
     assert_eq!(d.layers[1].id, l0);
     assert_eq!(d.layers[2].id, a);

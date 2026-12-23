@@ -60,16 +60,25 @@ where
             return e.exit_code();
         }
     };
-    let result = match &cli.command {
-        Command::Convert(a) => convert(a, out, err),
-        Command::Info(a) => info(a, out),
-        Command::Run(a) => run_cmds(a, out, err),
-        Command::Batch(a) => batch(a, out, err),
-        Command::Droplet(a) => droplet(a, out, err),
-        Command::Commands(a) => commands(a, out),
-        Command::Mcp(a) => mcp(a, err),
-        Command::Serve(a) => serve(a, err),
-    };
+    let result = (|| {
+        // The startup path belongs to the local caller, independent of the document roots.
+        // Keep it alive until the subcommand has dropped its sessions, documents and jobs.
+        let _scratch = cli
+            .command
+            .scratch_directory()
+            .map(|dir| photocraft_engine::CliScratch::start(dir).map_err(|error| CliError::Other(format!("--scratch-dir {}: {error}", dir.display()))))
+            .transpose()?;
+        match &cli.command {
+            Command::Convert(a) => convert(a, out, err),
+            Command::Info(a) => info(a, out),
+            Command::Run(a) => run_cmds(a, out, err),
+            Command::Batch(a) => batch(a, out, err),
+            Command::Droplet(a) => droplet(a, out, err),
+            Command::Commands(a) => commands(a, out),
+            Command::Mcp(a) => mcp(a, err),
+            Command::Serve(a) => serve(a, err),
+        }
+    })();
     match result {
         Ok(()) => 0,
         Err(e) => {

@@ -226,7 +226,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
 /// written then).
-fn encode(scratch: &Session, options: &SaveImagesOptions) -> Result<(Vec<u8>, Option<String>)> {
+fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
     let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
@@ -237,16 +237,22 @@ fn encode(scratch: &Session, options: &SaveImagesOptions) -> Result<(Vec<u8>, Op
     if options.format != SaveFormat::Jpeg || !options.limit_size {
         return at(options.quality).map(|bytes| (bytes, None));
     }
-    let limit = u64::from(options.limit_kb).saturating_mul(1024);
+    encode_jpeg_to_limit(options.quality, options.limit_kb, ctx, at)
+}
+
+fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl FnMut(u8) -> Result<Vec<u8>>) -> Result<(Vec<u8>, Option<String>)> {
+    let limit = u64::from(limit_kb).saturating_mul(1024);
     let mut smallest = Vec::new();
-    for quality in (0..=options.quality).rev() {
+    for quality in (0..=quality).rev() {
+        ctx.check()?;
         let bytes = at(quality)?;
+        ctx.check()?;
         if bytes.len() as u64 <= limit {
             return Ok((bytes, None));
         }
         smallest = bytes;
     }
-    Ok((smallest, Some(format!("larger than {} K even at quality 0", options.limit_kb))))
+    Ok((smallest, Some(format!("larger than {limit_kb} K even at quality 0"))))
 }
 
 /// Writes `bytes` to `path`, never over a file that is there. `Some` says the file is in place but its completion could
@@ -295,7 +301,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     let name = options.name_at(&naming, index);
     // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
     let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    let (bytes, note) = encode(&scratch, options)?;
+    let (bytes, note) = encode(&scratch, options, ctx)?;
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;

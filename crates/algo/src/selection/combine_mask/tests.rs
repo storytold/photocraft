@@ -1,5 +1,5 @@
 use super::*;
-use crate::selection::{Region, combine_region, mask_from_surface, surface_from_masks};
+use crate::selection::{Region, combine, combine_region, mask_from_surface, surface_from_masks};
 use photocraft_color::{ColorMode, SampleType};
 
 const MODES: [SelectionMode; 4] = [SelectionMode::Replace, SelectionMode::Add, SelectionMode::Subtract, SelectionMode::Intersect];
@@ -36,7 +36,7 @@ fn reference_band(old: Option<&Surface>, mask: &[f32], area: Rect, mode: Selecti
     let mut out = old.clone();
     out.write_region(area, &values);
     out.prune();
-    (out.tile_count() > 0).then_some(out)
+    selects_something(&out).then_some(out)
 }
 
 #[test]
@@ -194,6 +194,66 @@ fn a_scaled_band_matches_scaled_combining_over_the_whole_area() {
     }
 }
 
+// A full selection with no tiles: every pixel reads selected, `content_bounds()` is empty.
+fn full_tileless() -> Surface {
+    Surface::with_default(PixelFormat::GRAY8, &[1.0])
+}
+
+#[test]
+fn add_to_a_full_tileless_selection_keeps_it_selected() {
+    let old = full_tileless();
+    let bbox = Rect::new(10, 20, 300, 40);
+    let region = Region { bbox, mask: vec![255; (bbox.width() * bbox.height()) as usize] };
+    let out = combine_region(Some(&old), Some(&region), SelectionMode::Add).expect("Add must not deselect a full selection");
+    for (x, y) in [(0, 0), (15, 25), (299, 39), (1000, 1000), (-5, -5)] {
+        assert_eq!(out.pixel(x, y), vec![1.0], "({x}, {y})");
+    }
+    let floats = vec![1.0; region.mask.len()];
+    let banded = combine_band(Some(&old), &floats, bbox, SelectionMode::Add).expect("Add band must not deselect a full selection");
+    assert_eq!(banded.pixel(1000, 1000), vec![1.0]);
+    let scaled = combine_band_scaled(Some(&old), &floats, bbox, SelectionMode::Add).expect("a scaled Add band must not deselect a full selection");
+    assert_eq!(scaled.pixel(1000, 1000), vec![1.0]);
+}
+
+#[test]
+fn nothing_added_or_subtracted_keeps_a_full_tileless_selection() {
+    let old = full_tileless();
+    for mode in [SelectionMode::Add, SelectionMode::Subtract] {
+        let out = combine_region(Some(&old), None, mode).expect("an empty region must leave the selection as it was");
+        assert_eq!(out.pixel(7, 7), vec![1.0], "{mode:?}");
+        assert!(combine_band(Some(&old), &[], Rect::EMPTY, mode).is_some(), "band {mode:?}");
+    }
+    assert!(combine_region(Some(&old), None, SelectionMode::Intersect).is_none());
+}
+
+#[test]
+fn subtract_from_a_full_tileless_selection_removes_only_the_region() {
+    let old = full_tileless();
+    let bbox = Rect::new(10, 20, 300, 40);
+    let region = Region { bbox, mask: vec![255; (bbox.width() * bbox.height()) as usize] };
+    let out = combine_region(Some(&old), Some(&region), SelectionMode::Subtract).expect("the rest stays selected");
+    assert_eq!(out.pixel(10, 20), vec![0.0]);
+    assert_eq!(out.pixel(299, 39), vec![0.0]);
+    for (x, y) in [(9, 20), (300, 39), (10, 40), (0, 0), (1000, 1000)] {
+        assert_eq!(out.pixel(x, y), vec![1.0], "({x}, {y})");
+    }
+    // Intersect keeps only the region.
+    let out = combine_region(Some(&old), Some(&region), SelectionMode::Intersect).expect("the region stays selected");
+    assert_eq!(out.pixel(10, 20), vec![1.0]);
+    assert_eq!(out.pixel(0, 0), vec![0.0]);
+}
+
+#[test]
+fn unusual_full_tileless_selection_keeps_the_rest_on_add() {
+    let old = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[1.0]);
+    let bbox = Rect::new(0, 0, 4, 4);
+    let region = Region { bbox, mask: vec![255; 16] };
+    let out = combine_region(Some(&old), Some(&region), SelectionMode::Add).expect("Add must not deselect a full selection");
+    assert_eq!(out.pixel(100, 100), vec![1.0]);
+    assert!(combine_region(Some(&old), None, SelectionMode::Subtract).is_some());
+    assert!(combine_band(Some(&old), &[1.0; 16], bbox, SelectionMode::Add).is_some());
+}
+
 /// Run only in release on CI: compares the former implementation, including dense reads and
 /// band writeback, against the byte path with identical 36 MP inputs and exact output checks.
 #[test]
@@ -230,5 +290,47 @@ fn gray8_combining_release_comparison() {
                 println!("{case} {mode:?} band={band}: old={:.2}ms new={:.2}ms speedup={:.2}x exact=true", medians[0], medians[1], medians[0] / medians[1]);
             }
         }
+    }
+}
+
+/// A band no machine has the memory for is an error in every mode and for every kind of earlier
+/// selection, not an abort and not a half-built selection (#13052).
+#[test]
+fn a_band_that_cannot_be_had_is_an_error_not_an_abort() {
+    use crate::selection::try_combine_band;
+    let band = Rect::new(-1_500_000_000, -1_500_000_000, 1_500_000_000, 1_500_000_000);
+    let mut grey = Surface::new(PixelFormat::GRAY8);
+    grey.fill_rect(Rect::new(10, 10, 60, 40), &[1.0]);
+    let mut unusual = Surface::new(PixelFormat::GRAY8.with_sample(SampleType::F32));
+    unusual.fill_rect(Rect::new(10, 10, 60, 40), &[1.0]);
+    for old in [None, Some(&grey), Some(&unusual)] {
+        for mode in MODES {
+            let got = try_combine_band(old, &[], band, mode);
+            if old.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) {
+                // Nothing to subtract from or intersect with: nothing is built.
+                assert_eq!(got, Ok(None), "{mode:?}");
+                continue;
+            }
+            assert!(
+                matches!(got, Err(AllocationError::NotEnoughMemory { .. } | AllocationError::SizeOverflow)),
+                "{mode:?} with {}: {:?}",
+                old.map_or("no selection", |s| if s.format() == PixelFormat::GRAY8 { "an 8-bit grey one" } else { "an unusual one" }),
+                got.map(|s| s.map(|s| s.tile_count()))
+            );
+        }
+    }
+    assert_eq!(grey.content_bounds(), Rect::new(10, 10, 60, 40), "the earlier selection is untouched");
+}
+
+/// The fallible entry point gives what the aborting one gives when the memory is there.
+#[test]
+fn the_fallible_band_matches_the_aborting_one() {
+    use crate::selection::try_combine_band;
+    let band = Rect::new(-300, -20, 400, 90);
+    let mask: Vec<f32> = (0..band.width() * band.height()).map(|i| (i % 7) as f32 / 6.0).collect();
+    let mut grey = Surface::new(PixelFormat::GRAY8);
+    grey.fill_rect(Rect::new(-500, 10, 100, 60), &[0.6]);
+    for mode in MODES {
+        assert_eq!(try_combine_band(Some(&grey), &mask, band, mode), Ok(combine_band(Some(&grey), &mask, band, mode)), "{mode:?}");
     }
 }

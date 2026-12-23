@@ -61,6 +61,9 @@ mod native {
                         if measured.elapsed() >= Duration::from_secs(2) {
                             photocraft_raster::memory::refresh();
                             measured = Instant::now();
+                        } else {
+                            // Between measurements the budget follows the heap's live count.
+                            photocraft_raster::memory::refresh_fast();
                         }
                         photocraft_raster::spill::maintain_budget();
                     }
@@ -85,6 +88,30 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn auto_percent_for(mb: u32, percent: Option<u8>) -> Option<u8> {
+            use crate::prefs::Preferences;
+            let mut prefs = Preferences::default();
+            prefs.performance.memory_usage_mb = mb;
+            prefs.performance.memory_usage_percent = percent;
+            super::super::Settings::of(&prefs).percent
+        }
+
+        #[test]
+        fn default_memory_usage_is_auto() {
+            use crate::prefs::{DEFAULT_MEMORY_USAGE_MB, Preferences};
+            let auto = Some(super::super::AUTO_PERCENT);
+            assert_eq!(super::super::Settings::of(&Preferences::default()).percent, auto);
+            assert_eq!(auto_percent_for(DEFAULT_MEMORY_USAGE_MB, None), auto, "an old file without a percentage");
+        }
+
+        #[test]
+        fn a_chosen_memory_usage_stays_a_cap() {
+            use crate::prefs::{DEFAULT_MEMORY_USAGE_MB, DEFAULT_MEMORY_USAGE_PERCENT};
+            assert_eq!(auto_percent_for(DEFAULT_MEMORY_USAGE_MB, Some(60)), Some(60));
+            assert_eq!(auto_percent_for(2048, Some(DEFAULT_MEMORY_USAGE_PERCENT)), Some(DEFAULT_MEMORY_USAGE_PERCENT));
+            assert_eq!(auto_percent_for(2048, None), None);
+        }
 
         #[test]
         fn workers_stop_join_and_can_restart() {
@@ -135,6 +162,55 @@ mod native {
             assert!(!photocraft_raster::spill::paused());
             let room = (32_u64 << 30) - (64_u64 << 30) / 20;
             assert_eq!(photocraft_raster::spill::scratch_capacity(), Some(room - room / 64));
+        }
+
+        #[test]
+        fn cli_scratch_keeps_its_directory_and_restores_the_previous_configuration() {
+            const CHILD: &str = "PHOTOCRAFT_CLI_SCRATCH_TEST_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "scratch::native::tests::cli_scratch_keeps_its_directory_and_restores_the_previous_configuration"])
+                    .env(CHILD, "1")
+                    .env_remove("PHOTOCRAFT_TILE_BUDGET_MB")
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "isolated scratch test failed: {status}");
+                return;
+            }
+
+            use super::super::CliScratch;
+            use photocraft_io::memory::{MemorySnapshot, resolve_budget_with_scratch};
+            use photocraft_raster::spill;
+
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("scratch");
+            std::fs::create_dir(&folder).unwrap();
+            let bad = root.path().join("ordinary-file");
+            std::fs::write(&bad, b"the scratch directory must not replace this").unwrap();
+            let gb = 1u64 << 30;
+            let ram = MemorySnapshot { available_ram: Some(12 * gb), swap_free: None, commit_headroom: None };
+            let budget = || resolve_budget_with_scratch(ram, None, 18 * gb).hard_limit;
+            let ram_only = budget();
+            assert!(spill::stats().dir.is_none());
+
+            let scope = CliScratch::start(&folder).unwrap();
+            assert_eq!(spill::stats().dir.as_deref(), Some(folder.as_path()));
+            if cfg!(target_pointer_width = "64") {
+                assert!(budget() > ram_only, "only real, usable scratch earns the tile credit");
+            }
+            assert!(CliScratch::start(&bad).is_err(), "another local startup cannot replace the scope");
+            let mut session = crate::Session::new();
+            session.edit_prefs(|p| p.scratch_disks.disks.clear());
+            assert_eq!(spill::stats().dir.as_deref(), Some(folder.as_path()));
+            drop(session);
+            drop(scope);
+            assert!(spill::stats().dir.is_none());
+            assert_eq!(budget(), ram_only);
+
+            assert!(CliScratch::start(&bad).is_err(), "a file cannot be used for scratch");
+            assert!(spill::stats().dir.is_none(), "a failed startup restores the configuration");
+            assert_eq!(budget(), ram_only);
+            assert_eq!(std::fs::read(&bad).unwrap(), b"the scratch directory must not replace this");
         }
 
         /// A preference edit that changes neither Memory Usage nor the scratch disks configures
@@ -216,6 +292,10 @@ mod native {
     }
 }
 
+/// The ceiling Auto Memory Usage asks for: the most `memory::budgets` takes, so what the system
+/// has free (with its own safety margin) is the limit.
+const AUTO_PERCENT: u8 = 95;
+
 /// What [`configure`] reads from the preferences. An edit that leaves it the same leaves the
 /// scratch disk and the memory budgets as they are ([`crate::Session::apply_prefs`]): configuring
 /// them again re-measures memory, probes the scratch folder and restarts a paused disk's backoff,
@@ -237,8 +317,16 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub(crate) fn of(prefs: &Preferences) -> Self {
+        // Memory Usage left at its default means Auto: only the hardware bounds the process (the
+        // RAM the system has free, less a safety margin for everything else; see `memory::budgets`),
+        // not a fixed 8 GB on a machine with 32 or 128. A percentage or size the user chose is a cap
+        // below that.
+        // A default install stores the default percentage (`Performance::default`), and an old
+        // file without one loads as None: both are the default.
+        let auto = matches!(prefs.performance.memory_usage_percent, None | Some(crate::prefs::DEFAULT_MEMORY_USAGE_PERCENT))
+            && prefs.performance.memory_usage_mb == crate::prefs::DEFAULT_MEMORY_USAGE_MB;
         Settings {
-            percent: prefs.performance.memory_usage_percent,
+            percent: if auto { Some(AUTO_PERCENT) } else { prefs.performance.memory_usage_percent },
             // The web build's cap applies here too (effective_memory_usage_mb).
             absolute_mb: prefs.performance.effective_memory_usage_mb(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -256,14 +344,35 @@ impl Settings {
     }
 }
 
-/// Changes the process-wide memory and scratch configuration only when the last request differs.
+struct Configuration {
+    applied: Option<Settings>,
+    #[cfg(not(target_arch = "wasm32"))]
+    cli_directory: Option<std::path::PathBuf>,
+}
+
+static CONFIGURED: Mutex<Configuration> = Mutex::new(Configuration {
+    applied: None,
+    #[cfg(not(target_arch = "wasm32"))]
+    cli_directory: None,
+});
+
+/// Changes process-wide memory and scratch settings together. A local CLI invocation may hold
+/// an explicit scratch directory while its sessions change other preferences.
 pub(crate) fn configure(settings: &Settings) {
-    // Any session can set these globals. Hold the lock through both writes so requests cannot
-    // interleave and leave the memory policy and spill folder from different sessions.
-    static CONFIGURED: Mutex<Option<Settings>> = Mutex::new(None);
-    let mut configured = CONFIGURED.lock().unwrap_or_else(PoisonError::into_inner);
-    if configured.as_ref() == Some(settings) {
+    let mut config = CONFIGURED.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(directory) = &config.cli_directory {
+        let mut effective = settings.clone();
+        effective.dir = Some(directory.clone());
+        let _ = apply(&mut config.applied, &effective);
         return;
+    }
+    let _ = apply(&mut config.applied, settings);
+}
+
+fn apply(applied: &mut Option<Settings>, settings: &Settings) -> Result<(), String> {
+    if applied.as_ref() == Some(settings) {
+        return Ok(());
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -273,20 +382,88 @@ pub(crate) fn configure(settings: &Settings) {
         absolute_bytes: u64::from(settings.absolute_mb).saturating_mul(1 << 20),
     });
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        // An unusable or full directory pauses eviction without dropping resident pixels and
-        // is retried with backoff; History's byte limit applies meanwhile (sync_scratch_state).
-        // The reason is exposed in ui.inspect and the application's status bar.
+    let result = {
+        // A failed or full drive pauses spilling without dropping resident pixels. Ordinary
+        // preference updates retain the request and let the scratch worker retry it.
         let tiles = settings.tile_override.unwrap_or_else(|| usize::try_from(budget.tile_bytes).unwrap_or(usize::MAX));
         let limit = settings.size_limit_mb;
         photocraft_raster::spill::set_size_cap((limit > 0).then(|| u64::from(limit).saturating_mul(1 << 20)));
-        let _ = photocraft_raster::spill::configure(settings.dir.as_deref(), tiles);
-    }
+        photocraft_raster::spill::configure(settings.dir.as_deref(), tiles)
+    };
     #[cfg(target_arch = "wasm32")]
-    let _ = budget;
-    // A paused scratch disk keeps its requested folder and retries on its own. Keep the same
-    // request cached so an unrelated preference edit does not restart its backoff.
-    *configured = Some(settings.clone());
+    let result = {
+        let _ = budget;
+        Ok(())
+    };
+    // Cache a paused request too, so an unrelated preference edit cannot restart its backoff.
+    *applied = Some(settings.clone());
+    result
+}
+
+/// Holds a local CLI's scratch directory until its documents and jobs have been dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct CliScratch {
+    previous: Option<Settings>,
+    _runtime: Runtime,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CliScratch {
+    /// Configure real scratch storage before opening files or accepting requests. The path comes
+    /// from the local invocation, never from a remote command or document.
+    pub fn start(directory: &std::path::Path) -> Result<Self, String> {
+        if directory.as_os_str().is_empty() {
+            return Err("scratch directory is empty".into());
+        }
+        let mut config = CONFIGURED.lock().unwrap_or_else(PoisonError::into_inner);
+        if config.cli_directory.is_some() {
+            return Err("a local CLI invocation already owns scratch storage".into());
+        }
+        let previous = config.applied.clone();
+        let mut settings = previous.clone().unwrap_or_else(|| Settings::of(&Preferences::default()));
+        settings.dir = Some(directory.to_path_buf());
+        let result = apply(&mut config.applied, &settings).and_then(|()| {
+            if photocraft_raster::spill::paused() {
+                Err(photocraft_raster::spill::last_error().unwrap_or_else(|| "scratch storage is paused".into()))
+            } else if !photocraft_raster::spill::enabled() {
+                let reason = if settings.tile_override == Some(0) {
+                    "PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"
+                } else {
+                    "scratch storage did not become active"
+                };
+                Err(reason.into())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            restore(&mut config.applied, previous);
+            return Err(error);
+        }
+        config.cli_directory = settings.dir;
+        Ok(Self { previous, _runtime: Runtime::default() })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CliScratch {
+    fn drop(&mut self) {
+        let mut config = CONFIGURED.lock().unwrap_or_else(PoisonError::into_inner);
+        config.cli_directory = None;
+        restore(&mut config.applied, self.previous.take());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn restore(applied: &mut Option<Settings>, previous: Option<Settings>) {
+    if let Some(settings) = previous {
+        let _ = apply(applied, &settings);
+    } else {
+        let _ = photocraft_raster::spill::configure(None, 0);
+        photocraft_raster::spill::set_size_cap(None);
+        photocraft_raster::memory::configure(photocraft_raster::memory::Policy::default());
+        *applied = None;
+    }
 }
 
 /// The folder the `(system temp)` scratch disk names: the system's temporary folder, except on

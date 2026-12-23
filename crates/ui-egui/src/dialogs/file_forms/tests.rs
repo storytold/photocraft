@@ -17,6 +17,12 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, 
     app.framework.dialogs.set_json_field(ctx, id, field, value).unwrap_or_else(|e| panic!("{field}: {e}"));
 }
 
+/// One pass of the dialogs, so a row's own draw sees the writes the form made.
+fn pass(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
+}
+
 /// Actions in sets A and B: Create Droplet starts on the selected action's set and saves that action's steps, not
 /// the first action's.
 #[test]
@@ -63,15 +69,17 @@ fn create_droplet_uses_the_action_selected_in_the_form() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_create_droplet(&mut app).unwrap();
-    assert!(app.framework.dialogs.set_json_field(&ctx, id, "action", json!("Missing")).is_err(), "the action choice offers the listed actions");
+    // The Action row follows the Set row (#13672): it takes a write as an open row does, and its next draw keeps an
+    // action the chosen Set entry holds.
     set(&mut app, &ctx, id, "action", json!("Rotate"));
+    pass(&mut app);
     set(&mut app, &ctx, id, "path", json!(path));
     // #13711: the form opens on Destination None; this flow runs a droplet, so it picks Folder.
     set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]));
+    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]), "the droplet holds the chosen action");
     let result = photocraft_engine::Session::new().execute("file.automate.runDroplet", json!({"droplet": path, "input": [input]})).unwrap();
     assert_eq!(result["errors"], json!([]));
     let image = photocraft_io::import("source.png", &std::fs::read(result["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
@@ -133,6 +141,7 @@ fn create_droplet_ok_stores_the_destination_in_the_droplet() {
     assert!(v["options"].get("output").is_none(), "a saveAndClose droplet stores no output folder either");
     let v = saved_at(&mut app, "folder.pcdroplet", &|app, ctx, id| {
         set(app, ctx, id, "destination", json!("folder"));
+        set(app, ctx, id, "output", json!(dir.path().to_string_lossy()));
         set(app, ctx, id, "overrideSaveAs", json!(true));
     });
     assert_eq!(v["options"]["destination"], json!("folder"));
@@ -144,7 +153,7 @@ fn create_droplet_ok_stores_the_destination_in_the_droplet() {
 /// row's Choose... and the Override Action "Save As" Commands box are greyed; with Folder both go
 /// live again.
 #[test]
-fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
+fn create_droplet_greys_output_and_override_until_folder_is_picked() {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -159,9 +168,9 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     h.run_steps(4);
     let greyed =
         |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().is_disabled();
-    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Choose…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "the box is greyed with Destination None");
-    assert_eq!(browses(&h), vec![true], "the Output row's Choose... is greyed with Destination None");
+    assert_eq!(browses(&h), vec![true], "the Output row's Choose… is greyed with Destination None");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Destination").click();
         h.run_steps(2);
@@ -170,8 +179,81 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     };
     pick(&mut h, "Save and Close");
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "Save and Close keeps both off too (not measured to enable them)");
-    assert_eq!(browses(&h), vec![true], "and its Choose... greyed");
+    assert_eq!(browses(&h), vec![true], "and its Choose… is greyed");
     pick(&mut h, "Folder");
     assert!(!greyed(&h, "Override Action \"Save As\" Commands"), "the box is live with Folder");
-    assert_eq!(browses(&h), vec![false], "and Choose... opens the folder picker with Folder");
+    assert_eq!(browses(&h), vec![false], "and Choose… opens the folder picker with Folder");
+}
+
+/// #13713: the form carries the reference application's Errors dropdown, opening on Stop for Errors
+/// and offering only its two entries.
+#[test]
+fn create_droplet_opens_on_stop_for_errors_offering_the_two_reference_choices() {
+    let mut app = droplet_app();
+    let ctx = app.ctx().clone();
+    let id = open_create_droplet(&mut app).unwrap();
+    let hosted = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    assert_eq!(hosted.fields().text("errors"), Some("stop"), "the dropdown opens on Stop for Errors");
+    assert_eq!(hosted.fields().text("errorLog"), Some(""), "no log is chosen at first");
+    set(&mut app, &ctx, id, "errors", json!("log"));
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, "errors", json!("quiet")).is_err(), "only the two reference choices are offered");
+    assert_eq!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("errors"), Some("log"), "the choice took");
+}
+
+/// #13713: OK stores the choice in the droplet: Stop for Errors as `stopOnError`, and Log Errors to
+/// File with the path Save As… chose.
+#[test]
+fn create_droplet_ok_stores_the_errors_choice_in_the_droplet() {
+    let mut app = droplet_app();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let saved_at = |app: &mut PhotocraftApp, name: &str, setup: &dyn Fn(&mut PhotocraftApp, &egui::Context, DialogId)| -> Value {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        let id = open_create_droplet(app).unwrap();
+        set(app, &ctx, id, "path", json!(path));
+        setup(app, &ctx, id);
+        crate::dialogs::confirm(app, &ctx, id).unwrap();
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    };
+    let v = saved_at(&mut app, "stop.pcdroplet", &|_, _, _| {});
+    assert_eq!(v["options"]["stopOnError"], json!(true), "the form's default Stop for Errors is stored");
+    assert!(v["options"].get("errorLog").is_none(), "Stop for Errors stores no log path");
+    let log = dir.path().join("log").join("droplog.txt").to_string_lossy().into_owned();
+    let v = saved_at(&mut app, "log.pcdroplet", &|app, ctx, id| {
+        set(app, ctx, id, "errors", json!("log"));
+        set(app, ctx, id, "errorLog", json!(log));
+    });
+    assert_eq!(v["options"]["errorLog"], json!(log), "the chosen log path rides in the droplet");
+    assert_eq!(v["options"]["stopOnError"], json!(false), "a logging droplet goes on after a failure");
+}
+
+/// #13713: Save As… is greyed while Errors shows Stop for Errors and goes live with Log Errors to
+/// File; the Path and Output rows' Browse keep their own state either way.
+#[test]
+fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let app = droplet_app();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 800.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    open_create_droplet(h.state_mut()).unwrap();
+    h.run_steps(4);
+    // Save Droplet In has its own Choose... button and Output its Choose… (#15872): Browse… is Save As…'s only.
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    assert_eq!(browses(&h), vec![true], "Save As… is greyed with Stop for Errors");
+    let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Errors").click();
+        h.run_steps(2);
+        h.get_by_label(caption).click();
+        h.run_steps(2);
+    };
+    pick(&mut h, "Log Errors to File");
+    assert_eq!(browses(&h), vec![false], "Save As… opens the log's save dialog with Log Errors to File");
+    pick(&mut h, "Stop for Errors");
+    assert_eq!(browses(&h), vec![true], "and is greyed again back on Stop for Errors");
 }

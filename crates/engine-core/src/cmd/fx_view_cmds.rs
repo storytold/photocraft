@@ -6,7 +6,7 @@ use photocraft_doc::{Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 const ID: &str = "layer.setEffectsExpanded";
 
@@ -24,6 +24,12 @@ fn has_effects(s: &Session) -> std::result::Result<(), String> {
 /// Whether the layer has a list to disclose: effects, or Smart Filters on a Smart Object.
 fn has_children(l: &Layer) -> bool {
     !l.effects.items.is_empty() || matches!(&l.content, LayerContent::Smart(sm) if !sm.smart_filters.is_empty())
+}
+
+/// Collapses every effects and Smart Filters list, as a file opens (#16942): each open path calls this
+/// once the document is admitted, whatever its colour prompt.
+pub fn collapse_all(st: &mut DocState) {
+    st.fx_collapsed = st.doc.walk().iter().filter(|(_, _, l)| has_children(l)).map(|(_, _, l)| l.id).collect();
 }
 
 /// An optional boolean param: `None` when absent or null, an error when it is anything but true or false.

@@ -1,6 +1,6 @@
 //! #12058: new vertical text is the history state "New Vertical Type Layer", point and paragraph
 //! text alike; horizontal text stays "New Type Layer", and a committed Type Mask session, vertical
-//! or not, still leaves one "Type Mask" state.
+//! or not, still leaves one "Type Mask Tool" state.
 
 use serde_json::{Value, json};
 

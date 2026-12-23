@@ -87,6 +87,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if let Some((hit, at)) = &output.context {
         context(app, hit, *at, tool, mods);
     }
+    if let Some(at) = output.context_empty {
+        open_menu(app, at, tool, mods, None);
+    }
     // With ⌘ the press is Direct Selection's marquee, which hides nothing.
     if output.pressed_empty && tool == Tool::DeleteAnchorPoint && !mods.cmd {
         hide_anchors(app);
@@ -98,9 +101,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
 }
 
-/// A pass that shows no editing overlay: a gesture it began has nobody to end it.
-pub(crate) fn not_shown(app: &mut PhotocraftApp) {
-    app.ui.direct_selection.editing = None;
+/// A pass over the canvas of `doc` that shows no editing overlay: a gesture begun on `doc` has nobody
+/// to end it. A gesture on another document (a tiled pane whose paths are hidden) keeps going.
+pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
+    if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
+        app.ui.direct_selection.editing = None;
+    }
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
@@ -315,7 +321,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
-            let to = if lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
+            // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
+            // the handle alone, take the lock (#16597); ⌘ with ⌥, the plain Direct Selection drag and the other tools' handle
+            // drags (the Add Anchor Point tool's, whose ⌥ drag also moves a handle alone) were not measured.
+            let alt_form = matches!(tool, Tool::DirectSelection | Tool::Pen) && *alone && !mods.cmd;
+            let handle_lock = lock || (alt_form && release.shift && dragged);
+            let to = if handle_lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot, "handle": side_name(*side), "to": [to.x, to.y], "independent": alone});
             if convert_tool && *alone {
                 params["stepName"] = json!("Corner Drag");
@@ -413,8 +424,13 @@ fn insert(app: &mut PhotocraftApp, r: PathRef, knot: KnotRef, t: f64) {
 /// A secondary click on a path part opens the canvas tool menu with that part as its point entry.
 fn context(app: &mut PhotocraftApp, hit: &BezierHit, at: Pos2, tool: Tool, mods: Mods) {
     let Some(r) = PathRef::from_key(hit.path()) else { return };
+    open_menu(app, at, tool, mods, Some((r, *hit)));
+}
+
+/// Opens the canvas tool menu at screen point `at`; on empty canvas (no `point`) it has no point entry (#25563).
+fn open_menu(app: &mut PhotocraftApp, at: Pos2, tool: Tool, mods: Mods, point: Option<(PathRef, BezierHit)>) {
     let Some(doc) = crate::canvas::document_display::doc_point_at(app, at) else { return };
-    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], Some((r, *hit)));
+    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], point);
 }
 
 /// The `path.deleteAnchor` parameters for one anchor of `path`.

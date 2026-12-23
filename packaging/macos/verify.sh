@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Check the macOS release artifacts exactly as users download them:
 #
-#   $DIST/photocraft-<version>-macos-<arch>.dmg       signed, notarized, ticket stapled
+#   $DIST/photocraft-<version>-macos-<arch>.dmg       signed, notarized, ticket stapled; the app
+#                                                    in it, and a copy installed from it, pass
+#                                                    `codesign --verify --strict --deep`
 #   $DIST/photocraft-cli-<version>-macos-<arch>.zip   unpacked here; the binary inside must be
 #                                                    Developer ID signed with the hardened runtime,
 #                                                    timestamped and notarized
@@ -21,12 +23,14 @@
 set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
+# shellcheck source=dmg.sh
+. "$(dirname "${BASH_SOURCE[0]}")/dmg.sh"
 
 ARCH=universal
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
-    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -89,7 +93,14 @@ for f in "$DMG" "$CLI_ZIP"; do
 done
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/photocraft-verify.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+MOUNTED_DMG=0
+cleanup() {
+  if [[ "$MOUNTED_DMG" = 1 ]]; then
+    hdiutil detach "$WORK/dmg" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 # ---- CLI zip -----------------------------------------------------------------------------------
 echo "==> $(basename "$CLI_ZIP")"
@@ -100,13 +111,12 @@ if [[ ! -x "$CLI" ]]; then
   exit 1
 fi
 
-archs="$(lipo -archs "$CLI")"
-for a in $WANT_ARCHS; do
-  case " $archs " in
-    *" $a "*) ;;
-    *) echo "error: photocraft-cli lacks $a (has: $archs)" >&2; exit 1 ;;
-  esac
-done
+have_archs="$(lipo -archs "$CLI" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+want_archs="$(printf '%s\n' "$WANT_ARCHS" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+if [[ "$have_archs" != "$want_archs" ]]; then
+  echo "error: photocraft-cli architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+  exit 1
+fi
 
 # Integrity first: this must hold even for ad-hoc builds.
 codesign --verify --strict --verbose=2 "$CLI"
@@ -136,11 +146,20 @@ if [[ "$FAILED" != 0 ]]; then
   echo "error: photocraft-cli failed verification; not running it" >&2
   exit 1
 fi
-"$CLI" --version
+HOST_ARCH="$(uname -m)"
+if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( "$ARCH" = x86_64 && "$HOST_ARCH" = x86_64 ) ]]; then
+  "$CLI" --version
+elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+  arch -x86_64 "$CLI" --version
+else
+  warn "macOS: skipped photocraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host without Rosetta)"
+fi
 
 # ---- DMG ---------------------------------------------------------------------------------------
 echo "==> $(basename "$DMG")"
 codesign --verify --strict --verbose=2 "$DMG"
+# Integrity of the app as users install it (#3034); like the signature, this holds even ad hoc.
+check_dmg_app "$DMG" PhotoCraft.app
 if [[ "$STRICT" = 1 ]]; then
   # A valid, notarized signature from any other developer must not pass: the DMG's signer is ours.
   dmg_details="$(codesign -d --verbose=2 "$DMG" 2>&1)"
@@ -150,6 +169,36 @@ if [[ "$STRICT" = 1 ]]; then
   assess --assess --type open --context context:primary-signature -vv "$DMG" \
     || fail "Gatekeeper rejects the DMG"
 fi
+
+want_archs="$(printf '%s\n' "$WANT_ARCHS" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+mkdir -p "$WORK/dmg"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$WORK/dmg" "$DMG" >/dev/null
+MOUNTED_DMG=1
+app_found=0
+for app_bundle in "$WORK/dmg"/*.app; do
+  [[ -d "$app_bundle" ]] || continue
+  app_found=1
+  bin_found=0
+  for app_bin in "$app_bundle/Contents/MacOS"/*; do
+    [[ -f "$app_bin" && -x "$app_bin" ]] || continue
+    bin_found=1
+    have_archs="$(lipo -archs "$app_bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+    if [[ "$have_archs" != "$want_archs" ]]; then
+      echo "error: $(basename "$app_bin") in $(basename "$app_bundle") architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+      exit 1
+    fi
+  done
+  if [[ "$bin_found" = 0 ]]; then
+    echo "error: $(basename "$app_bundle") has no executables in Contents/MacOS" >&2
+    exit 1
+  fi
+done
+if [[ "$app_found" = 0 ]]; then
+  echo "error: $(basename "$DMG") has no .app bundle" >&2
+  exit 1
+fi
+hdiutil detach "$WORK/dmg" >/dev/null
+MOUNTED_DMG=0
 
 if [[ "$FAILED" != 0 ]]; then
   echo "error: macOS artifacts failed verification" >&2

@@ -215,3 +215,58 @@ fn a_file_dropped_where_the_canvas_was_during_a_batch_preview_opens() {
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "the file opens");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A one-document window whose document is in Indexed Color.
+fn indexed_harness() -> H {
+    let mut h = harness(1);
+    h.state_mut().run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    h.run_steps(2);
+    h
+}
+
+/// #19764: a file dropped on an Indexed Color document's canvas places nothing and says why in an alert.
+#[test]
+fn a_file_dropped_on_an_indexed_document_s_canvas_is_refused_with_an_alert() {
+    let (dir, file) = png_file("indexed");
+    let mut h = indexed_harness();
+    let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+    let (before, history) = (layers(&h, 0), h.state().session.active().unwrap().history.past_len());
+    drop_at(&mut h, &file, canvas.center());
+    h.run_steps(4);
+    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "an alert says placing is not available");
+    assert_eq!(layers(&h, 0), before, "nothing is placed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history state");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string()], "the file does not open either");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #19764: files that wait in the place queue (a web drop, several files picked in File › Place Embedded) are refused
+/// with the alert too, not placed one by one.
+#[test]
+fn queued_places_into_an_indexed_document_are_refused_with_an_alert() {
+    let (dir, file) = png_file("indexed-queue");
+    let mut h = indexed_harness();
+    let (before, history) = (layers(&h, 0), h.state().session.active().unwrap().history.past_len());
+    let doc = h.state().active_doc_id().unwrap();
+    let ctx = h.ctx.clone();
+    let path = file.to_string_lossy().into_owned();
+    h.state_mut().place_picked(&ctx, doc, vec![crate::file_dialog::PickedFile::Path(path.clone()), crate::file_dialog::PickedFile::Path(path)]);
+    h.run_steps(4);
+    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "one alert says placing is not available");
+    assert_eq!(layers(&h, 0), before, "nothing is placed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history state");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder dropped on an Indexed document's canvas still reports that it is a folder, not the Indexed refusal.
+#[test]
+fn a_folder_dropped_on_an_indexed_document_s_canvas_is_reported_as_a_folder() {
+    let (dir, _) = png_file("indexed-folder");
+    let mut h = indexed_harness();
+    let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+    drop_at(&mut h, &dir, canvas.center());
+    h.run_steps(4);
+    assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "no Indexed refusal for a folder");
+    assert!(h.state().ui.status_error, "the folder is reported as an error");
+    let _ = std::fs::remove_dir_all(&dir);
+}

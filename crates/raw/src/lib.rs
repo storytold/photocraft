@@ -55,6 +55,7 @@ mod par;
 mod saturation;
 mod sensor;
 mod shared;
+pub mod spectral;
 mod tone;
 
 #[cfg(feature = "testgen")]
@@ -65,7 +66,7 @@ pub use crate::demosaic::Demosaic;
 pub use crate::develop::{DevelopOptions, Developed, RawInfo, WhiteBalance, develop_sensor};
 pub use crate::error::RawError;
 pub use crate::look::{CameraLook, LookRejected, PROXY_EDGE, Reference, ToneCurve, fit_look};
-pub use crate::opcodes::{GainMap, MapPolynomial};
+pub use crate::opcodes::{GainMap, MapPolynomial, WarpRectilinear};
 pub use crate::sensor::{BlackLevels, Cfa, Rect, Sensor};
 pub use crate::tone::{Tone, retone};
 pub use craft_raw::{

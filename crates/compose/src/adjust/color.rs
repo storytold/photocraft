@@ -3,13 +3,54 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 
 /// Hue/Saturation's range edits as three hue-indexed tables (hue shift in degrees, saturation and
 /// lightness as fractions), sampled at hue `k / (len - 1)` turns. Ranges add up where they overlap.
-pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
+/// Saturations add as the changes they make to the saturation's factor, not as amounts: two
+/// ranges over the same hues at +89 and -92 scale a dull blue's saturation about 8 times in
+/// Photoshop's merged image of psd-tools' huesaturation_saturation_rgb.psd, where adding the
+/// amounts gave -3. The sum is stored as the one saturation with that factor.
+///
+/// With `hdr` (a 32-bit document) the saturations add as amounts, as before: that depth scales
+/// a range's saturation in its own steps ([`hdr_saturation_factor`]), and no reference image
+/// shows how overlapping ranges combine there.
+pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
+    // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
+    // inverse, which the compositor reads back. It depends only on the range's own setting and
+    // coverage, so raising one range never lowers another's. Where it covers the hue fully the
+    // factor is the compositor's own (up to 512, as a master of the same value); in its fade +100
+    // counts as 128 times: a +100 range fading in over a -61 one raises a pale green only slightly
+    // in huesaturation_rgb.psd's merged image, where a larger factor saturated it fully. Past 0.9
+    // coverage the limit eases up to 512, so +99.3 and up don't step at the range's full edge. No
+    // reference image shows that stretch. In f64, so the fades stay smooth.
+    const FULL_MAX: f64 = 512.0;
+    const FADE_MAX: f64 = 128.0;
+    const EASE_FROM: f64 = 0.9;
+    let change = |s: f64, w: f64| {
+        if s > 0.0 {
+            let factor = |max: f64| 1.0 / (1.0 - s).max(1.0 / max);
+            let ease = ((w - EASE_FROM) / (1.0 - EASE_FROM)).max(0.0);
+            w * (factor(FADE_MAX) - 1.0) + ease * (factor(FULL_MAX) - factor(FADE_MAX))
+        } else {
+            w * s
+        }
+    };
+    let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
-        ranges.iter().filter(|r| !r.is_neutral()).fold([0.0f32; 3], |acc, r| {
-            let w = r.weight(deg);
-            [acc[0] + w * r.hue, acc[1] + w * r.saturation / 100.0, acc[2] + w * r.lightness / 100.0]
-        })
+        let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
+        let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
+            let added = change(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), f64::from(w));
+            (acc.0 + w * r.hue, acc.1 + added, acc.2 + w * r.lightness / 100.0)
+        });
+        // Only ranges that change saturation count here: a hue or lightness edit leaves it alone.
+        let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);
+        // A hue one range covers fully, and no other that changes saturation, keeps that range's
+        // saturation exactly as set, bit for bit what a master of the same value gives.
+        let mut it = saturating();
+        let saturation = match (it.next(), it.next()) {
+            _ if hdr => saturating().map(|(r, w)| w * r.saturation / 100.0).sum(),
+            (Some((r, w)), None) if w >= 1.0 => (r.saturation / 100.0).clamp(-1.0, 1.0),
+            _ => amount(1.0 + factor_change) as f32,
+        };
+        [hue, saturation, lightness]
     };
     let rows: Vec<[f32; 3]> = (0..LUT_SIZE).map(at).collect();
     std::array::from_fn(|i| rows.iter().map(|r| r[i]).collect())
@@ -30,18 +71,21 @@ pub fn colorize_saturation(s: f32, lightness: f32, colorize: bool, depth: Option
 /// Colorize sets the hue and saturation instead of shifting them; at 0% it leaves only the
 /// lightness, as in Photoshop (#2326). Ticking Colorize in the dialog starts saturation at 25%.
 pub fn hue_saturation(c: [f32; 3], hue: f32, s: f32, l: f32, colorize: bool) -> [f32; 3] {
-    hue_saturation_in(c, hue, s, 0.0, l, colorize, None)
+    hue_saturation_in(c, hue, s, [0.0; 2], l, colorize, None)
 }
 
 /// [`hue_saturation`] in a document of `depth`. At 32 bits Photoshop doesn't clip the raised
 /// saturation, so saturated colours leave 0..1 (red with Hue +40, Saturation +25, Lightness -10
 /// becomes (1.0477, 0.649, -0.1477)), and it scales each colour's chroma around its lightness by
 /// [`hdr_saturation_factor`], so colours at or above lightness 1 keep their hue too: the photoshop
-/// corpus's rgb32 hue-saturation.psd is exact so. A colour range's saturation `range_s` scales
-/// the pixel's saturation again after the master's, so their factors multiply: Master -50 with
-/// Reds -50 leaves a quarter of red's saturation, (255, 0, 0) becomes (159, 95, 95) in the
-/// reference application (#14741). Colorize ignores it, as ranges don't apply there.
-pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, colorize: bool, depth: Option<SampleType>) -> [f32; 3] {
+/// corpus's rgb32 hue-saturation.psd is exact so. `range` is the colour ranges' saturation and
+/// lightness at the pixel's hue. The range saturation scales the pixel's saturation again after
+/// the master's, so their factors multiply: Master -50 with Reds -50 leaves a quarter of red's
+/// saturation, (255, 0, 0) becomes (159, 95, 95) in the reference application (#14741). The range
+/// lightness ([`range_lightness`]) comes after the master Lightness and before the hue and
+/// saturation change. Colorize ignores both, as ranges don't apply there.
+pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range: [f32; 2], l: f32, colorize: bool, depth: Option<SampleType>) -> [f32; 3] {
+    let [range_s, range_l] = range;
     let hdr = depth == Some(SampleType::F32);
     let lighten = |v: f32| if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) };
     if colorize {
@@ -52,8 +96,10 @@ pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, co
     }
     // Photoshop applies Lightness first, then rotates the hue and scales the saturation of the
     // result: Hue +40, Saturation +25, Lightness -10 turns (240, 160, 30) into (173, 243, 0), not
-    // (168, 230, 14) (Photoshop 27.11 corpus file adjustments/rgb8/hue-saturation).
-    let lc = c.map(lighten);
+    // (168, 230, 14) (Photoshop 27.11 corpus file adjustments/rgb8/hue-saturation). A colour
+    // range's Lightness comes before them too, so a range's Saturation scales the colour its
+    // Lightness made (psd-tools' adjustments/huesaturation_rgb.psd, where ranges set both).
+    let lc = range_lightness(c.map(lighten), range_l);
     let (hh, ss, ll) = rgb_to_hsl(lc);
     let hh = (hh + hue / 360.0).rem_euclid(1.0);
     if hdr {
@@ -84,7 +130,8 @@ pub fn hdr_saturation_factor(s: f32) -> f32 {
     (65280 / 255u32.saturating_sub(steps).max(1)).min(32767) as f32 / 256.0
 }
 
-/// A colour range's Lightness, applied after the master edits. It moves each channel towards the
+/// A colour range's Lightness, applied after the master Lightness and before the hue and
+/// saturation edits ([`hue_saturation_in`]). It moves each channel towards the
 /// pixel's brightest channel when raised and towards its darkest when lowered, not towards white
 /// or black: Blues +50 turns (0, 29, 115) into (57, 71, 115), Blues -50 turns (102, 128, 204) into
 /// (102, 115, 153) (measured in Photoshop 27.11).
@@ -292,11 +339,12 @@ pub fn selective_color_weights(c: [f32; 3]) -> [f32; 9] {
 }
 
 /// Photoshop Selective Color: each range shifts the cyan, magenta and yellow ink (1 − R, G, B) by
-/// its percentage, plus its black percentage on every ink, weighted by how much the colour belongs
-/// to the range. Relative mode scales the shift by the ink already present (so it can't tint pure
-/// white). Absolute mode scales it by the room the ink has: adding ink by min(1, 2 × (1 − ink)),
-/// removing it by min(1, 2 × ink), so Neutrals Cyan +50 darkens red 64 by 32, not 64 (all 72
-/// absolute range × ink cases within 1 level of Photoshop 27.11).
+/// its percentage `a` combined with its black percentage `k` as a + k + a·k (Black compounds with
+/// the ink: Cyan +50 with Black +50 acts as +125 %), weighted by how much the colour belongs to the
+/// range. Relative mode scales the shift by the ink already present (so it can't tint pure white).
+/// Either way the shift is then clamped to what the ink can take, −ink … 1 − ink, so Neutrals Cyan
+/// +50 darkens red 64 by 32, not 64, and +100 by 64 rather than to black (measured on Photoshop
+/// 27.11 and 22.4.3, #13448).
 pub fn selective_color(c: [f32; 3], relative: bool, adj: &[[f32; 4]; 9]) -> [f32; 3] {
     let w = selective_color_weights(c);
     let mut delta = [0.0f32; 3];
@@ -307,14 +355,12 @@ pub fn selective_color(c: [f32; 3], relative: bool, adj: &[[f32; 4]; 9]) -> [f32
         let a = adj[r].map(|v| v / 100.0);
         for i in 0..3 {
             let ink = 1.0 - c[i];
-            let d = a[i] + a[3];
-            let d = if relative {
-                d * ink
-            } else if d > 0.0 {
-                d * (2.0 * (1.0 - ink)).min(1.0)
-            } else {
-                d * (2.0 * ink).min(1.0)
-            };
+            let d = a[i] + a[3] + a[i] * a[3];
+            let d = if relative { d * ink } else { d };
+            // `max` then `min` rather than `clamp`: never panics, even on an out-of-range pixel.
+            // The bounds always contain 0, so a superwhite or negative (32-bit) pixel with
+            // all sliders at 0 is left alone.
+            let d = d.max((-ink).min(0.0)).min((1.0 - ink).max(0.0));
             delta[i] += d * wr;
         }
     }
@@ -361,17 +407,13 @@ pub fn vibrance_px(c: [f32; 3], v: f32, s: f32, transfer: Transfer, hi: f32) -> 
 /// Weights of the grey Photoshop's Vibrance › Saturation desaturates to (R, G; blue has none).
 pub const VIBRANCE_GREY: [f32; 2] = [0.288, 0.712];
 
-/// Positive Vibrance's saturation boost, fitted to the measurements (see [`vibrance_lin`]).
-pub const VIBRANCE_BOOST: [f32; 7] = [0.5001, 0.0887, 0.4374, 0.7573, -0.8113, 0.5154, 2.8026];
+/// Positive Vibrance fit from the colour and slider sweeps in #26731. The shader receives
+/// the three ordinary shadow coefficients followed by the four skin coefficients.
+pub const VIBRANCE_BOOST: [f32; 7] = [1.87, 1.59, 0.42, 1.459, 1.826, 0.626, 0.299];
 
-/// The Vibrance slider (`v` in [-1, 1]) on a linear-light pixel. With `t = 1 - min/max` (HSV
-/// saturation) and `V = max`:
-/// - below 0 (`a = -v`): `t' = t (1 - a/4) (1 - a + a t (1 + t) / 2)` and
-///   `V' = V - a t (1 - t) (2 - t + t²) V (1 - V)`; exact (0.2/255 mean) except in the deepest
-///   shadows (`V` under 0.05), which Photoshop desaturates less.
-/// - above 0: `V' = V + v/4 t (1 - t) (2 - t + t²) V (1 - V)` (exact) and a saturation boost that
-///   grows as `t` and `V` fall, damped on reds and skin (HSV hue 0–30°, fading out by 45° and in
-///   from 300°): a fit, 0.4 (+10) to 5 (+100) /255 off on average.
+/// Legacy Vibrance (`v` in [-1, 1]) keeps linear-light HSV hue. The saturation fit (#26731)
+/// tapers the boost at both grey and full saturation, blending in a gentler curve for skin.
+/// Negative Vibrance rolls off the remaining saturation in the deepest shadows (V < 1/16).
 pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -379,16 +421,21 @@ pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
         return c;
     }
     let t = 1.0 - mn / mx;
-    let shape = t * (1.0 - t) * (2.0 - t + t * t) * mx * (1.0 - mx).max(0.0);
+    let x = 1.0 - t;
+    let z = (1.0 - mx).max(0.0);
+    let shape = t * x * (2.0 - t + t * t) * mx * z;
     let (t2, v2) = if v < 0.0 {
         let a = -v;
-        (t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0), mx - a * shape)
+        let shadow = (1.0 - mx * 16.0).max(0.0);
+        let reduced = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        (reduced * (1.0 + v * shadow * shadow), mx - a * shape)
     } else {
-        let [c0, c1, p, q, r0, ra, rt] = VIBRANCE_BOOST;
+        let [gain, falloff, depth, skin_gain, skin_bias, skin_depth, skin_chroma] = VIBRANCE_BOOST;
         let w = vibrance_skin(hsv_hue(c, mx, mn));
-        let a = v * (1.0 - w) + 0.64 * v.powf(1.6) * w;
-        let boost = (c0 * a + c1 * a * a) * t.powf(p) * (1.0 - t).powf(q) * ((r0 + ra * a + rt * (1.0 - t)) * (1.0 - mx).max(0.0)).exp();
-        ((t * (1.0 + boost)).min(1.0), mx + v / 4.0 * shape)
+        let ordinary = 0.85 * t + x * (0.14 + z * (0.17 + v * (gain - falloff * t + depth * z)));
+        let skin = 0.83 * t + x * (t * (skin_gain * v - skin_bias) + z * (skin_depth * v + skin_chroma * t));
+        let boost = (ordinary + w * (skin - ordinary)).max(0.0);
+        ((t + v * t * x * boost).min(1.0), mx + v / 4.0 * shape)
     };
     let m2 = v2 * (1.0 - t2);
     let k = (v2 - m2) / (mx - mn);
@@ -484,3 +531,7 @@ fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
     };
     [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
 }
+
+#[cfg(test)]
+#[path = "vibrance_positive_results_tests.rs"]
+mod vibrance_positive_results_tests;

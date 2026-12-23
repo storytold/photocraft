@@ -342,7 +342,7 @@ fn a_shift_click_erase_to_history_line_commits_its_live_pixels_unsmoothed() {
         // The Pencil tip's line runs between the clicked pixels' centres.
         let c = if mode == "pencil" { 0.5 } else { 0.0 };
         assert_eq!(ends, vec![[40.0 + c, 30.0 + c], [100.0 + c, 60.0 + c]], "{mode}");
-        assert_eq!(p["smoothing"], json!(0.0), "{mode}: {p}");
+        assert_eq!(p["smoothing"], json!(false), "{mode}: {p}");
         assert!(p["brush"].is_object(), "{mode}: the brush from the press: {p}");
         assert!(app.retouch_from_live, "{mode}: the release took the live pixels instead of rendering the line again");
         // The line reaches the click: the source is painted back at its far end.

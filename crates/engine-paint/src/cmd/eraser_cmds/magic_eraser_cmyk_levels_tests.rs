@@ -1,7 +1,7 @@
-//! #18066: in CMYK 8-bit documents, `paint.magicEraser` compares naive RGB triples built directly
-//! from the stored ink levels (`R = ⌊(255 − C)·(255 − K)/255 + 0.5⌋`, G with M, B with Y) with the
-//! RGB Spread distance, rather than profiling CMYK to sRGB. RGB, Grayscale, Lab and CMYK 16-bit
-//! documents keep today's behaviour.
+//! #18066 / #19760: in CMYK 8-bit documents, `paint.magicEraser` compares naive RGB triples built
+//! directly from the stored ink levels (`R = ⌊(255 − C)·(255 − K)/255 + 0.5⌋`, G with M, B with Y)
+//! with the halved-pairs distance, rather than profiling CMYK to sRGB. RGB, Grayscale, Lab and
+//! CMYK 16-bit documents keep today's behaviour.
 
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Size};
@@ -41,12 +41,13 @@ fn naive_rgb([c, m, y, k]: [u8; 4]) -> [i32; 3] {
     [ch(c), ch(m), ch(y)]
 }
 
-fn naive_spread_matches(patch: [u8; 4], seed: [u8; 4], tol: i32) -> bool {
+fn naive_halved_pairs_matches(patch: [u8; 4], seed: [u8; 4], tol: i32) -> bool {
     let p = naive_rgb(patch);
     let s = naive_rgb(seed);
-    let d = [p[0] - s[0], p[1] - s[1], p[2] - s[2]];
-    let spread = d.iter().fold(0, |a, &v| a.max(v)) - d.iter().fold(0, |a, &v| a.min(v));
-    spread <= tol
+    let largest = [0, 1, 2].into_iter().map(|c| (p[c] - s[c]).abs()).max().unwrap_or(0);
+    let half = |rgb: [i32; 3], i: usize, j: usize| (rgb[i] - rgb[j]).div_euclid(2);
+    let max_pair = [(0, 1), (1, 2), (2, 0)].into_iter().map(|(i, j)| (half(p, i, j) - half(s, i, j)).abs()).max().unwrap_or(0);
+    largest <= tol && max_pair <= tol.div_euclid(2)
 }
 
 #[test]
@@ -94,6 +95,31 @@ fn cmyk8_measured_boundaries_around_seed_100_80_60_40() {
 }
 
 #[test]
+fn cmyk8_t50_opposite_cyan_magenta_boundary_erases_d30_and_keeps_d32() {
+    let seed = [100, 80, 60, 40];
+    // #19760: naive RGB is (131,148,164) for the seed and (105,173,164) for C+30, M-30.
+    // Spread sees (-26, +25, 0) -> 51 > 50 and wrongly keeps it; halved pairs sees |-34 - (-9)| = 25 <= 25 and erases it.
+    let patches_t50 = [
+        seed,
+        [130, 50, 60, 40], // C+30, M-30 -> erased
+        [132, 48, 60, 40], // C+32, M-32 -> kept
+    ];
+    let mut s = patch_doc(ColorMode::Cmyk, SampleType::U8, &patches_t50);
+    s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 50, "contiguous": false, "antiAlias": false})).unwrap();
+    assert_eq!(erased_flags(&s, patches_t50.len()), vec![true, true, false], "T 50 C+d / M-d boundary");
+
+    // Also guard the T 20 C+d / M-d boundary measured in #18066: d=12 erased, d=14 kept.
+    let patches_t20 = [
+        seed,
+        [112, 68, 60, 40], // C+12, M-12 -> erased
+        [114, 66, 60, 40], // C+14, M-14 -> kept
+    ];
+    let mut s20 = patch_doc(ColorMode::Cmyk, SampleType::U8, &patches_t20);
+    s20.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 20, "contiguous": false, "antiAlias": false})).unwrap();
+    assert_eq!(erased_flags(&s20, patches_t20.len()), vec![true, true, false], "T 20 C+d / M-d boundary");
+}
+
+#[test]
 fn cmyk8_random_inks_around_60_150_30_90_match_naive_triple_rule_at_t12_and_t33() {
     let seed = [60u8, 150, 30, 90];
     let mut patches = vec![seed];
@@ -118,8 +144,8 @@ fn cmyk8_random_inks_around_60_150_30_90_match_naive_triple_rule_at_t12_and_t33(
         let mut s = patch_doc(ColorMode::Cmyk, SampleType::U8, &patches);
         s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": tol, "contiguous": false, "antiAlias": false})).unwrap();
         let got = erased_flags(&s, patches.len());
-        let want: Vec<bool> = patches.iter().map(|&p| naive_spread_matches(p, seed, tol)).collect();
-        assert_eq!(got, want, "T {tol}: erased set matches naive RGB triple + Spread rule with 0 misses");
+        let want: Vec<bool> = patches.iter().map(|&p| naive_halved_pairs_matches(p, seed, tol)).collect();
+        assert_eq!(got, want, "T {tol}: erased set matches naive RGB triple + HalvedPairs rule with 0 misses");
     }
 }
 
@@ -143,15 +169,17 @@ fn rgb_grayscale_lab_and_cmyk16_keep_todays_behaviour() {
     let cmyk = [seed, [130, 50, 60, 40], [100, 125, 60, 40], [146, 34, 60, 40]];
     let mut s16 = patch_doc(ColorMode::Cmyk, SampleType::U16, &cmyk);
     assert_largest_channel_witness(&s16, 33);
-    assert!(!naive_spread_matches(cmyk[1], seed, 33));
+    assert!(!naive_halved_pairs_matches(cmyk[1], seed, 33));
     assert!(naive_rgb(cmyk[2]).into_iter().zip(naive_rgb(seed)).any(|(sample, base)| (sample - base).abs() > 33));
     s16.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 33, "contiguous": false, "antiAlias": false})).unwrap();
     assert_eq!(erased_flags(&s16, cmyk.len()), [true, true, true, false], "profiled CMYK 16-bit");
 
-    let lab = [[128, 128, 128], [128, 150, 128], [128, 164, 128]];
+    // Lab is no longer on today's rendered-RGB route: #18067 compares its stored levels with the
+    // Spread distance (`magic_eraser_lab_levels_tests`). The opposite changes of 12 are 12 away by
+    // the largest channel but 24 apart by Spread, so tolerance 20 separates the two metrics.
+    let lab = [[128, 128, 128], [128, 138, 118], [128, 140, 116]];
     let mut s = patch_doc(ColorMode::Lab, SampleType::U8, &lab);
-    assert_largest_channel_witness(&s, 43);
-    s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 43, "contiguous": false, "antiAlias": false})).unwrap();
+    s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 20, "contiguous": false, "antiAlias": false})).unwrap();
     assert_eq!(erased_flags(&s, lab.len()), [true, true, false], "Lab");
 
     let mut gray = patch_doc(ColorMode::Grayscale, SampleType::U8, &[[128], [134], [151]]);

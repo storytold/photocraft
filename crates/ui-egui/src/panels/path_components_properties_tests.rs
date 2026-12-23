@@ -90,6 +90,24 @@ fn a_selected_component_shows_its_box() {
     assert_eq!((field(&h, "Width"), field(&h, "Height"), field(&h, "X position"), field(&h, "Y position")), (200.0, 200.0, 100.0, 300.0), "the square's box");
 }
 
+/// #25385: a pixel layer beside a type layer shows No Properties, but a selected component of the saved path keeps its box.
+#[test]
+fn a_selected_component_shows_its_box_on_a_no_properties_selection() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let pixels = app.session.active().unwrap().active_layer.unwrap().0;
+    let text = app.run("type.create", json!({"x": 20, "y": 560, "text": "Hello"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": text, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": pixels, "mode": "add"})).unwrap();
+    app.ui.selected_path = Some(SAVED.into());
+    app.ui.tool = Tool::PathSelection;
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 0, "No Properties without a selected component");
+    click(&mut h, [100.0, 400.0]);
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2, "both layers stay selected");
+    assert_eq!((field(&h, "Width"), field(&h, "Height"), field(&h, "X position"), field(&h, "Y position")), (200.0, 200.0, 100.0, 300.0), "the square's box");
+}
+
 #[test]
 fn editing_the_fields_moves_or_scales_only_the_selected_component_in_one_step() {
     let mut h = harness();

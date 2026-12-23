@@ -27,7 +27,7 @@ fn harness(extras: &[&str]) -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.ui.tool = Tool::Brush;
     let mut ready = false;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
             if !ready {
                 egui_extras::install_image_loaders(ui.ctx());
@@ -134,4 +134,16 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
     press(&mut h, edit, PointerButton::Primary);
     assert!(customize_open(&h), "Edit Toolbar… opens Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Count, "and selects nothing");
+}
+
+#[test]
+fn escape_closes_the_flyout() {
+    let mut h = harness(&["Frame", "Count"]);
+    let (at, _) = button(&h, EDIT);
+    press(&mut h, at, PointerButton::Secondary);
+    assert!(!rows(&h).is_empty(), "the right click opens the flyout");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(rows(&h).is_empty(), "Escape closes it");
+    assert!(!customize_open(&h), "and opens nothing");
 }

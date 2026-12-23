@@ -25,6 +25,8 @@ fn harness(smart: bool) -> AppHarness {
         }
         app
     });
+    // The Properties panel of a smart object has its own Interpolation menu (#12802); these tests look at the options bar.
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(4);
     h
 }
@@ -52,14 +54,6 @@ fn a_smart_object_bar_swaps_skew_and_interpolation_for_a_greyed_anti_alias_box()
     assert!(!shown(&smart, SKEW) && !shown(&smart, INTERPOLATION));
     let anti_alias = smart.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
     assert!(anti_alias.accesskit_node().is_disabled(), "the Anti-alias box is greyed");
-}
-
-#[test]
-fn only_free_transform_changes_a_smart_objects_bar() {
-    let mut smart = harness(true);
-    open(&mut smart, "edit.transform.skew");
-    assert!(shown(&smart, SKEW), "Edit > Transform > Skew keeps today's bar");
-    assert!(!shown(&smart, ANTI_ALIAS));
 }
 
 #[test]

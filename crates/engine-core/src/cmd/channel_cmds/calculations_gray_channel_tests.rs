@@ -48,7 +48,8 @@ fn result_samples(s: &Session, result: &Value, kind: &str) -> [f32; 4] {
     let surface = match kind {
         "newChannel" => &doc.channels[result["channel"].as_u64().unwrap() as usize].surface,
         "selection" => doc.selection.as_ref().unwrap(),
-        "newDocument" => doc.layers[0].surface().unwrap(),
+        // A Multichannel document whose one channel stores the result as ink (#14515).
+        "newDocument" => return samples(&doc.channels[0].surface).map(|v| 1.0 - v),
         _ => panic!("unknown result kind"),
     };
     samples(surface)

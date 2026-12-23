@@ -24,7 +24,15 @@ fn at_minimum(size: [u32; 2], zoom_in: bool, scrubby: bool) -> Harness<'static, 
         app
     });
     h.run_steps(4);
-    zoom_out_command(&mut h, 40);
+    let doc = Size::new(f64::from(size[0]), f64::from(size[1]));
+    let minimum = ZoomScheme::PHOTOSHOP.min(doc);
+    for _ in 0..40 {
+        if near(h.state().current_zoom(), minimum) {
+            break;
+        }
+        zoom_out_command(&mut h, 1);
+    }
+    assert!(near(h.state().current_zoom(), minimum), "View > Zoom Out reaches {minimum}, got {}", h.state().current_zoom());
     h
 }
 

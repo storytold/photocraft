@@ -21,14 +21,29 @@ use super::option_cells;
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
 
-/// The kind a stroke paints: the dropdown's entry, or the first offered one when the document's
-/// colour mode or bit depth greys it.
+fn stored_kind(app: &PhotocraftApp) -> &'static str {
+    ab::entry_of(&app.ui.tool_options.adjustment_brush_kind).map_or(ab::DEFAULT_KIND, |entry| entry.kind)
+}
+
+/// The first offered entry is still used for the task bar and the legacy fallback cases.
 pub fn kind(app: &PhotocraftApp) -> &'static str {
-    let stored = ab::entry_of(&app.ui.tool_options.adjustment_brush_kind).map_or(ab::DEFAULT_KIND, |e| e.kind);
+    let stored = stored_kind(app);
     match app.session.active() {
+        Some(_) if ab::offered_now(&app.session, stored) => stored,
         Some(st) => ab::offered_kind(stored, st.doc.mode, st.doc.depth),
         None => stored,
     }
+}
+
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_doc::{ColorMode, SampleType};
+
+    let st = app.session.active()?;
+    let (mode, depth) = (st.doc.mode, st.doc.depth);
+    let stored = stored_kind(app);
+    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
@@ -39,7 +54,9 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
         return;
     }
     app.ui.tool_options.adjustment_brush_followed = active;
-    if let Some(k) = ab::active_kind(&app.session) {
+    // Light is the one kind that may be unusable here: a Brightness/Contrast layer without a mask in 8 or 16 bit
+    // RGB can't be painted and Light can't make a layer there, so the chosen adjustment stays.
+    if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
 }
@@ -75,6 +92,42 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
 /// Brush with its button on.
 pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
+}
+
+/// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
+/// press paints nothing, so it costs no history state and the button stays on. False for another
+/// tool, another key or the button off, which leave the press to today's stroke.
+pub fn alt_click(app: &mut PhotocraftApp, mods: craft::keymap::Mods, at: [f64; 2]) -> bool {
+    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app, mods) {
+        return false;
+    }
+    // Off the image or over transparency the Eyedropper leaves both swatches alone and says nothing.
+    if let Some([r, g, b]) = alt_pick(app, at)
+        && let Err(e) = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}))
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+/// What that ⌥-click reads: the targeted mask's value at the pixel under the pointer, else the
+/// colour under the Eyedropper's own Sample and Sample Size settings.
+fn alt_pick(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3]> {
+    if crate::canvas::paint_target(app) != serde_json::json!("mask") {
+        return crate::canvas::sampling::eyedropper_color(app, at);
+    }
+    let value = {
+        let st = app.session.active()?;
+        let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
+        // The mask surface answers its default value anywhere, also on the pasteboard.
+        if !st.doc.bounds().contains(x, y) {
+            return None;
+        }
+        let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
+        mask.surface.sample_channel(x, y, 0)
+    };
+    value.is_finite().then_some([value, value, value])
 }
 
 /// The rectangle a "Choose an object" drag spans, from its first point to its last, in document
@@ -117,6 +170,13 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         return false;
     }
     follow_active_layer(app);
+    if unavailable_kind(app).is_some() {
+        crate::dialogs::alerts::alert(
+            app,
+            tl!("Could not complete your request because the tool has an unavailable adjustment type selected for the current image mode."),
+        );
+        return true;
+    }
     let choose = app.ui.tool_options.adjustment_brush_choose_object;
     let mut p = json!({
         "kind": kind(app),
@@ -170,11 +230,19 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
     true
 }
 
+/// Whether the dropdown offers `kind`: in the active document, else as in an 8 bit RGB one.
+fn offered(app: &PhotocraftApp, kind: &str) -> bool {
+    match app.session.active() {
+        Some(_) => ab::offered_now(&app.session, kind),
+        None => ab::enabled_in(kind, photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8),
+    }
+}
+
 /// The Adjustment dropdown's rows: the entries in their groups, those the document can't take greyed.
-fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleType) -> Vec<Entry<&'static str>> {
+fn kind_entries(app: &PhotocraftApp) -> Vec<Entry<&'static str>> {
     let mut rows = Vec::new();
     for e in ENTRIES.iter() {
-        rows.push(Entry::new(e.kind, tl!(e.label).to_owned()).enabled(ab::enabled_in(e.kind, mode, depth)));
+        rows.push(Entry::new(e.kind, tl!(e.label).to_owned()).enabled(offered(app, e.kind)));
         if e.separator_after {
             rows.push(Entry::separator());
         }
@@ -184,11 +252,10 @@ fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleTy
 
 /// The Adjustment dropdown named `name`, over the tool's kind: the options bar's and the task bar's.
 /// Choosing an entry is no history state; a greyed entry can't be picked.
-fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str) {
-    let (mode, depth) = app.session.active().map_or((photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8), |st| (st.doc.mode, st.doc.depth));
-    let entries = kind_entries(mode, depth);
-    let picked = Select::new(name.to_owned(), Bind::given(kind(app)), &entries).show(ui).events.committed().copied();
-    if let Some(k) = picked.filter(|k| ab::enabled_in(k, mode, depth)) {
+fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str, selected: &'static str) {
+    let entries = kind_entries(app);
+    let picked = Select::new(name.to_owned(), Bind::given(selected), &entries).show(ui).events.committed().copied();
+    if let Some(k) = picked.filter(|k| offered(app, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
 }
@@ -212,7 +279,8 @@ pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
 /// object" and the brush size, then the ⋯ menu. All three are the options bar's own state, so a
 /// change in one bar shows in the other. Returns whether it showed.
 pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !task_bar_eligible(app) {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    if !task_bar_eligible(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -239,7 +307,8 @@ pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) ->
 
 fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     follow_active_layer(app);
-    kind_select(ui, app, tl!("Adjustment"));
+    let selected = kind(app);
+    kind_select(ui, app, tl!("Adjustment"), selected);
     // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
     ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
         .icon(IconId::new("square-dashed-mouse-pointer"))
@@ -265,7 +334,8 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         return false;
     }
     follow_active_layer(app);
-    kind_select(ui, app, tl!("Adjustment:"));
+    let selected = unavailable_kind(app).unwrap_or_else(|| kind(app));
+    kind_select(ui, app, tl!("Adjustment:"), selected);
     let modes = [
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
@@ -363,9 +433,17 @@ mod adjustment_brush_task_bar_tests;
 mod adjustment_brush_choose_object_tests;
 
 #[cfg(test)]
+#[path = "../adjustment_brush_choose_object_keys_tests.rs"]
+mod adjustment_brush_choose_object_keys_tests;
+
+#[cfg(test)]
 #[path = "../adjustment_brush_choose_rect_tests.rs"]
 mod adjustment_brush_choose_rect_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_entry_tests.rs"]
+mod adjustment_brush_greyed_entry_tests;

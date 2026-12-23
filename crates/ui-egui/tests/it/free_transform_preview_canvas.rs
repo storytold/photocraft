@@ -70,6 +70,9 @@ fn setup(h: &mut Harness) {
             .expect("paint");
         app.sync_views();
         app.ui.extras.rulers = false;
+        // The drag's value readout sits at the pointer's top right (#18999), over the samples taken beside the moved
+        // box: these tests look at the canvas, so it stays off.
+        app.run("prefs.set", json!({"values": {"tools.showTransformationValues": "never"}})).expect("readout off");
     }
     control(h, "ui.set", json!({"tool": "move", "zoom": 1.0, "center": [200, 150]}));
     h.run_steps(3);

@@ -100,7 +100,7 @@ fn embed_all_linked_embeds_both_linked_objects_in_one_undoable_step() {
     let entries = s.active().unwrap().history.entries();
     assert_eq!(entries.len(), before + 1, "one history step");
     assert_eq!(entries.last().map(String::as_str), Some("Embed All Linked Smart Objects"));
-    assert!(!s.is_enabled("layer.smartObjects.embedAllLinked"), "nothing left to embed");
+    assert!(s.is_enabled("layer.smartObjects.embedAllLinked"), "still enabled while smart objects remain (#18462)");
 
     s.execute("edit.undo", json!({})).unwrap();
     assert!(is_linked(&s, ids[0]) && is_linked(&s, ids[1]) && !is_linked(&s, ids[2]));
@@ -109,17 +109,22 @@ fn embed_all_linked_embeds_both_linked_objects_in_one_undoable_step() {
 }
 
 #[test]
-fn embed_all_linked_with_no_linked_object_is_an_error_not_a_panic() {
+fn embed_all_linked_with_no_smart_object_is_an_error_and_with_only_embedded_adds_a_step() {
     let mut s = crate::session();
     assert!(!s.is_enabled("layer.smartObjects.embedAllLinked"), "no document");
     assert!(s.execute("layer.smartObjects.embedAllLinked", json!({})).is_err());
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     painted_layer(&mut s, 1.0);
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    assert!(!s.is_enabled("layer.smartObjects.embedAllLinked"), "only embedded objects");
+    assert!(!s.is_enabled("layer.smartObjects.embedAllLinked"), "no smart object");
     let before = s.active().unwrap().history.entries().len();
     assert!(s.execute("layer.smartObjects.embedAllLinked", json!({})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), before);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert!(s.is_enabled("layer.smartObjects.embedAllLinked"), "enabled with an embedded smart object (#18462)");
+    let before = s.active().unwrap().history.entries().len();
+    let r = s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap();
+    assert_eq!(r["embedded"], json!([]));
+    assert_eq!(s.active().unwrap().history.entries().len(), before + 1);
 }
 
 #[test]

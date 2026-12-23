@@ -1,6 +1,7 @@
 use craft::behavior::PixelSize;
 use egui::{Color32, ColorImage};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use photocraft_geom::Rect;
 
 use super::*;
@@ -107,6 +108,27 @@ fn a_plane_and_ok_paste_in_one_step() {
     let (x, y) = hm.apply(0.5, 0.35);
     assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "{:?}", l.rgba(x as i32, y as i32));
     assert!(l.rgba(230, 20)[0] < 0.5, "outside the plane");
+}
+
+// The OK button, not only the automation surface's commit, runs the command: the app holds OK, so the workspace must
+// file it for `take` instead of closing with it (#25005).
+#[test]
+fn the_ok_button_pastes_onto_the_plane() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    let before = h.state().session.active().unwrap().history.past_len();
+    h.get_by_label("OK").click();
+    h.run_steps(6);
+    let app = h.state();
+    assert!(app.vanishing.is_none(), "OK closed the workspace");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "OK is one history step");
+    let l = committed(app, layer, false);
+    let hm = VpPlane { corners: [[70.0, 60.0], [170.0, 60.0], [220.0, 150.0], [20.0, 150.0]] }.homography().unwrap();
+    let (x, y) = hm.apply(0.5, 0.35);
+    assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "the paste landed on the plane: {:?}", l.rgba(x as i32, y as i32));
 }
 
 #[test]
@@ -306,4 +328,191 @@ fn ok_paints_the_layer_the_workspace_was_opened_on() {
             assert!(close(*p, done.rgba(x, y)), "({x}, {y}) newLayer={new_layer}");
         }
     }
+}
+
+/// Ticks the jobs (as each frame does) until `done` holds, with the passes that show a workspace given back.
+fn tick_until(h: &mut Harness<'static, Box<PhotocraftApp>>, done: impl Fn(&PhotocraftApp) -> bool) {
+    let ctx = h.ctx.clone();
+    for _ in 0..400 {
+        crate::jobs_ui::tick(h.state_mut(), &ctx);
+        if done(h.state()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+}
+
+/// OK as a background job (#210): the workspace closes while the job runs; returns the job.
+fn ok_as_job(h: &mut Harness<'static, Box<PhotocraftApp>>) -> photocraft_engine::jobs::JobId {
+    let before = h.state().vanishing_committing.len();
+    ok(h);
+    let committing = &h.state().vanishing_committing;
+    assert_eq!(committing.len(), before + 1, "OK started a background job");
+    committing[before].job
+}
+
+#[test]
+fn a_cancelled_vanishing_point_job_gives_the_workspace_back() {
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    copy_red_square(&mut app);
+    let steps = app.session.active().unwrap().history.past_len();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    set(&mut h, json!({"clone": [{"source": [100, 120], "points": [[90, 80], [96, 80]], "size": 12}]}));
+    let fields = describe(h.state()).expect("Vanishing Point is open");
+    let job = ok_as_job(&mut h);
+    // Cancelled before the result is polled, so it never lands whatever the worker has done.
+    assert!(h.state_mut().session.cancel_job(job));
+    h.state_mut().session.join_cancelled_jobs();
+    tick_until(&mut h, |app| app.vanishing.is_some());
+    assert!(h.state().vanishing.is_some(), "the workspace comes back after the cancel");
+    assert_eq!(describe(h.state()), Some(fields), "the same planes, paste and strokes, ready to retry");
+    assert!(source(&h).stamp_preview().is_some(), "the strokes show again");
+    assert!(h.state().vanishing_committing.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "nothing applied");
+}
+
+#[test]
+fn a_finished_vanishing_point_job_lands_as_one_step_and_stays_closed() {
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    copy_red_square(&mut app);
+    let steps = app.session.active().unwrap().history.past_len();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    ok_as_job(&mut h);
+    tick_until(&mut h, |app| app.vanishing_committing.is_empty());
+    assert!(h.state().vanishing_committing.is_empty(), "the job ended");
+    assert!(h.state().vanishing.is_none(), "a landed commit does not reopen the workspace");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
+fn a_commit_on_another_document_keeps_the_first_commits_session() {
+    // One pending slot: a commit on B replaced A's session, so A's failed or cancelled job had nothing to give back.
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    copy_red_square(&mut app);
+    let a_doc = app.session.active().unwrap().doc.id;
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    let a_fields = describe(h.state()).expect("Vanishing Point is open on A");
+    let a_job = ok_as_job(&mut h);
+
+    // Document B, with its own commit (the clipboard still holds the red square).
+    h.state_mut().session.execute("file.new", json!({"width": 240, "height": 160, "depth": 16})).unwrap();
+    h.state_mut().session.execute("layer.new.layer", json!({})).unwrap();
+    h.state_mut().session.execute("edit.fill", json!({"color": "#4080c0"})).unwrap();
+    h.state_mut().sync_views();
+    let ctx = h.ctx.clone();
+    begin(h.state_mut(), &ctx).unwrap();
+    h.run_steps(4);
+    set(&mut h, json!({"planes": [full_plane()]}));
+    let b_fields = describe(h.state()).expect("Vanishing Point is open on B");
+    assert_ne!(a_fields["planes"], b_fields["planes"]);
+    let b_job = ok_as_job(&mut h);
+    assert_eq!(h.state().vanishing_committing.len(), 2, "both sessions are held");
+
+    // Back on A, its job is cancelled: A's own session comes back, B's stays held until its job ends.
+    let a_index = h.state().session.documents().iter().position(|st| st.doc.id == a_doc).unwrap();
+    assert!(h.state_mut().session.set_active(a_index));
+    h.state_mut().sync_views();
+    assert!(h.state_mut().session.cancel_job(a_job));
+    h.state_mut().session.join_cancelled_jobs();
+    tick_until(&mut h, |app| app.vanishing.is_some());
+    let fields = describe(h.state()).expect("A's workspace comes back after the cancel");
+    assert_eq!(fields, a_fields);
+    assert!(h.state().vanishing_committing.iter().all(|c| c.job != a_job), "A's entry is gone");
+    // B's job ends (landed or not): its entry goes too.
+    tick_until(&mut h, |app| app.vanishing_committing.is_empty());
+    assert!(h.state().vanishing_committing.iter().all(|c| c.job != b_job), "B's entry goes when its job ends");
+}
+
+#[test]
+fn a_retried_commit_pastes_the_image_its_workspace_showed() {
+    // The workspace given back after a cancel showed the clipboard image it opened with, but OK pasted whatever the
+    // clipboard held by then: a copy made in another document while the job ran.
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    copy_red_square(&mut app);
+    let (a_doc, layer) = {
+        let st = app.session.active().unwrap();
+        (st.doc.id, st.active_layer.unwrap())
+    };
+    let steps = app.session.active().unwrap().history.past_len();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    let job = ok_as_job(&mut h);
+
+    // Document B copies a green square while A's job runs.
+    let s = &mut h.state_mut().session;
+    s.execute("file.new", json!({"width": 240, "height": 160, "depth": 16})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap();
+    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let a_index = s.documents().iter().position(|st| st.doc.id == a_doc).unwrap();
+    assert!(s.set_active(a_index));
+    h.state_mut().sync_views();
+
+    assert!(h.state_mut().session.cancel_job(job));
+    h.state_mut().session.join_cancelled_jobs();
+    tick_until(&mut h, |app| app.vanishing.is_some());
+    assert!(h.state().vanishing.is_some(), "the workspace comes back after the cancel");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "nothing applied");
+
+    // Retry: the paste is the red square the workspace showed, and the clipboard keeps the green one.
+    ok_as_job(&mut h);
+    tick_until(&mut h, |app| app.vanishing_committing.is_empty());
+    let app = h.state();
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "the retry landed");
+    let l = committed(app, layer, false);
+    let hm = VpPlane { corners: [[70.0, 60.0], [170.0, 60.0], [220.0, 150.0], [20.0, 150.0]] }.homography().unwrap();
+    let (x, y) = hm.apply(0.4, 0.35);
+    let px = l.rgba(x as i32, y as i32);
+    assert!(px[0] > 0.9 && px[1] < 0.1, "the original red image, not the newer green copy: {px:?}");
+    let clip = app.session.clipboard.as_ref().expect("the clipboard keeps the newer copy");
+    let b = clip.surface.content_bounds();
+    assert!(clip.surface.rgba(b.x0, b.y0)[1] > 0.9, "{:?}", clip.surface.rgba(b.x0, b.y0));
+    assert!(app.session.vanishing_paste.is_none(), "the captured image was taken");
+}
+
+#[test]
+fn reopened_on_a_same_size_document_the_workspace_reads_the_new_layer() {
+    // The canvas keeps its textures between sessions, keyed by size and revision: a new session whose pictures counted
+    // from 0 again showed the last document's layer, and its paste and stamp previews (photocraft#26181).
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let stroke = json!({"source": [60, 60], "points": [[120, 80], [124, 80], [128, 80]], "size": 12, "hardness": 80});
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()], "tool": "stamp", "clone": [stroke.clone()]}));
+    let a = source(&h);
+    let a_revisions = [a.image().revision(), a.paste().expect("a paste").revision(), a.stamp_preview().expect("a stamp preview").revision()];
+    let ctx = h.ctx.clone();
+    crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, VP, &json!({"cancel": true})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().vanishing.is_none(), "Cancel closed the workspace");
+
+    // A new document of the same size, filled another colour.
+    let s = &mut h.state_mut().session;
+    s.execute("file.new", json!({"width": 240, "height": 160, "depth": 16})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    h.state_mut().sync_views();
+    begin(h.state_mut(), &ctx).unwrap();
+    h.run_steps(4);
+    set(&mut h, json!({"planes": [full_plane()], "tool": "stamp", "clone": [stroke.clone()]}));
+    let b = source(&h);
+    assert_eq!(a.image().size(), b.image().size());
+    let b_revisions = [b.image().revision(), b.paste().expect("a paste").revision(), b.stamp_preview().expect("a stamp preview").revision()];
+    for (picture, (was, is)) in ["layer", "paste", "stamp preview"].iter().zip(a_revisions.into_iter().zip(b_revisions)) {
+        assert_ne!(was, is, "the {picture} picture does not repeat the last session's revision");
+    }
+    assert!(b.image().damage(a_revisions[0]).is_none(), "a display of the last session's layer reads the new one whole");
+    let mut out = ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+    b.image().read(PixelRect::new(5, 5, 6, 6), 1, &mut out);
+    assert!(close(out.pixels[0].to_array(), [0.0, 1.0, 0.0, 1.0]), "the new layer: {:?}", out.pixels[0]);
 }

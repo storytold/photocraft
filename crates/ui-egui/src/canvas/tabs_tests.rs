@@ -192,7 +192,12 @@ fn tiled_document_titles_follow_individual_views() {
         let canvas = canvases.iter().find(|(i, _)| *i == 0).unwrap().1;
         let close = tiled_control(&h, Role::Button, &format!("Close {name}")).expect("close is available in the tile");
         assert!(cell.contains_rect(title.rect()) && cell.contains_rect(close.rect()), "title and close stay inside the tile at {width} points");
-        let zoom = h.query_all_by_label("50%").find(|n| cell.contains_rect(n.rect())).expect("the edited document's tile shows its own zoom");
+        let zoom = h
+            .query_all_by_role(Role::SpinButton)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Zoom") && cell.contains_rect(n.rect()))
+            .expect("the edited document's tile has its own zoom field");
+        let value = zoom.accesskit_node().value().map(|value| value.to_string()).unwrap_or_default();
+        assert!(value.starts_with("50"), "the edited document's tile shows its own zoom: {value}");
         assert!(title.rect().bottom() <= canvas.top() && zoom.rect().top() >= canvas.bottom(), "chrome is outside its canvas");
         assert!(matches!(app.drop_to(&h.ctx, Some(title.rect().center())), crate::file_open::DropTo::Window));
         assert_eq!(h.state().ui.views[1].zoom, original, "the other tile keeps its zoom");

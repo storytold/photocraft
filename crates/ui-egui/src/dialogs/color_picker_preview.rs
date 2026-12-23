@@ -17,7 +17,7 @@ use photocraft_geom::Rect;
 use serde_json::Value;
 
 use crate::PhotocraftApp;
-use crate::color_picker_ui::{PickTarget, hex};
+use crate::color_picker_ui::PickTarget;
 
 /// The commands previewed: the text colour (`type_tool::open_color_picker`) and a gradient fill
 /// layer's colour stop (`gradient_ui::edit_stop_color`). Only commands that edit the active
@@ -58,11 +58,11 @@ pub(crate) fn owns(target: &PickTarget) -> bool {
 /// picker still shows its `opening` colour (nothing to preview) or its params name no target layer.
 fn preview_params(target: &PickTarget, picked: &PickedColor, opening: Option<&PickedColor>) -> Option<(&'static str, Value)> {
     let command = command_of(target)?;
-    let color = hex(picked.color.to_rgb_array());
-    if opening.is_some_and(|o| hex(o.color.to_rgb_array()) == color) {
+    let PickTarget::Command { params, domain, .. } = target else { return None };
+    let color = domain.color_value(picked.color);
+    if opening.is_some_and(|o| domain.color_value(o.color) == color) {
         return None;
     }
-    let PickTarget::Command { params, .. } = target else { return None };
     let mut params = params.as_object()?.clone();
     // Without named layers the command falls back to the session's selected layers, which the
     // throwaway preview session doesn't share: it would show another layer than OK recolours.
@@ -71,7 +71,7 @@ fn preview_params(target: &PickTarget, picked: &PickedColor, opening: Option<&Pi
     }
     // The preview is a throwaway session: it has no typing session to merge into.
     params.remove("coalesce");
-    params.insert("color".into(), Value::String(color));
+    params.insert("color".into(), color);
     Some((command, Value::Object(params)))
 }
 
@@ -96,6 +96,13 @@ fn target_layers(params: &Value) -> Vec<LayerId> {
 /// The bounds of `layers` in `doc` (empty when none has pixels yet).
 fn layer_area(doc: &Document, layers: &[LayerId]) -> Rect {
     layers.iter().filter_map(|id| doc.layer(*id)?.surface()).fold(Rect::EMPTY, |r, s| r.union(&s.tile_bounds()))
+}
+
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the colour of the previewed
+/// picker on top.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<crate::color_picker_ui::ShownKey> {
+    let dialog = crate::color_picker_ui::top(app).filter(|id| crate::color_picker_ui::target(app, *id).is_some_and(owns))?;
+    crate::color_picker_ui::shown_key(app, dialog)
 }
 
 /// The document to draw while a previewed Color Picker is the top dialog: a copy with the picked

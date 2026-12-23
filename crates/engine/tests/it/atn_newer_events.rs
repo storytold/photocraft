@@ -548,7 +548,8 @@ fn artboard_target_only_form_keeps_existing_native_group_behavior() {
     assert_eq!(s.active().unwrap().doc, before);
 }
 
-/// A conversion selects its result, so a following Delete cannot remove another selected layer.
+/// A conversion selects its result, so a following Delete cannot remove another selected layer. The other
+/// selected layer goes into the new board with the group (#14560), so it is deleted with the board.
 #[test]
 fn artboard_from_group_replaces_the_previous_layer_selection() {
     let mut s = artboard_fixture();
@@ -561,9 +562,9 @@ fn artboard_from_group_replaces_the_previous_layer_selection() {
     load(&mut s, &file("artboardFromLayerGroupEvent", Descriptor::new("null").with("null", target())));
     play(&mut s);
     assert_eq!(s.active().unwrap().selected_layers(), vec![group]);
-    s.execute("layer.delete", json!({})).unwrap();
-    assert!(s.active().unwrap().doc.layer(id).is_some());
-    assert!(s.active().unwrap().doc.layer(group).is_none());
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(group).and_then(Layer::children).is_some_and(|c| c.iter().any(|l| l.id == id)), "the other selected layer is in the board");
+    assert!(doc.layers.iter().all(|l| l.id != id));
 }
 
 /// A missing custom color means White; an explicit white color remains Custom through save/load.
@@ -881,23 +882,22 @@ fn active_text(s: &Session) -> &photocraft_doc::TextLayer {
 }
 
 #[test]
-fn type_default_events_save_then_restore_changed_styles() {
+fn type_default_events_save_then_load_named_styles() {
     for explicit in [false, true] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
         s.execute("type.create", json!({"text": "Hi", "size": 14})).unwrap();
-        assert!(s.type_defaults.is_none());
+        s.execute("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 28}, "fromSelection": false, "apply": false})).unwrap();
+        let styled = s.active().unwrap().doc.clone();
         load_targeted(&mut s, "textSaveDefaultTypeStyles", "type.saveDefaultTypeStyles", explicit);
         play(&mut s);
-        assert_eq!(s.type_defaults.as_ref().unwrap().0.size_pt, 14.0);
-        s.execute("type.setStyle", json!({"size": 28})).unwrap();
-        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 28.0);
-        let before = s.active().unwrap().doc.clone();
+        assert_eq!(s.active().unwrap().doc, styled);
+        s.execute("type.characterStyle.delete", json!({"id": styled.text_styles.character[0].id})).unwrap();
+        assert!(s.active().unwrap().doc.text_styles.character.is_empty());
         load_targeted(&mut s, "textLoadDefaultTypeStyles", "type.loadDefaultTypeStyles", explicit);
         play(&mut s);
-        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 14.0);
-        assert!(s.undo());
-        assert_eq!(s.active().unwrap().doc, before);
+        assert_eq!(s.active().unwrap().doc.text_styles.character, styled.text_styles.character);
+        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 14.0, "the text keeps its size");
     }
 }
 

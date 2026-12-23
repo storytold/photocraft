@@ -91,3 +91,16 @@ not paused, import admission counts the tile pixels of a file against RAM plus t
 (`spill::scratch_capacity`: the free space above the reserve, within the Scratch Size Limit);
 decode buffers, conversion copies and merged planes still need RAM. With spilling off or
 paused, and on the web, the RAM-only limits apply unchanged.
+
+## Headless commands
+
+`photocraft-cli info`, `convert`, `run`, `batch`, `serve`, and `mcp --headless`
+accept `--scratch-dir DIR`. Pass an existing local directory with room for
+scratch files. PhotoCraft configures it before opening files and keeps it for
+the lifetime of the invocation. If the directory cannot be used at startup,
+the command reports the error. An omitted flag preserves the usual CLI startup.
+
+The argument is supplied by the local operator. It gives remote clients no
+additional read or write roots. Scratch storage can take eligible tile bytes
+from a PSD import. Decode buffers and other non-spillable memory still have
+to fit in RAM, and the existing high-memory approval still applies.

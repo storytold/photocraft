@@ -18,7 +18,7 @@
 //! composite). A Smart Object layer is never painted into: its fill goes to a new layer above it, with
 //! the option on or off, and the smart object keeps its content (#12555).
 
-use super::content_aware_move::{Target, replace};
+use super::content_aware_move::{Target, replace_weighted};
 use super::patch::coverage;
 use super::{
     Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleLayers, Session, Stroke, Surface, Value, alpha_index, bad, clamp_samples,
@@ -108,7 +108,7 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
         reject_huge_stroke(CMD, &stroke)?;
         return Ok((vec![stroke], Vec::new(), id));
     };
-    const ENTRY: &str = "each `strokes` entry is a point list or {\"points\", \"size\"?, \"hardness\"?, \"spacing\"?, \"subtract\"?}";
+    const ENTRY: &str = "each `strokes` entry is a point list or {\"points\", \"size\"?, \"hardness\"?, \"spacing\"?, \"pressureSize\"?, \"subtract\"?}";
     let list = list.as_array().ok_or_else(|| bad(CMD, ENTRY))?;
     if list.is_empty() {
         return Err(bad(CMD, "`strokes` is empty"));
@@ -123,7 +123,7 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
         let mut subtract = false;
         match entry {
             // A stroke drawn with another brush than the rest (the waiting strokes of Remove after
-            // each stroke off keep the size, hardness and spacing each was drawn with).
+            // each stroke off keep the size, hardness, spacing and pressure-size choice).
             Value::Object(e) => {
                 let points = e.get("points").ok_or_else(|| bad(CMD, ENTRY))?;
                 o.insert("points".into(), points.clone());
@@ -131,6 +131,9 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
                     if let Some(v) = e.get(k) {
                         o.insert(k.into(), v.clone());
                     }
+                }
+                if e.get("pressureSize").is_some_and(|v| !v.is_boolean()) {
+                    return Err(bad(CMD, "`pressureSize` must be true or false"));
                 }
                 // A `subtract` that is no boolean is a malformed entry: an error, never a guess.
                 subtract = match e.get("subtract") {
@@ -143,7 +146,8 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
                 o.insert("points".into(), points.clone());
             }
         }
-        let (stroke, layer) = parse_brush(s, &one, CMD)?;
+        let (mut stroke, layer) = parse_brush(s, &one, CMD)?;
+        stroke.brush.pressure_size = super::queued_remove_pressure_size(stroke.brush.pressure_size, entry);
         reject_huge_stroke(CMD, &stroke)?;
         if subtract {
             subtracts.push(stroke);
@@ -273,9 +277,23 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
     Ok(Some((Region { rect: win, ch: img.ch, data }, hole)))
 }
 
-/// The fill on a new layer above `id`: the hole's pixels (opaque where the source had no alpha),
+/// The solver needs a binary hole, but its result must respect fractional coverage (#8975).
+/// Read the selection a row at a time instead of retaining another window-sized buffer.
+fn fill_weights<'a>(hole: &'a [bool], rect: Rect, selection: Option<&'a Surface>) -> impl ExactSizeIterator<Item = f32> + 'a {
+    let width = (rect.width() as usize).max(1);
+    let mut row = vec![0.0; if selection.is_some() { width } else { 0 }];
+    hole.iter().enumerate().map(move |(i, &inside)| {
+        let Some(sel) = selection else { return f32::from(inside) };
+        if i % width == 0 {
+            sel.sample_row_strided(rect.y0 + (i / width) as i32, rect.x0, 1, 0, &mut row);
+        }
+        if inside { row[i % width].clamp(0.0, 1.0) } else { 0.0 }
+    })
+}
+
+/// The fill on a new layer above `id`: the hole's pixels at the selection's coverage,
 /// transparent elsewhere. Returns the damage and the new layer.
-fn fill_to_new_layer(doc: &mut Document, id: Option<LayerId>, out: &Region, hole: &[bool]) -> Result<(Rect, LayerId)> {
+fn fill_to_new_layer(doc: &mut Document, id: Option<LayerId>, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<(Rect, LayerId)> {
     let base = doc.pixel_format();
     let fmt = PixelFormat::new(base.mode, base.sample, true);
     let n = fmt.channels();
@@ -283,16 +301,16 @@ fn fill_to_new_layer(doc: &mut Document, id: Option<LayerId>, out: &Region, hole
     if out.ch != n && out.ch != colours {
         return Err(EngineError::Other("internal error: the fill's channels don't match the document".into()));
     }
-    let mut data = vec![0.0f32; hole.len().saturating_mul(n)];
-    for ((dst, src), m) in data.chunks_exact_mut(n).zip(out.data.chunks_exact(out.ch)).zip(hole) {
-        if !*m {
+    let mut data = vec![0.0f32; weights.len().saturating_mul(n)];
+    for ((dst, src), weight) in data.chunks_exact_mut(n).zip(out.data.chunks_exact(out.ch)).zip(weights) {
+        if weight <= 0.0 {
             continue;
         }
         for (d, s) in dst.iter_mut().zip(src.iter().take(colours)) {
             *d = *s;
         }
         if let Some(a) = dst.last_mut() {
-            *a = if out.ch == n { src.last().copied().unwrap_or(1.0) } else { 1.0 };
+            *a = src.get(colours).copied().unwrap_or(1.0) * weight;
         }
     }
     let mut l = Layer::raster(result_layer_name(doc), fmt);
@@ -324,6 +342,7 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         true,
         {
             let p = p.clone();
+            let doc = doc.clone();
             move |ctx| {
                 ctx.progress(0.0, label);
                 let mut work = (*doc).clone();
@@ -332,9 +351,10 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |s, filled| {
             let Some((out, hole)) = filled else { return Ok(json!({"changed": false})) };
+            let weights = fill_weights(&hole, out.rect, doc.selection.as_ref());
             if new_layer {
                 let (damage, nid) = s.edit(HISTORY, |doc, active| {
-                    let r = fill_to_new_layer(doc, id, &out, &hole)?;
+                    let r = fill_to_new_layer(doc, id, &out, weights)?;
                     *active = Some(r.1);
                     Ok(r)
                 })?;
@@ -349,7 +369,7 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 return Ok(edits);
             }
-            let damage = s.edit(HISTORY, |doc, _| replace(doc, Target { id, all_layers: false }, &p, &out, &hole))?;
+            let damage = s.edit(HISTORY, |doc, _| replace_weighted(doc, Target { id, all_layers: false }, &p, &out, weights))?;
             s.hint_damage(damage);
             Ok(json!({ "damage": damage_json(damage) }))
         },

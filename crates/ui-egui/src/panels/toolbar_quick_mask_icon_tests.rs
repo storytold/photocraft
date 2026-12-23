@@ -10,6 +10,8 @@ use super::{PhotocraftApp, QUICK_MASK};
 use crate::input::shortcut_dispatch::tests::app_harness;
 
 const LABEL: &str = "Edit in Quick Mask Mode";
+/// The button's name while the document is in Quick Mask (#19870).
+const EXIT: &str = "Exit Quick Mask Mode";
 const MASKED: &str = "Color marks masked areas";
 const SELECTED: &str = "Color marks selected areas";
 
@@ -39,7 +41,7 @@ fn icon_texture(shape: &Shape, button: Rect, found: &mut Vec<(f32, Glyph)>) {
 /// trusts a glyph that only overlaps the button; the footer rects at a normal panel size are pinned by
 /// `toolbar_add_image_slot_tests::the_footer_buttons_keep_their_own_rects_beside_the_rail`.)
 fn glyph(h: &Harness<'_, Box<PhotocraftApp>>, pressed: Toggled, description: Option<&str>) -> Glyph {
-    let button = h.get_by_role_and_label(Role::Button, LABEL);
+    let button = h.get_by_role_and_label(Role::Button, if pressed == Toggled::True { EXIT } else { LABEL });
     assert_eq!(button.accesskit_node().toggled(), Some(pressed));
     assert_eq!(button.accesskit_node().description().as_deref(), description);
     let mut found = Vec::new();
@@ -86,7 +88,7 @@ fn the_quick_mask_glyph_tracks_color_indicates_and_the_active_document() {
     h.run_steps(3);
     assert_eq!(glyph(&h, Toggled::True, Some(SELECTED)), selected);
 
-    h.get_by_role_and_label(Role::Button, LABEL).click();
+    h.get_by_role_and_label(Role::Button, EXIT).click();
     h.run_steps(3);
     assert_eq!(glyph(&h, Toggled::False, None), off);
 }

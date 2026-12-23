@@ -1,9 +1,11 @@
-//! Double-clicking the Rotate View icon in the Hand slot runs Reset View (#18744).
+//! Double-clicking the Rotate View icon in the Hand slot runs Reset View (#18744), and the Rotate View options bar's
+//! Rotation Angle field keeps -180 as typed (#18740).
 
 use super::*;
-use egui::{Modifiers, PointerButton};
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// Use 60 Hz frames so two clicks fall inside the double-click interval.
 fn harness(documents: usize) -> Harness<'static, Box<PhotocraftApp>> {
@@ -99,5 +101,35 @@ fn hand_and_zoom_keep_their_double_click_actions() {
         } else {
             assert_eq!(view.zoom, 1.0, "Zoom shows actual pixels");
         }
+    }
+}
+
+/// The options bar's Rotation Angle field.
+fn angle_field<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Rotation Angle"))
+        .expect("the Rotation Angle field")
+}
+
+/// Types `text` into the Rotation Angle field and commits it with Enter, then lets the canvas show the new view.
+fn type_angle(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
+    angle_field(h).click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+}
+
+/// #18740: the field clamps to -180..180, and the view must not fold the -180 end back to 180, in the view or in
+/// the value the field shows.
+#[test]
+fn typed_rotation_angles_keep_both_ends_of_the_range() {
+    let mut h = harness(1);
+    for (typed, kept) in [("-180", -180.0), ("180", 180.0), ("-200", -180.0), ("200", 180.0)] {
+        type_angle(&mut h, typed);
+        assert_eq!(h.state().ui.views[0].rotation, kept, "typed {typed}: the view's rotation");
+        assert_eq!(angle_field(&h).accesskit_node().numeric_value(), Some(f64::from(kept)), "typed {typed}: the field's value");
     }
 }

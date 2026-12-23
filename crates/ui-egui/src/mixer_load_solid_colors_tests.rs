@@ -55,7 +55,8 @@ fn with_it_on_alt_click_loads_the_colour_under_the_hotspot_and_the_next_stroke_p
     tool_event(&mut app, ToolEvent::Move { x: 500.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: 500.0, y: 100.0 }, Modifiers::NONE);
     let st = app.session.active().unwrap();
-    let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(450, 100);
+    // At the press: the tool's 10 % Smoothing leaves a quick two-sample stroke short of its end.
+    let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(400, 100);
     let [r, g, b, a] = level(px);
     assert!((r - 30).abs() <= 2 && (g - 180).abs() <= 2 && (b - 60).abs() <= 2 && a >= 250, "stroke painted {:?}", level(px));
 }

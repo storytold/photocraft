@@ -17,7 +17,8 @@ use craft::ui::dialog::{DialogResult, StartupStage};
 use serde_json::Value;
 
 use crate::PhotocraftApp;
-use crate::prefs_ui::shortcuts::{draft_keymap, import_options, kys_text, profiles_of, queue_import, save_keys};
+use crate::prefs_ui::shortcuts::{draft_keymap, import_options, kys_text, profiles_of, queue_import, save_keys, say_dropped_tool_keys};
+use photocraft_engine::prefs::drop_invalid_tool_keys;
 
 /// Preferences › `dialogs` key that records the first-launch offer (an [`OfferRecord`]: the source
 /// and whether it was imported), so it is made once.
@@ -57,7 +58,7 @@ pub fn offer(app: &mut PhotocraftApp) {
         return;
     }
     let Some((source, text)) = live_set(app) else { return };
-    let set = match kys::read(&text) {
+    let mut set = match kys::read(&text) {
         Ok(set) => set,
         Err(e) => {
             remember(app, &OfferRecord::new(&source, false));
@@ -65,6 +66,8 @@ pub fn offer(app: &mut PhotocraftApp) {
         }
     };
     let keymap = draft_keymap(app);
+    // A tool's key that is not a letter A-Z is not offered (#14308); the answer says which ones were left out.
+    drop_invalid_tool_keys(&mut set, &keymap, &import_options(&Default::default()));
     match ImportOffer::prepare(&source, &set, &keymap, &import_options(&Default::default()), None) {
         Ok(offer) => app.framework.dialogs.enqueue(StartupStage::Offer, offer),
         Err(no) => {
@@ -92,8 +95,10 @@ fn answered(app: &mut PhotocraftApp, answer: OfferAnswer) {
     }
     // The plan is made again from the file and the preferences: the hosted prompt keeps no plan after it answers, and
     // nothing has changed the bindings since it was offered.
-    let applied = kys::read(&text).map_err(|e| e.to_string()).and_then(|set| {
+    let mut dropped = Vec::new();
+    let applied = kys::read(&text).map_err(|e| e.to_string()).and_then(|mut set| {
         let mut keymap = draft_keymap(app);
+        dropped = drop_invalid_tool_keys(&mut set, &keymap, &import_options(&Default::default()));
         let offer = ImportOffer::prepare(&source, &set, &keymap, &import_options(&Default::default()), None).map_err(|_| "nothing to import".to_owned())?;
         offer.plan.apply(&mut keymap);
         let profiles = profiles_of(app.session.prefs());
@@ -104,6 +109,7 @@ fn answered(app: &mut PhotocraftApp, answer: OfferAnswer) {
         Ok(done) => done,
         Err(e) => return not_imported(app, &e),
     };
+    say_dropped_tool_keys(app, &dropped);
     let id = crate::notices::post(
         app,
         "Keyboard shortcuts imported",

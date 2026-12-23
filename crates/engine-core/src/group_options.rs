@@ -50,6 +50,11 @@ impl GroupOptions {
         Ok(Self { name, color, blend, opacity })
     }
 
+    /// The Mode the params asked for, if any (for greying checks before the edit).
+    pub(crate) fn blend(&self) -> Option<BlendMode> {
+        self.blend
+    }
+
     /// Sets the mode, opacity and colour of a new `group`. With `tag_layers` a colour also reaches
     /// every layer inside it, as Layer › Layer Color does on a group; without it only the group takes
     /// the colour and the layers keep their own tags, as Group from Layers does (#18279). "No Color"
@@ -207,9 +212,9 @@ mod tests {
         assert_eq!(top(&s).last(), Some(&g3));
     }
 
-    /// A group added inside a clipping mask (⌘-click under a clipped layer, or a plain New Group
-    /// on the base) joins the mask, as in Photoshop: the clipped layers keep their base and stay
-    /// visible, and nothing needs recompositing.
+    /// A group added under a clipped layer (⌘-click / `position: "below"`) joins the clipping
+    /// mask, while a plain New Group on the base goes above the clipping stack unclipped (#25796):
+    /// in both cases the clipped layers keep their base and nothing needs recompositing.
     #[test]
     fn a_group_added_inside_a_clipping_mask_joins_it() {
         let (mut s, a, b) = session();
@@ -219,12 +224,12 @@ mod tests {
         assert_eq!(top(&s)[1..], [a, g, b]);
         assert!(layer(&s, g).clipped, "under a clipped layer the group is clipped too");
         assert_eq!(s.active().unwrap().last_damage, Some(photocraft_geom::Rect::EMPTY), "B still clips to A");
-        // On the base itself: the new group goes between A and its clipped layers.
+        // On the base itself: a plain New Group goes above the clipping stack, unclipped (#25796).
         s.undo();
         s.execute("layer.select", json!({"layer": a.0})).unwrap();
         let g = id(s.execute("layer.new.group", json!({})).unwrap());
-        assert_eq!(top(&s)[1..], [a, g, b]);
-        assert!(layer(&s, g).clipped);
+        assert_eq!(top(&s)[1..], [a, b, g]);
+        assert!(!layer(&s, g).clipped);
         // Outside a clipping mask nothing changes.
         s.execute("layer.select", json!({"layer": b.0})).unwrap();
         let g = id(s.execute("layer.new.group", json!({})).unwrap());
@@ -236,6 +241,10 @@ mod tests {
         let (mut s, a, b) = session();
         s.execute("layer.select", json!({"layer": a.0})).unwrap();
         s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+        let before = (doc(&s).clone(), s.active().unwrap().revision, steps(&s));
+        let err = s.execute("layer.groupLayers", json!({"layer": a.0, "opactiy": 50})).unwrap_err().to_string();
+        assert!(err.contains("unknown parameter `opactiy`"), "{err}");
+        assert_eq!((doc(&s).clone(), s.active().unwrap().revision, steps(&s)), before);
         for cmd in ["layer.new.group", "layer.new.groupFromLayers", "layer.groupLayers"] {
             let mut bad = vec![
                 json!({"name": 7}),

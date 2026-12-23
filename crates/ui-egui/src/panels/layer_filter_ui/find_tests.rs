@@ -5,6 +5,7 @@ use craft::layers::ui::filter::FilterBy;
 use egui::vec2;
 use egui_kittest::Harness;
 use photocraft_doc::LayerId;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -110,4 +111,20 @@ fn engine_execute_sets_the_panel_filter_too() {
     assert_eq!(listed(&h), ["LinkB", "LinkA"]);
     assert_eq!(selected(&h), [], "the filter hides \"Other\" (#10879) and selects none of the matches");
     assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
+}
+
+#[test]
+fn an_action_step_sets_the_panel_filter_as_the_menu_command_does() {
+    // #13157: playback ran the step in the engine only, so the panel kept its filter and the
+    // hidden "Other" stayed selected.
+    let mut h = harness();
+    h.state_mut().ui.layer_filter.by = FilterBy::Kind;
+    let step = photocraft_engine::actions_cmds::ActionStep::new("select.findLayers", json!({"name": "link"}));
+    h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Find", vec![step])).unwrap();
+    let played = h.state_mut().run("actions.play", json!({"action": "Find"})).unwrap();
+    h.run_steps(4);
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!((h.state().ui.layer_filter.by, h.state().ui.layer_filter.name.as_str()), (FilterBy::Name, "link"));
+    assert_eq!(listed(&h), ["LinkB", "LinkA"]);
+    assert_eq!(selected(&h), [], "the filter hides \"Other\", which is deselected");
 }

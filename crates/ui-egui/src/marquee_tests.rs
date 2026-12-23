@@ -325,12 +325,15 @@ fn close_dialogs(app: &mut PhotocraftApp) {
 }
 
 /// Photoshop's "Could not use the move tool because the layer is locked." when a Move-tool drag
-/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: the Background with no
+/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: a Background below another layer with no
 /// selection, a position-locked layer; a plain click says nothing, and the drag never starts.
 #[test]
-fn move_on_the_background_without_a_selection_shows_photoshops_lock_message() {
+fn move_on_a_background_below_another_layer_shows_photoshops_lock_message() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;

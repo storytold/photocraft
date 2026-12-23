@@ -42,6 +42,16 @@ use super::{
 
 const CMD: &str = "paint.contentAwareMove";
 
+/// Photoshop's alert when the selection covers only transparent pixels and Sample All Layers is off.
+pub(super) const REFUSAL_EMPTY: &str = "Could not use the Content-Aware Move tool because the selected area is empty.";
+/// Photoshop's alert when the target layer's pixels are locked.
+pub(super) const REFUSAL_LOCKED: &str = "Could not use the Content-Aware Move tool because the layer is locked.";
+/// Photoshop's alert when the target layer (or a group around it, including a hidden Background) is hidden.
+pub(super) const REFUSAL_HIDDEN: &str = "Could not use the Content-Aware Move tool because the target layer is hidden.";
+/// Photoshop's alert for an Indexed Color document. Bitmap, Duotone and Multichannel keep today's path.
+pub(super) const REFUSAL_INDEXED: &str =
+    "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
 /// Largest selection, in pixels of its bounding box (as the Patch Tool's). Each fill window is the
 /// selection plus a margin; at this size one window holds about 37 M pixels and the completion's
 /// working set stays within a few GB.
@@ -186,6 +196,33 @@ fn resample(src: &Region, inv: &Homography, rect: Rect) -> Region {
     out
 }
 
+/// [`resample`] for the colour of the content's edge band: the colour channels are weighted by `alpha` (channel index
+/// `alpha`, if any) while they mix, then divided by the mixed alpha, so a partly transparent pixel takes no colour from
+/// the hidden RGB of the transparent pixels around it. Opaque content gives what [`resample`] gives.
+fn resample_straight(src: &Region, inv: &Homography, rect: Rect, alpha: Option<usize>) -> Region {
+    let Some(a) = alpha.filter(|a| *a < src.ch) else { return resample(src, inv, rect) };
+    let n = src.ch;
+    let mut weighted = Region { rect: src.rect, ch: n, data: src.data.clone() };
+    for px in weighted.data.chunks_exact_mut(n) {
+        let k = px[a];
+        for (c, v) in px.iter_mut().enumerate() {
+            if c != a {
+                *v *= k;
+            }
+        }
+    }
+    let mut out = resample(&weighted, inv, rect);
+    for px in out.data.chunks_exact_mut(n) {
+        let k = px[a];
+        for (c, v) in px.iter_mut().enumerate() {
+            if c != a {
+                *v = if k > 0.0 { *v / k } else { 0.0 };
+            }
+        }
+    }
+    out
+}
+
 /// Which pixels of `rect` the content of `area` covers once mapped (`inv`: destination to source, nearest): the shape
 /// [`landed_mask`] samples a full-coverage selection through, without building that coverage.
 fn mapped_area_mask(area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
@@ -247,6 +284,9 @@ fn plan_unchecked(s: &Session, p: &Value, margin: i32) -> Result<Plan> {
     }
     let dest = landing(map.as_ref(), area, (dx, dy), canvas)?;
     let all_layers = flag(p, "sampleAllLayers", false) && targets_pixels(p);
+    // Before any fill starts: an unusable pixel target is an alert, and nothing is recorded.
+    // A mask, channel, smart object or adjustment target is not one of the measured cases.
+    refuse_unusable(&d.doc, p, id, sel, area)?;
     Ok(Plan { target: Target { id, all_layers }, canvas, area, offset: (dx, dy), map, dest, mode, structure, color, margin })
 }
 
@@ -318,6 +358,58 @@ fn any_selected(sel: &Surface, rect: Rect) -> bool {
             return true;
         }
         y = band.y1;
+    }
+    false
+}
+
+/// The four measured refusals for a pixel-layer target. Anything else (a mask or channel, a smart
+/// object, an adjustment, Bitmap, Duotone, Multichannel) keeps today's behaviour.
+fn refuse_unusable(doc: &Document, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect) -> Result<()> {
+    if !targets_pixels(p) {
+        return Ok(());
+    }
+    let Some(id) = id else { return Ok(()) };
+    let Some(layer) = doc.layer(id) else { return Ok(()) };
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return Ok(());
+    }
+    if doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err(EngineError::Other(REFUSAL_INDEXED.into()));
+    }
+    if !doc.path_of(id).is_some_and(|path| doc.shown_at(&path)) {
+        return Err(EngineError::Other(REFUSAL_HIDDEN.into()));
+    }
+    let locks = doc.effective_locks(id);
+    if locks.pixels || locks.all {
+        return Err(EngineError::Other(REFUSAL_LOCKED.into()));
+    }
+    // Sample All Layers reads the composite, so an empty active layer is not a refusal.
+    if !flag(p, "sampleAllLayers", false) && !selection_holds_pixels(layer, sel, area) {
+        return Err(EngineError::Other(REFUSAL_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Whether any selected pixel of `layer` has opacity. A format with no alpha is opaque. Read a
+/// strip of rows at a time and stop at the first one, so a large selection over opaque pixels
+/// (the usual case, also for every settled preview) reads only its first rows.
+fn selection_holds_pixels(layer: &photocraft_doc::Layer, sel: &Surface, area: Rect) -> bool {
+    const STRIP_ROWS: i32 = 64;
+    let Some(surf) = layer.surface() else { return true };
+    let Some(ai) = alpha_index(&surf.format()) else { return true };
+    let n = surf.channels().max(1);
+    let mut y = area.y0;
+    while y < area.y1 {
+        let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(STRIP_ROWS).min(area.y1));
+        let data = surf.read_region(strip);
+        let found = coverage(sel, strip)
+            .iter()
+            .enumerate()
+            .any(|(i, c)| *c > 0.0 && i.checked_mul(n).and_then(|b| b.checked_add(ai)).and_then(|idx| data.get(idx)).is_some_and(|a| *a > 0.0));
+        if found {
+            return true;
+        }
+        y = strip.y1;
     }
     false
 }
@@ -516,30 +608,35 @@ pub(super) fn read(doc: &mut Document, t: Target, p: &Value, rect: Rect) -> Resu
 /// should show there). With the transparency lock, alpha is kept and transparent pixels stay as
 /// they are. Returns the written rectangle. Shared with the Remove Tool.
 pub(super) fn replace(doc: &mut Document, t: Target, p: &Value, out: &Region, mask: &[bool]) -> Result<Rect> {
+    replace_weighted(doc, t, p, out, mask.iter().map(|&m| f32::from(m)))
+}
+
+/// Remove can replace a fraction of a pixel at a soft selection edge. Move and Patch
+/// already blended their results and pass only zero or one.
+pub(super) fn replace_weighted(doc: &mut Document, t: Target, p: &Value, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<Rect> {
     let (surf, lock) = crate::channel_cmds::target_surface(doc, t.id, p)?;
     let fmt = surf.format();
     let a = alpha_index(&fmt);
     let rect = out.rect;
     let mut px = surf.read_region(rect);
     let n = out.ch;
-    if px.len() != out.data.len() || mask.len() * n != px.len() {
+    if n != fmt.channels() || px.len() != out.data.len() || weights.len() * n != px.len() {
         return Err(EngineError::Other("internal error: fill buffers disagree in size".into()));
     }
-    for ((dst, src), m) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(mask) {
-        if !*m {
+    let locked_alpha = a.filter(|_| lock);
+    let channels = locked_alpha.unwrap_or(n);
+    for ((dst, src), weight) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(weights) {
+        if weight <= 0.0 || locked_alpha.is_some_and(|ai| dst[ai] <= 0.0) {
             continue;
         }
-        match a.filter(|_| lock) {
-            Some(ai) => {
-                if dst.get(ai).is_some_and(|v| *v > 0.0) {
-                    for (c, (d, s)) in dst.iter_mut().zip(src).enumerate() {
-                        if c != ai {
-                            *d = *s;
-                        }
-                    }
-                }
+        if weight == 1.0 {
+            dst[..channels].copy_from_slice(&src[..channels]);
+        } else if let Some(ai) = a.filter(|_| !lock) {
+            photocraft_paint::retouch::mix_premultiplied(dst, src, ai, weight);
+        } else {
+            for (d, s) in dst.iter_mut().zip(src).take(channels) {
+                *d = *d * (1.0 - weight) + *s * weight;
             }
-            None => dst.copy_from_slice(src),
         }
     }
     surf.write_region(rect, &px);
@@ -660,6 +757,7 @@ fn land_at(
     win: Rect,
     selected: &[bool],
     content: &Region,
+    band_colour: Option<&Region>,
     avoid: &[bool],
     structure: u8,
     color: u8,
@@ -701,9 +799,49 @@ fn land_at(
     if band.iter().any(|b| *b) {
         let allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
         let opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
-        buf.data = ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+        let filled =
+            ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+        if structure >= 3 {
+            // The reference keeps part of the content through the band: all surroundings at the
+            // selection's outer edge, about 60% of the fill by 5 px in (#12592).
+            let bw = band_width(structure, side);
+            let mut depth = vec![0usize; w * h];
+            for r in 1..=bw {
+                for (d, e) in depth.iter_mut().zip(erode(w, h, selected, r)) {
+                    if e {
+                        *d = r;
+                    }
+                }
+            }
+            for (i, _) in band.iter().enumerate().filter(|(_, b)| **b) {
+                // Content that is transparent has no colour to keep, whatever its stored RGB.
+                let content_alpha = alpha.map_or(1.0, |a| content.data[i * n + a]);
+                for (c, &(g, b)) in gb.iter().enumerate() {
+                    if Some(c) != alpha {
+                        let kept = g * band_colour.unwrap_or(content).data[i * n + c] + b;
+                        buf.data[i * n + c] = blend_band(kept, filled[i * n + c], depth[i], content_alpha);
+                    } else {
+                        buf.data[i * n + c] = filled[i * n + c];
+                    }
+                }
+            }
+            clamp_samples(&fmt, &mut buf.data);
+        } else {
+            buf.data = filled;
+        }
     }
     replace(doc, t, p, &buf, selected)
+}
+
+/// How much of the fill each pixel of depth in the edge band gives up to the content: the fill's
+/// share is `1 - 0.08 * depth`, so 0.6 at the band's inner pixel (5 px in).
+const BAND_CONTENT_SHARE: f32 = 0.08;
+
+/// One colour sample of the edge band at `depth` px in from the selection's edge: the fill, with
+/// the kept content's share of it ([`BAND_CONTENT_SHARE`]) weighted by the content's alpha.
+fn blend_band(kept: f32, filled: f32, depth: usize, content_alpha: f32) -> f32 {
+    let share = (BAND_CONTENT_SHARE * depth as f32).min(1.0) * content_alpha.clamp(0.0, 1.0);
+    filled + share * (kept - filled)
 }
 
 /// The new target surface, the rectangle it changed and (Transform On Drop) the transformed
@@ -724,22 +862,32 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
     // 1. The content at its new place: the content with its original surroundings laid over the
     // window there; never sampling the content's old place.
     let win = window_within(plan.dest, plan.canvas, plan.margin);
-    let (content, moved) = match &inv {
+    let (content, band_colour, moved) = match &inv {
         None => {
             let mut content = read(doc, plan.target, p, win.translate(-dx, -dy))?;
             content.rect = win;
-            (content, mask_within(sel, win.translate(-dx, -dy), plan.area))
+            (content, None, mask_within(sel, win.translate(-dx, -dy), plan.area))
         }
         Some(inv) => {
             // Only the content and a ring around it (the colour fit's reference) matter: read
             // the source behind that, a few pixels past the area, and resample it.
             let src = mapped_bounds(inv, plan.dest.inflate(8)).intersect(&plan.area.inflate(plan.margin)).intersect(&plan.canvas);
             let src = if src.is_empty() { plan.area } else { src };
-            (resample(&read(doc, plan.target, p, src)?, inv, win), landed_mask(&cov, plan.area, inv, win))
+            let source = read(doc, plan.target, p, src)?;
+            // The edge band's colour is mixed by alpha, so transparent neighbours add none (#20993 review).
+            // Without alpha it is the content's own resample, so `land_at` uses the content.
+            let band_colour = if plan.structure >= 3 {
+                alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format())
+                    .map(|alpha| resample_straight(&source, inv, win, Some(alpha)))
+            } else {
+                None
+            };
+            (resample(&source, inv, win), band_colour, landed_mask(&cov, plan.area, inv, win))
         }
     };
     let old_place = mask(sel, win);
-    let mut damage = land_at(doc, plan.target, p, win, &moved, &content, &old_place, plan.structure, plan.color, (0.0, split), ctx, label)?;
+    let mut damage =
+        land_at(doc, plan.target, p, win, &moved, &content, band_colour.as_ref(), &old_place, plan.structure, plan.color, (0.0, split), ctx, label)?;
 
     // 2. Move: fill the place the content left (where the content didn't land on it).
     if plan.mode == Mode::Move {
@@ -1016,6 +1164,10 @@ fn run_scaled(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, scale: 
 }
 
 #[cfg(test)]
+#[path = "content_aware_move_refusal_tests.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::JobCtx;
@@ -1027,11 +1179,15 @@ mod tests {
             let b = doc.bounds();
             let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
             let fmt = surf.format();
-            let mut data = Vec::new();
+            let palette: [Vec<f32>; 17] = std::array::from_fn(|i| {
+                let v = i as f32 / 17.0;
+                photocraft_raster::from_rgba(&fmt, [v, 1.0 - v, 0.5, 1.0])
+            });
+            let mut data = Vec::with_capacity(w as usize * h as usize * fmt.channels());
             for y in b.y0..b.y1 {
                 for x in b.x0..b.x1 {
-                    let v = ((x * 7 + y * 13) % 17) as f32 / 17.0;
-                    data.extend(photocraft_raster::from_rgba(&fmt, [v, 1.0 - v, 0.5, 1.0]));
+                    let index = ((x * 7 + y * 13) % 17) as usize;
+                    data.extend_from_slice(&palette[index]);
                 }
             }
             surf.write_region(b, &data);

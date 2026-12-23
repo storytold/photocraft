@@ -31,7 +31,8 @@ fn filter_dialog_with_preview(background: bool) -> (Box<PhotocraftApp>, DialogId
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), committing: false });
+    app.filter_preview =
+        Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), pane_composite: None, fast: false, committing: false });
     (app, id)
 }
 
@@ -144,9 +145,12 @@ fn the_one_time_move_stores_owned_dialog_values_once_and_leaves_engine_read_keys
     dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": true}));
     dialogs.insert("file.export.saveForWebLegacy".into(), json!({"format": "jpeg"}));
     dialogs.insert(live_shape_prompt::PREF.into(), json!({"skip": true}));
+    dialogs.insert("layer.layerMask.doubleClick".into(), json!({"skip": true}));
 
     move_memories(&mut prefs, &host);
 
+    assert!(prefs.tools.layer_mask_double_click_answered, "a remembered layer mask answer moves to Tools");
+    assert!(Remembered::<toml::Table>::new("photocraft.layer.layerMask.doubleClick").recall(&host).is_none());
     let table = |scope: &str| Remembered::<toml::Table>::new(scope).recall(&host);
     assert_eq!(table("photocraft.filter.gaussianBlur").expect("moved").get("radius"), Some(&toml::Value::Float(4.0)));
     assert!(!table("photocraft.filter.gaussianBlur").unwrap().contains_key("preview"), "a null drops");
@@ -245,4 +249,31 @@ fn a_prompt_answer_reaches_its_own_entry_once_and_a_host_cancel_reaches_none() {
     assert!(app.framework.dialogs.confirm_by_id(&ctx, third));
     take_prompts_from(&mut app, &ctx, rows);
     assert_eq!(hits().last(), Some(&("b", PromptChoice::Cancel)));
+}
+
+/// Deliver motion and release together, as can happen between rendered frames.
+pub(super) fn fast_checkbox_drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, [start, middle, end]: [egui::Pos2; 3]) {
+    use egui::{Event, Modifiers, PointerButton};
+    h.event(Event::PointerMoved(start));
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // Queued harness events each get their own frame; raw input keeps these three together.
+    h.input_mut().events.extend([
+        Event::PointerMoved(middle),
+        Event::PointerMoved(end),
+        Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+}
+
+pub(super) fn checkbox_centers(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, labels: [&str; 3]) -> [egui::Pos2; 3] {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    labels.map(|label| {
+        h.query_all_by_role(egui::accesskit::Role::CheckBox)
+            .find(|node| node.accesskit_node().label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("missing checkbox {label}"))
+            .rect()
+            .center()
+    })
 }

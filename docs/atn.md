@@ -192,7 +192,7 @@ row; the action still adds only one Undo entry.
 | (string ID only) | smartBrushWorkspace | Select and Mask | `select.refineEdge` |
 | (string ID only) | autoCutout | Select Subject | `select.subject` |
 | `SlcC` | selectiveColor | Selective Color | `image.adjustments.selectiveColor` |
-| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom) |
+| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.layerStyle.replace` (a Set of the layer's effects), `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom) |
 | (string ID only) | adaptCorrect | Shadows/Highlights | `image.adjustments.shadowsHighlights` |
 | `Shrp` | sharpen | Sharpen | `filter.sharpen.sharpen` |
 | `ShrE` | sharpenEdges | Sharpen Edges | `filter.sharpen.sharpenEdges` |
@@ -287,8 +287,9 @@ writes `null`, `From` and `Nm  ` (only for a name that isn't blank) without them
 native step without a layer of its own frames the selected layers and writes
 `From` = the target layer, a form the recordings don't show. Another `From`, a
 repeated or extra key, or a value of another type stays a kept step; a native step
-with a layer by id, or with the group options the command passes on (colour, mode,
-opacity), refuses export.
+with a layer by id, with a width or height of its own (the dialog sends them only when
+they differ from the layers' bounds), or with the group options the command passes on
+(colour, mode, opacity), refuses export.
 
 Link Layers plays as the toggle the reference application performs (played twice on the same
 layers it links, then unlinks them; see the measurements below). Unlink is explicit and
@@ -494,6 +495,36 @@ metadata remains refused. These two rows are the implemented subset of #10723;
 the other menu recordings remain separate work. Playback reuses native history
 and rendering; this does not claim Photoshop pixel equivalence.
 
+The Layer Style dialog's OK records a Set (`setd`) whose `null` is the `Lefx` property of a
+layer (`Prpr.Lefx`, then the target layer, a layer name or a layer id) and whose `T   ` is the
+effects descriptor, the same one a PSD's `lfx2` holds. It loads as `layer.layerStyle.replace`
+with each effect as a whole snapshot, so playback replaces the layer's effects with the recorded
+ones at the recorded values (#9805). The recorded master switch on turns the layer's effects on,
+also where its Effects eye was off. A pattern Stroke or Bevel texture whose pattern only the
+pattern library holds copies it into the document, as a Pattern Overlay does. The recorded id
+is looked up first, in the document and then the library, and only then the name. Where a
+different document pattern already has the copy's id, the copy reuses the id of a document
+pattern with the same pixels, so nothing new is copied, else gets an id of its own; when that
+id is also taken by a different pattern the step stops. An enabled one whose pattern is
+installed nowhere, cannot be read or is too large to paint stops the step, as a Pattern
+Overlay's does; a switched-off one is left as recorded. (The Layer Style dialog's own edits
+keep a reference the document already resolves, and pass one installed nowhere through.) An
+unchanged step saves back as the loaded Set; an edited one writes its effects afresh. The step
+is not saved when it turns the master switch off, sets Blending Options or global light, holds
+an effect with edits on top of its snapshot (non-empty `params`), holds an effect built from
+`params` alone, without a snapshot, holds a glow with pattern paint (which the effects
+descriptor cannot hold), holds a custom contour of more than 16 points (which the effects
+descriptor writer would cut) once its effects are written afresh, or holds two effects of a
+kind the descriptor holds once. A Set with an effects scale other than 100 %, the master
+switch off, a key the effects reader does not know, a repeated key, an effect that is not a
+descriptor, an effect painted with a noise gradient, a gradient colour stop without a readable
+colour (a Foreground or Background colour stop), an effect colour that cannot be read, a
+number beyond what an effect holds, a single effect key with a present effect beside a list of
+its kind with none, or more than 256 effects stays a kept step (effects the reader skips, such
+as one marked not present, do not count), because the replayed step would draw the effects
+differently. Steps the app itself records for the
+dialog (with Blending Options) are not saved by this mapping.
+
 ### Type Create Work Path recordings
 
 Make (`Mk  ` / `make`) maps to `type.createWorkPath` when `null` is the `Path`
@@ -552,6 +583,13 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
   Explicit pixel dimensions take precedence over `percent`; a side without an explicit size
   keeps its percentage. Strict export refuses an invalid supplied percentage even when explicit
   dimensions would override it. Crop and resolution-only resizing retain their existing behavior.
+- Image Size preserves `keepPrintSize` for a resolution-only step, which its default resampler
+  implies: the descriptor has no flag for it, so Save writes the interpolation the command runs with
+  (`Intr` bicubic) beside `Rslt`, and the step reads back with resampling on instead of changing the
+  resolution alone (#11515). A resolution-only step that does not ask for keep-print-size is refused
+  when it names a resampler other than `none` (#7245); with pixel units and `resample` left out it
+  saves and reads back as `resample: "none"`, which does the same thing, and an explicit
+  `resample: "none"` still saves as `Rslt` alone (#7189).
 - Convert to Profile preserves `Dthr`, `Fltt` and `rasterizePlaced`, defaulting to false.
   `sdwM` is written as the reference application records it (-1); other values and malformed
   flags remain kept steps. Absolute intent writes `AClr`, with `AbsC` still accepted on import.
@@ -869,10 +907,24 @@ differences that do not change what a step does.
 - A loaded Gradient Fill Make or Set (`gradientLayer`) saves back as the recorded descriptor until
   it is edited. Otherwise it is written from the params: `#rrggbb` stops on 1/4096 locations and
   whole-percent midpoints; a Set also needs its transparency stops, as the event replaces the whole
-  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). A Noise gradient,
-  smoothness below 100 %, a non-classic interpolation, a transparency midpoint, a midpoint outside
+  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). On a gradient
+  recorded as Linear (`Type` Linear) `Intr` 4096 loads as Classic at `smoothness` 100 and is
+  written from it with `Type` Linear (a Set also needs its style, its midpoints and `method`
+  classic, as the command keeps the layer's own where they are missing). A Linear step without
+  `smoothness` or `method` is written without `Intr` and loads back as its stops as they are; how
+  the reference application reads a gradient without `Intr` is not measured. Other `smoothness`
+  values are not written. On other shapes, and on a step without `Type`, `Intr` 4096 loads as the
+  stops as they are, and is written for other shapes. A Noise gradient, any other
+  smoothness, a non-classic interpolation, a transparency midpoint, a midpoint outside
   5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
   Photoshop steps.
+- A recorded New Fill Layer > Gradient keeps the colours it used, as the application records them
+  (#24779): the default Foreground to Transparent becomes two stops of the foreground colour with
+  transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
+  missing `from` or `to` becomes the toolbox colour it used. The step then plays the same fill
+  whatever the toolbox colours are when it plays. Each colour is kept at the precision it was used
+  with (`#rrggbb` when that is exact, else `[r, g, b, a]`); Save writes an opaque one as 8-bit
+  values and refuses a translucent one, as a stop of the event has no alpha.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the
   Blending Options dialog's keys (`Opct`, `fillOpacity`, `Md  `, `Blnd`, the Advanced checkboxes, and
   the `Lefx` = {`Scl `} its OK records on a layer without effects) the Set is one step and saves back
@@ -926,7 +978,7 @@ children. Example stack, bottom to top: Background, L1, L2, *group end*, Gchild,
 | By name (`name`) | The layer with that name (the first match). | (supported) |
 | Target (`Ordn.Trgt`) | The active layer. | (supported) |
 | By index (`indx`) | Position in the stack above. With a Background, the Background is 0 and L1 is 1. Without one, the bottom layer is 1, and 0 fails. The group end is a position but cannot be selected: the step leaves the selection unchanged. A number past the top fails. | with Background: 0 Background, 1 L1, 2 L2, 3 (group end: no change), 4 Gchild, 5 G, 6 L3, 7 fails |
-| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without |
+| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without (supported for `select`: `{"psdId": n}`, the layer whose PSD file gave it that id; an id no layer has fails) |
 | By offset (`rele`) | Not supported for layers: every offset fails. | -3..3 all fail |
 | `Ordn.Frwr` / `Ordn.Bckw` | The next layer up / down in the stack, entering groups (group ends are skipped). | from L2: Frwr Gchild, Bckw L1 |
 | `Ordn.Frnt` / `Ordn.Back` | The top layer / the bottom layer (the Background when there is one). | L3 / Background |
@@ -966,6 +1018,29 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the
 name form today; the index, ID and ordinal forms load as kept steps.
+
+### Actions
+
+A Play Action (`Ply `) step names its target as a reference: `Actn` by child name, and the
+reference application also records `ASet` by action-set name (as a named Batch step's `Usng` does,
+see the Batch table). Load Actions keeps a cross-set qualifier as
+`actions.play {"action": child, "set": set}`, and playback resolves a qualified call inside that
+set only, by the exact name: a set holding no action of that name is an error, never the action of
+that name in another set and never an action whose name merely looks like a rename (a set holding
+only a genuine `Child 2` has no `Child`; #11523). Action names are unique in the list, so a load
+renames a child whose name another set already uses (`Child 2` for a second `Child`); it records
+the rename for the session and binds the qualified calls it can,
+those in the files loaded later and those already in the library, to the loaded name; a call
+loaded in a later session than the rename, or after the set was edited, finds no `Child` and is
+reported. A call of the loaded file's own set stays unqualified,
+following this load's renames of the child (#6806); an unqualified call (the Actions panel, a
+recorded call, an older file) still resolves by name; a `set` that is not a name, or an empty one,
+is refused rather than ignored, because falling back to the name is how a call lands in the wrong
+set. A qualified call whose set the session has not loaded is reported in `actions.load`'s
+`warnings` and fails at playback naming the set it could not find — the warning says which of the
+two is missing when the set is loaded but holds no such child. Renaming an action follows only the
+calls that reach it: a call qualified with another set that names it reaches nothing and keeps the
+name.
 
 ## Newer events (string ID only)
 
@@ -1911,6 +1986,7 @@ All four commands exist in PhotoCraft; only the `.atn` mapping is missing. Light
 - Event: `Clds` / `clouds`
 - PhotoCraft command: `filter.render.clouds`
 - Uses the current foreground and background colours; the step itself carries no colours.
+- Draws new clouds on every run, as Photoshop does: the step is saved and loaded with seed 0, which picks a fresh seed each time it plays (#11338).
 
 No parameters: the step carries an empty descriptor.
 

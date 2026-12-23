@@ -10,7 +10,10 @@
 //! interchangeable in Photoshop. The table ([`EVENTS`]) is bidirectional: a step that was
 //! imported exports to the same event. Events outside it become `actions.photoshopStep` steps,
 //! which fail at playback with the step's Photoshop name, so an action never silently skips
-//! work; tool selections and other steps with no document effect are imported switched off.
+//! work. The reserved `photocraftCommand` event carries a PhotoCraft command id and JSON
+//! parameters for library round trips; malformed instances remain verbatim
+//! `actions.photoshopStep` steps. Tool selections and other steps with no document effect are
+//! imported switched off.
 //!
 //! Layer references by name (`select` of layer "Shadow") become `{"layer": "Shadow"}`, which
 //! `commands::layer_param` resolves in whatever document the action plays on (#219). A switch
@@ -86,6 +89,7 @@ use events::{EVENTS, event_and_descriptor, event_for};
 use fields::Mapped;
 use files::{load, save};
 pub use menu_item::{MENU_ITEM, menu_item_command, menu_item_commands, menu_item_needs_settings};
+pub(crate) use steps_artboard_section::omit_recorded_artboard_name;
 pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
@@ -97,7 +101,10 @@ use steps_image::{apply_image_from, transform_to};
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
 use steps_make::make_from;
-pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION, CROP_SOURCE, crop_playback_params};
+pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION};
+/// An imported Perspective Crop step's stored settings, read as `image.perspectiveCrop` params (#18090): the
+/// desktop's interactive playback seeds its session from them.
+pub use steps_perspective_crop::{CROP_SOURCE, crop_playback_params};
 #[cfg(test)]
 use tables::{blend_label, blend_ps, channel_ref};
 
@@ -150,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Actions…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], steps, unsupported:[{action, step, event, name}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
+            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name; the file's action names are kept, also where another set has one),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], indices:[rows of the loaded actions], steps, unsupported:[{action, step, event, name}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
             enabled: always,
             run: load,
             journal: false,
@@ -160,7 +167,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Actions…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".atn file"? (else the bytes come back as base64 `data`),"set":name? (that set's actions, none for an empty New Set set; default: every action, as the set "PhotoCraft Actions"),"action":name|index? (one action),"skipUnsupported":bool=false (leave out steps with no Photoshop equivalent instead of failing)} → {set, actions:[names], steps, bytes, skipped:[{action, step, id}], path|data}"##,
+            params: r##"{"path":".atn file"? (else the bytes come back as base64 `data`),"set":name? (that set's actions, none for an empty New Set set; default: every action, as the set "PhotoCraft Actions"),"action":name|index? (one action),"skipUnsupported":bool=false (leave out steps with no Photoshop equivalent instead of storing them as PhotoCraft library events)} → {set, actions:[names], steps, bytes, skipped:[{action, step, id}], path|data}"##,
             enabled: always,
             run: save,
             journal: false,
@@ -190,7 +197,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photoshop Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"event":id,"name":str,"descriptor":base64?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save)"##,
+            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
             enabled: always,
             run: photoshop_step_run,
             journal: true,
@@ -206,6 +213,9 @@ mod caf_action_values_tests;
 
 #[cfg(test)]
 mod layer_props_tests;
+
+#[cfg(test)]
+mod layer_effects_set_tests;
 
 #[cfg(test)]
 mod layer_list_tests;
@@ -232,6 +242,9 @@ mod frame_section_tests;
 mod recorded_tools_tests;
 
 #[cfg(test)]
+mod default_gradient_fill_step_tests;
+
+#[cfg(test)]
 mod mode_change_tests;
 
 #[cfg(test)]
@@ -242,6 +255,9 @@ mod fade_step_tests;
 
 #[cfg(test)]
 mod perspective_crop_step_tests;
+
+#[cfg(test)]
+mod deleted_call_export_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

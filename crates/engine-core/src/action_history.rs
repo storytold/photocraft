@@ -2,7 +2,7 @@
 use crate::symmetry_cmds::SavedHistory;
 use crate::{EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
-use photocraft_ops::{History, LayerTarget};
+use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +14,7 @@ struct BeforeDocument {
     /// The history before the action, with the symmetry its states keep, which come back with them.
     saved: SavedHistory,
     layers: LayerTarget,
+    color_samplers: Vec<[f64; 2]>,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
@@ -29,6 +30,7 @@ impl BeforeDocument {
             doc: st.doc.clone(),
             saved: SavedHistory::of(st),
             layers: st.layer_target(),
+            color_samplers: st.color_samplers.clone(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
@@ -90,6 +92,32 @@ pub(crate) fn before_edit(s: &mut Session) {
     if let Some(st) = s.active_mut() {
         st.coalesce = None;
         st.history.begin_visibility_capture(&[]);
+    }
+}
+
+/// Every document the playing action's boundary of document `id` holds: the document before the action and the
+/// states of the history saved with it. Consolidation puts these back, so a change that is no step must be in them.
+pub(crate) fn documents(s: &Session, id: DocId) -> impl Iterator<Item = &Arc<Document>> {
+    s.action_history
+        .iter()
+        .flat_map(|group| &group.before)
+        .filter(move |before| before.id == id)
+        .flat_map(|before| std::iter::once(&before.doc).chain(before.saved.history.documents()))
+}
+
+/// Swaps each document of [`documents`] that `replacement` gives another for, as
+/// [`photocraft_ops::History::replace_documents`] does for the history itself. A replaced boundary document no longer
+/// counts as the saved one.
+pub(crate) fn replace_documents(s: &mut Session, id: DocId, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+    let Some(group) = &mut s.action_history else { return };
+    for before in group.before.iter_mut().filter(|before| before.id == id) {
+        if let Some(new) = replacement(&before.doc) {
+            before.doc = new;
+            // The file on disk still has the document as it was, so the rewritten boundary is not what was saved: the
+            // action finishing with a document equal to it must not mark the document saved.
+            before.clean = false;
+        }
+        before.saved.history.replace_documents(&replacement);
     }
 }
 
@@ -159,7 +187,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step {
+        let samplers_changed =
+            st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
@@ -168,7 +198,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            history.record(format!("Action: {}", group.name), before.doc.clone(), st.layer_target());
+            let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
+            history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
@@ -350,6 +381,11 @@ impl ActionHistoryContinuation {
             .collect();
         Self { _policy_lease: policy_lease, resumed: Arc::new(AtomicBool::new(false)), group, active, documents }
     }
+}
+
+/// Publish the completed prefix of a live-document Batch while its desktop prompt waits.
+pub(crate) fn suspend_document_history(s: &mut Session) -> Option<ActionHistoryContinuation> {
+    s.action_history.as_ref().is_some_and(|group| group.external).then(|| ActionHistoryContinuation::capture(s))
 }
 
 /// Publish the completed prefix, then release the active scope while a dialog is open.

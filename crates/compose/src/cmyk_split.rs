@@ -257,6 +257,9 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
         }
         LayerContent::Adjustment(a) => stand_in_adjustment(a, planes),
         LayerContent::Group(g) => g.children.iter_mut().for_each(|c| stand_in_layer(c, planes, depth, canvas)),
+        // A filter has no colours of its own. Only a hidden one gets here: a visible filter layer
+        // leaves this route (`layer_supported`).
+        LayerContent::Filter(_) => {}
     }
     l.effects.items.iter_mut().for_each(|e| stand_in_effect(e, planes));
 }
@@ -285,11 +288,11 @@ impl<'a> StandIn<'a> {
     /// Ready to render `rect` (effect maps built up front, as the RGB compositor does).
     fn prepare(&self, rect: Rect) {
         self.cx.set_fx_clip(rect);
-        crate::prepare_effects(&self.doc.layers, rect, &self.cx, |f| crate::in_blend_space(false, false, f));
+        crate::prepare_effects(&self.doc.layers, rect, &self.cx, |f| crate::in_blend_space(false, false, false, f));
     }
 
     fn tile(&self, rect: Rect) -> Buffer {
-        crate::in_blend_space(false, false, || {
+        crate::in_blend_space(false, false, false, || {
             let mut b = Buffer::transparent(rect);
             crate::composite_stack_at(&self.doc.layers, &mut b, &self.cx, advanced::Scope::ROOT);
             b

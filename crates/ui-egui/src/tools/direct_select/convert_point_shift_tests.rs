@@ -24,7 +24,7 @@ use crate::state::Tool;
 /// (500,350) to (700,450) smooth with in-handle (600,550), and (since the table's second handle
 /// row) an open corner path (400,100) → (600,100) whose anchor (600,100) has its in-handle at
 /// (500,200) and its out handle retracted at the anchor.
-fn app(tool: Tool) -> Box<PhotocraftApp> {
+pub(super) fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     let path = json!({"subpaths": [
@@ -44,31 +44,31 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app
 }
 
-fn work(app: &PhotocraftApp) -> photocraft_doc::vector::Path {
+pub(super) fn work(app: &PhotocraftApp) -> photocraft_doc::vector::Path {
     app.session.active().unwrap().doc.work_path.clone().unwrap()
 }
 
-fn knot(app: &PhotocraftApp, subpath: usize, k: usize) -> photocraft_doc::Knot {
+pub(super) fn knot(app: &PhotocraftApp, subpath: usize, k: usize) -> photocraft_doc::Knot {
     work(app).subpaths[subpath].knots[k]
 }
 
-fn steps(app: &PhotocraftApp) -> usize {
+pub(super) fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.entries().len()
 }
 
-fn p(x: f64, y: f64) -> Point {
+pub(super) fn p(x: f64, y: f64) -> Point {
     Point::new(x, y)
 }
 
 /// The pointer round-trips doc→screen→doc through the fit-zoomed view, so a dragged point can
 /// land a few 1e-5 off; the measured steps are a whole component apart (25 px and more), so a
 /// 1e-3 tolerance pins them exactly.
-fn close(a: Point, b: Point) -> bool {
+pub(super) fn close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3
 }
 
 /// A four-point drag with `mods` held on every event.
-fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) {
+pub(super) fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) {
     testing::press(app, from, mods);
     let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
     testing::move_to(app, mid, mods);

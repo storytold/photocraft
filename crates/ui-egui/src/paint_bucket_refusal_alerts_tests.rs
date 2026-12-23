@@ -90,8 +90,12 @@ fn a_group_inside_a_group_is_refused_once() {
     // child's.
     let mut app = app(Tool::PaintBucket);
     app.run("layer.new.group", json!({})).unwrap();
+    let outer = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.new.group", json!({})).unwrap();
     let inner = app.session.active().unwrap().active_layer.unwrap();
+    // A new group goes above an open active group (#25794), so move it in.
+    app.run("layer.moveTo", json!({"layer": inner.0, "target": outer.0, "position": "into"})).unwrap();
+    app.run("layer.select", json!({"layer": inner.0})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     let child = app.session.active().unwrap().active_layer.unwrap();
     app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
@@ -224,11 +228,10 @@ fn the_brush_alerts_stay_as_they_are_and_the_other_tools_stay_quiet() {
     brush.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut brush);
     assert!(alerts(&brush).is_empty(), "the Brush keeps no alert for Lock Image Pixels: {:?}", alerts(&brush));
-    // The Blur tool has no layer alerts (the Dodge tool has them since #12685): a hidden target stays in the status bar.
+    // Blur also reports a hidden pixel layer at press time (#12653).
     let mut blur = app(Tool::Blur);
     let id = active(&blur);
     blur.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut blur);
-    assert!(alerts(&blur).is_empty());
-    assert_eq!(blur.ui.status, photocraft_engine::hidden_target::HIDDEN);
+    assert_eq!(alerts(&blur), ["Could not use the blur tool because the target layer is hidden."]);
 }

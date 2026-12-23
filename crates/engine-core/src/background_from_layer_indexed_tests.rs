@@ -12,7 +12,8 @@ fn indexed_background_from_layer_preserves_the_layer_palette_and_history() {
             Ok(())
         })
         .unwrap();
-    session.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
+    session.execute("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none", "transparency": true})).unwrap();
 
     let before = session.active().unwrap();
     assert_eq!(before.doc.mode, ColorMode::Indexed);

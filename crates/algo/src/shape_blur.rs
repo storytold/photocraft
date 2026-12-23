@@ -110,7 +110,18 @@ impl Prepared {
         if prefix_len > MAX_SAMPLES || output_len > MAX_SAMPLES {
             return None;
         }
-        let prefix = Prefix::build(src, ctx, n, stride, prefix_len, ctl)?;
+        // Built-in and custom kernels both group spans by dy, in opposite directions.
+        let first = i64::from(self.spans.rows.first()?.0);
+        let last = i64::from(self.spans.rows.last()?.0);
+        let low = first.min(last);
+        let high = first.max(last);
+        let rows = h.min((high - low + 1) as usize);
+        let mut data = Vec::new();
+        data.try_reserve_exact(stride * rows).ok()?;
+        data.resize(stride * rows, 0.0);
+        let mut prefix = Prefix { data, stride, n, w, h, rows };
+        let clip_y = |y: i64| (y - i64::from(src.rect.y0)).clamp(0, h as i64) as usize;
+        let mut next = clip_y(i64::from(out.y0) + low);
         let mut result = Vec::new();
         result.try_reserve_exact(output_len).ok()?;
         let mut acc = Vec::new();
@@ -120,6 +131,14 @@ impl Prepared {
             if ctl.cancelled() {
                 return None;
             }
+            let end = clip_y(i64::from(y) + high + 1);
+            for sy in next..end {
+                if ctl.cancelled() {
+                    return None;
+                }
+                prefix.fill_row(src, sy, ctx.alpha)?;
+            }
+            next = end;
             self.accumulate_row(&prefix, src, out, y, &mut acc)?;
             for px in acc.chunks_exact(n) {
                 let mut sample = [0.0f32; crate::fxutil::MAXC];
@@ -154,46 +173,44 @@ impl Prepared {
     }
 }
 
-/// Per-row running channel sums (premultiplied when alpha is present), one
-/// extra leading column per row so any window is a difference of two entries.
+/// Horizontal prefix sums for the source rows within reach of one output row.
+/// A new row reuses the slot of a row the kernel has finished reading.
 struct Prefix {
     data: Vec<f64>,
     stride: usize,
     n: usize,
     w: usize,
     h: usize,
+    rows: usize,
 }
 
 impl Prefix {
-    fn build(src: &Image, ctx: &Ctx, n: usize, stride: usize, len: usize, ctl: &Interrupt) -> Option<Self> {
-        let w = src.rect.width() as usize;
-        let h = src.rect.height() as usize;
-        let input_row = w.checked_mul(n)?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(len).ok()?;
-        data.resize(len, 0.0f64);
-        if input_row != 0 {
-            for (s, d) in src.data.chunks_exact(input_row).zip(data.chunks_exact_mut(stride)) {
-                if ctl.cancelled() {
-                    return None;
-                }
-                let mut sum = [0.0f64; crate::fxutil::MAXC];
-                for (px, dst) in s.chunks_exact(n).zip(d.get_mut(n..)?.chunks_exact_mut(n)) {
-                    let alpha = if ctx.alpha { *px.last()? } else { 1.0 };
-                    for (c, ((v, sum), dst)) in px.iter().zip(sum.iter_mut()).zip(dst).enumerate() {
-                        // Multiplication stays f32, exactly as premul_window.
-                        let v = if ctx.alpha && c + 1 < n { *v * alpha } else { *v };
-                        *sum += f64::from(v);
-                        *dst = *sum;
-                    }
-                }
+    fn slot(&self, y: usize) -> std::ops::Range<usize> {
+        let start = (y % self.rows) * self.stride;
+        start..start + self.stride
+    }
+
+    fn fill_row(&mut self, src: &Image, y: usize, alpha: bool) -> Option<()> {
+        let n = self.n;
+        let width = self.w * n;
+        let input = src.data.get(y * width..(y + 1) * width)?;
+        let slot = self.slot(y);
+        let row = self.data.get_mut(slot)?;
+        let mut sum = [0.0f64; crate::fxutil::MAXC];
+        for (px, dst) in input.chunks_exact(n).zip(row.get_mut(n..)?.chunks_exact_mut(n)) {
+            let a = if alpha { *px.last()? } else { 1.0 };
+            for (c, ((v, sum), dst)) in px.iter().zip(sum.iter_mut()).zip(dst).enumerate() {
+                // Multiplication stays f32, exactly as premul_window.
+                let v = if alpha && c + 1 < n { *v * a } else { *v };
+                *sum += f64::from(v);
+                *dst = *sum;
             }
         }
-        Some(Self { data, stride, n, w, h })
+        Some(())
     }
 
     fn row(&self, y: usize) -> Option<&[f64]> {
-        self.data.get(y.checked_mul(self.stride)?..y.checked_add(1)?.checked_mul(self.stride)?)
+        self.data.get(self.slot(y))
     }
 
     /// Add the `[lo, hi)` window difference of `row` for `acc.len() / n` output pixels.

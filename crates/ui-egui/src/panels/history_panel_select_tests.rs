@@ -96,7 +96,7 @@ fn clicking_a_state_jumps_there_with_one_command() {
 #[test]
 fn a_new_documents_opening_state_reads_new_with_the_opening_icon() {
     let app = app();
-    let listed = rows(app.session.active().unwrap());
+    let listed = rows(app.session.active().unwrap(), 0);
     assert!(listed.iter().all(|r| r.label.as_str() != "Open"), "no row reads Open");
     let first_state = listed.iter().find(|r| matches!(r.key, HistoryKey::State(_))).expect("the opening state");
     assert_eq!(first_state.label.as_str(), "New");
@@ -108,14 +108,67 @@ fn a_new_documents_opening_state_reads_new_with_the_opening_icon() {
 fn rows_list_snapshots_then_states_then_redo_states() {
     let mut app = with_snapshot();
     app.run("edit.undo", json!({})).unwrap();
-    let before = rows(app.session.active().unwrap());
+    let before = rows(app.session.active().unwrap(), 0);
     let kinds: Vec<(bool, bool)> = before.iter().map(|r| (matches!(r.key, HistoryKey::Snapshot(_)), r.redo)).collect();
     // The first snapshot, "Snapshot 1", then New, New Layer, Fill (current), Fill (redo).
     assert_eq!(kinds, [(true, false), (true, false), (false, false), (false, false), (false, false), (false, true)]);
     app.run("edit.redo", json!({})).unwrap();
-    let after = rows(app.session.active().unwrap());
+    let after = rows(app.session.active().unwrap(), 0);
     assert_eq!(after[5].key, before[5].key, "the state keeps its key when it becomes current");
     assert!(!after[5].redo);
+}
+
+/// #12844: a History Brush stroke from a later (dimmed) state discards that state, except when it is
+/// the source: it stays the last row, still dimmed and still the source, and the next stroke paints
+/// its pixels again. A Fill (another step, not a brush stroke) keeps it the same way.
+#[test]
+fn the_kept_source_state_stays_the_last_dimmed_row_and_keeps_painting() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    // Step back onto the red Fill, so the green one is the later (dimmed) row, and make it the source.
+    app.run("history.selectState", json!({"state": 1})).unwrap();
+    let kept = app.session.active().unwrap().history.row_id(2).expect("the later state");
+    app.run("history.setSource", json!({"state": 2})).unwrap();
+    let pixel = |app: &PhotocraftApp| {
+        let px = app.session.active().unwrap().doc.layers[0].surface().unwrap().rgba(32, 24);
+        [px[0], px[1], px[2]]
+    };
+    let last_row = |st: &photocraft_engine::DocState| st.history.past_len() + st.history.redo_labels().count();
+    app.run("paint.historyBrush", json!({"points": [[32, 24]], "size": 40, "hardness": 100})).unwrap();
+    assert_eq!(pixel(&app), [0.0, 1.0, 0.0], "the stroke paints the source: {:?}", pixel(&app));
+    let listed = rows(app.session.active().unwrap(), 0);
+    let last = listed.last().expect("a last row");
+    assert_eq!(last.key, HistoryKey::State(kept), "the source state is still listed, as the last row");
+    assert!(last.redo, "and drawn dimmed like the other later rows");
+    assert!(last.italic, "with its name in italics");
+    assert!(listed.iter().filter(|row| row.key != last.key).all(|row| !row.italic), "the only row in italics");
+    assert_eq!(last.label.as_str(), "Fill");
+    let st = app.session.active().unwrap();
+    assert_eq!(photocraft_engine::history_source_cmds::source(st), Some(HistorySource::State(last_row(st))), "and still the source");
+    // Paint over that pixel with another colour and stroke again: it comes back from the same source.
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    assert_eq!(pixel(&app), [0.0, 0.0, 1.0], "{:?}", pixel(&app));
+    app.run("paint.historyBrush", json!({"points": [[32, 24]], "size": 40, "hardness": 100})).unwrap();
+    assert_eq!(pixel(&app), [0.0, 1.0, 0.0], "the same pixels as the first stroke: {:?}", pixel(&app));
+    // Fill › History is a step of its own: it uses the source and keeps it last.
+    app.run("edit.fill", json!({"contents": "history"})).unwrap();
+    assert_eq!(pixel(&app), [0.0, 1.0, 0.0], "the whole document from the source: {:?}", pixel(&app));
+    let listed = rows(app.session.active().unwrap(), 0);
+    assert_eq!(listed.last().expect("a last row").key, HistoryKey::State(kept), "still the last row after the Fill");
+    let st = app.session.active().unwrap();
+    assert_eq!(photocraft_engine::history_source_cmds::source(st), Some(HistorySource::State(last_row(st))));
+    // Undo of the Fill gives the state it replaced back as a redo row, and the kept source stays last.
+    app.run("edit.undo", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.redo_labels().count(), 2, "the undo is redoable, and the source is still kept");
+    assert_eq!(st.history.row_of(kept), Some(last_row(st)), "the source row is still the last one");
+    assert_eq!(rows(st, 0).last().expect("a last row").key, HistoryKey::State(kept), "the panel still lists it last, dimmed");
+    assert!(rows(st, 0).last().expect("a last row").redo, "dimmed like the other later rows");
+    app.run("edit.redo", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.row_of(kept), Some(last_row(st)), "Redo never lands on the kept source");
 }
 
 /// While Free Transform is open, clicking a History state leaves the document alone: the transform owns
@@ -315,7 +368,7 @@ fn scrolling_away_survives_a_change_that_adds_no_state() {
 fn a_new_state_at_the_history_limit_still_scrolls_into_view() {
     let mut app = app();
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = app.session.active().unwrap().history.past_len();
     run_filed(&mut app, "layer.new.layer", json!({}));
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
@@ -345,11 +398,46 @@ fn a_new_state_at_the_history_limit_deselects_the_snapshot() {
     // At the limit, selecting the snapshot again by command adds a state with the same name and
     // drops the oldest: only the newest state tells the two apart.
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = st.history.past_len();
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
     assert_eq!(selected_snapshot(&app), None, "a new state deselects the snapshot");
+}
+
+/// At History States = 1 (`past_len == 0`), repeated same-named edits still change `current_id`
+/// so History reveals the new current state, and same-named steps (or re-selecting a snapshot)
+/// still clear the previous snapshot selection.
+#[test]
+fn at_limit_one_same_named_step_reveals_and_deselects_snapshot() {
+    let mut app = app();
+    app.session.active_mut().unwrap().history.max_states = 1;
+    run_filed(&mut app, "layer.new.layer", json!({}));
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    let _ = history::take(&mut app);
+
+    // Repeated same-named edit at limit 1 still triggers a history reveal.
+    run_filed(&mut app, "layer.new.layer", json!({}));
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    assert_eq!(history::take(&mut app), Some(current_key(&app)), "same-named edit at limit 1 scrolls into view");
+
+    // Snapshot selection at limit 1 is cleared both by a same-named edit and by re-running
+    // `history.selectSnapshot` for the same snapshot.
+    app.run("history.newSnapshot", json!({"name": "New Layer"})).unwrap();
+    let id = app.session.active().unwrap().snapshots().last().unwrap().id;
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    select_snapshot(&mut app, id);
+    assert_eq!(selected_snapshot(&app), Some(id));
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    assert_eq!(selected_snapshot(&app), None, "same-named edit at limit 1 clears snapshot selection");
+
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    select_snapshot(&mut app, id);
+    assert_eq!(selected_snapshot(&app), Some(id));
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    assert_eq!(selected_snapshot(&app), None, "re-selecting snapshot by command at limit 1 clears prior selection");
 }
 
 /// ⌥-click on the camera opens New Snapshot (#2966): the name and From; OK takes the snapshot. No snapshot is
@@ -395,7 +483,7 @@ fn the_top_row_returns_to_the_document_as_opened() {
     let opened = app.session.active().unwrap().doc.layers[0].surface().unwrap().rgba(1, 1);
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     let name = app.session.active().unwrap().doc.name.clone();
-    let top = rows(app.session.active().unwrap()).remove(0);
+    let top = rows(app.session.active().unwrap(), 0).remove(0);
     assert_eq!(top.label.as_str(), name, "the top row is named after the document");
     apply(&mut app, HistoryEvent::Select(top.key));
     let st = app.session.active().unwrap();
@@ -412,7 +500,7 @@ fn the_first_snapshot_row_follows_the_option() {
         app.run("history.options", json!({"automaticallyCreateFirstSnapshot": first})).unwrap();
         app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
         let name = app.session.active().unwrap().doc.name.clone();
-        let named = rows(app.session.active().unwrap()).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(_)) && r.label.as_str() == name);
+        let named = rows(app.session.active().unwrap(), 0).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(_)) && r.label.as_str() == name);
         assert_eq!(named, first, "a snapshot row named after the document: {first}");
     }
 }
@@ -430,7 +518,7 @@ fn the_source_icon_starts_on_the_open_snapshot_row() {
     let st = app.session.active().unwrap();
     assert!(st.history.entries().first().is_some_and(|label| label != "New"), "older states fell off: {:?}", st.history.entries());
     assert!(matches!(history::source_key(st), Some(HistoryKey::Snapshot(0))), "still the open snapshot row");
-    assert!(rows(st).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(0))), "the row is listed");
+    assert!(rows(st, 0).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(0))), "the row is listed");
     // Deleting that row leaves the panel with no source icon at all.
     app.run("history.deleteSnapshot", json!({"snapshot": 0})).unwrap();
     assert_eq!(history::source_key(app.session.active().unwrap()), None, "no source until one is set");
@@ -502,7 +590,7 @@ fn content_aware_move_step_names_are_translated_in_the_rows_only() {
 
     let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n\tContent-Aware Move Selection\tSélection déplacée selon le contenu\n";
     let labels = |lang: crate::i18n::Lang| {
-        let listed = crate::i18n::with_language(lang, || rows(app.session.active().unwrap()));
+        let listed = crate::i18n::with_language(lang, || rows(app.session.active().unwrap(), 0));
         listed.iter().map(|r| (matches!(r.key, HistoryKey::Snapshot(_)), r.label.as_str().to_string(), r.icon.clone())).collect::<Vec<_>>()
     };
     let english = labels(crate::i18n::Lang::EN);
@@ -530,7 +618,7 @@ fn cached_history_rows_follow_the_language() {
     let french = crate::i18n::fixture_lang("fr", "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n");
     let cached = |app: &PhotocraftApp, lang: crate::i18n::Lang| {
         let st = app.session.active().unwrap();
-        let shown = crate::i18n::with_language(lang, || app.doc_queries.history_rows(&app.session, st, || rows(st)));
+        let shown = crate::i18n::with_language(lang, || app.doc_queries.history_rows(&app.session, st, 0, || rows(st, 0)));
         shown.iter().map(|r| r.label.as_str().to_string()).collect::<Vec<_>>()
     };
     assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));

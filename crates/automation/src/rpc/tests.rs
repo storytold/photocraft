@@ -597,6 +597,8 @@ fn doc_replace_smart_object_reads_through_the_read_root_and_never_outside_it() {
         (json!({"path": absolute}), "must be inside an automation read root"),
         (json!({"path": "logo.png", "layer": 999_999}), "no such layer"),
         (json!({}), "needs `path`"),
+        // A bad `fit` is refused before the file is read, so a missing file can't hide it (#8065).
+        (json!({"path": "missing.png", "layer": layer, "fit": true}), "`fit` is"),
     ] {
         let refused = h.handle("doc.replaceSmartObject", params).unwrap_err().to_string();
         assert!(refused.contains(reason), "{refused}");
@@ -624,7 +626,10 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
     for trusted in [false, true] {
         let base = std::env::temp_dir().join(format!("pc-export-skips-{}-{trusted}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        // Layers to Files writes only into an existing folder (#13969).
+        for folder in ["out", "all"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
         let mut h =
             if trusted { Headless::trusted_local() } else { Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&base), Some(&base)).unwrap()) };
         h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white", "name": "card"})).unwrap();
@@ -1037,6 +1042,19 @@ fn tcp_serves_loopback() {
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["id"], "a");
     assert!(v["result"].as_array().unwrap().iter().any(|m| m == "batch"));
+}
+
+/// #22717: the loopback refusal must come before the socket exists. 192.0.2.54 (RFC 5737
+/// TEST-NET-1) is never assigned to an interface, so a bind-first order reports the bind
+/// failure; the refusal of the address has to win, with no listener ever opened.
+#[test]
+fn tcp_refuses_non_loopback_before_binding() {
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let err = serve_tcp("192.0.2.54:1", h, "unused".into(), |_| {}).unwrap_err();
+    match err {
+        AutomationError::BadRequest(m) => assert!(m.contains("not a loopback"), "{m}"),
+        other => panic!("expected the loopback refusal before any bind, got: {other}"),
+    }
 }
 
 /// #4965: a connection that keeps sending without authenticating is closed at the deadline,

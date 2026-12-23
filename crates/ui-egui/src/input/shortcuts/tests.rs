@@ -53,13 +53,16 @@ fn pen_command_z_and_backspace_retract_points_before_document_undo() {
     testing::key(&mut app, Key::Z, Modifiers::COMMAND);
     assert_eq!(pen_knots(&app), 2);
     assert_eq!(app.session.active().unwrap().history.past_len(), history + 2);
+    // Backspace takes the last anchor out of the Work Path as a step of its own ("Delete Anchor Point"), so the path
+    // and the draft stay the same; Delete on the only anchor left ends the drawing and adds none.
     testing::key(&mut app, Key::Backspace, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 1);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "Backspace is one step");
     testing::key(&mut app, Key::Delete, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 0);
-    assert_eq!(app.session.active().unwrap().history.past_len(), history + 2, "the draft's own deletions add no step");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "removing the last anchor adds none");
     // The Work Path's steps go one at a time, and only then does regular Undo reach the rectangle.
-    for want in [history + 1, history] {
+    for want in [history + 2, history + 1, history] {
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.session.active().unwrap().history.past_len(), want);
     }
@@ -136,20 +139,20 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
     };
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let mut r = raw(vec![egui::Event::Copy, egui::Event::Cut], cmd_shift);
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true), (Key::X, true, true), (Key::X, false, true)]);
     // A text paste becomes ⌘V; its key release then adds no second press.
     let up = egui::Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = raw(vec![egui::Event::Paste("x".into()), up.clone()], Modifiers::COMMAND);
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false), (Key::V, false, false)]);
     // An image on the clipboard: egui-winit sends only the release. It still pastes.
     let mut r = raw(vec![up.clone()], Modifiers::COMMAND);
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false)]);
     // In a text field the events stay text clipboard events.
     let mut r = raw(vec![egui::Event::Paste("x".into())], Modifiers::COMMAND);
-    clipboard_keys(&ctx, true, &mut r);
+    clipboard_keys(&ctx, true, &mut r, &mut || None);
     assert!(matches!(r.events.as_slice(), [_, egui::Event::Paste(_)]));
 }
 
@@ -159,11 +162,11 @@ fn web_paste_key_and_paste_event_are_one_press() {
     let ctx = egui::Context::default();
     let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = egui::RawInput { events: vec![key(Key::V, true), egui::Event::Paste("x".into()), key(Key::X, true), egui::Event::Cut], ..Default::default() };
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     let presses = |k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
     assert_eq!((presses(Key::V), presses(Key::X)), (1, 1));
     let mut r = egui::RawInput { events: vec![key(Key::V, false)], ..Default::default() };
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert!(!r.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })), "its release doesn't paste again");
 }
 

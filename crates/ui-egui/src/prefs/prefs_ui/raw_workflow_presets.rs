@@ -48,6 +48,7 @@ pub(crate) fn workflow_of(raw: &RawDefaults, name: &str) -> RawWorkflowPreset {
         color_space: raw.color_space.clone(),
         bit_depth: raw.bit_depth,
         resolution: raw.resolution,
+        resolution_unit: raw.resolution_unit,
         sharpen_for: raw.sharpen_for,
         sharpen_amount: raw.sharpen_amount,
         open_as_smart_object: raw.open_as_smart_object,
@@ -78,6 +79,7 @@ pub(crate) fn choose(raw: &mut RawDefaults, name: &str) -> bool {
     raw.color_space = p.color_space;
     raw.bit_depth = p.bit_depth;
     raw.resolution = p.resolution;
+    raw.resolution_unit = p.resolution_unit;
     raw.sharpen_for = p.sharpen_for;
     raw.sharpen_amount = p.sharpen_amount;
     raw.open_as_smart_object = p.open_as_smart_object;
@@ -101,6 +103,7 @@ fn write(draft: &mut SettingsDraft, before: &RawDefaults, next: &RawDefaults) {
     put(draft, "rawDefaults.colorSpace", &before.color_space, &next.color_space);
     put(draft, "rawDefaults.bitDepth", &before.bit_depth, &next.bit_depth);
     put(draft, "rawDefaults.resolution", &before.resolution, &next.resolution);
+    put(draft, "rawDefaults.resolutionUnit", &before.resolution_unit, &next.resolution_unit);
     put(draft, "rawDefaults.sharpenFor", &before.sharpen_for, &next.sharpen_for);
     put(draft, "rawDefaults.sharpenAmount", &before.sharpen_amount, &next.sharpen_amount);
     put(draft, "rawDefaults.openAsSmartObject", &before.open_as_smart_object, &next.open_as_smart_object);

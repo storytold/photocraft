@@ -128,3 +128,41 @@ fn the_document_title_is_drawn_after_the_last_menu_at_125_percent() {
     assert!(drawn.left() > help.right(), "the document title {drawn:?} lies after Help {help:?}");
     assert!(!cut, "the document title is whole");
 }
+
+/// #24102: while the menu bar shows its access-key underlines (F10 focuses it), no title is cut to an ellipsis: the
+/// underlined letter splits a title into runs that lose their kerning ("Ty" of Type, "Fe" of the German Fenster), so
+/// the bar has to leave room for the marked form as well as the plain one.
+#[test]
+fn no_menu_bar_title_is_cut_while_the_access_keys_show() {
+    for language in ["en", "de"] {
+        let mut h = integrated_app(vec2(1440.0, 800.0), 1.25, move |app| {
+            app.session.edit_prefs(|p| p.interface.language = language.to_owned());
+            with_unsaved_work(app);
+        });
+        h.key_press(egui::Key::F10);
+        h.run_steps(4);
+        let lang = crate::i18n::Lang::from_pref(language);
+        for menu in crate::menus::TOP_MENUS {
+            let shown = crate::i18n::tr(lang, menu);
+            let (_, cut) = painted(&h, shown).unwrap_or_else(|| panic!("the title {shown:?} is painted whole ({language})"));
+            assert!(!cut, "the menu title {shown:?} is whole ({language})");
+        }
+    }
+}
+
+/// #26232: on Windows the bar's free band is the window's caption to the system, which takes both presses of a double
+/// click there and reports it through the root window's hit sink. The double click maximizes the window, as the
+/// system's own caption does.
+#[test]
+fn a_double_click_windows_reports_on_the_free_title_bar_maximizes_the_window() {
+    use craft::window::native::{CaptionEvent, Hits as _};
+    let mut h = integrated_app(WINDOW, 1.0, with_unsaved_work);
+    let sink = craft::ui::runtime::windows::WindowHost::of(&h.ctx).install_hit_sink(ViewportId::ROOT);
+    h.run_steps(2);
+    // Left of the caption buttons, past the menus and the title: only the bar's own band lies there.
+    let close = h.get_by_label("Close").rect();
+    let at = egui::pos2(close.left() - 120.0, close.center().y);
+    sink.caption(CaptionEvent::BandDouble([at.x, at.y]));
+    let sent = commands(&mut h, 3);
+    assert!(sent.contains(&ViewportCommand::Maximized(true)), "the double click maximizes the window: {sent:?}");
+}

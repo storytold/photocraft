@@ -3,7 +3,18 @@ use super::*;
 /// The straightforward implementation the per-seam carver replaced (full energy map, fresh
 /// seam search and a new buffer per seam), kept as the oracle for `carver_matches_reference`.
 mod reference {
-    use super::super::{protection, resample_protection, transpose};
+    use super::super::{protection, resample_protection};
+
+    fn transpose(w: usize, h: usize, ch: usize, img: &[f32]) -> Vec<f32> {
+        let mut out = Vec::with_capacity(img.len());
+        for x in 0..w {
+            for y in 0..h {
+                let start = (y * w + x) * ch;
+                out.extend_from_slice(&img[start..start + ch]);
+            }
+        }
+        out
+    }
 
     pub(super) fn energy(w: usize, h: usize, ch: usize, img: &[f32]) -> Vec<f32> {
         let mut e = vec![0.0f32; w * h];
@@ -265,7 +276,7 @@ fn incremental_dp_matches_full_dp() {
 fn degenerate_inputs_do_not_panic() {
     assert!(carve(3, 3, 0, &[], None, 2, 2).is_empty());
     assert!(carve(3, 3, 0, &[], None, 5, 5).is_empty());
-    assert!(transpose(3, 3, 0, &[]).is_empty());
+    assert!(transpose(3, 3, 0, &[], &Interrupt::NONE).unwrap().is_empty());
     assert!(resize_bilinear(3, 3, 0, &[], 2, 2).is_empty());
     assert!(resize_bilinear(3, 3, 1, &[0.5; 9], 0, 2).is_empty());
     assert!(resize_bilinear(3, 3, 1, &[0.5; 9], 2, 0).is_empty());
@@ -357,6 +368,35 @@ fn cancelled_carve_stops() {
     let yes = || true;
     assert_eq!(carve_with(w, h, 3, &img, None, 30, 15, &Interrupt::cancel_only(&yes)), Err(Cancelled));
     assert_eq!(carve_with(w, h, 3, &img, None, 30, 15, &Interrupt::NONE).unwrap(), carve(w, h, 3, &img, None, 30, 15));
+}
+
+#[test]
+fn carve_cancels_after_rebuilding_the_height_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (w, h, ch, new_h) = (PROXY_SHRINK_MIN_HEIGHT, 90, 3, 20);
+    let img = noise(w * h * ch, 5, 34);
+    let completed = AtomicUsize::new(0);
+    let progress = |fraction| {
+        // The proxy reaches 1.0 after the last seam and again after rebuilding its output.
+        if fraction >= 1.0 {
+            completed.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let cancelled = || completed.load(Ordering::Relaxed) >= 2;
+    assert_eq!(carve_with(w, h, ch, &img, None, w, new_h, &Interrupt::new(&cancelled, &progress)), Err(Cancelled));
+}
+
+#[test]
+fn transpose_checks_for_cancellation_between_blocks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (w, h) = (33, 2);
+    let img = vec![0.5; w * h];
+    let checks = AtomicUsize::new(0);
+    // Allow the allocation check and one block to pass on either native or web.
+    let cancelled = || checks.fetch_add(1, Ordering::Relaxed) >= 2;
+    assert_eq!(transpose(w, h, 1, &img, &Interrupt::cancel_only(&cancelled)), Err(Cancelled));
 }
 
 /// A flat grey image with a salient vertical bar at x = 10..14 (red/blue columns).

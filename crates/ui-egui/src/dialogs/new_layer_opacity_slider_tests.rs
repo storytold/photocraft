@@ -89,3 +89,43 @@ fn tab_skips_the_slider_arrow() {
     assert!(!h.get_by_role_and_label(Role::SpinButton, "Opacity").is_focused(), "Tab leaves the field");
     assert!(!h.get_by_role_and_label(Role::Button, "Slider").is_focused(), "Tab passes over the arrow");
 }
+
+/// Types `text` over the Opacity field's value and leaves the field with Tab.
+fn type_opacity(h: &mut H, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, "Opacity").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(text.to_owned()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
+/// OK on the dialog; the opacity of the layer it makes.
+fn ok_opacity(mut h: H) -> f32 {
+    let id = super::testing::top(h.state());
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.state().session.active().unwrap().doc.layers.last().unwrap().opacity
+}
+
+/// #19342: a percent sign typed after the number is read, as in the reference application; text that is no number
+/// keeps the previous value.
+#[test]
+fn a_typed_percent_sign_is_read_and_text_keeps_the_previous_value() {
+    for typed in ["50%", "50 %"] {
+        let mut h = dialog();
+        type_opacity(&mut h, typed);
+        assert_eq!(opacity(&h), 50.0, "{typed:?} shows 50");
+        let layer = ok_opacity(h);
+        assert!((layer - 0.5).abs() < 1e-6, "{typed:?} makes a layer at half opacity, got {layer}");
+    }
+
+    let mut h = dialog();
+    let before = opacity(&h);
+    type_opacity(&mut h, "abc");
+    assert_eq!(opacity(&h), before, "\"abc\" keeps the previous value");
+    let layer = ok_opacity(h);
+    assert!((f64::from(layer) * 100.0 - before).abs() < 1e-3, "\"abc\" makes a layer at the previous {before} %, got {layer}");
+}
