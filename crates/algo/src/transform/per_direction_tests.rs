@@ -491,12 +491,26 @@ fn bicubic_warp_survives_degenerate_and_extreme_maps() {
                 None => warp_surface(&s, s.content_bounds(), &h, Interp::Bicubic),
                 Some(c) => warp_surface_clipped(&s, s.content_bounds(), &h, Interp::Bicubic, c),
             };
-            if let Ok(o) = o {
-                let b = o.content_bounds();
-                if !b.is_empty() {
-                    assert!(o.read_region(b).iter().all(|v| v.is_finite()), "{h:?}");
-                }
-            }
+            let o = o.unwrap_or_else(|e| panic!("{h:?} {clip:?}: {e}"));
+            assert!(o.read_region(o.content_bounds()).iter().all(|v| v.is_finite()), "{h:?}");
+        }
+    }
+}
+
+/// Next to the horizon a pixel's extent, estimated at its centre, reaches the source though the
+/// pixel doesn't. Whether it is drawn must not depend on the tile it is drawn in.
+#[test]
+fn every_pixel_near_the_horizon_is_the_same_in_a_clip_of_its_own() {
+    let r = Rect::new(0, 0, 1400, 64);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(r, &[0.2, 0.6, 0.8, 1.0]);
+    let h = Homography([0.01, 0.05, 0.0, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0]);
+    let full = warp_surface(&s, r, &h, Interp::Bicubic).unwrap();
+    assert!(!full.content_bounds().is_empty());
+    for y in 0..64 {
+        for x in 0..10 {
+            let one = warp_surface_clipped(&s, r, &h, Interp::Bicubic, Rect::new(x, y, x + 1, y + 1)).unwrap();
+            assert_eq!(one.pixel(x, y), full.pixel(x, y), "({x}, {y})");
         }
     }
 }

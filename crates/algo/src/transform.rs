@@ -1203,7 +1203,7 @@ fn warp(
             .map(|t| (keep.map_or(t, |k| t.intersect(&k)), footprint(&t, &inv, side, w_lo, src_rect, 3)))
             .filter(|(t, foot)| !t.is_empty() && !foot.is_empty())
             .collect();
-        let out = per_pixel::warp(src_ref, &per_pixel::Map { h: &h, inv: &inv, src_rect, front: side.or(front) }, &tiles, ctl)?;
+        let out = per_pixel::warp(src_ref, &per_pixel::Map { h: &h, inv: &inv, src_rect, front: side.or(front), side, w_lo }, &tiles, ctl)?;
         return Ok(if ctl.cancelled() { Surface::new(fmt) } else { out });
     }
     // Tiles finished so far, for progress reported per tile (from any worker thread).

@@ -10,7 +10,7 @@
 use photocraft_geom::Rect;
 use photocraft_raster::{AllocationError, Interrupt, Surface};
 
-use super::{Homography, axis_factors};
+use super::{Homography, axis_factors, footprint};
 use crate::resample::{Resample, keys_weight, resize_until, scaled_rect};
 
 /// Octaves per axis: the last one, 2⁻⁶, is the 1/64 every prefilter stops at.
@@ -35,6 +35,9 @@ pub(super) struct Map<'a> {
     pub src_rect: Rect,
     /// The sign of the inverse w on the side of the horizon that is drawn, if there is one.
     pub front: Option<f64>,
+    /// The sign w keeps over the whole source, if it keeps one, and the least inverse w there.
+    pub side: Option<f64>,
+    pub w_lo: f64,
 }
 
 impl Map<'_> {
@@ -92,6 +95,12 @@ fn pixel_filter(map: &Map, x: i32, y: i32) -> Option<PixelFilter> {
     let r = map.src_rect;
     let coverage = share(u, back[0].abs() + back[1].abs(), r.x0, r.x1) * share(v, back[2].abs() + back[3].abs(), r.y0, r.y1);
     if coverage.is_nan() || coverage <= 0.0 {
+        return None;
+    }
+    // Close to the horizon the extent at the pixel's centre reaches much further than the pixel does.
+    // Tiles are skipped by their exact footprint, so a pixel must be too, or a clip would change it.
+    let centred = u >= f64::from(r.x0) && u <= f64::from(r.x1) && v >= f64::from(r.y0) && v <= f64::from(r.y1);
+    if !centred && footprint(&Rect::new(x, y, x + 1, y + 1), map.inv, map.side, map.w_lo, r, 0).is_empty() {
         return None;
     }
     // Unlike a whole-layer factor, one just below 1 isn't rounded to 1: the filter must change
