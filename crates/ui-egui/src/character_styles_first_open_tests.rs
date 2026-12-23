@@ -99,6 +99,22 @@ fn choosing_the_entry_of_the_panel_in_front_hides_that_panel() {
     }
 }
 
+/// Hidden one at a time, they open again one at a time, as the tabs of the other groups do.
+#[test]
+fn hidden_one_by_one_each_comes_back_to_the_group() {
+    let mut app = app();
+    for panel in ["characterStyles", "paragraphStyles"] {
+        // The first choice brings it to the front, the second hides it.
+        choose(&mut app, panel);
+        choose(&mut app, panel);
+    }
+    assert!(PAIR.iter().all(|panel| !is_shown(&app, panel)));
+    choose(&mut app, "characterStyles");
+    assert_eq!(group_of(&app, "characterStyles"), ["characterStyles"]);
+    choose(&mut app, "paragraphStyles");
+    assert_eq!(group_of(&app, "characterStyles"), PAIR);
+}
+
 #[test]
 fn a_moved_panel_opens_where_the_user_put_it_also_after_a_restart() {
     let mut app = app();
