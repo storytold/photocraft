@@ -352,8 +352,8 @@ fn a_masked_fill_is_centred_on_the_destination_board_and_keeps_the_source_active
     assert_eq!(mask.y0 - rect.y0, rect.y1 - mask.y1);
 }
 
-/// Clear pixels that keep a colour are not part of what shows, but the copy moves them: a board that would push them past
-/// the coordinates a layer can have refuses the copy, though the visible pixels would fit.
+/// Clear pixels that keep a colour are not part of what shows, but the copy moves them: a board or an offset that would
+/// push them past the coordinates a layer can have refuses the copy, though the visible pixels would fit.
 #[test]
 fn clear_pixels_with_a_colour_past_the_coordinate_limit_refuse_the_copy() {
     let (mut s, _) = session();
@@ -373,9 +373,13 @@ fn clear_pixels_with_a_colour_past_the_coordinate_limit_refuse_the_copy() {
     s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
     let count = ab(&s).layer_count();
     s.set_active(0);
-    let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [id.0], "artboard": "Far"})).unwrap_err();
-    assert!(err.to_string().contains("outside the coordinates"), "{err}");
-    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+    for place in [json!({"artboard": "Far"}), json!({"offset": [2_147_483_500_i64, 0]})] {
+        let mut p = json!({"document": 1, "layers": [id.0]});
+        p.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+        let err = s.execute("layer.copyToDocument", p).unwrap_err();
+        assert!(err.to_string().contains("outside the coordinates"), "{place}: {err}");
+        assert_eq!(ab(&s).layer_count(), count, "{place}: nothing is copied");
+    }
 }
 
 /// A hidden layer in a group has no say in where the group lands, but it moves with it: a board that would push it past
