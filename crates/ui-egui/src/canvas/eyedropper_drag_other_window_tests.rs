@@ -2,6 +2,7 @@
 //! events reach the window it began in, as the OS captures the pointer, and the test answers the app's own requests
 //! for a window's frame as the renderer does.
 
+use super::super::close_window;
 use super::*;
 use std::sync::Arc;
 
@@ -18,7 +19,8 @@ impl Desktop {
     fn answer_screenshots(&mut self) {
         let asked = std::mem::take(&mut self.host.borrow_mut().screenshots);
         for (id, callback) in asked {
-            let size = self.host.borrow().windows.get(&id).map(|(_, rect)| rect.size()).expect("a document window's frame");
+            let info = self.host.borrow().infos()[&id].clone();
+            let size = info.inner_rect.unwrap().size() * info.native_pixels_per_point.unwrap();
             let (w, h) = (size.x as usize, size.y as usize);
             let b = id == self.viewport(true);
             let pixels = (0..w * h).map(|i| drawn(b, i % w, i / w)).collect();
@@ -106,18 +108,26 @@ fn a_drag_over_another_window_never_takes_the_document_it_covers() {
     near(desktop.h.state().session.tools.foreground, shown_in_b(b));
 }
 
-/// A quick flick ends before B's frame arrives.
+/// A quick flick ends before B's frame arrives, or just as it does. A's view fits its window, so the release scrolls
+/// nothing.
 #[test]
-fn a_release_before_the_other_windows_frame_arrives_takes_its_colour_when_it_does() {
-    for changed in [false, true] {
+fn a_quick_release_takes_the_other_windows_colour_once_its_frame_arrives() {
+    for (frame_first, changed) in [(true, false), (false, false), (false, true)] {
         let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
         desktop.press_a();
         let b = desktop.at(true, [150.0, 150.0]);
         let from_a = desktop.from_a(b);
+        desktop.event(false, Event::PointerMoved(from_a));
+        if frame_first {
+            desktop.answer_screenshots();
+        }
         desktop.button(false, from_a, false);
-        // The tool host may hand the tool the release a pass after its move.
-        desktop.steps(2);
-        near(desktop.h.state().session.tools.foreground, RED);
+        if !frame_first {
+            desktop.steps(2);
+            near(desktop.h.state().session.tools.foreground, RED);
+        }
         if changed {
             desktop.h.state_mut().run("tools.setColors", json!({"foreground": "#112233"})).unwrap();
         }
@@ -128,18 +138,82 @@ fn a_release_before_the_other_windows_frame_arrives_takes_its_colour_when_it_doe
     }
 }
 
-/// Off every window of the app (the desktop, another application) the last colour stays.
+/// Windows on displays of different scales report their places in different units: B's place in its own points lies
+/// inside A's rect here, but off A on the desktop. On a Mac both report the desktop's points.
 #[test]
-fn a_drag_off_the_apps_windows_keeps_the_last_colour() {
-    let mut desktop = Desktop::new();
-    desktop.press_a();
-    let outside = pos2(300.0, 2000.0);
-    for _ in 0..2 {
-        desktop.event(false, Event::PointerMoved(outside));
-        desktop.answer_screenshots();
+fn a_drag_finds_a_window_on_a_display_of_another_scale() {
+    for mac in [false, true] {
+        let mut desktop = Desktop::new();
+        let os = if mac { craft::host::target::Os::Mac } else { craft::host::target::Os::Linux };
+        craft::ui::testing::windows::set_os(&desktop.h.ctx, os);
+        let place = if mac { pos2(760.0, 80.0) } else { pos2(400.0, 80.0) };
+        desktop.host.borrow_mut().b_display = Some((place, 2.0));
+        desktop.steps(4);
+        desktop.press_a();
+        let b = desktop.at(true, [150.0, 150.0]);
+        let to_desktop = if mac { 1.0 } else { 2.0 };
+        let from_a = ((place + b.to_vec2()).to_vec2() * to_desktop - vec2(80.0, 80.0)).to_pos2();
+        for _ in 0..2 {
+            desktop.event(false, Event::PointerMoved(from_a));
+            desktop.answer_screenshots();
+        }
+        desktop.button(false, from_a, false);
+        desktop.steps(2);
+        near(desktop.h.state().session.tools.foreground, shown_in_b((b.to_vec2() * 2.0).to_pos2()));
     }
-    desktop.button(false, outside, false);
-    desktop.answer_screenshots();
+}
+
+/// A document window stays in front of the main window: over a docked document's image it is what the pointer shows.
+#[test]
+fn a_drag_from_a_docked_document_takes_the_window_floating_over_its_image() {
+    let mut desktop = Desktop::new();
+    let (a, a_window) = (desktop.a, desktop.viewport(false));
+    close_window(desktop.h.state_mut(), a);
+    {
+        let mut host = desktop.host.borrow_mut();
+        host.windows.remove(&a_window);
+        host.b_display = Some((pos2(500.0, 250.0), 1.0));
+        host.focused = None;
+    }
+    desktop.steps(6);
+    desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
     desktop.steps(2);
-    near(desktop.h.state().session.tools.foreground, RED);
+    let host = CanvasHost { idx: 0, window: None, view: 0 };
+    let view = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).expect("A is docked").view;
+    let press = view.to_screen(Point::new(110.0, 110.0));
+    let b = pos2(60.0, 250.0);
+    let over = b + vec2(500.0, 250.0);
+    let under = view.to_doc(over);
+    assert!(view.rect.contains(over) && (0.0..800.0).contains(&under.x) && (0.0..600.0).contains(&under.y), "B covers A's image: {under:?}");
+    let mut root = |event: Event| {
+        desktop.h.input_mut().events.push(event);
+        desktop.steps(1);
+        desktop.answer_screenshots();
+        desktop.h.state().session.tools.foreground
+    };
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    root(Event::PointerMoved(press));
+    near(root(button(press, true)), RED);
+    near(root(Event::PointerMoved(over)), RED);
+    near(root(Event::PointerMoved(over)), shown_in_b(b));
+    root(button(over, false));
+    near(root(Event::PointerMoved(over)), shown_in_b(b));
+}
+
+/// Off the floating windows the last colour stays: off every window of the app (the desktop, another application), and
+/// over the main window, which another application's window can cover.
+#[test]
+fn a_drag_off_the_floating_windows_keeps_the_last_colour() {
+    for outside in [pos2(300.0, 2000.0), pos2(300.0, 700.0)] {
+        let mut desktop = Desktop::new();
+        desktop.press_a();
+        for _ in 0..2 {
+            desktop.event(false, Event::PointerMoved(outside));
+            desktop.answer_screenshots();
+        }
+        desktop.button(false, outside, false);
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        near(desktop.h.state().session.tools.foreground, RED);
+    }
 }

@@ -109,7 +109,7 @@ struct Landing {
 struct WindowSample {
     /// The colour drawn there, `None` until that window's frame arrives.
     color: Option<Srgba>,
-    /// Another window than the drag's own lies there, which covers the drag's document whatever its view would show
+    /// A window floating in front of the drag's own lies there, which covers the drag's document whatever its view would show
     /// at the point.
     other: bool,
 }
@@ -305,29 +305,38 @@ impl<'a> PcEyedropper<'a> {
         self.window_pixel(own, pointer.pos, cx)
     }
 
-    /// The other window of the app shown under `pointer`, with the point there in its own coordinates (#27171); `None`
-    /// over the drag's own window, off the app's windows, where the platform reports no window positions, and for the
-    /// picks that read no window ([`reads_window`]).
+    /// The window floating in front of the drag's own under `pointer` (a document's, a panel's), with the point there in
+    /// its own coordinates (#27171). `None` over the drag's own window and where the platform reports no window
+    /// positions; over the main window too, as another application's window can cover it unseen; and for the picks that
+    /// read no window: the stand-in's, Alt's and those [`reads_window`] refuses.
     fn other_window(&self, pointer: &ToolPointer) -> Option<(egui::ViewportId, egui::Pos2)> {
-        if !self.scope.with_app(|app| reads_window(app, app.ui.tool_options.eyedropper.source)) {
+        if self.stand_in || pointer.mods.alt || !self.scope.with_app(|app| reads_window(app, app.ui.tool_options.eyedropper.source)) {
             return None;
         }
         let ctx = self.scope.ctx();
         let windows = WindowHost::of(ctx);
-        let scale = |viewport| windows.screenshot_facts(viewport).map(|facts| facts.pixels_per_point).filter(|scale| *scale > 0.0);
+        // On macOS every window's points are the desktop's; elsewhere each window reports its place in points of its own
+        // scale, and windows on displays of different scales share only the pixels.
+        let mac = windows.shell().os == craft::host::target::Os::Mac;
+        let scale =
+            |viewport| if mac { Some(1.0) } else { windows.screenshot_facts(viewport).map(|facts| facts.pixels_per_point).filter(|scale| *scale > 0.0) };
         let own = windows.current();
-        // Each window reports its place in points of its own scale, so windows on displays of different scales share
-        // only the pixels.
-        let pixel = (windows.facts(own)?.inner.min + pointer.pos.to_vec2()).to_vec2() * scale(own)?;
-        let open: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
-        open.into_iter()
-            .find_map(|viewport| {
-                let desktop = (pixel / scale(viewport)?).to_pos2();
-                let under = windows.viewports_at(desktop);
-                // The document windows stay in front of the main window, also while it has the focus.
-                let top = under.iter().find(|under| **under != egui::ViewportId::ROOT).or(under.first());
-                (top == Some(&viewport)).then_some((viewport, desktop - windows.facts(viewport)?.inner.min.to_vec2()))
+        let shared = (windows.facts(own)?.inner.min + pointer.pos.to_vec2()).to_vec2() * scale(own)?;
+        let floating: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().filter(|viewport| *viewport != egui::ViewportId::ROOT).collect());
+        // The point in each window's own units, for the windows that hold it there: `viewports_at` compares one point
+        // with every window's rect, whatever its scale.
+        let under: Vec<(egui::ViewportId, egui::Pos2, egui::Pos2)> = floating
+            .into_iter()
+            .filter_map(|viewport| {
+                let facts = windows.facts(viewport)?;
+                let desktop = (shared / scale(viewport)?).to_pos2();
+                facts.outer.unwrap_or(facts.inner).contains(desktop).then_some((viewport, desktop, desktop - facts.inner.min.to_vec2()))
             })
+            .collect();
+        under
+            .iter()
+            .find(|(viewport, desktop, _)| windows.viewports_at(*desktop).iter().find(|top| under.iter().any(|(held, ..)| held == *top)) == Some(viewport))
+            .map(|(viewport, _, at)| (*viewport, *at))
             .filter(|(viewport, _)| *viewport != own)
     }
 
@@ -360,10 +369,13 @@ impl<'a> PcEyedropper<'a> {
     /// window's frame arrives when it has none yet. Returns whether it waits for it.
     fn release_over(&mut self, viewport: egui::ViewportId, at: egui::Pos2, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
         let color = self.window_pixel(viewport, at, cx);
-        self.window_color.set(Some(WindowSample { color, other: true }));
+        // The inner release samples only when it scrolls the view: it takes nothing here, and the colour is written below.
+        self.window_color.set(Some(WindowSample { color: None, other: true }));
         self.inner.release(pointer, cx);
         self.window_color.set(None);
-        self.apply();
+        if let Some(c) = color {
+            self.set_color(c, false, None);
+        }
         let scale = WindowHost::of(self.scope.ctx()).screenshot_facts(viewport).map(|facts| facts.pixels_per_point);
         self.state.landing = scale.filter(|_| color.is_none() && self.state.frame.is_none()).map(|pixels_per_point| Landing {
             at,
@@ -608,15 +620,13 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
-        let window = self.arm_pasteboard(pointer, cx);
+        let outside = self.arm_pasteboard(pointer, cx);
         self.native.set(None);
         // The sample function decides whether it is taken: the drag scrolls a step first, which can move the pointer
         // off the image.
-        let shown = window.then(|| {
-            let other = self.other_window(pointer);
-            let (viewport, at) = other.unwrap_or_else(|| (WindowHost::of(self.scope.ctx()).current(), pointer.pos));
-            WindowSample { color: self.window_pixel(viewport, at, cx), other: other.is_some() }
-        });
+        let other = self.other_window(pointer);
+        let own = outside.then(|| (WindowHost::of(self.scope.ctx()).current(), pointer.pos));
+        let shown = other.or(own).map(|(viewport, at)| WindowSample { color: self.window_pixel(viewport, at, cx), other: other.is_some() });
         self.window_color.set(shown);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);
@@ -633,9 +643,9 @@ impl CanvasTool for PcEyedropper<'_> {
             return;
         }
         if !std::mem::take(&mut self.state.sampler_added) {
-            let window = self.arm_pasteboard(pointer, cx);
+            let outside = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
-            if window && let Some((viewport, at)) = self.other_window(pointer) {
+            if let Some((viewport, at)) = self.other_window(pointer) {
                 let waits = self.release_over(viewport, at, pointer, cx);
                 self.keep_ring();
                 if !waits {
@@ -645,7 +655,7 @@ impl CanvasTool for PcEyedropper<'_> {
             }
             self.inner.release(pointer, cx);
             self.apply();
-            if window && let Some(c) = self.sample_window(pointer, cx) {
+            if outside && let Some(c) = self.sample_window(pointer, cx) {
                 self.set_color(c, false, None);
             }
         }
