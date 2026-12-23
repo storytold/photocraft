@@ -382,9 +382,14 @@ impl<'a> InPlaceSource<'a> {
             Change::Group { rect, quad, nearest } => {
                 let still = *quad == corners(*rect);
                 if let Some(h) = Homography::rect_to_quad(*rect, *quad).filter(|_| !still) {
+                    // Where the commit puts it, asked before the box is reduced.
+                    let (h, affine) = match photocraft_engine::transform_cmds::landing_move(self.doc, self.layer, &h) {
+                        Some((h, affine)) => (h, Some(affine)),
+                        None => (h, rect_to_quad_affine(*rect, *quad)),
+                    };
                     let [a, b, c, d, e, f, g, i, w] = h.0;
                     let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
-                    let affine = rect_to_quad_affine(*rect, *quad).map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
+                    let affine = affine.map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
                     // What the commit refuses (a frame in perspective) stays where it is.
                     if photocraft_engine::transform_cmds::preview_transform(&mut doc, self.layer, &h, affine, *nearest).is_err() {
                         doc = stack.doc.clone();
