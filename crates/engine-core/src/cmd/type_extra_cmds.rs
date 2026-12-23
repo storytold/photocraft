@@ -45,7 +45,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-fn active_text(s: &Session) -> std::result::Result<&TextLayer, String> {
+pub(crate) fn active_text(s: &Session) -> std::result::Result<&TextLayer, String> {
     let d = s.active().ok_or("no document open")?;
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
         Some(LayerContent::Text(t)) => Ok(t),
@@ -97,6 +97,46 @@ fn convert_targets(s: &Session, p: &Value, refusal: impl Fn(&TextShape) -> Optio
     if targets.is_empty() { Err(why.into()) } else { Ok(targets) }
 }
 
+/// Rasterize Type Layer refuses only the layer's own Lock All: inside a locked group it stays available, as in the
+/// reference application (#27912).
+fn check_rasterizable(doc: &Document, id: LayerId) -> Result<()> {
+    if doc.layer(id).is_some_and(|l| l.locks.all) { check_text_unlocked(doc, id) } else { Ok(()) }
+}
+
+/// The [`convert_targets`] of a command that changes them: one that `check` finds locked refuses them all, as running
+/// the command does (#27912).
+fn unlocked_targets(
+    s: &Session,
+    p: &Value,
+    refusal: impl Fn(&TextShape) -> Option<&'static str>,
+    check: impl Fn(&Document, LayerId) -> Result<()>,
+) -> std::result::Result<Vec<LayerId>, String> {
+    let ids = convert_targets(s, p, refusal)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    ids.iter().try_for_each(|id| check(doc, *id)).map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+/// Whether the convert command `command` can run now, with these params. `None` for other commands.
+fn convert_enabled(s: &Session, command: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let targets = match command {
+        "type.convertToShape" => unlocked_targets(s, p, |_| None, check_text_unlocked),
+        "type.rasterizeTypeLayer" => unlocked_targets(s, p, |_| None, check_rasterizable),
+        "type.convertToParagraphText" => unlocked_targets(s, p, paragraph_refusal, check_text_unlocked),
+        "type.convertToPointText" => unlocked_targets(s, p, point_refusal, check_text_unlocked),
+        "type.togglePointParagraph" => {
+            toggles_to_paragraph(s, p).and_then(|to| unlocked_targets(s, p, if to { paragraph_refusal } else { point_refusal }, check_text_unlocked))
+        }
+        _ => return None,
+    };
+    Some(targets.map(|_| ()))
+}
+
+/// [`convert_enabled`] for the menu, which names no layer: the selected type layers decide.
+fn selected_convert_enabled(s: &Session, command: &str) -> std::result::Result<(), String> {
+    convert_enabled(s, command, &Value::Null).unwrap_or(Ok(()))
+}
+
 /// Create Work Path takes the outlines of one type layer: with several selected it is unavailable,
 /// as in the reference application (#27881).
 fn work_path_target(s: &Session, p: &Value) -> std::result::Result<LayerId, String> {
@@ -129,7 +169,7 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
     if id == "type.togglePointParagraph" && toggles_to_paragraph(s, p) != Ok(false) {
         return Vec::new();
     }
-    convert_targets(s, p, point_refusal).unwrap_or_default()
+    unlocked_targets(s, p, point_refusal, check_text_unlocked).unwrap_or_default()
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
@@ -138,11 +178,7 @@ pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
-        "type.convertToShape" | "type.rasterizeTypeLayer" => Some(convert_targets(s, p, |_| None).map(|_| ())),
-        "type.convertToParagraphText" => Some(convert_targets(s, p, paragraph_refusal).map(|_| ())),
-        "type.convertToPointText" => Some(convert_targets(s, p, point_refusal).map(|_| ())),
-        "type.togglePointParagraph" => Some(toggles_to_paragraph(s, p).map(|_| ())),
-        _ => None,
+        _ => convert_enabled(s, id, p),
     }
 }
 
@@ -315,76 +351,79 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
         .fold(0.0, f32::max)
 }
 
-fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
-    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| {
-        let l = layout_at(dpi, t);
-        let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
-        let paragraphs = t.paragraph_runs();
-        let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
-        let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
-        if l.vertical {
-            // Line space: u along the columns, v across them (first column centred on v = 0).
-            let [u0, v0, u1, v1] = l.line_bounds().unwrap_or([0.0, -size_px / 2.0, size_px, size_px / 2.0]);
-            let height = (u1 - u0).max(1.0) + indents + (size_px * 0.5).max(4.0);
-            let width = (v1 - v0).max(1.0) + size_px * 0.5;
-            let y = match ps.align {
-                TextAlign::Center | TextAlign::JustifyCenter => -height / 2.0,
-                TextAlign::Right | TextAlign::JustifyRight => -height,
-                _ => 0.0,
-            };
-            // The box's right edge is the first column's right edge, so the columns stay put.
-            let x = -v0 - width;
-            t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
-            t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
-            return Ok(json!([x, y, width, height]));
-        }
-        let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
-        // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
-        // where widening the shared frame leaves each paragraph at its original horizontal anchor.
-        let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
-            widest_indented_line(&l, &t.text, &paragraphs)
-        } else {
-            0.0
-        };
-        // Keep the existing width floor and some slack for typing.
-        let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
-        let text_height = (y1 - y0).max(1.0);
-        let probe_height = text_height + size_px * 0.5;
-        let x = match ps.align {
-            TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
-            TextAlign::Right | TextAlign::JustifyRight => -width,
+/// Turns point text into paragraph text in a box that holds it as it stands; returns the box in the text space it had.
+pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
+    let l = layout_at(dpi, t);
+    let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
+    let paragraphs = t.paragraph_runs();
+    let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
+    let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
+    if l.vertical {
+        // Line space: u along the columns, v across them (first column centred on v = 0).
+        let [u0, v0, u1, v1] = l.line_bounds().unwrap_or([0.0, -size_px / 2.0, size_px, size_px / 2.0]);
+        let height = (u1 - u0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+        let width = (v1 - v0).max(1.0) + size_px * 0.5;
+        let y = match ps.align {
+            TextAlign::Center | TextAlign::JustifyCenter => -height / 2.0,
+            TextAlign::Right | TextAlign::JustifyRight => -height,
             _ => 0.0,
         };
-        let mut probe = t.clone();
-        probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
-        // Box text puts the first baseline at the box top plus the ascender height: measure it and
-        // shift the box so that baseline stays at the point-text anchor (y = 0).
-        let boxed = layout_at(dpi, &probe);
-        let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
-        let mut height = text_height;
-        if t.text.is_empty() || l.lines.is_empty() {
-            height = probe_height;
-        } else if l.lines.len() == 1 {
-            // A single line still gets its leading. Across multiple lines the bounds already
-            // account for the laid-out baseline spacing.
-            let leading = l
-                .glyphs
-                .iter()
-                .map(|glyph| {
-                    let style = &l.styles[glyph.style as usize];
-                    style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
-                })
-                .fold(0.0, f32::max);
-            height = height.max(leading);
-        }
-        // The box uses ascender placement; keep every baseline that fit the original probe.
-        height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
-        let y = y0 - b0;
+        // The box's right edge is the first column's right edge, so the columns stay put.
+        let x = -v0 - width;
         t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
         t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
-        Ok(json!([x, y, width, height]))
-    })?;
+        return json!([x, y, width, height]);
+    }
+    let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
+    // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
+    // where widening the shared frame leaves each paragraph at its original horizontal anchor.
+    let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+        widest_indented_line(&l, &t.text, &paragraphs)
+    } else {
+        0.0
+    };
+    // Keep the existing width floor and some slack for typing.
+    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let text_height = (y1 - y0).max(1.0);
+    let probe_height = text_height + size_px * 0.5;
+    let x = match ps.align {
+        TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
+        TextAlign::Right | TextAlign::JustifyRight => -width,
+        _ => 0.0,
+    };
+    let mut probe = t.clone();
+    probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
+    // Box text puts the first baseline at the box top plus the ascender height: measure it and
+    // shift the box so that baseline stays at the point-text anchor (y = 0).
+    let boxed = layout_at(dpi, &probe);
+    let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+    let mut height = text_height;
+    if t.text.is_empty() || l.lines.is_empty() {
+        height = probe_height;
+    } else if l.lines.len() == 1 {
+        // A single line still gets its leading. Across multiple lines the bounds already
+        // account for the laid-out baseline spacing.
+        let leading = l
+            .glyphs
+            .iter()
+            .map(|glyph| {
+                let style = &l.styles[glyph.style as usize];
+                style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
+            })
+            .fold(0.0, f32::max);
+        height = height.max(leading);
+    }
+    // The box uses ascender placement; keep every baseline that fit the original probe.
+    height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
+    let y = y0 - b0;
+    t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
+    t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
+    json!([x, y, width, height])
+}
+
+fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi)))?;
     Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 
@@ -392,6 +431,12 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p, point_refusal).map_err(EngineError::Other)?;
     let counts = with_texts(s, &ids, "Convert to Point Text", |t, dpi| {
         let TextShape::Box { x, y, width, height } = t.shape else { return Err(EngineError::Other("already point text".into())) };
+        // Dynamic Text ends with its box. The lines of a drawn block end with it too: only the breaks typed into the
+        // text stay. A layout that is not drawn has the lines of ordinary type.
+        let dynamic = photocraft_text::TextEngine::fits_block(t);
+        if t.dynamic.is_some() {
+            crate::type_dynamic_cmds::turn_off(t, dpi);
+        }
         let l = layout_at(dpi, t);
         // Vertical type: columns run along the box height.
         let (x, width) = if l.vertical { (y, height) } else { (x, width) };
@@ -408,12 +453,13 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
             }
             at
         };
-        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
+        let mut breaks: Vec<usize> =
+            l.lines.windows(2).filter(|w| !dynamic && w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
         breaks.sort_unstable();
         breaks.dedup();
         // Lines the box hides are dropped (#18341); automation and OK follow this path. Vertical type was not
         // measured there and keeps every character, as before.
-        let dropped = if !l.vertical && l.overflows(&t.text) {
+        let dropped = if !l.vertical && !dynamic && l.overflows(&t.text) {
             let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
             let gone = t.text[end..].chars().count();
             replace_text(t, end, t.text.len(), "");
@@ -546,13 +592,13 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    let ids = unlocked_targets(s, p, |_| None, check_rasterizable).map_err(EngineError::Other)?;
     crate::type_cmds::rasterize_type_layers(s, &ids)?;
     Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids)}))
 }
 
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    let ids = unlocked_targets(s, p, |_| None, check_text_unlocked).map_err(EngineError::Other)?;
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
         let mut n = 0;
@@ -1911,23 +1957,30 @@ pub fn specs() -> Vec<CommandSpec> {
             NumeralsStyle::TabularOldstyle
         )),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
-        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, has_format_target, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, rasterize_type_layer),
+        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToShape"), convert_to_shape),
+        spec!(
+            "type.rasterizeTypeLayer",
+            "Rasterize Type Layer",
+            &["Type"],
+            CP,
+            |s| selected_convert_enabled(s, "type.rasterizeTypeLayer"),
+            rasterize_type_layer
+        ),
         spec!(
             "type.convertToParagraphText",
             "Convert to Paragraph Text",
             &["Type"],
             CP,
-            |s| convert_targets(s, &Value::Null, paragraph_refusal).map(|_| ()),
+            |s| selected_convert_enabled(s, "type.convertToParagraphText"),
             to_paragraph
         ),
-        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| convert_targets(s, &Value::Null, point_refusal).map(|_| ()), to_point),
+        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToPointText"), to_point),
         spec!(
             "type.togglePointParagraph",
             "Toggle Point/Paragraph Text",
             &[],
             CP,
-            |s| toggles_to_paragraph(s, &Value::Null).map(|_| ()),
+            |s| selected_convert_enabled(s, "type.togglePointParagraph"),
             toggle_point_paragraph
         ),
         spec!(
@@ -2008,6 +2061,10 @@ mod type_work_path_selection_tests;
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_locked_layer_tests.rs"]
+mod type_convert_locked_layer_tests;
 
 #[cfg(test)]
 #[path = "type_convert_selected_layers_tests.rs"]
