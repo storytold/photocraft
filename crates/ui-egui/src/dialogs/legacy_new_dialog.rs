@@ -633,7 +633,7 @@ fn rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup: &Set
     color_rows(ui, cx, form, setup, &words);
     let advanced = Label::from(tl!("Advanced"));
     Section::fixed(advanced.clone()).strength(HeaderStrength::Caption).id_salt("advanced").show(ui, |ui, _| {
-        FieldGroup::new(advanced).joined(true).show(ui, |ui, _| advanced_rows(ui, form, setup, &words));
+        FieldGroup::new(advanced.clone()).joined(true).show(ui, |ui, _| advanced_rows(ui, form, setup, &words));
     });
     alert
 }
