@@ -1188,6 +1188,17 @@ pub fn rasterize_bounded_hard_edged(bytes: &[u8], scale: f32, max_decoded_pixels
     rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true, true).map(|(pixels, _)| pixels)
 }
 
+/// The scale a vector source is rasterised at for its placement `t`: the larger axis scale in
+/// 1/16 steps, between 1/16 and 64.
+pub fn placement_scale(t: &photocraft_geom::Affine) -> f64 {
+    let [a, b, c, d, ..] = t.m;
+    let k = (a * a + b * b).sqrt().max((c * c + d * d).sqrt());
+    if !k.is_finite() {
+        return 1.0;
+    }
+    ((k * 16.0).ceil() / 16.0).clamp(1.0 / 16.0, 64.0)
+}
+
 /// [`rasterize_bounded_with_warnings`] without anti-aliasing, as [`rasterize_bounded_hard_edged`].
 pub fn rasterize_bounded_hard_edged_with_warnings(
     bytes: &[u8],

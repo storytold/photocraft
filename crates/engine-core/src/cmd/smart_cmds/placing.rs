@@ -191,6 +191,9 @@ pub(super) fn set_anti_alias(s: &mut Session, p: &Value) -> Result<Value> {
     if st.doc.effective_locks(id).all {
         return Err(other(format!("layer \"{}\" is locked", layer.name)));
     }
+    if !on && source_bytes(&st.doc.metadata, &sm.source).is_none() {
+        return Err(other("the smart object's contents are unavailable"));
+    }
     if !on && !super::rendering::draws_as_vector(&st.doc, sm) {
         return Err(other("anti-aliasing can be turned off only for a smart object whose contents are an SVG drawing without a Stack Mode"));
     }

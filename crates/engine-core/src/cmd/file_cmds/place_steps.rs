@@ -305,8 +305,8 @@ impl PlaceSteps {
                     });
                 }
                 so.anti_alias = false;
-                // The flattened pixels are anti-aliased: without the hard-edged render below
-                // (a linked file gone since it was read) the place fails instead of keeping them.
+                // The flattened pixels are anti-aliased: without the hard-edged render below the
+                // place fails instead of keeping them.
                 so.cache = None;
             }
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
@@ -321,7 +321,14 @@ impl PlaceSteps {
                     so.transform.m[4] = exact.m[4].round();
                     so.transform.m[5] = exact.m[5].round();
                 }
-                let rendered = crate::smart_cmds::render_with_warnings(doc, &so);
+                // Hard edges are drawn from the bytes checked above: a linked file read again could
+                // be something else by now.
+                let rendered = if so.anti_alias || input.linked.is_none() {
+                    crate::smart_cmds::render_with_warnings(doc, &so)
+                } else {
+                    let source = SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) };
+                    crate::smart_cmds::render_with_warnings(doc, &SmartObject { source, ..so.clone() })
+                };
                 so.transform = exact;
                 let (sharp, warnings) = rendered?;
                 for warning in warnings {

@@ -5,6 +5,7 @@
 
 use photocraft_doc::LayerContent;
 use photocraft_engine::Session;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -40,7 +41,10 @@ fn census(s: &Session) -> (usize, BTreeSet<[u8; 3]>) {
     let doc = &s.active().unwrap().doc;
     let layer = doc.layers.last().unwrap();
     assert!(matches!(layer.content, LayerContent::Smart(_)), "{}", layer.content.kind_name());
-    let surface = layer.surface().expect("rendered");
+    census_of(layer.surface().expect("rendered"))
+}
+
+fn census_of(surface: &Surface) -> (usize, BTreeSet<[u8; 3]>) {
     let px = surface.read_region(surface.content_bounds());
     let (mut partial, mut colours) = (0, BTreeSet::new());
     for p in px.as_chunks::<4>().0 {
@@ -166,4 +170,129 @@ fn anti_aliasing_off_follows_a_duplicate_and_a_copy_to_another_document() {
     let copy = s.active().unwrap().doc.layers.last().unwrap().id.0;
     s.execute("edit.transform", json!({"layer": copy, "scaleX": 120, "scaleY": 120, "rotate": 11})).unwrap();
     assert_flat(&s, "copy, transformed");
+}
+
+/// A warp samples the drawing again: it takes whole pixels of it and gives the outline no partial
+/// coverage, in either order of warping and turning the option off.
+#[test]
+fn a_warped_svg_without_anti_aliasing_stays_flat() {
+    let arc = json!({"style": "arc", "bend": 40});
+    let mut s = session();
+    let id = place(&mut s, off_grid(json!({"antiAlias": false})));
+    s.execute("layer.smartObjects.warp", arc.clone()).unwrap();
+    assert_flat(&s, "warped");
+    s.execute("edit.transform", json!({"layer": id, "scaleX": 71, "scaleY": 64, "rotate": 12})).unwrap();
+    assert_flat(&s, "warped, then transformed");
+
+    let mut s = session();
+    place(&mut s, off_grid(json!({})));
+    s.execute("layer.smartObjects.warp", arc).unwrap();
+    let smooth = census(&s);
+    assert!(smooth.0 > 0 && smooth.1.len() > 3, "a warp is blended when anti-aliased");
+    s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": false})).unwrap();
+    assert_flat(&s, "turned off when warped");
+}
+
+/// A Stack Mode composites the drawing's layers with smoothed edges, so it can't be combined with
+/// the option in either order.
+#[test]
+fn a_stack_mode_is_refused_while_anti_aliasing_is_off() {
+    let mut s = session();
+    place(&mut s, off_grid(json!({"antiAlias": false})));
+    let steps = s.active().unwrap().history.past_len();
+    let error = s.execute("layer.smartObjects.stackMode.mean", json!({})).unwrap_err();
+    assert!(error.to_string().contains("anti-aliasing"), "{error}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_flat(&s, "refused");
+    s.execute("layer.smartObjects.stackMode.none", json!({})).unwrap();
+    assert_flat(&s, "Stack Mode: None");
+
+    s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": true})).unwrap();
+    s.execute("layer.smartObjects.stackMode.mean", json!({})).unwrap();
+    let error = s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": false})).unwrap_err();
+    assert!(error.to_string().contains("Stack Mode"), "{error}");
+}
+
+/// A linked place draws the bytes it checked, not what the path holds by then; a linked drawing
+/// that can't be read is reported as that, not as something other than a drawing.
+#[test]
+fn a_linked_svg_is_judged_by_the_file_that_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("logo.svg");
+    let png = {
+        let image = photocraft_codecs::Image::from_u8(40, 30, photocraft_codecs::ChannelLayout::Rgb, vec![200; 3600]).unwrap();
+        photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+    };
+    std::fs::write(&path, png).unwrap();
+    let linked = Some(path.to_string_lossy().into_owned());
+    let mut s = session();
+    let hard = off_grid(json!({"antiAlias": false}));
+    photocraft_engine::file_cmds::place_bytes(&mut s, "logo.svg", SVG.as_bytes().to_vec(), linked.clone(), &hard).unwrap();
+    assert_flat(&s, "the file changed after it was read");
+
+    std::fs::write(&path, SVG).unwrap();
+    let mut s = session();
+    photocraft_engine::file_cmds::place_bytes(&mut s, "logo.svg", SVG.as_bytes().to_vec(), linked, &off_grid(json!({}))).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let error = s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": false})).unwrap_err();
+    assert!(error.to_string().contains("unavailable"), "{error}");
+    assert!(anti_alias(&s));
+}
+
+/// The unfiltered pixels a PSD keeps for a smart filter mask (`FEid`), which its readers mix with
+/// the filtered ones: they follow the option too, also when it changed since the file was opened.
+#[test]
+fn a_psd_filter_mask_keeps_hard_edged_unfiltered_pixels() {
+    fn export(s: &Session) -> (Vec<u8>, Surface) {
+        let out = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+        let file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+        let block = file.global_blocks.iter().find(|b| &b.key == b"FEid").expect("filter effects");
+        let item = craft_psd::filter_effects::FilterEffects::parse(&block.data).unwrap().items.remove(0);
+        let pixels = photocraft_io::smart_map::unfiltered_from_item(&item, photocraft_color::PixelFormat::RGBA8).unwrap();
+        (out.bytes, pixels)
+    }
+    fn filtered(params: Value) -> Session {
+        let mut s = session();
+        let id = photocraft_doc::LayerId(place(&mut s, off_grid(params)));
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+        s.edit("mask", |doc, _| {
+            let snapshot = doc.clone();
+            let layer = doc.layer_mut(id).unwrap();
+            let LayerContent::Smart(sm) = &mut layer.content else { panic!("smart object") };
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 150, 240), &[0.5]);
+            sm.filter_mask = Some(mask);
+            photocraft_engine::smart_cmds::refresh_layer(&snapshot, layer).map(|_| ())
+        })
+        .unwrap();
+        s
+    }
+    fn reopen(bytes: &[u8]) -> Session {
+        let mut s = Session::new();
+        photocraft_engine::file_cmds::open_bytes_as(&mut s, "masked.psd", bytes, None, None).unwrap();
+        s
+    }
+    #[track_caller]
+    fn assert_hard(pixels: &Surface, what: &str) {
+        let (partial, colours) = census_of(pixels);
+        assert_eq!((partial, colours.len()), (0, 3), "{what}: {colours:?}");
+    }
+
+    let (hard_file, pixels) = export(&filtered(json!({"antiAlias": false})));
+    assert_hard(&pixels, "placed without anti-aliasing");
+    let (smooth_file, pixels) = export(&filtered(json!({})));
+    assert!(census_of(&pixels).0 > 0, "smoothed by default");
+
+    let mut s = reopen(&smooth_file);
+    s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": false})).unwrap();
+    assert_hard(&export(&s).1, "turned off in the opened file");
+    let mut s = reopen(&hard_file);
+    assert_hard(&export(&s).1, "saved again unchanged");
+    s.execute("layer.smartObjects.antiAlias", json!({"antiAlias": true})).unwrap();
+    assert!(census_of(&export(&s).1).0 > 0, "turned back on in the opened file");
+
+    // Warped, the unfiltered pixels take the warp's hard outline too.
+    let mut s = filtered(json!({"antiAlias": false}));
+    s.execute("layer.smartObjects.warp", json!({"style": "arc", "bend": 40})).unwrap();
+    assert_hard(&export(&s).1, "warped");
 }

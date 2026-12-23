@@ -316,7 +316,9 @@ pub(crate) fn file_draws_as_vector(sm: &SmartObject, name: &str, bytes: &[u8]) -
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale, anti_alias| svg_source_image_in(bytes, doc, scale, anti_alias))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale, anti_alias| {
+        svg_source_image_in(bytes, doc, scale, anti_alias)
+    })
 }
 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
@@ -340,9 +342,19 @@ fn place_with_svg(
     let fmt = doc.pixel_format();
     // A vector source is rendered at the placement's scale, and the placement is divided by
     // that scale so the rendered pixels land where the source units would.
+    if sm.stack_mode.is_none() && !sm.anti_alias && is_svg {
+        // Hard edges: drawn at the placement's scale under a warp too, and each pixel sampled once.
+        let k = vector_scale(sm);
+        let img = svg(bytes, k, false)?;
+        let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = placement(sm).0;
+        let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
+        crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
+        let perspective = sm.perspective.map(Homography);
+        return Ok(photocraft_algo::warp::place_source_hard_edged(&img.surface, img.bounds, k, &sm.transform, perspective.as_ref(), sm.warp.as_ref())?);
+    }
     if sm.stack_mode.is_none() && sm.warp.is_none() && is_svg {
         let k = vector_scale(sm);
-        let img = svg(bytes, k, sm.anti_alias)?;
+        let img = svg(bytes, k, true)?;
         return Ok(match &sm.perspective {
             Some(p) => {
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
@@ -360,7 +372,7 @@ fn place_with_svg(
     }
     let img = match prepared {
         Some(img) => img.clone(),
-        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0, sm.anti_alias)?,
+        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0, true)?,
         None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
@@ -697,7 +709,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale, anti_alias| svg_source_image_in(bytes, doc, scale, anti_alias))?;
+        let surface =
+            place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale, anti_alias| svg_source_image_in(bytes, doc, scale, anti_alias))?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)
