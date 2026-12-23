@@ -35,6 +35,8 @@ mod tests;
 
 #[cfg(test)]
 mod calculations_new_document_tests;
+#[cfg(test)]
+mod duplicate_new_unsaved_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
