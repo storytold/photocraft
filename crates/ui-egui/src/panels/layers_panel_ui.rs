@@ -123,7 +123,8 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 }
 
 /// The rows of the Layers panel menu, above the framework's own rows (Filter Options, Panel Options…, Collapse All Groups,
-/// Clip Thumbnails to Layer Bounds). Animation Options is not offered: PhotoCraft has no frame-unification buttons.
+/// Clip Thumbnails to Layer Bounds; the short menu keeps only the first two). Animation Options is not offered:
+/// PhotoCraft has no frame-unification buttons.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     rows_for(app, false)
 }
@@ -241,6 +242,19 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     ]);
     if all {
         rows.push(command("layer.showLayers"));
+        // The rows only the short menu has.
+        rows.extend(
+            [
+                "layer.delete",
+                "layer.layerStyle.blendingOptions",
+                "layer.new.frameFromLayers",
+                "layer.smartObjects.convertToSmartObject",
+                "layer.maskAllObjects",
+                photocraft_engine::layer_css_cmds::ID,
+                photocraft_engine::layer_svg_cmds::ID,
+            ]
+            .map(command),
+        );
     }
     // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
     let single = st.is_some_and(|st| st.selected_layers().len() == 1);

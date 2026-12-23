@@ -194,3 +194,13 @@ fn the_short_menus_follow_the_layers_state() {
     let live = |id: &str| states.iter().find(|(c, _)| c.id == id).map(|(_, state)| state.is_enabled());
     assert_eq!((live(blend), live("layer.delete")), (Some(false), Some(true)));
 }
+
+/// Keyboard Shortcuts lists every command the short panel menu shows, so each can take a key there.
+#[test]
+fn the_shortcut_list_has_every_row_of_the_short_menu() {
+    let app = app();
+    let listed = crate::panels::layers_panel_ui::shortcut_rows(&app);
+    let listed: Vec<_> = listed.iter().filter_map(panel_row_command).collect();
+    let missing: Vec<_> = flyout(&app).iter().filter_map(panel_row_command).filter(|c| !listed.contains(c)).cloned().collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
