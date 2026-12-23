@@ -41,11 +41,11 @@ fn flatpak_finds_a_cursor_theme() {
         for host in ["/run/host/user-share/icons", "/run/host/share/icons"] {
             assert!(place(host) < own, "the host's themes win over the fallback: {path}");
         }
-        assert!(
-            manifest
-                .lines()
-                .any(|line| line.trim().starts_with("- ") && line.contains("Inherits=") && line.ends_with("> /app/share/icons/default/index.theme")),
-            "the fallback theme is installed"
-        );
+        let fallback = manifest
+            .lines()
+            .find(|line| line.trim().starts_with("- ") && line.ends_with("> /app/share/icons/default/index.theme"))
+            .expect("the fallback theme is installed");
+        let parent = fallback.split("Inherits=").nth(1).unwrap_or_default();
+        assert!(parent.starts_with(|c: char| c.is_ascii_alphanumeric()), "the fallback names a theme: {fallback}");
     }
 }
