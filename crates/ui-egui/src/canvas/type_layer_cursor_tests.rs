@@ -105,6 +105,48 @@ fn the_mask_a_hidden_type_layer_and_the_rasterized_layer_keep_the_painting_curso
 }
 
 #[test]
+fn a_type_layer_in_a_hidden_group_keeps_the_painting_cursors() {
+    let mut h = harness(Tool::Brush);
+    add_type(&mut h);
+    let text = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.select", json!({"layer": text.0})).unwrap();
+    h.state_mut().sync_mask_targets();
+    assert_eq!(crate::canvas::paint_target(h.state()), json!("pixels"));
+    assert_blocked(&mut h, [Tool::Pencil, Tool::Eraser].into_iter(), "in a shown group");
+
+    h.state_mut().run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(text));
+    for tool in MASK_PAINT {
+        let shown = cursor(&mut h, tool);
+        assert!(shown.is_some() && shown != BLOCKED, "{tool:?}: in a hidden group");
+    }
+}
+
+#[test]
+fn an_alpha_channel_and_the_quick_mask_keep_the_painting_cursors() {
+    let mut h = harness(Tool::Brush);
+    add_type(&mut h);
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    assert_eq!(crate::canvas::paint_target(h.state()), json!({"channel": 0}));
+    for tool in MASK_PAINT {
+        let shown = cursor(&mut h, tool);
+        assert!(shown.is_some() && shown != BLOCKED, "{tool:?}: an alpha channel");
+    }
+    h.state_mut().run("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the content again");
+
+    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert_eq!(crate::canvas::paint_target(h.state()), json!("quickMask"));
+    for tool in MASK_PAINT {
+        let shown = cursor(&mut h, tool);
+        assert!(shown.is_some() && shown != BLOCKED, "{tool:?}: Quick Mask");
+    }
+}
+
+#[test]
 fn a_click_still_asks_to_rasterize() {
     for tool in [Tool::Pencil, Tool::Eraser, Tool::PatternStamp, Tool::SpotHealing, Tool::MagicEraser, Tool::Smudge, Tool::Dodge] {
         let mut h = harness(Tool::Brush);
