@@ -256,6 +256,25 @@ fn float_all_keeps_the_active_document_whose_window_stood_already() {
     assert_eq!(h.state().session.active_index(), Some(1), "the window the user brings forward is followed again");
 }
 
+/// Float All in Windows with every document in a window already opens none: the app asks for no focus, and a window
+/// the user brings forward right after it makes its document active.
+#[test]
+fn float_all_that_opens_no_window_leaves_the_keyboard_to_the_user() {
+    let (mut h, host) = desktop(SIZES.len(), 0);
+    arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
+    steps(&mut h, &host, 6);
+    host.borrow_mut().raised.clear();
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    let other = h.state().session.documents()[1].doc.id;
+    let viewport = host.borrow().viewport_of(window_holding(&h, other));
+    host.borrow_mut().keyboard = viewport;
+    steps(&mut h, &host, 6);
+    assert!(host.borrow().raised.is_empty(), "the app asks the system to focus no window");
+    assert_eq!(h.state().session.active_index(), Some(1), "the document of the window the user brought forward is active");
+}
+
 /// The windows of the documents that were not active are not ones the app asks the system to focus: each such
 /// request would pull the keyboard away from the active document again.
 #[test]
