@@ -581,13 +581,17 @@ pub fn type_cylinder_doc_space(doc: &Document, t: &photocraft_doc::TextLayer) ->
 }
 
 /// Whether two Warp Text settings are the same. A Cylinder's values pass through the document's
-/// pixels and back, which leaves rounding noise in them.
+/// pixels and back, which leaves rounding noise in them, and its bend (a PSD can carry one) is not used.
 fn same_type_warp(a: Option<&photocraft_doc::text::TextWarp>, b: Option<&photocraft_doc::text::TextWarp>) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return a == b };
     let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs()));
     a.values.len() == b.values.len()
         && a.values.iter().zip(&b.values).all(|(x, y)| near(*x, *y))
-        && photocraft_doc::text::TextWarp { values: b.values.clone(), ..a.clone() } == *b
+        && photocraft_doc::text::TextWarp {
+            values: b.values.clone(),
+            value: if photocraft_text::warp::is_cylinder(a) { b.value } else { a.value },
+            ..a.clone()
+        } == *b
 }
 
 /// Refuses a layer whose position is locked, by its own locks or those it inherits from its groups.
@@ -603,13 +607,16 @@ fn refuse_locked(s: &Session, id: LayerId) -> Result<()> {
 
 /// Warp on a type layer sets its Warp Text style: one history step, and the type stays editable.
 fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &str) -> Result<Value> {
-    let tw = if w.style == WarpStyle::Cylinder { Some(type_cylinder(s, cmd, id, w)?) } else { type_warp(cmd, w)? };
-    let unchanged =
-        s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if same_type_warp(t.warp.as_ref(), tw.as_ref())));
-    if unchanged {
+    let tw = if w.style == WarpStyle::Cylinder { type_cylinder(s, cmd, id, w).map(Some) } else { type_warp(cmd, w) };
+    let stored = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content);
+    if let (Ok(tw), Some(LayerContent::Text(t))) = (&tw, stored)
+        && same_type_warp(t.warp.as_ref(), tw.as_ref())
+    {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
+    // A lock is reported before anything wrong with the warp itself.
     refuse_locked(s, id)?;
+    let tw = tw?;
     // A Cylinder's values can reach far past the type: one too large to draw is refused, not stored blank.
     let mut drawn = None;
     if tw.as_ref().is_some_and(photocraft_text::warp::is_cylinder)

@@ -100,7 +100,26 @@ fn a_cylinder_that_cannot_bend_the_type_is_refused() {
     }
 }
 
-/// The lock is what stops the warp, so it is what the error names, also for a cylinder too large to draw.
+/// A PSD can carry a bend beside a Cylinder's values. Nothing draws it, so it makes no difference.
+#[test]
+fn a_cylinder_with_an_unused_bend_is_unchanged_when_applied_again() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let values = over(doc_box(&s), 0.5);
+    s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
+    s.edit("bend", |doc, id| {
+        let Some(LayerContent::Text(t)) = doc.layer_mut(id.unwrap()).map(|l| &mut l.content) else { panic!("type") };
+        t.warp.as_mut().unwrap().value = 50.0;
+        Ok(())
+    })
+    .unwrap();
+    let (before, steps) = (text(&s).warp.clone(), s.active().unwrap().history.past_len());
+    let r = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
+    assert_eq!((r["changed"].clone(), s.active().unwrap().history.past_len()), (json!(false), steps));
+    assert_eq!(text(&s).warp, before);
+}
+
+/// The lock is what stops the warp, so it is what the error names, also for a cylinder that can't be stored
+/// or is too large to draw.
 #[test]
 fn a_locked_type_layer_reports_the_lock_before_the_cylinders_size() {
     let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
@@ -110,7 +129,7 @@ fn a_locked_type_layer_reports_the_lock_before_the_cylinders_size() {
     })
     .unwrap();
     let steps = s.active().unwrap().history.past_len();
-    for values in [over(doc_box(&s), 0.5), [0.0, 1e5, 1e5, 0.0, 0.5, 0.5, 0.9]] {
+    for values in [over(doc_box(&s), 0.5), [0.0, 1e5, 1e5, 0.0, 0.5, 0.5, 0.9], [0.0, 1e12, 1e12, 0.0, 0.5, 0.5, 0.9]] {
         let err = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap_err().to_string();
         assert!(err.contains("is locked"), "{err}");
         assert!(text(&s).warp.is_none());
