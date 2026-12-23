@@ -109,12 +109,20 @@ fn texture_scale_becomes_one_percent_for_zero_and_one_thousand_for_more() {
     assert_eq!(h.state().brush.texture.scale, 10.0);
 }
 
-/// Not measured, so it stays as it was: a preset's scale below 1 % shows as stored and nothing rewrites it.
+/// Not measured, so it stays as it was: a preset's scale below 1 % shows as stored and nothing rewrites it, also not a
+/// visit to the field that types nothing.
 #[test]
 fn a_stored_texture_scale_below_one_percent_shows_as_before_and_stays_stored() {
-    let h = harness(TEXTURE, textured(0.004));
-    assert_eq!(field(&h, "Scale").accesskit_node().numeric_value(), Some(0.0));
-    assert_eq!(h.state().brush.texture.scale, 0.004);
+    for key in [egui::Key::Tab, egui::Key::Enter, egui::Key::Escape] {
+        let mut h = harness(TEXTURE, textured(0.004));
+        assert_eq!(field(&h, "Scale").accesskit_node().numeric_value(), Some(0.0));
+        assert_eq!(h.state().brush.texture.scale, 0.004);
+        field(&h, "Scale").click();
+        h.run_steps(2);
+        h.key_press(key);
+        h.run_steps(3);
+        assert_eq!(h.state().brush.texture.scale, 0.004, "left with {key:?}");
+    }
 }
 
 #[test]
