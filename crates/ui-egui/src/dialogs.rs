@@ -474,6 +474,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Place Scale Marker's Length row words its own alerts (#25870).
+            if key.as_deref() == Some("image.analysis.placeScaleMarker")
+                && let Some(message) = crate::analysis::dialogs::take_length_alert(ctx)
+            {
+                range = Some(craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
