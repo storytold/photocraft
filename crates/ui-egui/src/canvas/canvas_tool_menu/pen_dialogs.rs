@@ -131,8 +131,8 @@ pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, sa
     open_with(app, command, name, None, saved);
 }
 
-/// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
-/// of the path `name` only.
+/// Path Selection's Fill Subpath…, Stroke Subpath… (#13289) and Make Selection… (#29267): the dialog of `command` for
+/// the subpaths `subpaths` of the path `name` only.
 pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
     open_with(app, command, name, Some(subpaths), saved);
 }
@@ -192,10 +192,11 @@ fn title(command: &str) -> &'static str {
 /// Selection mode without a selection runs `replace`. OK in Make Selection deselects and hides the
 /// path, as ⌘↩ does (#6079); a new selection is the History step Selection Change, as in Photoshop
 /// (#12917). Simulate Pressure is remembered only after the stroke ran. [`check`] ran the command
-/// and named the step; this runs what follows a passed check.
+/// and named the step; this runs what follows a passed check. A path of which only some parts were
+/// used stays targeted (#29267).
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     match result.key.as_str() {
-        "path.toSelection" => {
+        "path.toSelection" if result.fields.text(SUBPATHS).is_none() => {
             let name = result.fields.text("name").unwrap_or_default().to_string();
             crate::vector_ui::deselect_loaded_path(app, &name);
         }
@@ -290,7 +291,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
-    if let Some(list) = f.text(SUBPATHS).filter(|_| matches!(key, "path.fill" | "path.stroke")) {
+    if let Some(list) = f.text(SUBPATHS).filter(|_| matches!(key, "path.fill" | "path.stroke" | "path.toSelection")) {
         // Only this module writes the list; a part that is not an index is dropped, and the command refuses an empty or
         // out-of-range list.
         let subpaths: Vec<u64> = list.split(',').filter_map(|i| i.trim().parse().ok()).collect();

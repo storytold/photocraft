@@ -1251,12 +1251,21 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
     (same && !components.is_empty()).then_some(components)
 }
 
-/// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components.
+/// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected components.
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
         return Some(vec![subpath]);
     }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
+}
+
+/// Whether `subpaths` is every subpath of the path they were selected on.
+fn is_whole_path(app: &PhotocraftApp, menu: &CanvasToolMenu, subpaths: &[usize]) -> bool {
+    let target = match &menu.direct_points {
+        Some(_) => direct_menu_selection(app, menu).map(|(target, _)| target),
+        None => crate::path_components::selected(app).map(|(target, ..)| target),
+    };
+    target.and_then(|target| crate::direct_select::path_of(app, &target)).is_some_and(|path| path.subpaths.len() == subpaths.len())
 }
 
 /// #13210 was measured on a targeted saved path over an unlocked, shown RGB8 pixel layer,
@@ -2744,10 +2753,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     }
     let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
         .ok_or_else(|| "No path is available for this action".to_string())?;
-    // Fill Subpath… and Stroke Subpath… act on the selected components only (#13289).
-    if matches!(command, "path.fill" | "path.stroke")
+    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267). Make
+    // Selection… takes a path that is selected whole as the path itself, inversion included.
+    if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu)
+        && !(command == "path.toSelection" && is_whole_path(app, menu, &subpaths))
     {
         pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
         return Ok(());
