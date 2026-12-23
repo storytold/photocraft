@@ -601,10 +601,12 @@ fn activate(
                 run_actions(app, ctx, std::mem::take(actions));
             }
             // An open transform box greys the Layer menu, but the double-click applies it first (#4821).
-            let runs = if command == CONTENT_OPTIONS { opens_content(app) } else { crate::menus::is_enabled_after_transform(app, command) };
-            if runs {
+            if crate::menus::is_enabled_after_transform(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
+            } else if command == CONTENT_OPTIONS && opens_content(app) {
+                // Its menu entry is greyed for more layers than this double-click (#27151, #27154, #27155).
+                actions.push((CONTENT_OPTIONS.into(), Value::Null));
             }
         }
         LayerRowKey::Effects(id, index) => {
