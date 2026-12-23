@@ -521,6 +521,10 @@ pub fn split_beside_anchor(path: &Path, knot: [usize; 2], p: Point, gap: f64) ->
         let clear = |u: f64| dist(eval(&seg, t_at(u)), anchor) >= gap;
         let mut u = t_at(nearest_t(&seg, p));
         let near = dist(eval(&seg, t_at(u)), p);
+        // A segment with a coordinate that is no number has no nearest point.
+        if !near.is_finite() {
+            return None;
+        }
         if !clear(u) {
             // Walk away from the anchor to the first point `gap` off it.
             let first = (1..=SAMPLES).find(|&i| clear(i as f64 / SAMPLES as f64))?;
