@@ -139,9 +139,9 @@ fn alt_over_a_locked_layer_keeps_the_eyedropper() {
 }
 
 #[test]
-fn other_tools_keep_their_cursors_on_lock_image_pixels() {
+fn tools_not_measured_with_lock_image_pixels_keep_their_cursors() {
     let (mut h, _) = pixel_layer();
-    let tools = [Tool::Brush, Tool::Eraser, Tool::Pencil, Tool::MixerBrush, Tool::BackgroundEraser];
+    let tools = [Tool::Eraser, Tool::MixerBrush, Tool::BackgroundEraser];
     let before = tools.map(|tool| cursor_with(&mut h, tool, Modifiers::NONE));
     run(&mut h, "layer.lockLayers", json!({"pixels": true}));
     assert_eq!(tools.map(|tool| cursor_with(&mut h, tool, Modifiers::NONE)), before);
