@@ -274,13 +274,17 @@ fn the_readout_stays_beside_the_press_while_the_pointer_moves() {
             let press = testing::to_screen(&app, [100.0, 50.0]);
             testing::tool_event(&mut app, Down { x: 100.0, y: 50.0, pressure: 1.0 }, ctrl_alt());
             let mut diameters = Vec::new();
-            for x in [110.0, 125.0, 140.0] {
-                let response = testing::tool_event_response(&mut app, Move { x, y: 50.0, pressure: 1.0 }, ctrl_alt());
+            // Sideways on screen in every view: the Brush takes no value from a diagonal movement.
+            let view = testing::view(&app).expect("the canvas shows");
+            let mut at = view.to_doc(press);
+            for travel in [15.0, 40.0, 90.0] {
+                at = view.to_doc(press + egui::vec2(travel, 0.0));
+                let response = testing::tool_event_response(&mut app, Move { x: at.x, y: at.y, pressure: 1.0 }, ctrl_alt());
                 let readout = response.readout.unwrap_or_else(|| panic!("{why}: the readout shows"));
                 assert!(readout.at.distance(press) < 0.5, "{why}: the readout left the press point {press} for {}", readout.at);
                 diameters.push(readout.rows[0].1.clone());
             }
-            testing::tool_event(&mut app, Up { x: 140.0, y: 50.0 }, ctrl_alt());
+            testing::tool_event(&mut app, Up { x: at.x, y: at.y }, ctrl_alt());
             assert!(diameters.windows(2).all(|w| w[0] != w[1]), "{why}: the diameter follows the pointer, {diameters:?}");
         }
     }
