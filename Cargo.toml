@@ -10,6 +10,11 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
+# Temporary pin exception: the craft-libs `rev` here, in crates/engine-core and in crates/ipp is a commit
+# on the branch of storytold/craft-libs#10753, not yet on craft-libs `main`. It is needed because the Warp
+# fields' one-decimal fix (storytold/photocraft#27830) is not on `main`. Before merging, move every
+# craft-libs entry and Cargo.lock to the merged `main` commit and remove this note.
+
 # The craft framework through its facade (`craft::ui::…`). The egui `[patch]` below must match
 # `craft::egui_fork::REV` (checked by `cargo xtask ci`).
 craft = { git = "https://github.com/storytold/craft-libs", rev = "778334678cb6c87a34a2ac78fe644d8ae1ddb1b1", default-features = false }
