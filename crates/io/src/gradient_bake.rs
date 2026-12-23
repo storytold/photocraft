@@ -242,17 +242,33 @@ pub fn bake_fill_opacity(src: &photocraft_doc::effects::GradientInterpolation) -
 }
 
 /// Puts the hard edges of `stops` (sorted; several stops at one place) back into `baked`, whose samples on either side
-/// would draw each as a short ramp. Adds at most one entry per stop.
+/// would draw each as a short ramp. Adds at most one entry per stop, and goes over both lists once: a file can hold any
+/// number of edges.
 fn keep_hard_edges(baked: &mut Vec<(f32, f32)>, stops: &[(f32, f32)]) {
-    for together in stops.chunk_by(|a, b| a.0 == b.0) {
-        if let [(at, before), .., (_, after)] = *together
-            && before != after
-        {
-            baked.retain(|s| s.0 != at);
-            let k = baked.partition_point(|s| s.0 < at);
-            baked.insert(k, (at, clamp_opacity(after)));
-            baked.insert(k, (at, clamp_opacity(before)));
-        }
+    let edges = || {
+        stops.chunk_by(|a, b| a.0 == b.0).filter_map(|together| match *together {
+            [(at, before), .., (_, after)] if before != after => Some((at, clamp_opacity(before), clamp_opacity(after))),
+            _ => None,
+        })
+    };
+    // A sample at an edge gives way to the two sides of the edge.
+    let mut ahead = edges().peekable();
+    baked.retain(|sample| {
+        while ahead.next_if(|edge| edge.0 < sample.0).is_some() {}
+        ahead.peek().is_none_or(|edge| edge.0 != sample.0)
+    });
+    // From the last edge down, so that a sample moves once, straight to its place.
+    let mut samples = baked.len();
+    let mut end = samples + 2 * edges().count();
+    baked.resize(end, (0.0, 0.0));
+    for (at, before, after) in edges().rev() {
+        let below = baked[..samples].partition_point(|sample| sample.0 < at);
+        end -= samples - below;
+        baked.copy_within(below..samples, end);
+        samples = below;
+        end -= 2;
+        baked[end] = (at, before);
+        baked[end + 1] = (at, after);
     }
 }
 
@@ -1128,6 +1144,30 @@ mod tests {
             let prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
             assert!(prepared.matches(), "{method}");
             assert_eq!(prepared.opacity_output, opacity);
+        }
+    }
+
+    /// A file can hold any number of hard edges: each comes back with both of its sides, between the samples around it.
+    #[test]
+    fn every_hard_edge_of_a_long_list_comes_back_in_its_place() {
+        for last in [1, 5, 384, 100_000] {
+            // Two stops at every other place, some of them at a sample and some with the same opacity, which is no edge.
+            let stops: Vec<(f32, f32)> = (0..=last)
+                .flat_map(|k| {
+                    let (at, opacity) = (k as f32 / last as f32, (k % 7) as f32 / 10.0);
+                    let sides = [(at, opacity), (at, 1.0 - opacity)];
+                    sides.into_iter().take(if k % 2 == 0 { 2 } else { 1 })
+                })
+                .collect();
+            let samples: Vec<(f32, f32)> = (0..=SMOOTH_SAMPLES).map(|k| (k as f32 / SMOOTH_SAMPLES as f32, 0.25)).collect();
+            let edges: Vec<(f32, f32)> = stops.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() == 2 && c[0].1 != c[1].1).flatten().copied().collect();
+            let at_an_edge = |s: &(f32, f32)| edges.binary_search_by(|e| e.0.total_cmp(&s.0)).is_ok();
+            let mut wanted: Vec<(f32, f32)> = samples.iter().copied().filter(|s| !at_an_edge(s)).chain(edges.iter().copied()).collect();
+            wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut baked = samples;
+            keep_hard_edges(&mut baked, &stops);
+            assert_eq!(baked.len(), wanted.len(), "{last}");
+            assert!(baked == wanted, "{last}");
         }
     }
 
