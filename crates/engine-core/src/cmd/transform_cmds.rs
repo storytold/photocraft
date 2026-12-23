@@ -468,10 +468,13 @@ fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
 /// Do `locks` stop a transform or warp of `l`? Lock all always does. A pixel layer that a selection limits
 /// (`selected`) keeps its place and gets its pixels changed, so there Lock image pixels stops it and Lock
 /// position doesn't; everything else moves whole, so Lock position does (#28136, measured). A selection on a
-/// fill or adjustment layer wasn't measured and counts as moving whole.
+/// fill or adjustment layer wasn't measured and counts as moving whole. A linked vector mask has no selected
+/// part: its path moves whole whatever is selected, so a layer that has one doesn't keep its place and Lock
+/// position stops it as well (a pixel layer with one is stopped by either lock).
 pub(crate) fn locks_refuse(locks: Locks, l: &Layer, selected: bool) -> bool {
     let part = selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l);
-    locks.all || if part { locks.pixels } else { locks.position }
+    let path_moves = l.vector_mask.as_ref().is_some_and(|vm| vm.linked);
+    locks.all || (part && locks.pixels) || ((!part || path_moves) && locks.position)
 }
 
 /// Would a transform of the layer `id` be refused because it, a group around it, or (for a group)

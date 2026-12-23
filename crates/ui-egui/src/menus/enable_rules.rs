@@ -278,8 +278,9 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
 
 /// One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
 /// before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
-/// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it (#28136). Several layers
-/// and an open box keep their own rules.
+/// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
+/// when the layer has a linked vector mask, whose path moves whole (#28136). Several layers and an open box keep their
+/// own rules.
 fn lock_blocks_transform(app: &crate::PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
