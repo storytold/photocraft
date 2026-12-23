@@ -172,8 +172,14 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
     handle_event(app, event);
 }
 
-/// Fits the frame to the options after the ratio or W × H × Resolution changed; `editing` while a ratio field is scrubbed.
-pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
+/// Fits the frame to the options after the ratio or W × H × Resolution changed from `before`'s; `editing` while a ratio
+/// field is scrubbed. The fit makes even an untouched frame a pending crop, so any other change (an overlay, the same
+/// ratio again) leaves the frame alone.
+pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
+    let now = &app.ui.tool_options.crop;
+    if now.ratio == before.ratio && now.size == before.size {
+        return;
+    }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
