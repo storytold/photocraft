@@ -65,3 +65,15 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Reduce Glare (filter.reduceGlare)
+
+Filter › Reduce Glare… removes the veil of scattered light a bright light source lays over a photo.
+The name describes that in ordinary words and follows Filter › Noise › Reduce Noise.
+
+Check of 2026-12-22 (standards/naming.md rule 4): no mark containing "Glare" or "Reduce" on the
+reference application owner's published trademark list (as of 2026-05-21). TMview, which includes the
+USPTO and EUIPO registers, finds four marks for "reduce glare", all ended; the named ones are "Glare
+Reducer" for car sun visors, and none is for software. Several unrelated photo editors describe the
+same job as removing or reducing glare. The WIPO Global Brand Database was not searched. This is a
+naming record, not a legal determination.
