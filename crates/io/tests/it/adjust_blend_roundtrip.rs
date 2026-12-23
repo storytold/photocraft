@@ -323,6 +323,24 @@ fn grain_warns_on_psd_save() {
     assert!(warnings.iter().any(|w| w.contains("\"Grain 1\"") && w.contains("Grain") && w.contains("not yet written to PSD")), "{warnings:?}");
 }
 
+/// Light is read in every mode but drawn only in 8 and 16-bit RGB: opening a Grayscale file that holds one says which
+/// settings the document does not apply, and the layer is kept with all of them. An RGB file says nothing.
+#[test]
+fn light_in_a_document_that_does_not_hold_it_warns_on_import() {
+    let light = Adjustment::Light { exposure: 1.0, contrast: 20.0, highlights: 10.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    for (mode, warns) in [(ColorMode::Rgb, false), (ColorMode::Grayscale, true)] {
+        let mut d = Document::new("light", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        let fmt = d.pixel_format();
+        d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+        d.layers.push(Layer::new("Light 1", LayerContent::Adjustment(light.clone())));
+        let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+        let imported = import("x.psd", &r.bytes).expect("import");
+        let warned = imported.warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("8 or 16-bit RGB") && w.contains("exposure"));
+        assert_eq!(warned, warns, "{mode:?}: {:?}", imported.warnings);
+        assert!(matches!(&imported.document.layers[1].content, LayerContent::Adjustment(a) if *a == light), "{mode:?}: the layer keeps its settings");
+    }
+}
+
 /// Pixel inputs shared by the blend-mode sweep. Cloning these layers shares their immutable
 /// surface tiles, while each generated document retains independent layer metadata.
 struct BlendFixtures {
