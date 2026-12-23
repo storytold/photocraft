@@ -15,10 +15,13 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
-/// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
+/// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
-    let current = crate::tool_memory::selected(app);
+    let current = match (crate::tool_memory::selected(app), app.dialog_dropper_tool) {
+        (Tool::Eyedropper, Some(crate::dialogs::canvas_input::DropperTool::Replaced(tool))) => tool,
+        (tool, _) => tool,
+    };
     let other_tool = app
         .ui
         .presets_ui
