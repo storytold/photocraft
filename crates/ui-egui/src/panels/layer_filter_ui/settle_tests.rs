@@ -246,14 +246,24 @@ fn a_picked_hidden_layer_stays_when_another_hidden_one_is_deselected() {
 /// A command that widens the selection keeps the hidden layer an earlier `layer.select` picked, and drops the others.
 #[test]
 fn a_picked_hidden_layer_stays_when_a_later_command_selects_more_layers() {
-    let mut h = window("SO", smart());
+    // Select All Layers takes only the listed layers, so Select Linked Layers widens the selection here: Top and Bottom
+    // are linked, and the filter hides both.
+    let mut h = harness(document());
     let top = layer_id(h.state(), "Top").0;
+    let bottom = layer_id(h.state(), "Bottom").0;
     h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
-    h.state_mut().run("select.allLayers", json!({})).unwrap();
-    assert!(selected(h.state()).len() > 2, "{:?}", selected(h.state()));
+    h.state_mut().run("layer.select", json!({"layer": bottom, "mode": "toggle"})).unwrap();
+    h.state_mut().run("layer.linkLayers", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    control(&mut h, "ui.set", json!({"layerFilter": smart()}));
     h.run_steps(4);
-    let now = selected(h.state());
-    assert!(now.contains(&"Top".to_string()) && !now.contains(&"Bottom".to_string()), "{now:?}");
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    h.state_mut().run("layer.selectLinkedLayers", json!({})).unwrap();
+    assert_eq!(selected(h.state()).len(), 2, "{:?}", selected(h.state()));
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Top"]);
 }
 
 /// An automation policy that refuses the deselection leaves the layer selected; the next change without it deselects it.
