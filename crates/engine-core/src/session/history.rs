@@ -234,12 +234,14 @@ impl Session {
         let change = photocraft_ops::ColorSamplerChange::new(&st.color_samplers, &points);
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
+        let before_scale = st.resample_scale;
         st.history.set_current_layers(layers.clone());
         st.history.record_with_color_samplers(label, st.doc.clone(), layers, Some(change));
         st.color_samplers = points;
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.record_resample_scale(from, before_scale);
         st.bump_view_revision(!st.is_dirty());
         Ok(())
     }

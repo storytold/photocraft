@@ -1416,6 +1416,29 @@ fn resample_and_canvas_change_with_undo_in_edit_contents() {
 }
 
 #[test]
+fn color_sampler_undo_redo_after_resample_keeps_scale_in_edit_contents() {
+    let mut s = sized_session(160, 120);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(70, 52, 90, 68), &[0.1, 0.5, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.edit_color_samplers("Color Sampler", vec![[4.0, 4.0]]).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), before, "redoing a Color Sampler step after Image Size must keep the resampled scale");
+    assert_eq!(sm.transform, Affine { m: [0.5, 0.0, 0.0, 0.5, 70.0, 52.0] });
+}
+
+#[test]
 fn action_brush_source_snapshot_keeps_intermediate_scale_on_edit_contents_save() {
     for clear_at_end in [false, true] {
         let mut s = sized_session(100, 100);
