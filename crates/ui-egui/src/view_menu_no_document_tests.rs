@@ -68,5 +68,5 @@ fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_pla
     assert_eq!(after, before);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
-    assert!(!checked(&app, "view.flipHorizontal") && !app.ui.view.pattern_preview);
+    assert!(checked(&app, "view.flipHorizontal") == Some(false) && !app.ui.view.pattern_preview);
 }
