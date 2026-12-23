@@ -804,7 +804,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
-    row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list"));
+    row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list").custom());
     for key in [
         "recoverOnLaunch",
         "pdfDpi",

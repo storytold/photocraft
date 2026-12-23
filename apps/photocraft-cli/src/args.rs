@@ -298,13 +298,16 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<PathBuf>,
 }
 
-/// List engine commands or show the parameters for one command ID
+/// Summarize the engine commands by group, list a group, or show the parameters of command IDs
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Exact command ID to describe
-    #[arg(value_name = "ID", conflicts_with = "filter")]
-    pub(crate) id: Option<String>,
-    /// Print the list or the selected command as JSON
+    /// Command IDs to describe, or groups (the part before the first dot) to list
+    #[arg(value_name = "ID|GROUP", conflicts_with_all = ["filter", "all"])]
+    pub(crate) ids: Vec<String>,
+    /// Every command with its label and menu
+    #[arg(long)]
+    pub(crate) all: bool,
+    /// Print JSON: every command, or the ones asked for
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
