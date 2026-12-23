@@ -33,13 +33,8 @@ fn a_computable_flag_in_the_composite_entry_loads_as_its_command() {
 
 #[test]
 fn a_flag_that_cannot_be_computed_is_reported() {
-    let cases: [&[&str]; 5] = [
-        &["Auto", "autoNeutrals"],
-        &["AuCo", "autoNeutrals"],
-        &["autoBlackWhite"],
-        &["autoBlackWhite", "autoNeutrals"],
-        &["autoMachineLearning", "autoFaces"],
-    ];
+    let cases: [&[&str]; 5] =
+        [&["Auto", "autoNeutrals"], &["AuCo", "autoNeutrals"], &["autoBlackWhite"], &["autoBlackWhite", "autoNeutrals"], &["autoMachineLearning", "autoFaces"]];
     for flags in cases {
         assert_eq!(loaded(flags, None).0, PHOTOSHOP_STEP, "{flags:?}");
     }
