@@ -675,13 +675,22 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     s.edit("Fill Path", |doc, _| {
-        let area = doc.bounds();
+        let canvas = doc.bounds();
+        // An inverted path covers the canvas around its subpaths, so only an upright one can have nothing to fill.
+        let lines = if path.inverted { Vec::new() } else { vector::flatten_path(&path, vector::DEFAULT_TOLERANCE) };
+        // A path with no points at all is left to fill nothing, as before.
+        let drawn = lines.iter().any(|l| !l.pts.is_empty());
+        if drawn && lines.iter().all(|l| is_straight(&l.pts)) {
+            return Err(EngineError::Other("Could not fill the path because it encloses no area".into()));
+        }
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
         // Allow for the feather kernel and a pixel of antialiasing.
         let feather_pad = (feather.ceil() as i32).saturating_mul(3).saturating_add(1);
-        let area = r.pixel_bounds().map_or(area, |b| b.inflate(feather_pad).intersect(&area));
-        if area.is_empty() {
-            return Ok(());
+        let area = r.pixel_bounds().map_or(canvas, |b| b.inflate(feather_pad).intersect(&canvas));
+        // Without feather nothing reaches back in from outside; `area` has a pixel of slack, so test the points.
+        let outside = feather <= 0.0 && drawn && lines.iter().all(|l| is_beside(&l.pts, canvas));
+        if area.is_empty() || outside {
+            return Err(EngineError::Other("Could not fill the path because it does not overlap the canvas".into()));
         }
         let mut cov = r.render(area);
         if !aa {
@@ -706,6 +715,23 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Whether all the points lie on one line (or are one point), so they enclose nothing.
+fn is_straight(pts: &[(f64, f64)]) -> bool {
+    let Some(&(x, y)) = pts.first() else { return true };
+    let offsets = || pts.iter().map(move |p| (p.0 - x, p.1 - y));
+    let (dx, dy) = offsets().fold((0.0, 0.0), |far: (f64, f64), d| if d.0.hypot(d.1) > far.0.hypot(far.1) { d } else { far });
+    let len = dx.hypot(dy);
+    len <= 0.0 || offsets().all(|d| (d.0 * (dy / len) - d.1 * (dx / len)).abs() <= 1e-6)
+}
+
+/// Whether all the points are past the same edge of `area`.
+fn is_beside(pts: &[(f64, f64)], area: Rect) -> bool {
+    pts.iter().all(|p| p.0 <= f64::from(area.x0))
+        || pts.iter().all(|p| p.0 >= f64::from(area.x1))
+        || pts.iter().all(|p| p.1 <= f64::from(area.y0))
+        || pts.iter().all(|p| p.1 >= f64::from(area.y1))
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).
