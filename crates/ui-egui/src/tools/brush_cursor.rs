@@ -88,13 +88,13 @@ fn is_plain(b: &BrushSettings) -> bool {
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
 /// Eraser's square Block (`true`), which takes the block size. With the stylus eraser projecting a painting tool's
-/// tip, the Pencil-mode size is that tip's.
+/// tip, the Pencil-mode size is that tip's, unless it erases to history, which paints with the Eraser's own.
 pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
-    // A stylus eraser erases at the projected tip's size, so the cell takes it too.
-    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    // A stylus eraser erases at the projected tip's size, so the cell takes it too; not while it erases to history.
+    let brush = painted_brush(app, tool);
     (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((brush.size, false))
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     if aliased(app, app.ui.tool).is_some() {
         return;
     }
-    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    let brush = painted_brush(app, app.ui.tool);
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
     // A fractional reduced size is in the key, so the held diameter is already its own.
@@ -145,6 +145,15 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
 fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
     let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
     crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false)
+}
+
+/// The brush whose tip the stroke `tool` would paint now has: a stylus eraser's borrowed tip, except for an Eraser that
+/// erases to history, which paints with the session brush as the History Brush does.
+fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
+    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
+    let to_history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, alt, false) == Some(Tool::HistoryBrush);
+    let borrowed = if to_history { None } else { crate::stylus::Stylus::eraser_tip_brush(app) };
+    borrowed.unwrap_or(&app.session.tools.brush)
 }
 
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
@@ -192,7 +201,7 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
     }
     let format = target_format(app);
     let to_history = app.ui.tool == Tool::Eraser && planned_tool(app) == Some(Tool::HistoryBrush);
-    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    let brush = painted_brush(app, app.ui.tool);
     let size = brush.size;
     let key = AliasedKey {
         tip: (*brush.tip).clone(),

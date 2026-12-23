@@ -257,11 +257,21 @@ fn a_borrowed_stylus_tip_that_erases_to_history_snaps_with_the_erasers_own_size(
         hover(&mut h, 99.0, 150.0, Modifiers::NONE);
         hover(&mut h, x, y, Modifiers::NONE);
         let at = screen(&h, x, y);
+        // The cursor outlines the Eraser's own tip, not the borrowed one.
+        let rings = outlines(&h, at, own.max(borrowed) * zoom + 4.0);
+        assert!(!rings.is_empty(), "own {own}, borrowed {borrowed}: the tip is outlined");
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
             h.run_steps(2);
         }
-        assert_eq!(mask(&h), expected, "own {own}, borrowed {borrowed}, click at ({x}, {y})");
+        let restored = mask(&h);
+        assert_eq!(restored, expected, "own {own}, borrowed {borrowed}, click at ({x}, {y})");
+        for (px, py) in (90..=110).flat_map(|px| (140..=160).map(move |py| (px, py))) {
+            let centre = screen(&h, px as f32 + 0.5, py as f32 + 0.5);
+            for ring in &rings {
+                assert_eq!(inside(ring, centre), restored.contains(&(px, py)), "own {own}, borrowed {borrowed}, click at ({x}, {y}): outline at ({px}, {py})");
+            }
+        }
     }
 }
 
