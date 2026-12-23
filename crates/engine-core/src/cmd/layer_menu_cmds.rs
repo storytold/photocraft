@@ -91,6 +91,10 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 
 fn has_content_options(s: &Session) -> Enabled {
     let l = active_layer(s)?;
+    // The layer's own Lock All only: a group's was not measured (#27154).
+    if l.locks.all && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_)) {
+        return Err("the layer is locked".into());
+    }
     match l.content {
         LayerContent::Adjustment(_)
         | LayerContent::Fill(_)
