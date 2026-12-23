@@ -110,6 +110,29 @@ fn a_background_arrives_as_background_in_another_document_and_in_new() {
     assert!(new.background().is_some_and(|l| l.name == "Background"), "{:?}", names(&app, app.session.documents().len() - 1));
 }
 
+/// #28113: a name typed before choosing New is not the Background's name there, nor in the step an action records;
+/// another document still takes it.
+#[test]
+fn a_name_typed_for_a_background_is_dropped_only_for_new() {
+    for (to_new, name) in [(true, "Background"), (false, "Foo")] {
+        let mut app = app();
+        let bg = app.session.active().unwrap().doc.background().unwrap().id;
+        app.session.select_layer(bg).unwrap();
+        app.run("actions.record", json!({"name": "Probe"})).unwrap();
+        let dialog = open(&mut app);
+        set(&mut app, dialog, "name", json!("Foo")).unwrap();
+        let choice = if to_new { json!("new") } else { doc_key(&app, 1) };
+        choose(&mut app, dialog, choice);
+        ok(&mut app, dialog);
+        let doc = &app.session.documents()[if to_new { 2 } else { 1 }].doc;
+        let landed = doc.walk().into_iter().any(|(_, _, l)| l.name == name && doc.is_background(l.id) == to_new);
+        assert!(landed, "new: {to_new}, {:?}", doc.walk().into_iter().map(|(_, _, l)| l.name.clone()).collect::<Vec<_>>());
+        app.run("actions.stop", json!({})).unwrap();
+        let actions = app.run("actions.get", json!({"action": "Probe"})).unwrap().to_string();
+        assert_eq!(actions.contains("Foo"), !to_new, "the recorded step: {actions}");
+    }
+}
+
 #[test]
 fn a_typed_name_is_used_and_an_empty_one_takes_the_default() {
     let mut app = app();
