@@ -89,7 +89,7 @@ fn plates_of(doc: &Document, rect: photocraft_geom::Rect) -> Vec<SpotPlate> {
 fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
     enum Candidate<'a> {
         Ops(Vec<ContentOp>),
-        Text(text::PreparedText<'a>),
+        Text(Box<text::PreparedText<'a>>),
     }
     let mut candidates = Vec::new();
     if doc.icc_profile.is_none() {
@@ -128,7 +128,7 @@ fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFo
                     if repertoire.len() > 255 {
                         break;
                     }
-                    Candidate::Text(prepared)
+                    Candidate::Text(Box::new(prepared))
                 }
                 _ => break,
             };
