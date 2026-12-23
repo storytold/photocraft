@@ -250,7 +250,7 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         // As in `fire_event`, an action runs in place of a script, however its steps are written.
         let same = |b: &ScriptBinding| match (&action, &b.steps) {
             (Some(action), Some(st)) => parse_steps(st, cmd).is_ok_and(|other| other == *action),
-            (None, None) => b.script == script,
+            (None, None) => b.script.as_ref().zip(script.as_ref()).is_some_and(|(a, b)| crate::file_cmds::same_file(a, b)),
             _ => false,
         };
         if ev.bindings.iter().any(|b| b.event == event && same(b)) {

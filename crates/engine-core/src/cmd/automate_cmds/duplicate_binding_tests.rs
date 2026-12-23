@@ -54,3 +54,15 @@ fn another_script_action_or_event_is_added() {
     s.execute(MANAGER, json!({"remove": 0})).unwrap();
     s.execute(MANAGER, json!({"add": {"event": "newDocument", "script": "/a.json"}})).unwrap();
 }
+
+#[test]
+fn the_same_script_file_by_another_path_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.json"), "[]").unwrap();
+    std::fs::write(dir.path().join("b.json"), "[]").unwrap();
+    let add = |path: std::path::PathBuf| json!({"add": {"event": "newDocument", "script": path}});
+    let mut s = crate::session();
+    s.execute(MANAGER, add(dir.path().join("a.json"))).unwrap();
+    refused_unchanged(&mut s, add(dir.path().join("../").join(dir.path().file_name().unwrap()).join("a.json")));
+    s.execute(MANAGER, add(dir.path().join("b.json"))).unwrap();
+}
