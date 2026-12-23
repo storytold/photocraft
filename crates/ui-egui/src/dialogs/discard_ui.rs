@@ -207,19 +207,36 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     true
 }
 
-/// Puts up `prompt`. One over several documents shows the document it asks about first; each
-/// later one is shown as it comes up (see [`advance`]).
+/// Puts up `prompt`. A close shows the document it asks about first (over several documents,
+/// each later one is shown as it comes up, see [`advance`]). A single Close does so only for a
+/// document in the tab strip: one with a floating view, or in an arranged layout, keeps what it shows.
 fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
-    if !matches!(reach(&prompt.id), Some(Reach::Target)) {
+    let shows = match prompt.id.as_str() {
+        "file.revert" => false,
+        "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc)),
+        _ => true,
+    };
+    if shows {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
 }
 
-/// Makes `doc` the active tab, if it is still open.
+/// Whether the single canvas of the main window shows `doc` as a tab: no view of it floats in a
+/// window, and the docked views are not split into panes by Window › Arrange.
+fn in_tab_strip(app: &PhotocraftApp, doc: DocId) -> bool {
+    let windows = &app.ui.document_windows;
+    let floats = windows.floating.iter().any(|(group, _)| group.documents.iter().any(|key| key.doc == doc));
+    let in_panes = windows.arrangement.is_some() && windows.docked.len() >= 2;
+    !floats && !in_panes
+}
+
+/// Makes `doc` the active tab, if it is still open, and shows it over a background open's card.
 fn show_tab(app: &mut PhotocraftApp, doc: Option<DocId>) {
     if let Some(i) = doc.and_then(|d| index_of(app, d)) {
         app.session.set_active(i);
+        // The card of a file still opening would be drawn instead of the document (the open keeps running).
+        app.jobs.focus = None;
     }
 }
 
@@ -530,7 +547,14 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
-        Answer::Discard => advance(app, ctx),
+        Answer::Discard => {
+            // `ask` showed the tab being closed: give the previous one back before it closes.
+            let original = app.discard.as_ref().filter(|p| p.id == "file.close").and_then(|p| p.original_active);
+            if app.session.active().is_some_and(|d| d.doc.id == doc) {
+                show_tab(app, original);
+            }
+            advance(app, ctx);
+        }
         Answer::Save => {
             authorize_save(app, from_control)?;
             if save(app, ctx, doc, from_control).map_err(photocraft_engine::EngineError::Other)? {
