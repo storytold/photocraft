@@ -1,7 +1,7 @@
 //! The captions of the shape task bar's Corner radius popover show whole (#29094).
 
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, LabelScheme, Show as _, ShowContainer as _};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::Label;
