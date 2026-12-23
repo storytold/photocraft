@@ -50,7 +50,15 @@ fn an_unusable_attribute_is_named_and_nothing_changes() {
     let id = s.execute("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"size": 20}})).unwrap()["id"].as_u64().unwrap();
     let before = first_style(&mut s, "type.characterStyle.list");
     let states = s.active().unwrap().history.entries().len();
-    for (key, value) in [("nonsense", json!(1)), ("features", json!(5)), ("variations", json!({"wght": "bold"})), ("underline", json!("yes"))] {
+    for (key, value) in [
+        ("nonsense", json!(1)),
+        ("features", json!(5)),
+        ("features", json!({"frac": "bad"})),
+        ("features", json!({"frac": 70000})),
+        ("features", json!({"frac": -1})),
+        ("variations", json!({"wght": "bold"})),
+        ("underline", json!("yes")),
+    ] {
         let mut attrs = json!({"size": 36});
         attrs[key] = value;
         let error = s.execute("type.characterStyle.set", json!({"id": id, "attrs": attrs})).unwrap_err();
@@ -76,5 +84,20 @@ fn features_reach_the_layers_using_the_style_and_keep_overrides() {
     for (layer, tag) in [(layers[0], "frac"), (layers[1], "ss01")] {
         let text = text_of(&s.active().unwrap().doc, LayerId(layer)).unwrap();
         assert_eq!(text.char_runs()[0].style.features, [FontFeature { tag: tag.into(), value: 1 }]);
+    }
+}
+
+#[test]
+fn a_refused_style_call_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let states = s.active().unwrap().history.entries().len();
+    for cmd in ["type.characterStyle.new", "type.paragraphStyle.new"] {
+        let error = s.execute(cmd, json!({"fromSelection": false, "attrs": {"size": 36, "nonsense": 1}})).unwrap_err();
+        assert!(error.to_string().contains("nonsense"), "{error}");
+        let st = s.active().unwrap();
+        assert!(photocraft_engine_core::float_cmds::floating(st).is_some(), "{cmd}: the piece still floats");
+        assert_eq!(st.history.entries().len(), states, "{cmd}: no History step");
     }
 }
