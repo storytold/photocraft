@@ -117,7 +117,7 @@ fn undo_of_coalesced_mode_changes_returns_to_the_first_view() {
 /// An action played as a single history state keeps the view its conversion started from.
 #[test]
 fn undo_and_redo_of_an_action_that_changes_the_mode_follow_the_mode() {
-    use crate::actions_cmds::{Action, ActionStep};
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
     for command in ["image.mode.cmyk", "image.mode.multichannel"] {
         let mut s = session();
         s.actions_mut().list.push(Action::new("Convert", vec![ActionStep::new(command, json!({}))])).unwrap();
