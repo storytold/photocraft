@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 
 use serde_json::Value;
 
 use photocraft_automation::{Headless, PhotocraftMcp, security};
-use photocraft_engine::registry;
+use photocraft_engine::{command_hints, registry};
 
 use crate::{
     Result,
@@ -112,7 +112,7 @@ fn describe(h: &Headless, all: &[Value], names: &[String], json: bool, out: &mut
         } else if name.contains('.') {
             Named::Command(registry::spec(name)?)
         } else {
-            return Err(crate::CliError::Other(format!("unknown command or group `{name}`; `photocraft-cli commands` lists the groups")));
+            return Err(crate::CliError::Other(unknown_name(all, name)));
         });
     }
     if json {
@@ -155,6 +155,14 @@ fn describe(h: &Headless, all: &[Value], names: &[String], json: bool, out: &mut
         }
     }
     Ok(())
+}
+
+/// The error for a `name` without a dot that is no group: the groups and commands spelled like it, then where to look.
+fn unknown_name(all: &[Value], name: &str) -> String {
+    let groups: BTreeSet<&str> = all.iter().map(|c| group_of(field(c, "id"))).collect();
+    let near = command_hints::near_matches(name, groups.into_iter().chain(all.iter().map(|c| field(c, "id"))));
+    let hint = if near.is_empty() { ";".into() } else { command_hints::did_you_mean(&near) };
+    format!("unknown command or group `{name}`{hint} `photocraft-cli commands` lists the groups")
 }
 
 /// What one `commands` argument names.

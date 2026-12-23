@@ -1511,7 +1511,9 @@ fn commands_start_short_and_explain_ids_and_groups() {
     for (args, needle) in [
         (&["commands", "select.ellipse"][..], "`select.rect`"),
         (&["commands", "type.create", "type.nope"][..], "unknown command `type.nope`"),
-        (&["commands", "nope"][..], "unknown command or group `nope`"),
+        (&["commands", "nope"][..], "unknown command or group `nope`; `photocraft-cli commands`"),
+        (&["commands", "editundo"][..], "did you mean `edit.undo`?"),
+        (&["commands", "selct"][..], "did you mean `select`?"),
     ] {
         let Invoke { code, stdout, stderr } = invoke(args);
         assert_eq!(code, 1, "{args:?}: {stderr}");
