@@ -171,9 +171,9 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 curve(&mut h, c);
             }
         }
-        // adjust::hue_range_tables reads the ranges and whether the depth is 32-bit.
+        // adjust::hue_range_tables, whose range edges and saturation sums depend on the depth.
         Adjustment::HueSaturation { ranges, .. } => {
-            (2u8, depth == photocraft_color::SampleType::F32).hash(&mut h);
+            (2u8, depth).hash(&mut h);
             for HueRange { hue, saturation, lightness, bounds } in ranges {
                 [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
                 bounds.map(f32::to_bits).hash(&mut h);
@@ -321,13 +321,7 @@ pub(super) fn adjustment_program_in(
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (
-                    8,
-                    p,
-                    Some(cached_rows(adj, depth, || {
-                        adjust::hue_range_tables(ranges, depth == photocraft_color::SampleType::F32).iter().map(|t| to_row(t)).collect()
-                    })),
-                )
+                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges, Some(depth)).iter().map(|t| to_row(t)).collect())))
             } else {
                 (8, p, None)
             }
