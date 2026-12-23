@@ -506,12 +506,14 @@ fn copy_placement(
                     *measured = measured.union(&moving_pixels(child, doc, paints));
                     continue;
                 }
-                let follows = follows || !(counts && counts_for_placement(child));
-                let Some(placement) = copy_placement(child, follows, doc, dest, paints, measured) else { continue };
+                let counts = counts && counts_for_placement(child);
+                let Some(placement) = copy_placement(child, follows || !counts, doc, dest, paints, measured) else { continue };
                 match placement {
                     // Also in a child that only follows: the copy leaves its fixed mask behind (#27230).
                     CopyPlacement::Stationary => stationary = true,
-                    _ if follows => {}
+                    // What counts in a group that only follows still tells whether the group's own fixed mask has
+                    // anything to stay behind from.
+                    _ if !counts => {}
                     CopyPlacement::Unbounded(rect) => {
                         unbounded = true;
                         bounds = bounds.union(&rect);

@@ -733,6 +733,16 @@ fn a_fixed_mask_in_a_layer_that_only_follows_keeps_the_copy_in_place() {
         change(&mut s, group, |l| l.visible = false);
         assert_eq!(copy(&mut s, &[ids[0], group], true)["offset"], json!(offset), "a hidden group beside P, linked {linked}");
     }
+    // The hidden group's own mask, over pixels.
+    for (linked, offset) in [(true, P_ALONE), (false, [0, 0])] {
+        let (mut s, ids) = docs(&[("P", 300, 200, 40, 40), ("X", 20, 200, 40, 40)]);
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer": ids[1].0})).unwrap()["layer"].as_u64().unwrap());
+        change(&mut s, group, |l| {
+            l.visible = false;
+            l.mask = Some(photocraft_doc::LayerMask { linked, ..mask_showing(Rect::new(20, 200, 60, 240)) });
+        });
+        assert_eq!(copy(&mut s, &[ids[0], group], true)["offset"], json!(offset), "a hidden group's own mask, linked {linked}");
+    }
 }
 
 /// A layer whose mask hides all of it does not count, so an adjustment layer copied with it is placed as on its own.
