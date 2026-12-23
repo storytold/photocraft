@@ -25,13 +25,21 @@ fn loaded(flags: &[&str], gamma: Option<f64>) -> (String, Value) {
 
 #[test]
 fn a_computable_flag_in_the_composite_entry_loads_as_its_command() {
-    assert_eq!(loaded(&["autoContrast"], None), ("image.autoContrast".to_string(), json!({})));
-    assert_eq!(loaded(&["auto"], None), ("image.autoTone".to_string(), json!({})));
+    for flag in ["AuCo", "autoContrast"] {
+        assert_eq!(loaded(&[flag], None), ("image.autoContrast".to_string(), json!({})), "{flag}");
+    }
+    assert_eq!(loaded(&["Auto"], None), ("image.autoTone".to_string(), json!({})));
 }
 
 #[test]
 fn a_flag_that_cannot_be_computed_is_reported() {
-    let cases: [&[&str]; 4] = [&["auto", "autoNeutrals"], &["autoBlackWhite"], &["autoBlackWhite", "autoNeutrals"], &["autoMachineLearning", "autoFaces"]];
+    let cases: [&[&str]; 5] = [
+        &["Auto", "autoNeutrals"],
+        &["AuCo", "autoNeutrals"],
+        &["autoBlackWhite"],
+        &["autoBlackWhite", "autoNeutrals"],
+        &["autoMachineLearning", "autoFaces"],
+    ];
     for flags in cases {
         assert_eq!(loaded(flags, None).0, PHOTOSHOP_STEP, "{flags:?}");
     }
@@ -39,5 +47,5 @@ fn a_flag_that_cannot_be_computed_is_reported() {
 
 #[test]
 fn a_flag_beside_values_keeps_the_values() {
-    assert_eq!(loaded(&["autoContrast"], Some(1.5)), ("image.adjustments.levels".to_string(), json!({"gamma": 1.5})));
+    assert_eq!(loaded(&["AuCo"], Some(1.5)), ("image.adjustments.levels".to_string(), json!({"gamma": 1.5})));
 }

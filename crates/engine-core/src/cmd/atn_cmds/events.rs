@@ -153,19 +153,20 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
     if get_bool(d, "AuCo") == Some(true) {
         return none("image.autoContrast");
     }
-    // Auto picked in the dialog is a flag in the composite entry, with no input values.
+    // Auto picked in the dialog is a flag in the composite entry, with no input values. A file
+    // normally holds `auto` and `autoContrast` as their four-character codes.
     if let Some([D::Descriptor(e)]) = get_list(d, "Adjs")
         && channel_key(e) == Some(None)
         && !["Inpt", "Gmm ", "Otpt"].iter().any(|k| e.get(k).is_some())
     {
-        let on: Vec<&str> = ["auto", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"]
+        let on: Vec<&str> = ["Auto", "auto", "AuCo", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"]
             .into_iter()
             .filter(|k| get_bool(e, k) == Some(true))
             .collect();
         match on.as_slice() {
             [] => {}
-            ["auto"] => return none("image.autoTone"),
-            ["autoContrast"] => return none("image.autoContrast"),
+            ["Auto" | "auto"] => return none("image.autoTone"),
+            ["AuCo" | "autoContrast"] => return none("image.autoContrast"),
             _ => return Mapped::Unsupported { harmless: false },
         }
     }
