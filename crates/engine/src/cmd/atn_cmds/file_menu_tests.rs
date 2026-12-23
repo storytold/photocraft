@@ -206,6 +206,14 @@ fn a_path_with_an_unpaired_surrogate_keeps_the_photoshop_step() {
     assert!(kept(steps_file_menu::notes_from(&desc("null").with("Usng", path(&bad)))), "Import Notes");
     assert!(!kept(steps_file_menu::package_from(&desc("null").with("T   ", path(&good)))), "valid units map");
     assert!(kept(steps_file_menu::package_from(&desc("null").with("T   ", path(&bad)))), "Package");
+    // CodeRabbit (third review of #12135): units that re-encode differently (two terminators, or none) keep the step too.
+    let mut doubled = good.clone();
+    doubled.push(0);
+    let bare: Vec<u16> = good[..good.len() - 1].to_vec();
+    for (name, units) in [("two terminators", &doubled), ("no terminator", &bare)] {
+        assert!(kept(steps_file_menu::notes_from(&desc("null").with("Usng", path(units)))), "Import Notes, {name}");
+        assert!(kept(steps_file_menu::package_from(&desc("null").with("T   ", path(units)))), "Package, {name}");
+    }
 }
 
 /// An `apply` name stored with two terminating NULs, or none, saves back with one: it keeps the Photoshop step, while a

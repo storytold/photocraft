@@ -322,11 +322,16 @@ pub(super) fn path_text(v: &D) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// [`path_text`] for a path whose units are valid UTF-16: one with an unpaired surrogate has no text that saves back the
-/// same units, so a step carrying it stays a Photoshop step (CodeRabbit review on #12135).
+/// [`path_text`] for a path whose recorded units are exactly its text and one terminating NUL: one with an unpaired surrogate,
+/// two terminators or none has no text that saves back the same units, so a step carrying it stays a Photoshop step
+/// (CodeRabbit review on #12135).
 pub(super) fn path_text_exact(v: &D) -> Option<String> {
-    String::from_utf16(&path_units(v)?).ok()?;
-    path_text(v)
+    let units = path_units(v)?;
+    String::from_utf16(&units).ok()?;
+    let text = path_text(v)?;
+    // Saving writes the text and one terminating NUL (`path_value`): the recorded units must be exactly those.
+    let again: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    (units == again).then_some(text)
 }
 
 /// The UTF-16 units of a `Pth ` value (`"txtu"`, a total length, a unit count and the units).
