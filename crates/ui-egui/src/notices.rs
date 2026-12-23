@@ -204,6 +204,14 @@ pub fn io_result_warnings(app: &mut PhotocraftApp, result: &serde_json::Value, w
     io_warnings(app, what, &warnings);
 }
 
+/// A displacement map too large to embed in a smart filter stays linked to its file: say so when
+/// `command` applied or edited the filter, inline or as a job (#27272).
+pub(crate) fn linked_displace_map(app: &mut PhotocraftApp, command: &str, result: &serde_json::Value) {
+    if matches!(command, "filter.distort.displace" | "layer.smartFilter.setParams") {
+        io_result_warnings(app, result, tl!("Displace"));
+    }
+}
+
 /// Hand the outbox to the window's toast queue and collect how the queued notices ended. Auto-hide
 /// (Interface › Notification) is the queue's timeout; the queue holds a card while the pointer rests
 /// on it. A second pass in the same frame finds the outbox empty and the ends already reported, so

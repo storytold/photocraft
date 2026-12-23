@@ -62,3 +62,41 @@ fn browse_asks_the_file_service_and_fills_the_field() {
     assert_eq!(asked[1].kind, PickKind::Open);
     assert_eq!(asked[1].filters.iter().flat_map(|f| f.extensions.clone()).collect::<Vec<_>>(), ["wasm"]);
 }
+
+/// #27272: OK on a Displace smart filter keeps its embedded map without asking, so the dialog's Map
+/// Path row offers Browse…, and the picked file replaces the map.
+#[test]
+fn browse_replaces_the_map_of_a_displace_smart_filter() {
+    use crate::filter_dialog::displace_map_file;
+    use crate::smart_filter_dialog::tests as smart_dialog;
+    use photocraft_io::smart_map::displace_embedded_map;
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = displace_map_file(&dir.path().join("first.png"), 16, "white");
+    let second = displace_map_file(&dir.path().join("second.png"), 16, "black");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![second.clone().into()])]));
+    let mut h = harness(files.clone());
+    let (mut made, layer) = smart_dialog::app(8, "rgb");
+    h.state_mut().session = std::mem::replace(&mut made.session, photocraft_engine::Session::new());
+    h.state_mut().background_jobs = false;
+    h.state_mut().sync_views();
+    h.state_mut().run("filter.distort.displace", json!({"horizontal": 7, "vertical": -3, "mapPath": first})).unwrap();
+    let sm = smart_dialog::smart(h.state(), layer).clone();
+    let index = sm.smart_filters.len() - 1;
+    let old = displace_embedded_map(&sm.smart_filters[index].params).expect("the first map is embedded");
+
+    let ctx = h.ctx.clone();
+    crate::smart_ui::open_editor(h.state_mut(), &ctx, layer.0, &sm, index);
+    h.run_steps(4);
+    let dialog = smart_dialog::newest(h.state());
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    assert_eq!(field(&h, dialog, "mapPath"), Some(json!(second)));
+    let asked = files.requests();
+    assert_eq!((asked.len(), asked[0].kind, asked[0].filters.len()), (1, PickKind::Open, 0), "any file, as the picker after OK");
+    smart_dialog::confirm(h.state_mut(), dialog);
+    let params = &smart_dialog::smart(h.state(), layer).smart_filters[index].params;
+    assert_eq!((params["horizontal"].as_f64(), params["vertical"].as_f64()), (Some(7.0), Some(-3.0)));
+    assert_ne!(displace_embedded_map(params).expect("the picked map is embedded"), old);
+    assert_eq!(files.requests().len(), 1, "OK didn't ask again");
+}
