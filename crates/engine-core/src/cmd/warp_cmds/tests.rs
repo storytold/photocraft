@@ -808,3 +808,45 @@ fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
     ));
     assert_eq!(cancelled_result.read_region(r), base.read_region(r));
 }
+
+/// A warp made over a document box with fractional corners reopens on that box, not on whole pixels.
+#[test]
+fn a_warp_box_with_fractional_corners_is_read_back_as_it_was_made() {
+    let (sin, cos) = 20.0f64.to_radians().sin_cos();
+    let place = Homography([cos, -sin, 250.0, sin, cos, 100.0, 0.0, 0.0, 1.0]);
+    let inv = place.inverse().unwrap();
+    for made in [[10.0, 20.0, 210.0, 170.0], [10.5, 20.25, 210.75, 170.5]] {
+        let sb = hull(box_corners(made).map(|p| hom_apply(&inv, p)));
+        let near = hull(box_corners(sb).map(|p| hom_apply(&place, p)));
+        let got = warped_box(sb, &place, &inv, near).unwrap_or_else(|| panic!("no box for {made:?}"));
+        assert!(got.iter().zip(made).all(|(g, m)| (g - m).abs() < 1e-6), "{made:?} came back as {got:?}");
+    }
+}
+
+/// The unchanged check keeps its small tolerance in document pixels far from the origin.
+#[test]
+fn the_unchanged_check_of_a_custom_warp_does_not_loosen_with_the_offset() {
+    for offset in [0.0, 1.0e6] {
+        let b = [offset, offset, offset + 100.0, offset + 100.0];
+        let shown = Warp::custom(BezierMesh::identity(b, 2, 2), b);
+        assert!(same_warp(&shown, &shown.clone()), "offset {offset}: untouched");
+        let mut moved = shown.clone();
+        moved.mesh.as_mut().unwrap().points[5][0] += 0.5;
+        assert!(!same_warp(&shown, &moved), "offset {offset}: half a pixel is an edit");
+    }
+}
+
+/// A narrow patch of the stored warp that no even sample reaches still keeps the read-back from a coarser grid.
+#[test]
+fn the_even_grid_read_back_keeps_a_narrow_patch_of_the_stored_warp() {
+    let b = [0.0, 0.0, 1000.0, 1000.0];
+    let knots = vec![0.0, 0.45, 0.46, 1.0];
+    let mut mesh = BezierMesh::fit(&|s, t| [s * 1000.0, t * 1000.0], knots.clone(), knots);
+    // An inner control point of the narrow middle patch.
+    let at = 4 * mesh.nx() + 4;
+    mesh.points[at][0] += 32.0;
+    let stored = Warp::custom(mesh, b);
+    let flipped = Homography([-1.0, 0.0, 1000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    let grid = even_grid(&stored, &flipped, b, b);
+    assert!(grid.is_none_or(|g| g.mesh.is_some_and(|m| m.nx() > 4)), "a 1 x 1 grid drops the narrow patch");
+}

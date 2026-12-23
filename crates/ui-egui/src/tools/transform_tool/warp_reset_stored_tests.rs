@@ -212,3 +212,38 @@ fn reset_without_a_stored_warp_still_changes_nothing() {
     cancel(&mut app);
     assert_eq!((steps(&app), bounds(&app)), (before, square()));
 }
+
+/// A smart object linked by a path relative to its saved document, turned and warped: Warp opens on the grid the
+/// stored warp was made from, so confirming it untouched adds no step (#27072). Its source is read with the
+/// document's folder, as its preview is.
+#[test]
+fn a_relatively_linked_turned_object_confirms_untouched_with_no_step() {
+    let ctx = egui::Context::default();
+    let dir = std::env::temp_dir().join(format!("pcraft-warp-relative-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = warped(arc());
+    app.run("edit.undo", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let Some(LayerContent::Smart(sm)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not a smart object") };
+    let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("not embedded") };
+    let file_name = file_name.clone();
+    std::fs::write(dir.join(&file_name), bytes.as_slice()).unwrap();
+    app.session
+        .edit("Link", |doc, active| {
+            if let Some(LayerContent::Smart(sm)) = active.and_then(|id| doc.layer_mut(id)).map(|l| &mut l.content) {
+                sm.source = photocraft_doc::SmartSource::Linked { path: file_name.clone() };
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.active_mut().unwrap().path = Some(dir.join("document.pcraft").to_string_lossy().into_owned());
+    app.run("edit.transform", json!({"rotate": 30, "reference": [32, 32]})).unwrap();
+    app.run("edit.transform.warp", dragged()).unwrap();
+    let (kept, before) = (stored(&app).expect("a warp is stored"), steps(&app));
+
+    begin_warp(&mut app, &ctx).unwrap();
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()), "Warp mode");
+    commit(&mut app);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((stored(&app), steps(&app)), (Some(kept), before), "nothing was edited");
+}

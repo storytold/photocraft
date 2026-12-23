@@ -161,8 +161,27 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
         return None;
     }
     let step = |i: u32| f64::from(i) / f64::from(SAMPLES);
+    // A patch of the stored warp narrower than the spacing of the even samples can fall between them, so the contents
+    // are also sampled at the middle of each of the stored warp's patches that is narrow across or down.
+    let (m, sb) = (w.to_mesh(1, 1), w.bounds);
+    let (sw, sh) = (sb[2] - sb[0], sb[3] - sb[1]);
+    let (gap_x, gap_y) = ((c[2] - c[0]) / f64::from(SAMPLES), (c[3] - c[1]) / f64::from(SAMPLES));
+    let inner = |k: &[f64], len: f64, gap: Option<f64>| {
+        k.windows(2).filter(|k| gap.is_none_or(|g| (k[1] - k[0]) * len < g)).map(|k| (k[0] + k[1]) / 2.0).collect::<Vec<f64>>()
+    };
+    let at = |s: f64, t: f64| [sb[0] + s * sw, sb[1] + t * sh];
+    let (all_across, all_down) = (inner(&m.us, sw, None), inner(&m.vs, sh, None));
+    let (thin_across, thin_down) = (inner(&m.us, sw, Some(gap_x)), inner(&m.vs, sh, Some(gap_y)));
+    let own: Vec<[f64; 2]> = all_down
+        .iter()
+        .flat_map(|&t| thin_across.iter().map(move |&s| (s, t)))
+        .chain(thin_down.iter().flat_map(|&t| all_across.iter().map(move |&s| (s, t))))
+        .map(|(s, t)| at(s, t))
+        .filter(|p| (c[0]..=c[2]).contains(&p[0]) && (c[1]..=c[3]).contains(&p[1]))
+        .collect();
     let samples: Vec<([f64; 2], [f64; 2])> = (0..=SAMPLES)
         .flat_map(|j| (0..=SAMPLES).map(move |i| [c[0] + step(i) * (c[2] - c[0]), c[1] + step(j) * (c[3] - c[1])]))
+        .chain(own)
         .map(|p| {
             let (at, to) = (hom_apply(place, p), w.map(p[0], p[1]));
             ([(at[0] - b[0]) / bw, (at[1] - b[1]) / bh], hom_apply(place, [to.0, to.1]))
@@ -182,7 +201,7 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
     })
 }
 
-/// The document box, in whole pixels, whose image in source space a commit stored as the warp's box `sb`; `near` is a
+/// The document box (whole pixels, or the fractional corners it was made with) whose image in source space a commit stored as the warp's box `sb`; `near` is a
 /// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
 /// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. `None` when no box does, as
 /// after a later transform of the object, or when the lines don't tell which.
@@ -217,7 +236,11 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
             }
         }
     }
-    let b: [f64; 4] = std::array::from_fn(|i| (rows[i][4] / rows[i][i]).round());
+    // A side within float noise of a whole pixel is that pixel; any other stays as solved, for a box made with fractional corners.
+    let b: [f64; 4] = std::array::from_fn(|i| {
+        let raw = rows[i][4] / rows[i][i];
+        if (raw - raw.round()).abs() <= 1e-6 * (1.0 + raw.abs()) { raw.round() } else { raw }
+    });
     let stored = hull(box_corners(b).map(|p| hom_apply(inv, p)));
     let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
     (b[2] > b[0] && b[3] > b[1] && stored.iter().zip(sb).all(|(s, t)| (s - t).abs() <= tol)).then_some(b)
@@ -342,7 +365,8 @@ fn is_stored_warp(doc: &Document, layer: &Layer, w: &Warp) -> bool {
 /// Whether `w` is the warp `shown`, a cylinder or a mesh, up to rounding.
 fn same_warp(shown: &Warp, w: &Warp) -> bool {
     let Some(o) = shown.mesh.as_ref() else { return false };
-    let tol = 1e-6 * (1.0 + o.points.iter().flatten().chain(&shown.bounds).fold(0.0f64, |a, v| a.max(v.abs())));
+    // Rounding noise grows with the offset, but a real edit does not: capped, a half pixel never passes as none far from the origin.
+    let tol = (1e-6 * (1.0 + o.points.iter().flatten().chain(&shown.bounds).fold(0.0f64, |a, v| a.max(v.abs())))).min(1e-3);
     let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol);
     // A cylinder's depths and wrap are dimensionless: at a large document offset the coordinate
     // tolerance would pass off a change of wrap as none.
