@@ -46,6 +46,7 @@ mod launch_profile;
 mod mac_window;
 mod process_identity;
 mod profile_root;
+mod reset_preferences;
 // Pure logic is tested on every platform; only Linux runs the check.
 #[cfg(not(target_arch = "wasm32"))]
 mod external_svg;
@@ -609,6 +610,7 @@ fn main() -> eframe::Result {
     let launch_args::LaunchArgs {
         files: _,
         safe_gpu,
+        reset_preferences,
         in_window_menus,
         new_instance,
         present_mode,
@@ -627,6 +629,7 @@ fn main() -> eframe::Result {
     }
 
     attach_log_file(logger);
+    let reset_request = reset_preferences::Request::watch(reset_preferences, control_port.is_some());
 
     // The saved preferences the launch needs before the window opens, read once without opening
     // the settings store (the app opens it later).
@@ -642,13 +645,26 @@ fn main() -> eframe::Result {
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
     let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
+        std::ops::ControlFlow::Break(()) => {
+            if reset_request.by_flag() {
+                reset_preferences::tell_already_running(&prefs.interface.language);
+            }
+            return Ok(());
+        }
         std::ops::ControlFlow::Continue(primary) => primary,
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+    if reset_request.wanted() {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(primary) = single_instance {
+            primary.shutdown();
+        }
+        reset_preferences::ask_and_restart(&prefs.interface.language);
+        return Ok(());
+    }
 
     init_user_plugins();
 
@@ -791,11 +807,21 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // The reset keys were pressed after the start had read the settings: the window closes before
+    // its first frame, and the question follows below.
+    let reset_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reset_in_callback = reset_wanted.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            if reset_request.finish() {
+                reset_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Nothing may still be reading the settings file when it is reset.
+                drop(settings.map(std::thread::JoinHandle::join));
+                return Err("the preferences are about to be reset".into());
+            }
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -1066,6 +1092,10 @@ fn main() -> eframe::Result {
         && let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     {
         s.finish();
+    }
+    if reset_wanted.load(std::sync::atomic::Ordering::Relaxed) {
+        reset_preferences::ask_and_restart(&prefs.interface.language);
+        return Ok(());
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.

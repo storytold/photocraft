@@ -1,4 +1,4 @@
-use super::{PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit};
+use super::{PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit, reset_saved};
 use crate::color_cmds::ColorExt;
 use serde_json::json;
 use std::sync::Arc;
@@ -24,6 +24,7 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     });
 
     let before = session.saved_prefs();
+    let mut at_startup = before.clone();
     let doc = session.active().unwrap().doc.clone();
     let history_len = session.active().unwrap().history.entries().len();
     assert!(session.execute(RESET_ON_QUIT, json!({"now": true})).is_err());
@@ -47,6 +48,9 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     expected.prefs.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), ratios);
     expected.presets = before.presets;
     assert_eq!(session.saved_prefs(), expected);
+    // A reset at startup, from the file alone, leaves the same settings.
+    reset_saved(&mut at_startup).unwrap();
+    assert_eq!(at_startup, expected);
     assert!(Arc::ptr_eq(&session.active().unwrap().doc, &doc));
     assert_eq!(session.active().unwrap().history.entries().len(), history_len);
     assert!(!finish_preferences_on_quit(&mut session).unwrap());
