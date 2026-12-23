@@ -1,0 +1,80 @@
+//! #25957: Preferences › Performance › Memory Usage is one limit, stored as a percent of the machine's memory.
+
+use serde_json::json;
+
+use super::{Performance, Preferences};
+use crate::prefs::SavedPrefsExt;
+
+const GIB: u64 = 1 << 30;
+
+fn performance(value: serde_json::Value) -> Performance {
+    serde_json::from_value(value).unwrap()
+}
+
+/// The machine's memory, where this system reports it.
+fn ram() -> Option<u64> {
+    crate::memory::physical_memory().filter(|&ram| ram > 0)
+}
+
+#[test]
+fn a_new_install_uses_seventy_percent_of_any_machine() {
+    let p = Performance::default();
+    // 70 % of 8 GB and of 128 GB, to the MB: a fixed amount would stop fitting one of them.
+    assert_eq!(p.history_budget_for(Some(8 * GIB)) >> 20, 5734);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(p.history_budget_for(Some(128 * GIB)) >> 20, 91750);
+}
+
+#[test]
+fn an_older_limit_in_mb_becomes_the_nearest_percent() {
+    for (saved, ram, percent) in [
+        (json!({"memoryUsageMb": 2048}), 16 * GIB, 13),                            // 12.5
+        (json!({"memoryUsageMb": 4096}), 12 * GIB, 33),                            // 33.3
+        (json!({"memoryUsageMb": 1_048_576}), 16 * GIB, 100),                      // more than there is
+        (json!({"memoryUsageMb": 0}), 16 * GIB, 1),                                // hand-edited
+        (json!({"memoryUsageMb": 4096, "memoryUsagePercent": 70}), 16 * GIB, 25),  // the lower of the two
+        (json!({"memoryUsageMb": 65536, "memoryUsagePercent": 70}), 16 * GIB, 70), // the lower of the two
+    ] {
+        let mut p = performance(saved.clone());
+        p.adopt_memory_percent(Some(ram));
+        assert_eq!(p.memory_usage_percent, Some(percent), "{saved}");
+        assert_eq!(p.history_budget_for(Some(ram)) as u64, ram / 100 * u64::from(percent), "{saved}: the percent is the only limit left");
+    }
+}
+
+#[test]
+fn without_a_known_memory_size_the_limit_in_mb_stays() {
+    let mut p = performance(json!({"memoryUsageMb": 1024}));
+    let before = p.clone();
+    p.adopt_memory_percent(None);
+    p.adopt_memory_percent(Some(0));
+    assert_eq!(p, before);
+    assert_eq!(p.history_budget_for(None), 1 << 30);
+}
+
+#[test]
+fn loading_an_older_file_keeps_its_limit() {
+    let Some(ram) = ram() else { return };
+    let mb = u32::try_from((ram >> 20) / 4).unwrap();
+    let mut s = crate::session();
+    s.load_prefs_json(&json!({"performance": {"memoryUsageMb": mb}}).to_string()).unwrap();
+    assert_eq!(s.prefs().performance.memory_usage_percent, Some(25));
+    // The percent holds after another start too.
+    let saved = s.prefs_to_json();
+    s.load_prefs_json(&saved).unwrap();
+    assert_eq!(s.prefs().performance.memory_usage_percent, Some(25));
+}
+
+#[test]
+fn the_last_of_the_two_keys_set_is_the_limit() {
+    let Some(ram) = ram() else { return };
+    let mut p = Preferences::default();
+    p.set("performance.memoryUsageMb", json!((ram >> 20) / 4)).unwrap();
+    assert_eq!(p.performance.memory_usage_percent, Some(25), "older clients set MB");
+    p.set("performance.memoryUsagePercent", json!(80)).unwrap();
+    let share = |percent: u64| usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX);
+    assert_eq!(p.performance.history_budget_bytes(), share(80), "no MB limit stays behind");
+    p.set("performance.memoryUsagePercent", json!(100)).unwrap();
+    assert_eq!(p.performance.history_budget_bytes(), share(100));
+    assert_eq!(u64::from(p.performance.effective_memory_usage_mb()), (ram / 100 * 100) >> 20, "the transform and GPU budgets read the same limit");
+}

@@ -7,8 +7,9 @@ retires them. Web builds retain their explicit memory limit (capped like Memory 
 filesystem.
 
 New preferences use **70% of physical RAM** as the process ceiling. This is configurable from
-1–95%; older preferences without `performance.memoryUsagePercent` retain their absolute
-`performance.memoryUsageMb` limit. Other applications, non-tile process memory and bounded
+1–100% (the process ceiling itself stops at 95%). A limit in MB from older preferences
+(`performance.memoryUsageMb`) becomes the nearest percent when it is loaded or set; it stays the
+limit where the machine's memory is unknown. Other applications, non-tile process memory and bounded
 working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,
 not a measurement of committed memory or a substitute for scratch storage.

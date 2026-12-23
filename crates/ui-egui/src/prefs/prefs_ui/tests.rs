@@ -2751,11 +2751,11 @@ fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
     );
 }
 
-/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
-/// check box went into the control column of the label column without room for its label, which then broke one
+/// #18833: Performance's memory setting keeps its label whole, on one line, after the Preferences window is made wider. Its
+/// former check box went into the control column of the label column without room for its label, which then broke one
 /// letter per line and was clipped to the row: only "M" showed.
 #[test]
-fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+fn the_memory_setting_keeps_its_label_whole_in_a_wider_window() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let size = vec2(1280.0, 800.0);
@@ -2778,8 +2778,8 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let texts = painted_texts(&h);
     let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
     let line = rect("History States").height();
-    let label = rect("Memory Usage Percent");
-    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+    let label = rect("Let PhotoCraft Use:");
+    assert!(label.height() < line * 1.5, "Let PhotoCraft Use: stays on one line: {label:?}, a line is {line}");
 }
 
 /// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.

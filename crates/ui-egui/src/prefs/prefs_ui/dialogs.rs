@@ -375,6 +375,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
     super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
