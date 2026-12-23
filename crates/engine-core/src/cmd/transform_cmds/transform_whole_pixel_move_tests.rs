@@ -100,3 +100,29 @@ fn a_scale_or_turn_and_a_smart_object_keep_the_fraction() {
     s.execute("edit.transform", json!({"dx": 0.37})).unwrap();
     assert!((x(&s) - before - 0.37).abs() < 1e-6);
 }
+
+/// Pixels moved together with a layer that keeps the fraction keep it too, so repeated moves don't part them.
+#[test]
+fn pixels_moved_with_a_smart_object_stay_beside_it() {
+    for grouped in [false, true] {
+        let mut s = session(16);
+        let pixels = layer(&s).id;
+        s.execute("layer.new.layerViaCopy", json!({})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let smart = layer(&s).id;
+        let both = json!([pixels.0, smart.0]);
+        if grouped {
+            s.execute("layer.select", json!({"layer": pixels.0, "mode": "add"})).unwrap();
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let moved = if grouped { json!([layer(&s).id.0]) } else { both };
+        for _ in 0..2 {
+            s.execute("edit.transform", json!({"layers": moved, "dx": 0.4, "interpolation": "bilinear"})).unwrap();
+        }
+        let doc = &s.active().unwrap().doc;
+        let surface = doc.layer(pixels).unwrap().surface().unwrap();
+        assert!(surface.sample_channel(100, 150, 3) < 0.9, "grouped {grouped}: the pixels moved by the fraction");
+        let LayerContent::Smart(sm) = &doc.layer(smart).unwrap().content else { panic!("a smart object") };
+        assert!((sm.transform.m[4].fract() - 0.8).abs() < 1e-6, "grouped {grouped}: {:?}", sm.transform);
+    }
+}
