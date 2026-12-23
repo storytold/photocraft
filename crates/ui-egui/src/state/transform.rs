@@ -2,10 +2,11 @@ use super::{Deserialize, Serialize};
 
 use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
-use craft::behavior::geometry::quad::BoxState;
+use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect};
-use craft::draw::ui::transform::{TransformSession, TransformWarp};
+use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use craft::imaging::ui::warp::WarpMesh;
+use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
 use serde_json::{Value, json};
 
@@ -177,6 +178,23 @@ pub struct FreeTransform {
     /// Edit › Transform › Warp: on a pixel layer the commit is one "Free Transform" History step,
     /// as in the reference (#17579).
     pub free_transform_warp: bool,
+
+    /// The box part the canvas's open press holds and what its drag does; `None` between presses
+    /// ([`note_press`](Self::note_press)).
+    pub(crate) drag: Option<(BoxPart, Option<BoxDrag>)>,
+}
+
+/// What the Info panel's hint says about an open box ([`FreeTransform::hint_state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TransformHint {
+    /// No drag runs on the box.
+    Idle,
+    /// A corner or an edge is dragged in Skew, Distort or Perspective mode.
+    Skew,
+    /// A corner is dragged to scale the box.
+    ScaleCorner,
+    /// The box is being turned.
+    Rotate,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +206,30 @@ pub(crate) struct WarpOpening {
 }
 
 impl FreeTransform {
+    /// Keeps what the canvas's open press holds, and what dragging it with `mods` does.
+    pub(crate) fn note_press(&mut self, held: Option<BoxPart>, mods: Mods, settings: &TransformSettings) {
+        self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
+    }
+
+    /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
+    /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
+    /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
+    /// refuses to distort (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
+    pub(crate) fn hint_state(&self) -> Option<TransformHint> {
+        if self.session.phase() == TransformPhase::Warp || self.content_aware.is_some() {
+            return None;
+        }
+        // A press that has not moved is not a drag yet, and a field's scrub holds no part of the box.
+        let Some((part, kind)) = self.drag.filter(|_| self.session.dragging()) else { return Some(TransformHint::Idle) };
+        let skews = matches!(self.session.current_mode(), TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective);
+        match (part, kind?) {
+            (_, BoxDrag::Rotate) => Some(TransformHint::Rotate),
+            (BoxPart::Corner(_) | BoxPart::Edge(_), _) if skews => Some(TransformHint::Skew),
+            (BoxPart::Corner(_), BoxDrag::Scale) => Some(TransformHint::ScaleCorner),
+            _ => None,
+        }
+    }
+
     pub(crate) fn capture_warp_opening(&mut self) {
         if self.warp_opening.is_some() {
             return;
