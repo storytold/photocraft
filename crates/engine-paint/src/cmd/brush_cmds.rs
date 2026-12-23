@@ -1079,20 +1079,28 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             if feather_px > 0.01 {
                 cov = photocraft_algo::paint::feather_coverage(&cov, w, h, feather_px);
             }
+            if threshold {
+                for c in &mut cov {
+                    *c = if *c >= 0.5 && opacity >= 0.5 { 1.0 } else { 0.0 };
+                }
+            }
             if let Some(sel) = sel.as_ref() {
                 let sv = crate::allocation::read_region(sel, bounds, FILL)?;
                 for (c, s) in cov.iter_mut().zip(&sv) {
-                    *c *= s.clamp(0.0, 1.0);
-                }
-            }
-            if threshold {
-                for c in &mut cov {
-                    *c = if *c >= 0.5 { 1.0 } else { 0.0 };
+                    let s = s.clamp(0.0, 1.0);
+                    // Threshold: opacity × selection paints the pixel fully or not at all (#27097).
+                    *c *= if !threshold {
+                        s
+                    } else if opacity * s >= 0.5 {
+                        1.0
+                    } else {
+                        0.0
+                    };
                 }
             }
             let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
             let pre = table.as_ref().map(|_| surf.clone());
-            crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
+            crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, if threshold { 1.0 } else { opacity }, lock)?;
             // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
             // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
             // as Edit › Fill does, and picks its colour from the paintable entries only: the
@@ -2650,6 +2658,8 @@ pub fn specs() -> Vec<CommandSpec> {
 /// A plain round tip is aliased, so its disc is as wide as its size wherever it lands, and coverage that pen
 /// pressure lowers is all or nothing too, so no pixel snaps to an in-between table colour (#19259). The other
 /// tips of [`paints_plain_discs`] were not measured and keep their coverage: a faint dab could lose every pixel.
+/// A partly selected pixel paints where opacity × selection reaches 50 %, so an opacity from 50 % up stays as it
+/// is for the renderer to multiply with the selection (#27097).
 /// For the targets [`threshold_mode`] names; returns whether the threshold applies.
 fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
     if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
@@ -2659,7 +2669,6 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         brush.opacity = 0.0;
         brush.flow = 0.0;
     } else {
-        brush.opacity = 1.0;
         brush.flow = 1.0;
     }
     brush.hardness = 1.0;
@@ -2668,6 +2677,8 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         brush.threshold_opacity = true;
         // The smallest size under pen pressure was measured for the Pencil only.
         brush.pencil_pressure_floor_disabled = true;
+    } else {
+        brush.threshold_selection = true;
     }
     true
 }
@@ -2710,6 +2721,7 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
 
 /// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
 /// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
+/// A selection level counts into the threshold: the renderer tests opacity × selection (#27097).
 /// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
 /// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
 /// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
@@ -2718,11 +2730,7 @@ fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&pho
     if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
         return;
     }
-    if brush.opacity < 0.5 {
-        brush.opacity = 0.0;
-    } else {
-        brush.opacity = 1.0;
-    }
+    brush.threshold_selection = true;
     brush.hardness = 1.0;
     // No anti-aliased edge: partial coverage would snap to other palette entries (#17683).
     brush.aliased = true;
