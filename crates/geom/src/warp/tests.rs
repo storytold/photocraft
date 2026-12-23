@@ -868,6 +868,16 @@ fn only_points_on_a_split_line_convert() {
 }
 
 #[test]
+fn a_corner_stays_on_its_own_line_when_another_is_very_close() {
+    let w = two_by_two();
+    let flat = BezierMesh::fit(&|s, t| [100.0 + 200.0 * s, 100.0 + 200.0 * t], vec![0.0, 1e-10, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    let corner = Warp::custom(flat, w.bounds).with_converted_anchor(3).unwrap();
+    assert!(corner.is_corner(3) && !corner.is_corner(6));
+    let corners = corner.corners.clone();
+    assert_eq!(corner.with_corners(&corners).corners, corners);
+}
+
+#[test]
 fn hostile_corners_and_drags_are_refused_or_dropped() {
     let w = two_by_two();
     let kept = w.clone().with_corners(&[[f64::NAN, 0.5], [0.5, 0.5], [0.5, 0.5], [0.0, 0.0], [0.7, 0.5], [f64::INFINITY, -1.0]]);

@@ -1186,6 +1186,16 @@ impl BezierMesh {
         index < self.points.len() && i.is_multiple_of(3) && j.is_multiple_of(3) && ((i > 0 && i + 1 < nx) || (j > 0 && j + 1 < ny))
     }
 
+    /// The split point at the knots `at`, the nearest ones within rounding.
+    fn split_point_at(&self, at: [f64; 2]) -> Option<usize> {
+        let nearest = |knots: &[f64], v: f64| {
+            let far = |k: usize| (knots[k] - v).abs();
+            (0..knots.len()).min_by(|&a, &b| far(a).total_cmp(&far(b))).filter(|&k| far(k) < 1e-9)
+        };
+        let index = 3 * nearest(&self.vs, at[1])? * self.nx() + 3 * nearest(&self.us, at[0])?;
+        self.is_split_point(index).then_some(index)
+    }
+
     /// The split point and the opposite handle of handle `index`, when a line runs through its anchor.
     fn handle_pair(&self, index: usize) -> Option<(usize, usize)> {
         let (nx, ny) = (self.nx(), self.ny());
@@ -1350,15 +1360,10 @@ impl Warp {
     /// or the removal of one keeps the others.
     pub fn with_corners(mut self, corners: &[[f64; 2]]) -> Warp {
         let mut kept = Vec::new();
-        if let (WarpStyle::Custom, Some(mesh)) = (self.style, &self.mesh) {
-            let (nx, on) = (mesh.nx(), |knots: &[f64], v: f64| knots.iter().position(|k| (k - v).abs() < 1e-9));
-            for &[u, v] in corners {
-                if let (Some(i), Some(j)) = (on(&mesh.us, u), on(&mesh.vs, v))
-                    && mesh.is_split_point(3 * j * nx + 3 * i)
-                    && !kept.contains(&[mesh.us[i], mesh.vs[j]])
-                {
-                    kept.push([mesh.us[i], mesh.vs[j]]);
-                }
+        for &corner in corners {
+            let index = self.mesh.as_ref().and_then(|m| m.split_point_at(corner));
+            if let Some(at) = index.and_then(|i| self.split_point_knots(i)).filter(|at| !kept.contains(at)) {
+                kept.push(at);
             }
         }
         self.corners = kept;
@@ -1373,7 +1378,8 @@ impl Warp {
 
     /// Whether the handles of split point `index` of the custom mesh move alone instead of turning together.
     pub fn is_corner(&self, index: usize) -> bool {
-        self.split_point_knots(index).is_some_and(|at| self.corners.iter().any(|c| (c[0] - at[0]).abs() < 1e-9 && (c[1] - at[1]).abs() < 1e-9))
+        let mesh = self.mesh.as_ref().filter(|_| self.style == WarpStyle::Custom);
+        mesh.is_some_and(|m| self.corners.iter().any(|&c| m.split_point_at(c) == Some(index)))
     }
 
     /// Switches split point `index` of the custom mesh between smooth and corner. Smooth to corner moves nothing; corner
@@ -1382,8 +1388,8 @@ impl Warp {
         let at = self.split_point_knots(index)?;
         let mut out = self.clone();
         if self.is_corner(index) {
-            out.corners.retain(|c| (c[0] - at[0]).abs() >= 1e-9 || (c[1] - at[1]).abs() >= 1e-9);
             let mesh = out.mesh.as_mut().filter(|m| m.is_valid())?;
+            out.corners.retain(|&c| mesh.split_point_at(c) != Some(index));
             mesh.align_handles(index);
             if !mesh.is_valid() {
                 return None;
