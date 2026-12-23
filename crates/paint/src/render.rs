@@ -2120,7 +2120,6 @@ impl RoundTip {
         let (cx, cy) = center;
         let (ro, _) = dab_axes(d, aliased, false);
         let reach = if aliased { rm } else { profile.reach().max(rm) };
-        // The batched round dabs are not the hard ellipse `rasterize_round` draws for a roundness below 1.
         Self {
             cx,
             cy,

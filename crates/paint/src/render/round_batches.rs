@@ -42,7 +42,10 @@ impl RoundDab {
         } else {
             TipProfile::new(rm, ctx.brush.hardness)
         };
-        Some(Self { rect, tip: RoundTip::new(dab, rect, profile, false, rm, (dab.center.x as f32, dab.center.y as f32)), opacity: dab.opacity })
+        // The same geometric edge for hard ellipses as `rasterize_into`.
+        let hard_ellipse = ctx.brush.hardness >= 1.0 && ro < 1.0;
+        let tip = RoundTip { hard_ellipse, ..RoundTip::new(dab, rect, profile, false, rm, (dab.center.x as f32, dab.center.y as f32)) };
+        Some(Self { rect, tip, opacity: dab.opacity })
     }
 
     fn pixels(&self) -> usize {
@@ -161,39 +164,42 @@ mod tests {
 
     #[test]
     fn overlapping_batches_and_individual_dabs_leave_identical_coverage() {
-        let brush = BrushSettings { hardness: 0.5, ..BrushSettings::default() };
-        let clip = Rect::new(-20, -20, 100, 100);
-        let mut serial = StrokeRenderer::new(&brush, None, 1.0).with_clip(clip);
-        let mut batched = serial.clone();
-        let mut dabs = Vec::new();
-        for i in 0..(2 * BATCH_DABS + 8) {
-            let x = ((i * 17) % 170) as f64 - 48.75;
-            let y = ((i * 23) % 123) as f64 - 37.25;
-            // Every seventh dab fills whole tiles, which later ones with a higher ceiling still lift.
-            let radius = if i % 7 == 0 { 90.0 } else { 23.0 + (i % 9) as f32 };
-            let mut dab = Dab::round(Point::new(x, y), radius, if i % 11 == 0 { 0.0 } else { 0.4 });
-            dab.opacity = if i % 3 == 0 { 0.6 } else { 0.9 };
-            dabs.push(dab);
-        }
-        dabs[2].center = Point::new(2_000.0, 2_000.0);
-        let prepared: Vec<_> = dabs.iter().map(|dab| RoundDab::new(&serial.ctx, dab, serial.ctx.dab_rect(dab, false)).unwrap()).collect();
-        let total: usize = prepared.iter().filter(|dab| !clip.intersect(&dab.rect).is_empty()).map(RoundDab::pixels).sum();
-        serial.area_left = (total * 4 / 5) as u64;
-        batched.area_left = serial.area_left;
-        for (dab, prepared_dab) in dabs.iter().zip(&prepared) {
-            serial.raster_primary_dab(dab, prepared_dab.rect);
-        }
-        for batch in prepared.chunks(BATCH_DABS) {
-            batched.raster_round_batch(batch);
-        }
+        for (hardness, roundness) in [(0.5, 1.0), (1.0, 1.0), (1.0, 0.5)] {
+            let brush = BrushSettings { hardness, ..BrushSettings::default() };
+            let clip = Rect::new(-20, -20, 100, 100);
+            let mut serial = StrokeRenderer::new(&brush, None, 1.0).with_clip(clip);
+            let mut batched = serial.clone();
+            let mut dabs = Vec::new();
+            for i in 0..(2 * BATCH_DABS + 8) {
+                let x = ((i * 17) % 170) as f64 - 48.75;
+                let y = ((i * 23) % 123) as f64 - 37.25;
+                // Every seventh dab fills whole tiles, which later ones with a higher ceiling still lift.
+                let radius = if i % 7 == 0 { 90.0 } else { 23.0 + (i % 9) as f32 };
+                let mut dab = Dab::round(Point::new(x, y), radius, if i % 11 == 0 { 0.0 } else { 0.4 });
+                dab.roundness = roundness;
+                dab.opacity = if i % 3 == 0 { 0.6 } else { 0.9 };
+                dabs.push(dab);
+            }
+            dabs[2].center = Point::new(2_000.0, 2_000.0);
+            let prepared: Vec<_> = dabs.iter().map(|dab| RoundDab::new(&serial.ctx, dab, serial.ctx.dab_rect(dab, false)).unwrap()).collect();
+            let total: usize = prepared.iter().filter(|dab| !clip.intersect(&dab.rect).is_empty()).map(RoundDab::pixels).sum();
+            serial.area_left = (total * 4 / 5) as u64;
+            batched.area_left = serial.area_left;
+            for (dab, prepared_dab) in dabs.iter().zip(&prepared) {
+                serial.raster_primary_dab(dab, prepared_dab.rect);
+            }
+            for batch in prepared.chunks(BATCH_DABS) {
+                batched.raster_round_batch(batch);
+            }
 
-        assert!(serial.budget_exhausted() && batched.budget_exhausted());
-        assert_eq!(batched.area_left, serial.area_left);
-        assert_eq!(batched.cov.take_dirty(), serial.cov.take_dirty());
-        let (bounds, expected) = serial.dense_coverage();
-        let (actual_bounds, actual) = batched.dense_coverage();
-        assert_eq!(actual_bounds, bounds);
-        assert!(actual.iter().any(|&coverage| coverage > 0.0));
-        assert!(actual.iter().map(|coverage| coverage.to_bits()).eq(expected.iter().map(|coverage| coverage.to_bits())));
+            assert!(serial.budget_exhausted() && batched.budget_exhausted());
+            assert_eq!(batched.area_left, serial.area_left);
+            assert_eq!(batched.cov.take_dirty(), serial.cov.take_dirty());
+            let (bounds, expected) = serial.dense_coverage();
+            let (actual_bounds, actual) = batched.dense_coverage();
+            assert_eq!(actual_bounds, bounds);
+            assert!(actual.iter().any(|&coverage| coverage > 0.0));
+            assert!(actual.iter().map(|coverage| coverage.to_bits()).eq(expected.iter().map(|coverage| coverage.to_bits())));
+        }
     }
 }
