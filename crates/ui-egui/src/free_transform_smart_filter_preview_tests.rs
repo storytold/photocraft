@@ -361,3 +361,140 @@ fn an_empty_filtered_warped_object_uses_its_visible_source_as_the_box() {
         cancel(&mut app);
     }
 }
+
+/// The selected layers in a new group, nested `depth` groups deep: the outermost group.
+fn group_selected(app: &mut PhotocraftApp, depth: usize) -> LayerId {
+    for _ in 0..depth {
+        app.session.execute("layer.groupLayers", json!({})).unwrap();
+    }
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+/// The moving texel at `p`, over whatever area the texture covers.
+fn texel(app: &PhotocraftApp, p: [i32; 2]) -> egui::Color32 {
+    super::super::moving_texel(app, p).0.unwrap_or(egui::Color32::TRANSPARENT)
+}
+
+/// A group, also a nested one, previews the filtered smart object in it sharp, in the box over the
+/// filtered result, and the filters stay on cancel and come back on commit (#25570).
+#[test]
+fn a_group_previews_its_smart_object_without_filters() {
+    for (depth, background) in [(1, false), (2, false), (1, true)] {
+        let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+        let id = convert_and_blur(&mut app);
+        let filters = smart(&app, id).smart_filters.clone();
+        let blur = cached_alpha(&app, id, [16, 26]);
+        let group = group_selected(&mut app, depth);
+        let doc = app.session.active().unwrap().doc.clone();
+        let framed = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[group]);
+        assert!(framed.x0 < 16, "the filtered result reaches past the source");
+        app.background_jobs = background;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        if background {
+            assert!(app.transform_preparing.is_some(), "the source renders on a worker");
+            super::land_jobs(&mut app);
+            app.background_jobs = false;
+        }
+        assert_eq!(super::rect_of(open(&app)), [framed.x0, framed.y0, framed.x1, framed.y1].map(f64::from), "the box stays on the filtered extent");
+        assert_eq!(texel(&app, [16, 26]), egui::Color32::RED, "sharp up to the edge, {depth} deep");
+        assert_eq!(texel(&app, [15, 26]).a(), 0, "no blur outside the source");
+        move_box(&mut app, 12.0, 0.0);
+        cancel(&mut app);
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &doc), "Cancel changes nothing");
+
+        begin(&mut app, &ctx).unwrap();
+        move_box(&mut app, 12.0, 0.0);
+        commit(&mut app);
+        assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+        assert_eq!(smart(&app, id).smart_filters, filters);
+        assert!((cached_alpha(&app, id, [28, 26]) - blur).abs() < 0.02, "the blur is applied to the moved object");
+    }
+}
+
+/// A group selected together with another layer previews its smart object without the filters too.
+#[test]
+fn a_group_among_several_layers_previews_its_smart_object_without_filters() {
+    let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
+    let red = convert_and_blur(&mut app);
+    let group = group_selected(&mut app, 2);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(44, 12, 62, 36), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": group.0, "mode": "add"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).layers.len(), 2, "one box over the group and the layer");
+    assert_eq!(texel(&app, [8, 20]), egui::Color32::RED);
+    assert_eq!(texel(&app, [7, 20]).a(), 0);
+    assert_eq!(texel(&app, [44, 20]), egui::Color32::BLUE);
+    cancel(&mut app);
+    assert!(cached_alpha(&app, red, [8, 20]) < 0.95, "still filtered");
+}
+
+/// A filter that moved the pixels away: the group's texture covers the source outside the box, or the box
+/// opens on the source when nothing filtered is left to frame.
+#[test]
+fn a_group_shows_a_source_its_filter_moved_away() {
+    for by in [40, 160] {
+        let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.other.offset", json!({"horizontal": by, "undefinedAreas": "transparent"})).unwrap();
+        group_selected(&mut app, 1);
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        assert!(open(&app).session.homography().is_some(), "offset {by}: the box is usable");
+        if by == 40 {
+            assert_eq!(texel(&app, [20, 26]), egui::Color32::RED);
+            assert_eq!(texel(&app, [60, 26]).a(), 0, "the preview skips the offset");
+            let quad = super::super::draw::texture_quad(open(&app), app.transform_preview.as_ref().unwrap());
+            assert_eq!([quad[0].x, quad[0].y], [16.0, 16.0], "the texture is drawn where the source is");
+        } else {
+            assert_eq!(super::rect_of(open(&app)), [16.0, 16.0, 36.0, 36.0]);
+            assert_eq!(texel(&app, [20, 26]), egui::Color32::RED);
+        }
+        cancel(&mut app);
+    }
+}
+
+/// A hidden smart object in the group draws nothing, so its filters neither move the texture nor cost a render.
+#[test]
+fn a_hidden_filtered_smart_object_leaves_the_group_as_it_is() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    let id = convert_and_blur(&mut app);
+    group_selected(&mut app, 1);
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(id).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().unfiltered.is_empty());
+    assert_eq!(texel(&app, [26, 26]).a(), 0);
+}
+
+/// An edit that gives the open box's group a composite of its own reads its texels again, still without the filters.
+#[test]
+fn a_group_stays_without_filters_when_a_blend_mode_is_set_while_the_box_is_open() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    convert_and_blur(&mut app);
+    let group = group_selected(&mut app, 1);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    app.session
+        .edit("blend", |doc, _| {
+            doc.layer_mut(group).unwrap().blend = photocraft_color::BlendMode::Multiply;
+            Ok(())
+        })
+        .unwrap();
+    super::follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().bare, "the texels were read again");
+    assert_eq!(texel(&app, [16, 26]), egui::Color32::RED);
+    assert_eq!(texel(&app, [15, 26]).a(), 0);
+}

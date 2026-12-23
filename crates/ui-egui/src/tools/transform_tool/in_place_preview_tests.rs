@@ -354,3 +354,28 @@ fn the_canvas_and_the_navigator_draw_the_composite() {
     cancel(&mut app);
     assert_eq!(document_at(&app, 50, 50), before, "Esc brings the group back");
 }
+
+/// A smart object that blends with the layers under its Pass Through group shows without its smart filters while
+/// the box is open, also where they moved its pixels out of the box (#25570).
+#[test]
+fn a_blending_smart_object_in_the_group_previews_without_its_filters() {
+    for zoom in [1.0, 0.5] {
+        let mut app = document();
+        let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+        let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+        edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
+        app.session.execute("layer.groupLayers", json!({})).unwrap();
+        let g = app.session.active().unwrap().active_layer.unwrap();
+        edit(&mut app, g, |l| l.blend = BlendMode::PassThrough);
+        open_box(&mut app);
+        move_box(&mut app, 0.0, 60.0);
+        assert!(styled_composite(&app, zoom).is_some(), "the group is composited in its place");
+        let shown = preview_points(&app, zoom, &[(30, 110), (140, 110), (30, 30)]);
+        assert_eq!(shown[0], [0, 0, 255, 255], "zoom {zoom}: the source, moved with the box");
+        assert_eq!(shown[1], [255, 255, 255, 255], "zoom {zoom}: nothing where the filter would put it");
+        assert_eq!(shown[2], [255, 255, 255, 255], "zoom {zoom}: nor where it was");
+        cancel(&mut app);
+    }
+}

@@ -99,6 +99,8 @@ pub(super) struct InPlaceSource<'a> {
     /// The covering layers, drawn over the composite.
     covering: &'a [LayerId],
     layer: LayerId,
+    /// [`super::OpenPreview::unfiltered`]: the group's smart objects without their smart filters.
+    unfiltered: &'a [(LayerId, Surface)],
     change: Change<'a>,
     /// The document area the box changes; empty when none of it is on the canvas.
     area: Rect,
@@ -153,6 +155,15 @@ impl<'a> InPlaceSource<'a> {
                 // A frame in the group can't take perspective: then the group stays too.
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
+            // Smart objects without their filters can reach past the box, where it opened and where it is.
+            if let Some(r) = pv.texture_rect {
+                let opened = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+                for [x, y] in corners(opened).into_iter().chain(super::draw::texture_quad(t, pv).map(|p| [p.x, p.y])) {
+                    if x.is_finite() && y.is_finite() {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+            }
             (Change::Group { rect, quad, nearest }, draws_everywhere(layer))
         };
         quad.map(|p| p.map(f64::to_bits)).hash(&mut hasher);
@@ -170,6 +181,7 @@ impl<'a> InPlaceSource<'a> {
             under: &pv.doc,
             covering: pv.above.as_ref().map_or(&[][..], |a| a.ids.as_slice()),
             layer: id,
+            unfiltered: &pv.unfiltered,
             change,
             area,
             doc_revision: st.revision,
@@ -205,6 +217,7 @@ impl<'a> InPlaceSource<'a> {
         let reducible = crate::canvas::channel_view::proxy_matches(&doc) && !has_path_drawn_shape(&doc.layers);
         let reduced = reducible && k > 1;
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
+            super::preview::show_unfiltered(group, self.unfiltered);
             as_pixels(group, reduced);
         }
         let mut under = doc.clone();

@@ -8,7 +8,7 @@ use super::commit::{DEGENERATE_BOX, STILL_APPLYING, cancel, commit, committing};
 use super::draw::texture_quad;
 use super::preview::{
     Above, AbovePlan, LayerPreview, Prepared, bare_texels, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer,
-    prepare_lone, prepare_several, warp_preview_image,
+    prepare_lone, prepare_several, shows_smart_filters, warp_preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -93,35 +93,32 @@ pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
 /// The smart-filter notice over one smart object.
 pub(crate) const SMART_FILTERS_ONE: &str =
     "This layer has smart filters. They are turned off during the preview and applied again when you commit the transform.";
-/// The smart-filter notice over several layers, one or more of the layers it moves filtered and none
-/// of the filtered smart objects inside a group.
+/// The smart-filter notice over several layers, one or more of the layers it moves filtered.
 pub(crate) const SMART_FILTERS_SEVERAL: &str =
     "Some of the layers you are transforming have smart filters. They are turned off during the preview and applied again when you commit the transform.";
-/// The smart-filter notice when a group the box moves holds a filtered smart object. The preview of a
-/// group still shows the filters of the layers in it, so the notice only says they are applied again.
+/// The smart-filter notice over one group holding a filtered smart object, however deep.
 pub(crate) const SMART_FILTERS_GROUP: &str =
-    "Some of the layers you are transforming have smart filters. They are applied again to the result when you commit the transform.";
+    "This group holds layers with smart filters. The filters are turned off during the preview and applied again when you commit the transform.";
+/// The smart-filter notice over a box whose preview keeps the filters: the Frame tool's drag of a frame's
+/// content, which reuses the pixels it has.
+pub(crate) const SMART_FILTERS_KEPT: &str = "This layer has smart filters. They are applied again to the result when you commit the transform.";
 
 /// Tells, with OK and "Don't show again", what happens to the smart filters of the smart objects the
-/// box over `ids` moves, when one of them has any (#17909, #21137). A smart object that is moved
-/// itself has its filters turned off during the preview and applied again on commit; one inside a
-/// group keeps them in the preview, so a group holding one gets the notice that says only the
-/// second. The notice adds no History step. A box opened by a press that is still held (a drag on
-/// the Move tool's transform controls) gets it when the button is let go
+/// box over `ids` moves, when one of them has any (#17909, #21137): they are off during the preview
+/// and applied again on commit, or only the second when the preview shows them (`kept`). A group
+/// counts the layers in it. The notice adds no History step. A box opened by a press that is still
+/// held (a drag on the Move tool's transform controls) gets it when the button is let go
 /// ([`show_held_notice`]), so the modal does not open in the middle of the drag. `session` is the id of
 /// the box being opened over `active` in `doc`.
-fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId], session: u64, active: LayerId) {
+fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId], session: u64, active: LayerId, kept: bool) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
         return;
     }
-    let in_group = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.is_group()) && photocraft_engine::transform_cmds::smart_filtered_among(doc, &[*id]));
-    let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
-    let message = if in_group {
-        SMART_FILTERS_GROUP
-    } else if one {
-        SMART_FILTERS_ONE
-    } else {
-        SMART_FILTERS_SEVERAL
+    let message = match ids {
+        [_] if kept => SMART_FILTERS_KEPT,
+        [id] if doc.layer(*id).is_some_and(|l| l.is_group()) => SMART_FILTERS_GROUP,
+        [_] => SMART_FILTERS_ONE,
+        _ => SMART_FILTERS_SEVERAL,
     };
     if ctx.input(|i| i.pointer.any_down()) {
         app.held_notice = Some(HeldNotice { message, session, doc: doc.id, layer: active });
@@ -245,8 +242,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let authorize = super::preview_authorization(app);
     // The Frame tool needs a box during the press. Reuse its cached pixels so that an offset
     // filter leaving a small result cannot make the press re-render the entire source inline.
-    let fit_unfiltered_pixels =
-        entry != Entry::Frame && !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
+    // A group previews the smart objects in it without their filters too.
+    let fit_unfiltered_pixels = entry != Entry::Frame && !frame_only && shows_smart_filters(layer);
     // With a selection the box is the selection's (#5297).
     let mut ink = photocraft_engine::transform_cmds::content_frame(&doc, layer);
     // An overset paragraph has a box but paints nothing: its box still moves.
@@ -264,7 +261,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     let session = app.ui.alloc_id();
     if !frame_only {
-        warn_smart_filters(app, ctx, &doc, &[id], session, id);
+        warn_smart_filters(app, ctx, &doc, &[id], session, id, entry == Entry::Frame);
     }
     crate::type_tool::commit(app);
     // Naming a newly typed paragraph replaces the document. Its box and preview must use the committed layer.
@@ -561,14 +558,13 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let b = tc::transform_frame_of(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
-    let filtered =
-        ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))));
+    let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
     let top = *ids.last().ok_or("no layer")?;
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
     let session = app.ui.alloc_id();
-    warn_smart_filters(app, ctx, &doc, &ids, session, active);
+    warn_smart_filters(app, ctx, &doc, &ids, session, active, false);
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(photocraft_engine::transform_cmds::holds_type));

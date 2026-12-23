@@ -331,7 +331,7 @@ fn a_held_notice_is_dropped_when_another_box_opens_on_the_same_layer_before_the_
 }
 
 #[test]
-fn both_notices_say_filters_are_off_during_the_preview_and_applied_on_commit() {
+fn each_notice_says_filters_are_off_during_the_preview_and_applied_on_commit() {
     let mut single = smart_app(true);
     invoke(&mut single, "edit.freeTransform");
     let one = notice(&single).expect("one-layer notice");
@@ -343,22 +343,27 @@ fn both_notices_say_filters_are_off_during_the_preview_and_applied_on_commit() {
     invoke(&mut multi, "edit.freeTransform");
     let several = notice(&multi).expect("several-layers notice");
 
-    assert_ne!(one, several, "single-layer and multi-layer notices differ");
-    for (kind, text) in [("one", &one), ("several", &several)] {
+    let mut grouped = smart_app(true);
+    group_active(&mut grouped);
+    invoke(&mut grouped, "edit.freeTransform");
+    let group = notice(&grouped).expect("group notice");
+
+    assert!(one != several && one != group && several != group, "the notices differ");
+    for (kind, text) in [("one", &one), ("several", &several), ("group", &group)] {
         let lower = text.to_ascii_lowercase();
         assert!(lower.contains("preview") && lower.contains("off"), "{kind} notice says filters are off during preview: {text}");
         assert!(lower.contains("applied") && lower.contains("commit"), "{kind} notice says filters are applied on commit: {text}");
     }
 }
 
-/// A group's preview still shows the filters of the smart objects in it, so its notice must not say they are off.
+/// A group selected with other layers gets the notice over several layers.
 #[test]
-fn the_group_notice_does_not_say_filters_are_off_during_the_preview() {
+fn a_group_holding_a_filtered_smart_object_and_another_layer_get_the_several_layers_notice() {
     let mut app = smart_app(true);
-    group_active(&mut app);
+    let group = group_active(&mut app);
+    app.run("layer.select", json!({"layer": group})).unwrap();
+    let plain = add_smart(&mut app, false);
+    app.run("layer.select", json!({"layers": [group, plain]})).unwrap();
     invoke(&mut app, "edit.freeTransform");
-    let text = notice(&app).expect("group notice");
-    assert_eq!(text, SMART_FILTERS_GROUP);
-    let lower = text.to_ascii_lowercase();
-    assert!(!lower.contains("off") && lower.contains("applied") && lower.contains("commit"), "{text}");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL));
 }
