@@ -1458,6 +1458,23 @@ fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
     assert_eq!(fired[2], ["channel.load.slot5"], "the user's own key for a load command");
     let fired = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+Alt+3"]);
     assert_eq!(fired[0], ["channel.load.slot3"], "with nothing assigned the default stays");
+    // Hide Sampling Area is a key of its workspace only.
+    let fired = legacy_channel_fired(false, "rgb", json!({"fill.hide_tint": "Cmd+Alt+3"}), &["Cmd+Alt+3"]);
+    assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
+}
+
+/// #27554: a load command that gives its default key up keeps its further keys, but not one an action holds.
+#[test]
+fn a_channel_load_command_that_gives_way_gets_no_key_of_an_action_back() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("select.all".into(), "Cmd+Alt+3".into());
+        prefs.shortcuts.insert(format!("{}First", crate::actions::SHORTCUT_PREFIX), "F6".into());
+        prefs.alternate_shortcuts.insert("channel.load.slot3".into(), vec!["F6".into(), "Cmd+Shift+F9".into()]);
+    });
+    let app = PhotocraftApp::new(session, services());
+    let bound = super::overrides(&app, &command_rows(&app));
+    assert_eq!(bound.get("channel.load.slot3"), Some(&["Cmd+Shift+F9".to_string()][..]));
 }
 
 /// #23946: on a solo additional alpha channel, both fill keys fill the selection with their

@@ -595,22 +595,29 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
 }
 
 /// The default ⌥⌘-digit keys of the channel load commands (#27554) give way to a chord the user assigned to another
-/// command, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both commands hold
-/// the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing. A load
-/// command the user gave a main key of its own keeps it, and its further keys stay.
+/// command of the app, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both
+/// commands hold the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing.
+/// A chord inside a workspace, such as Hide Sampling Area's, takes nothing away. A load command the user gave a main
+/// key of its own keeps it, and its further keys stay as `overrides` has them.
 fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
     let prefs = app.session.prefs();
+    let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
+    let in_app = |id: &str| is_bridged(id) || rows.iter().any(|row| row.command.id == id);
+    let given: Vec<(&String, Chord)> =
+        prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id)).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
     for row in rows {
         let id = row.command.id.as_str();
         if !id.starts_with("channel.load.slot") || prefs.shortcuts.contains_key(id) {
             continue;
         }
         let Some(main) = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()) else { continue };
-        let others = user_chords_except(prefs, id);
-        if !held_by_action(&others, &main) {
+        let Ok(chord) = Chord::parse(&main) else { continue };
+        if !given.iter().any(|(other, key)| other.as_str() != id && *key == chord) {
             continue;
         }
-        overrides.insert(id, prefs.alternates(id, Some(&main)));
+        let mut keys = overrides.get(id).map_or_else(|| prefs.alternates(id, Some(&main)), <[String]>::to_vec);
+        keys.retain(|key| *key != main);
+        overrides.insert(id, keys);
     }
 }
 

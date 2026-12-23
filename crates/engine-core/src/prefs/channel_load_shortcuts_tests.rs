@@ -160,9 +160,9 @@ fn ctrl_alt_2_and_ctrl_alt_0_keep_their_commands() {
 #[test]
 fn a_key_the_user_removed_or_replaced_stays_that_way() {
     let mut s = crate::session();
-    s.execute("edit.keyboardShortcuts", json!({"set": {"channel.load.slot3": "", "channel.load.slot4": "Cmd+Alt+F9"}})).unwrap();
+    s.execute("edit.keyboardShortcuts", json!({"set": {"channel.load.slot3": "", "channel.load.slot4": "Cmd+Shift+F9"}})).unwrap();
     assert!(bound(&s, "Cmd+Alt+3").is_empty() && bound(&s, "Cmd+Alt+4").is_empty());
-    assert_eq!(bound(&s, "Cmd+Alt+F9"), ["channel.load.slot4"]);
+    assert_eq!(bound(&s, "Cmd+Shift+F9"), ["channel.load.slot4"]);
     assert_eq!(bound(&s, "Cmd+Alt+5"), ["channel.load.slot5"], "the others keep their default");
 }
 
@@ -170,9 +170,9 @@ fn a_key_the_user_removed_or_replaced_stays_that_way() {
 #[test]
 fn a_command_whose_keys_the_user_changed_is_refused_without_a_key_name() {
     let mut s = session();
-    let keys = json!({"set": {"channel.load.slot7": "Cmd+Alt+F9"}, "alternates": {"channel.target.slot8": ["Cmd+Alt+F10"]}});
+    let keys = json!({"set": {"channel.load.slot7": "Cmd+Shift+F9"}, "alternates": {"channel.target.slot8": ["Cmd+Shift+F10"]}});
     s.execute("edit.keyboardShortcuts", keys).unwrap();
-    for (key, changed) in [("Cmd+Alt+F9", true), ("Cmd+Alt+F10", true), ("Cmd+Alt+8", false), ("Cmd+7", false)] {
+    for (key, changed) in [("Cmd+Shift+F9", true), ("Cmd+Shift+F10", true), ("Cmd+Alt+8", false), ("Cmd+7", false)] {
         let err = press(&mut s, key).unwrap_err();
         assert_eq!(err.contains("no channel for that key"), changed, "{key}: {err}");
     }
