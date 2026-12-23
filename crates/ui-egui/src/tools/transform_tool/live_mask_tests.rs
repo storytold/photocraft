@@ -238,6 +238,43 @@ fn a_large_lone_mask_builds_its_frames_off_the_ui_thread() {
     assert!(live_mask_drawn(&app), "no grey mesh over the layer");
 }
 
+/// #29102 review: while a large mask's frame is on its way, or can't be built, the grey values show over
+/// the document as an edit made while the box is open left it, not as it was at open.
+#[test]
+fn a_lone_mask_without_a_frame_shows_the_document_after_an_edit_made_while_its_box_is_open() {
+    for background in [true, false] {
+        let mut app = masked_app(false);
+        app.ui.mask_target = true;
+        begin(&mut app, &gpu_ctx()).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let other = app.session.active().unwrap().doc.layers.iter().find(|l| l.id != layer).unwrap().id;
+        all_in_background(&mut app);
+        move_box(&mut app, 6.0, 0.0);
+        crate::canvas::display_doc(&mut app, 0);
+        app.session
+            .edit("Hide", |doc, _| {
+                doc.layer_mut(other).unwrap().visible = false;
+                Ok(())
+            })
+            .unwrap();
+        if !background {
+            // A box the engine refuses has no frame at all.
+            set_quad(&mut app, [[0.0, 0.0], [1e7, 0.0], [1e7, 1e7], [0.0, 1e7]]);
+        }
+        let (fallback, _) = crate::canvas::display_doc(&mut app, 0);
+        assert!(!fallback.layer(other).unwrap().visible, "background: {background}");
+        assert!(!live_mask_drawn(&app), "no frame yet, background: {background}");
+        if background {
+            let (landed, _) = settled_live_mask(&mut app);
+            assert!(live_mask_drawn(&app) && !landed.layer(other).unwrap().visible);
+        } else {
+            let (settled, key) = settled_live_mask(&mut app);
+            assert!(!settled.layer(other).unwrap().visible && !live_mask_drawn(&app));
+            assert_eq!(key, preview_key(open(&app).id));
+        }
+    }
+}
+
 /// A background frame that lands redraws the canvas by itself, without further input, until the latest box shows.
 #[test]
 fn a_landed_background_frame_redraws_the_canvas() {
