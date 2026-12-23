@@ -15,7 +15,7 @@ use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, T
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -628,9 +628,9 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
 }
 
-/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
-/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129), as in the reference application;
-/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// The foreground and background as the chips draw them. In a Bitmap or 8-bit Grayscale document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129); the stored colours keep their RGB
+/// values. Other modes, and Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
@@ -653,7 +653,9 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if one_channel {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
     }
-    if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
+    let grey_document =
+        app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap || (st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8));
+    if !grey_document {
         return colors;
     }
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
@@ -754,6 +756,10 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 #[cfg(test)]
 #[path = "../toolbar_bitmap_swatch_tests.rs"]
 mod toolbar_bitmap_swatch_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_grayscale_swatch_tests.rs"]
+mod toolbar_grayscale_swatch_tests;
 
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
