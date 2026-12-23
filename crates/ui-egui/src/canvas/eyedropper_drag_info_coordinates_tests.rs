@@ -90,8 +90,15 @@ fn an_eyedropper_drag_over_another_documents_tile_keeps_the_first_documents_coor
 }
 
 /// Two views of one document side by side, as with a floating window in the web app: the drag is the first one's.
+/// Whichever view paints first, the last coordinates stay during the drag and the release drops them.
 #[test]
 fn an_eyedropper_drag_over_another_view_of_the_document_keeps_the_last_coordinates() {
+    for source_paints_first in [true, false] {
+        two_views_drag(source_paints_first);
+    }
+}
+
+fn two_views_drag(source_paints_first: bool) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.sync_views();
@@ -107,8 +114,13 @@ fn an_eyedropper_drag_over_another_view_of_the_document_keeps_the_last_coordinat
         move |ui, app: &mut Box<PhotocraftApp>| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 let views = (app.ui.views[0].clone(), app.ui.extra_views.get(behind).cloned().expect("the first view"));
-                crate::canvas::canvas_view(app, ui, hosts[0], own, views.0, true);
-                crate::canvas::canvas_view(app, ui, hosts[1], other, views.1, false);
+                let mut paints = [(hosts[0], own, views.0, true), (hosts[1], other, views.1, false)];
+                if !source_paints_first {
+                    paints.reverse();
+                }
+                for (host, rect, view, active) in paints {
+                    crate::canvas::canvas_view(app, ui, host, rect, view, active);
+                }
             });
         },
         app,
@@ -116,11 +128,16 @@ fn an_eyedropper_drag_over_another_view_of_the_document_keeps_the_last_coordinat
     h.run_steps(4);
     assert!(own.contains_rect(canvas(&h)), "the new view is the active document's canvas");
     drag_out(&mut h, other.center());
-    assert_eq!(pointer(&h), Some([230, 180]));
+    assert_eq!(pointer(&h), Some([230, 180]), "source view first: {source_paints_first}");
     let over = other.center();
     button(&mut h, over, false);
     let released = pointer(&h);
-    assert!(released.is_some() && released != Some([230, 180]), "after the release they follow the pointer again: {released:?}");
+    // Where the pointer then shows depends on which view paints last (the active one reads only its own view, as
+    // before), so only the kept point has to be gone.
+    assert_ne!(released, Some([230, 180]), "after the release the kept point is gone (source view first: {source_paints_first})");
+    if source_paints_first {
+        assert!(released.is_some(), "after the release they follow the pointer again: {released:?}");
+    }
 }
 
 #[test]
@@ -148,6 +165,18 @@ fn the_pass_of_a_release_outside_the_view_already_clears_the_coordinates() {
     let outside = above(&h);
     drag_out(&mut h, outside);
     h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    assert_eq!(pointer(&h), None);
+}
+
+#[test]
+fn a_release_and_a_new_press_outside_the_view_in_one_pass_clear_the_coordinates() {
+    let mut h = new_app(1, Tool::Eyedropper);
+    let outside = above(&h);
+    drag_out(&mut h, outside);
+    for pressed in [false, true] {
+        h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
     h.step();
     assert_eq!(pointer(&h), None);
 }

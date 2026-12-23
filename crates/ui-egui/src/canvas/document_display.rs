@@ -82,9 +82,10 @@ pub(crate) fn picture_cost_trace_id() -> egui::Id {
 ///
 /// An Eyedropper drag outside its view leaves the last point inside it there, over another view of the document too
 /// (#27174). The release arrives in this pass's input before the tools run, so the button still held decides, not the
-/// gesture the host ends later in the pass.
+/// gesture the host ends later in the pass. A pass that releases the primary button ends the press even when a new one
+/// starts in the same pass: that new press did not begin on this view, so nothing is kept.
 fn info_point(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, primary: bool, hovered: Option<[f64; 2]>) -> Option<[f64; 2]> {
-    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down());
+    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary));
     match app.canvas_tools.eyedropper.sampling_on(ui.ctx()).filter(|_| held) {
         Some(sampled) if sampled != id => app.hover_doc,
         None if primary => hovered,
