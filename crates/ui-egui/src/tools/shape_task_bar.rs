@@ -259,7 +259,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 run.out_of_range = cells.out_of_range.or(run.out_of_range.take());
                 let corners_open = &mut row.memory.shown::<CornersOpen>(row.id).0;
                 match corners {
-                    Some(corners) => corner_radius(ui, &words, corners, corners_open, &mut run),
+                    Some(corners) => corner_radius(ui, &words, corners, (t.doc, t.layer.0), corners_open, &mut run),
                     // Else the popover would open by itself on the next shape with corners.
                     None => *corners_open = false,
                 }
@@ -301,7 +301,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
 }
 
 /// The Corner radius button and its popover: the radius of all corners, then for a rectangle one field per corner.
-fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, corners: Corners, open: &mut bool, run: &mut Run) {
+/// A radius typed for one layer and not yet committed is dropped when the bar moves to another: `target` is the
+/// document and layer the fields edit.
+fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, corners: Corners, target: (u64, u64), open: &mut bool, run: &mut Run) {
     let button =
         IconButton::new(IconId::new("stroke_join_round")).label(words.corner_radius.clone()).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
     if clicked(&button) {
@@ -316,7 +318,9 @@ fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, corners: Corners, open: 
             let mut field = |ui: &mut egui::Ui, caption: &Label, value: Option<f64>, corner: Option<usize>| {
                 let events = Field::new(caption.clone())
                     .id_salt(("shape-task-bar-radius", corner))
-                    .show(ui, |ui, _| NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Pixels).show(ui).edit.events)
+                    .show(ui, |ui, _| {
+                        NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Pixels).edit_target(target).show(ui).edit.events
+                    })
                     .inner
                     .unwrap_or_default();
                 run.changes.extend(events.into_iter().map(|event| Change::Radius(corner, event)));
