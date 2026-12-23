@@ -143,6 +143,9 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        if let Ok(reply) = &result {
+            notices::linked_displace_map(self, id, reply);
+        }
         if id == "file.export.colorLookupTables"
             && let Ok(reply) = &result
         {
