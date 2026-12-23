@@ -1,5 +1,5 @@
-//! The Move tool on the canvas host: a drag moves the selected layers, or the selected pixels
-//! (they float until dropped), and a press on empty canvas with Auto-Select draws the layer
+//! The Move tool on the canvas host: a drag moves the selected layers, or from inside a selection the selected
+//! pixels (they float until dropped), and a press on empty canvas with Auto-Select draws the layer
 //! marquee. The same tool is the ⌘ stand-in of every family that refuses ⌘ (`StandInKey::Command`).
 //!
 //! The tool's state is [`MoveTool`], kept in `app.canvas_tools.mover`. [`MoveRun`] pairs it with the

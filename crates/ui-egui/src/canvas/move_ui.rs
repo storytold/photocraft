@@ -3,7 +3,7 @@
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
-//! With a selection, the Move tool drags the selected pixels instead (#578): they float
+//! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
 //! command drops them, as one "Move" history step.
 
