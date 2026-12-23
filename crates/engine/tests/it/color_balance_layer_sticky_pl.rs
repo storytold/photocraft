@@ -77,6 +77,13 @@ fn editing_a_color_balance_smart_filter_sets_the_layer_default() {
     assert!(!create(&mut s, json!({})).1, "confirming a Smart Filter edit updates the shared choice");
     s.execute("layer.smartFilter.setParams", json!({"layer":smart.0, "index":0, "params":{"midtones":[5, 0, 0]}})).unwrap();
     assert!(!create(&mut s, json!({})).1, "an edit without the checkbox leaves the choice alone");
+    // Another layer's checkbox change is the session's; resending the filter's own value does not take it back.
+    let other = create(&mut s, json!({})).0;
+    s.execute(EDIT, json!({"layer":other.0, "preserveLuminosity":true})).unwrap();
+    assert!(create(&mut s, json!({})).1);
+    s.execute("layer.smartFilter.setParams", json!({"layer":smart.0, "index":0, "params":{"preserveLuminosity":false, "midtones":[1, 0, 0]}, "replace":true}))
+        .unwrap();
+    assert!(create(&mut s, json!({})).1, "the filter's checkbox was already unchecked, so the choice stays");
 }
 
 #[test]
@@ -93,4 +100,22 @@ fn action_playback_keeps_the_checked_default_for_steps_without_the_checkbox() {
         panic!("expected the played step's Color Balance layer")
     };
     assert!(*preserve_luminosity, "playback does not depend on the session's checkbox choice");
+}
+
+#[test]
+fn a_recorded_layer_plays_back_with_the_checkbox_it_was_created_with() {
+    let (mut s, _) = document();
+    let (first, _) = create(&mut s, json!({}));
+    s.execute(EDIT, json!({"layer":first.0, "preserveLuminosity":false})).unwrap();
+    s.execute("actions.record", json!({"name": "Recorded"})).unwrap();
+    assert!(!create(&mut s, json!({})).1, "recording creates it from the session choice");
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute(EDIT, json!({"layer":first.0, "preserveLuminosity":true})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Recorded"})).unwrap();
+    assert_eq!(played["ran"], 1);
+    let played = s.active().unwrap().active_layer.unwrap();
+    let LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. }) = &s.active().unwrap().doc.layer(played).unwrap().content else {
+        panic!("expected the played step's Color Balance layer")
+    };
+    assert!(!*preserve_luminosity, "the step carries the checkbox the recorded layer received");
 }

@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorBalance",
             "Color Balance…",
-            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100; new layers default Preserve Luminosity to the last session choice, except when an Action plays back, where it is checked)"##,
+            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100; new layers default Preserve Luminosity to the last session choice, except when an Action, batch or script plays back, where it is checked)"##,
         ),
         (
             "blackWhite",
