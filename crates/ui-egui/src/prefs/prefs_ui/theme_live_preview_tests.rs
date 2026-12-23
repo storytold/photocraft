@@ -154,13 +154,11 @@ fn an_installed_theme_previews_before_the_suite_loads_it() {
     }
 }
 
-/// A theme saved from elsewhere that the suite is still loading keeps the look on screen, but not a discarded pick.
-#[test]
-fn cancel_does_not_keep_the_pick_while_a_saved_theme_loads() {
+/// Preferences open with the light mode and Pro Light Gray picked, and an installed theme the suite has not loaded.
+fn light_gray_picked_beside_an_installed_theme() -> (H, AppTheme, craft::theme::ThemeId) {
     use craft::theme_store::Op;
     use craft::theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
     let mut h = window();
-    let ctx = h.ctx.clone();
     h.state().framework.suite().watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
     h.run_steps(3);
     let [_, _, light_gray, _] = AppTheme::brightnesses();
@@ -168,11 +166,43 @@ fn cancel_does_not_keep_the_pick_while_a_saved_theme_loads() {
     assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
     h.run_steps(2);
     assert_shows(&h, &light_gray);
-    let sample = craft::theme::ThemeId::parse(SAMPLE_THEME_ID).unwrap();
-    h.state_mut().pick_theme(&ctx, &sample, true);
-    assert_eq!(h.state().framework.theme_availability(&sample), Err(crate::app::framework::ThemeUnavailable::Loading));
-    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    (h, light_gray, craft::theme::ThemeId::parse(SAMPLE_THEME_ID).unwrap())
+}
+
+fn assert_loading(h: &H, theme: &craft::theme::ThemeId) {
+    assert_eq!(h.state().framework.theme_availability(theme), Err(crate::app::framework::ThemeUnavailable::Loading));
+}
+
+/// A theme saved from elsewhere that the suite is still loading keeps the look on screen, but not a pick that no longer
+/// applies: after Cancel, or with the mode set back while the other slot's pick stays in the window.
+#[test]
+fn a_pick_that_no_longer_applies_does_not_stay_while_a_saved_theme_loads() {
+    for cancel in [true, false] {
+        let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+        let ctx = h.ctx.clone();
+        h.state_mut().pick_theme(&ctx, &sample, true);
+        assert_loading(&h, &sample);
+        if cancel {
+            crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+        } else {
+            assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("dark".into())));
+        }
+        crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+        assert_loading(&h, &sample);
+        assert_ne!(h.state().ui.theme, light_gray, "the pick stays on screen (cancel: {cancel})");
+    }
+}
+
+/// Once OK saved it, a pick is the look a loading theme keeps on screen, like any other saved theme.
+#[test]
+fn a_saved_pick_stays_while_the_next_theme_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    h.run_steps(3);
+    assert_shows(&h, &light_gray);
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
-    assert_eq!(h.state().framework.theme_availability(&sample), Err(crate::app::framework::ThemeUnavailable::Loading));
-    assert_ne!(h.state().ui.theme, light_gray, "the discarded pick stays on screen");
+    assert_shows(&h, &light_gray);
 }
