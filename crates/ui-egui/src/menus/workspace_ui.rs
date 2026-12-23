@@ -581,14 +581,11 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone())
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Stacked)
-            .shaped(move |dialog| {
-                let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
-                // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
-                if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
-            })
+        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+            let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
+            // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
+            if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
+        })
     }
 }
 
