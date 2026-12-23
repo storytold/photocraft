@@ -76,8 +76,6 @@ type Prepared = Option<(PreparedKey, Arc<PreparedRegion>)>;
 /// with every settings change, unlike the request's revision) and what it runs with.
 struct Wanted {
     order: u64,
-    /// When these settings were first asked for.
-    asked: Instant,
     params: CameraRaw,
     inputs: DevelopInputs,
     ctx: Context,
@@ -107,6 +105,8 @@ pub(crate) struct DetailPreview {
     wanted: Option<Wanted>,
     /// The source's proxy develops queued or running: a refinement waits until there is none.
     pub(crate) proxies: Arc<AtomicUsize>,
+    /// When the source's settings last changed, also while the view needed no refinement.
+    pub(crate) changed: Instant,
     /// The part on screen (document pixels, within the area).
     visible: PixelRect,
     /// Whether the view shows more pixels than the proxy has, so the wanted develop is shown.
@@ -182,6 +182,7 @@ impl DetailPreview {
             mask: None,
             wanted: None,
             proxies: Arc::default(),
+            changed: Instant::now(),
             visible: area,
             active: false,
             ready: false,
@@ -205,7 +206,7 @@ impl DetailPreview {
     /// its refined parts: the workspace asks again for every pan and zoom.
     pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs, visible: PixelRect) {
         if !self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs) {
-            self.wanted = Some(Wanted { order, asked: Instant::now(), params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
+            self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
             // The develop of older settings is not shown any more: it stops at its next stage, and the develop of these
             // settings starts once they rest.
             if let Some((_, _, _, stop)) = self.pending.take() {
@@ -246,9 +247,9 @@ impl DetailPreview {
         }
         // Planned while `wanted` is in place: the parts shown are the wanted develop's.
         let rect = self.wanted.is_some().then(|| self.develop_rect(missing));
-        if let (Some(rect), Some(Wanted { order, asked, params, inputs, ctx })) = (rect, self.wanted.take()) {
+        if let (Some(rect), Some(Wanted { order, params, inputs, ctx })) = (rect, self.wanted.take()) {
             self.request(&ctx, order, &params, &inputs, rect);
-            self.wanted = Some(Wanted { order, asked, params, inputs, ctx });
+            self.wanted = Some(Wanted { order, params, inputs, ctx });
         }
     }
 
@@ -259,7 +260,7 @@ impl DetailPreview {
         if self.proxies.load(Ordering::Relaxed) > 0 {
             return false;
         }
-        let left = SETTLE.saturating_sub(wanted.asked.elapsed());
+        let left = SETTLE.saturating_sub(self.changed.elapsed());
         if !left.is_zero() {
             wanted.ctx.request_repaint_after(left);
         }
@@ -438,7 +439,7 @@ impl DetailPreview {
     /// Shows `surface` as the refinement of the whole area for the develop `order`, as a landed develop would.
     #[cfg(test)]
     fn show_whole(&mut self, order: u64, surface: Surface) {
-        self.wanted = Some(Wanted { order, asked: Instant::now(), params: CameraRaw::default(), inputs: DevelopInputs::default(), ctx: Context::default() });
+        self.wanted = Some(Wanted { order, params: CameraRaw::default(), inputs: DevelopInputs::default(), ctx: Context::default() });
         self.tiles = vec![Tile { rect: self.area, surface }];
         self.tiles_order = order;
         self.visible = self.area;
@@ -992,7 +993,7 @@ mod tests {
         let mut preview = DetailPreview::new(source.clone(), PixelRect::new(0, 0, 16, 16), Coverage::None);
         let whole = PixelRect::new(0, 0, 16, 16);
         let tile = |surface: &Surface| Tile { rect: whole, surface: surface.clone() };
-        preview.wanted = Some(Wanted { order: 2, asked: Instant::now(), params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
+        preview.wanted = Some(Wanted { order: 2, params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
         preview.active = true;
         let (tx, rx) = std::sync::mpsc::channel();
         preview.pending = Some((1, whole, rx, Arc::default()));

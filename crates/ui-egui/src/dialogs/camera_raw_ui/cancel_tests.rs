@@ -151,8 +151,6 @@ fn new_settings_replace_the_running_refinement_at_once() {
     preview.wait_started();
     assert_eq!(preview.developing_order(), Some(1), "the first settings' refinement runs");
     preview.want(&ctx, 2, &step(0.2), &inputs, area);
-    assert_eq!(preview.developing_order(), None, "the old refinement is stopped");
-    preview.wait_started();
     assert_eq!(preview.developing_order(), Some(2), "new settings start their refinement without waiting for the old one");
     for _ in 0..6000 {
         preview.refresh();

@@ -390,6 +390,10 @@ impl PcRawSource {
         };
         {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);

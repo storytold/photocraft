@@ -139,6 +139,19 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     assert!(detail.refined().len() >= 2);
 }
 
+/// Zooming in from a view the proxy serves refines at once when the settings have rested: the zoom changes none.
+#[test]
+fn a_zoom_in_with_rested_settings_refines_at_once() {
+    let app = large_app();
+    let source = source(&app);
+    let warm = settings(|s| s.exposure = 0.5);
+    drop(source.preview(&request(1, &warm, RasterRect::new(0, 0, 2400, 1200), 0.2)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(source.preview(&request(1, &warm, RasterRect::new(400, 300, 900, 700), 1.0)));
+    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(detail.developing().is_some(), "the zoom waited as if the settings had changed");
+}
+
 /// A stage that reads the whole frame (here the vignette, centred on the frame, and Dehaze, measured over it) refines
 /// only the part on screen too (#21857).
 #[test]
