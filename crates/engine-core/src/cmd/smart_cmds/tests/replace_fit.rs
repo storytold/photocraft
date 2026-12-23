@@ -887,10 +887,10 @@ fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() 
     let plld = Arc::new(photocraft_io::smart_map::plld_bytes(&spec, &mut Vec::new()));
 
     let mut s = session(8);
-    let mut sm = SmartObject::new(SmartSource::Linked { path: "dual-placed-uuid".into() }, Affine::translate(10.0, 20.0), None);
-    // Warp edited without moving the object: Reset Transforms clears the warp while keeping
-    // `Affine::translate(10.0, 20.0)`, so `placed_unchanged` holds on PSD export.
-    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 20.0, 10.0]));
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "dual-placed-uuid".into() }, spec.transform, None);
+    // The placement and warp in the units of the stored size, as an import gives them. Reset Transforms
+    // clears the warp and lands on `Affine::translate(10.0, 20.0)`, so `placed_unchanged` holds on PSD export.
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 10.0, 5.0]));
     sm.psd_raw = Some(sold.clone());
     let mut layer = Layer::new("DualPlaced", LayerContent::Smart(sm));
     layer.psd_blocks = vec![(*b"PlLd", plld.clone()), (*b"SoLd", sold.clone()), (*b"SoLE", sole.clone())];
