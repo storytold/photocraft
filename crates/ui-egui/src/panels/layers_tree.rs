@@ -9,7 +9,7 @@ use std::sync::Arc;
 use craft::behavior::IconId;
 use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
-use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::panel::{LayerMove, LayerPosition, MenuTarget};
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
 use craft::layers::ui::tree::{
     BlendIcon, LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow,
@@ -735,7 +735,6 @@ impl LayerTree for PhotoLayers {
         if self.foreign_drag {
             return false;
         }
-        let doc = self.doc();
         let layers: Vec<LayerId> = mv.keys.iter().filter_map(|k| if let LayerRowKey::Layer(id) = k { Some(*id) } else { None }).collect();
         if let Some(LayerRowKey::Layer(parent)) = &mv.parent
             && self.layer(parent).is_some_and(|l| l.frame.is_some())
@@ -743,16 +742,13 @@ impl LayerTree for PhotoLayers {
             // Into a frame: one pixel layer or smart object becomes its content.
             return matches!(layers.as_slice(), [one] if self.layer(one).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_))));
         }
-        // Nothing moves the Background off the bottom or lands below it; Alt still copies it above.
-        let Some(bg) = doc.layers.first().filter(|b| doc.is_background(b.id)).map(|b| b.id) else { return true };
-        if !mv.copy && layers.contains(&bg) {
-            return false;
-        }
-        if mv.parent.is_none() {
-            let siblings = self.children(None).into_iter().filter(|id| !layers.contains(id)).count();
-            return mv.to < siblings || (mv.copy && layers.contains(&bg));
-        }
-        true
+        // Nothing moves the Background off the bottom; Alt still copies it above.
+        mv.copy || !layers.iter().any(|id| self.doc().is_background(*id))
+    }
+
+    /// No layer lands below the Background.
+    fn accepts_layer_move(&self, movement: &LayerMove<LayerId>) -> bool {
+        movement.position != LayerPosition::After || !self.doc().is_background(movement.target)
     }
 
     fn accepts_mask_drop(&self, from: &LayerId, part: LayerPart, to: &LayerId) -> bool {
