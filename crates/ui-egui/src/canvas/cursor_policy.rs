@@ -240,6 +240,38 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
 }
 
+/// Whether `tool` would paint the content of the active, shown type layer (#16815, #28274), in any mode and depth.
+/// Its mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its crosshair; the painting
+/// tools not listed here were not measured and keep their cursor, except the Brush and the Paint Bucket, which the last
+/// rule of [`paint_cursor_blocked`] covers.
+fn type_layer_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let measured = matches!(
+        tool,
+        Tool::Pencil
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::Healing
+            | Tool::SpotHealing
+            | Tool::Remove
+            | Tool::MixerBrush
+            | Tool::HistoryBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::ColorReplacement
+            | Tool::Blur
+            | Tool::Smudge
+            | Tool::Dodge
+    );
+    let shown_type = || {
+        let state = app.session.active()?;
+        let path = state.doc.layers.index().path(state.active_layer?)?;
+        let layer = state.doc.layer_at(path)?;
+        Some(matches!(layer.content, photocraft_doc::LayerContent::Text(_)) && state.doc.shown_at(path))
+    };
+    measured && shown_type() == Some(true) && crate::brush_refusal::pixels_target(&super::paint_target(app))
+}
+
 /// An 8-bit RGB document: where the #19627 not-allowed targets were measured.
 fn rgb8(state: &photocraft_engine::DocState) -> bool {
     state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
@@ -291,6 +323,10 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         && state.selected_layers().len() == 1
         && super::paint_target(app).as_str() == Some("pixels")
     {
+        return true;
+    }
+    // The press asks to rasterize a type layer (#28274), so the cursor says so first.
+    if type_layer_blocks(app, tool) {
         return true;
     }
     // The Dodge, Burn, Sponge and Blur tools refuse Indexed Color and Bitmap documents with an alert
@@ -492,6 +528,10 @@ mod group_cursor_tests;
 #[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
 mod smart_fill_cursor_tests;
+
+#[cfg(test)]
+#[path = "type_layer_cursor_tests.rs"]
+mod type_layer_cursor_tests;
 
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
