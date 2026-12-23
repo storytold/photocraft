@@ -30,6 +30,8 @@ struct Offset<'a> {
     /// The field's own accessible name.
     name: &'a str,
     pixels_per_inch: f64,
+    /// The active clone slot: each slot remembers its own unit.
+    slot: usize,
     /// Whether there is an offset to edit; without one the field reads 0 px whatever unit was typed before.
     editable: bool,
 }
@@ -48,9 +50,10 @@ fn number(
     let mut shown = Some(value);
     let mut whole = false;
     let out = match offset {
-        Some(Offset { name, pixels_per_inch, editable }) => {
-            // The field stays in the unit typed last, until a value with another one is typed.
-            let memory = egui::Id::unique(("clone source offset unit", name));
+        Some(Offset { name, pixels_per_inch, slot, editable }) => {
+            // The field stays in the unit typed last, until a value with another one is typed; X and Y of each slot
+            // keep their own.
+            let memory = egui::Id::unique(("clone source offset unit", slot, name));
             let unit = if editable { ui.data(|d| d.get_temp(memory)).unwrap_or(unit) } else { unit };
             let lengths = LengthUnits::new(UnitKind::Pixels, unit, pixels_per_inch);
             let out = Field::new(label.to_owned())
@@ -68,6 +71,10 @@ fn number(
         None => NumberField::new(label.to_owned(), Bind::bound(&mut shown)).range(range).unit_kind(unit).show(ui),
     };
     let landed = (*out.events.landed()?)?;
+    // A commit that leaves the shown value as it was is no edit, however fractional the value is.
+    if (landed - value).abs() <= 1e-9 {
+        return None;
+    }
     let landed = if whole { landed.round() } else { landed };
     ((landed - value).abs() > 1e-9).then(|| (landed, out.events.last().and_then(EditEvent::id)))
 }
@@ -117,7 +124,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let pairing = super::clone_offset_readout(app);
     let off = pairing.unwrap_or([0.0, 0.0]);
     let pixels_per_inch = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
-    let offset = |name| Some(Offset { name, pixels_per_inch, editable: pairing.is_some() });
+    let offset = |name| Some(Offset { name, pixels_per_inch, slot: cs.active, editable: pairing.is_some() });
     let mut offset_edit = None;
     FieldGroup::new(tl!("Transform")).show(ui, |ui, _| {
         // Also without a source: they read 0 px and an edit stores nothing (#27599).

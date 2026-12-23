@@ -151,3 +151,18 @@ fn text_that_is_no_number_keeps_the_offset() {
     type_in(&mut h, X, "abc");
     assert_eq!(stored(&h)[0], -14.0);
 }
+
+#[test]
+fn each_slot_keeps_its_own_unit() {
+    let mut h = panel(254.0, Some([20.0, 16.0]));
+    type_in(&mut h, X, "1 cm");
+    let app = h.state_mut();
+    app.run("cloneSource.select", json!({"index": 1})).unwrap();
+    app.run("cloneSource.set", json!({"source": [20, 16]})).unwrap();
+    h.run_steps(4);
+    type_in(&mut h, X, "50 px");
+    assert!(shows(&h, X, 50.0, "px"));
+    h.state_mut().run("cloneSource.select", json!({"index": 0})).unwrap();
+    h.run_steps(4);
+    assert!(shows(&h, X, 1.0, "cm"), "{:?}", field(&h, X).accesskit_node().value());
+}
