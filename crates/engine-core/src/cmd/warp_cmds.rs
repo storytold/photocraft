@@ -128,7 +128,8 @@ fn preset_through(w: &Warp, h: &Homography, b: [f64; 4]) -> Option<Warp> {
 /// document point where the picture shows it. Under an upright placement that is [`smart_warp_doc_space`]. Under a
 /// rotated, flipped, skewed or distorted one that mesh lies along the turned object, and over its upright box it would
 /// turn the picture a second time (#27072), so the warp is fitted over the placed contents' box instead: the reverse of
-/// what a commit stores ([`placed_warp`]). A grid left plain comes back with its own points.
+/// what a commit stores ([`placed_warp`]). An even grid of up to 5 x 5 patches comes back as it was left ([`even_grid`]);
+/// any other as a finer grid that gives the same picture.
 pub fn smart_warp_to_edit(doc: &Document, layer: &Layer) -> Option<Warp> {
     let shown = smart_warp_doc_space(layer)?;
     let LayerContent::Smart(sm) = &layer.content else { return None };
@@ -140,12 +141,83 @@ pub fn smart_warp_to_edit(doc: &Document, layer: &Layer) -> Option<Warp> {
     let read = || {
         let inv = place.inverse()?;
         let c = crate::smart_cmds::source_box(doc, sm).unwrap_or(w.bounds);
-        // Whole pixels, as the box a first warp opens on.
         let b = hull(box_corners(c).map(|p| hom_apply(&place, p)));
-        let b = [(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()];
-        fit_through(w, &inv, &place, b, &Homography::IDENTITY, 1)
+        // Else whole pixels, as the box a first warp opens on.
+        let b = warped_box(w.bounds, &place, &inv, b).unwrap_or([(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()]);
+        even_grid(w, &place, c, b).or_else(|| fit_through(w, &inv, &place, b, &Homography::IDENTITY))
     };
     Some(read().unwrap_or(shown))
+}
+
+/// The coarsest evenly split grid (up to 5 x 5 patches) over the document box `b` that puts the contents, the source
+/// box `c` placed by `place`, where the stored warp `w` does, within [`EVEN_GRID_TOLERANCE`]. Only the contents count:
+/// past them the stored warp says nothing about the grid it was made from, and the grid's corners lie there under a
+/// rotated placement. `None` when no such grid does.
+fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<Warp> {
+    const SAMPLES: u32 = 32;
+    let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+    if !(bw > 0.0 && bh > 0.0) {
+        return None;
+    }
+    let step = |i: u32| f64::from(i) / f64::from(SAMPLES);
+    let samples: Vec<([f64; 2], [f64; 2])> = (0..=SAMPLES)
+        .flat_map(|j| (0..=SAMPLES).map(move |i| [c[0] + step(i) * (c[2] - c[0]), c[1] + step(j) * (c[3] - c[1])]))
+        .map(|p| {
+            let (at, to) = (hom_apply(place, p), w.map(p[0], p[1]));
+            ([(at[0] - b[0]) / bw, (at[1] - b[1]) / bh], hom_apply(place, [to.0, to.1]))
+        })
+        .collect();
+    let mut grids: Vec<(usize, usize)> = (1..=5).flat_map(|rows| (1..=5).map(move |cols| (cols, rows))).collect();
+    grids.sort_by_key(|&(cols, rows)| (cols * rows, cols.abs_diff(rows)));
+    grids.into_iter().find_map(|(cols, rows)| {
+        let mesh = BezierMesh::identity(b, cols, rows).fitted_to(&samples)?;
+        let near = |&(at, to): &([f64; 2], [f64; 2])| {
+            let got = mesh.eval(at[0], at[1]);
+            (got[0] - to[0]).hypot(got[1] - to[1]) <= EVEN_GRID_TOLERANCE
+        };
+        samples.iter().all(near).then(|| Warp::custom(mesh, b))
+    })
+}
+
+/// The document box, in whole pixels, whose image in source space a commit stored as the warp's box `sb`; `near` is a
+/// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
+/// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. `None` when no box does, as
+/// after a later transform of the object, or when the lines don't tell which.
+fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]) -> Option<[f64; 4]> {
+    let image = box_corners(near).map(|p| hom_apply(inv, p));
+    let sides = box_corners(sb).map(|p| hom_apply(place, p));
+    // Top, right, bottom, left: the coordinate of the image it bounds, and whether from above.
+    let mut rows = [[0.0f64; 5]; 4];
+    for (k, (axis, most)) in [(1, false), (0, true), (1, true), (0, false)].into_iter().enumerate() {
+        let sign = if most { -1.0 } else { 1.0 };
+        let corner = (0..4).min_by(|&i, &j| (sign * image[i][axis]).total_cmp(&(sign * image[j][axis])))?;
+        let (p, q) = (sides[k], sides[(k + 1) % 4]);
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+        let normal = [(q[1] - p[1]) / len, (p[0] - q[0]) / len];
+        // Corner 0 is (x0, y0), then clockwise.
+        let (x, y) = ([0, 2, 2, 0][corner], [1, 1, 3, 3][corner]);
+        rows[k][x] = normal[0];
+        rows[k][y] = normal[1];
+        rows[k][4] = normal[0] * p[0] + normal[1] * p[1];
+    }
+    for col in 0..4 {
+        let pivot = (col..4).max_by(|&i, &j| rows[i][col].abs().total_cmp(&rows[j][col].abs()))?;
+        rows.swap(col, pivot);
+        let lead = rows[col];
+        if lead[col].is_nan() || lead[col].abs() < 1e-6 {
+            return None;
+        }
+        for (_, row) in rows.iter_mut().enumerate().filter(|(i, _)| *i != col) {
+            let f = row[col] / lead[col];
+            for (v, l) in row.iter_mut().zip(lead) {
+                *v -= f * l;
+            }
+        }
+    }
+    let b: [f64; 4] = std::array::from_fn(|i| (rows[i][4] / rows[i][i]).round());
+    let stored = hull(box_corners(b).map(|p| hom_apply(inv, p)));
+    let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
+    (b[2] > b[0] && b[3] > b[1] && stored.iter().zip(sb).all(|(s, t)| (s - t).abs() <= tol)).then_some(b)
 }
 
 fn box_corners(b: [f64; 4]) -> [[f64; 2]; 4] {
@@ -511,13 +583,13 @@ fn content_frame_warp(mesh: &BezierMesh, c: [f64; 4], b: [f64; 4]) -> Option<War
 /// warp `w` sends the point it is placed at, expressed back in source space. Storing the mesh over
 /// the bounding box of the skewed warp box instead would cancel the placement (#10325).
 fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
-    fit_through(w, place, inv, sb, place, 4)
+    fit_through(w, place, inv, sb, place)
 }
 
 /// The mesh over the box `sb` that sends each of its points `x` to `inv(w(place(x)))`, with `inv` the inverse of
 /// `place`: `w` seen from the other side of `place`. `doc` takes the mesh's output to the document, where its error is
-/// measured. The fit takes at least `least` patches each way.
-fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc: &Homography, least: usize) -> Option<Warp> {
+/// measured.
+fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc: &Homography) -> Option<Warp> {
     let (m, b) = (w.to_mesh(1, 1), w.bounds);
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
     if !(bw > 0.0 && bh > 0.0 && sb[2] > sb[0] && sb[3] > sb[1]) {
@@ -576,12 +648,12 @@ fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc
             consider(&mut best, mesh, e);
         }
     }
-    // Then patches, from as many as the warp's own mesh (at least 4; from `least` when that is fewer) up to 64, until the fit is
+    // Then patches, from as many as the warp's own mesh (at least 4) up to 64, until the fit is
     // within `PLACED_FIT_TOLERANCE`; the best fit is kept if none gets there. A seam of the
     // warp that crosses the patches at an angle (a rotated placement) puts the error in the
     // patches it crosses, so the knots go where the error is, as well as spread evenly.
     let n0 = m.us.len().max(m.vs.len()).saturating_sub(1).clamp(4, 64);
-    let mut n = if least < 4 { least.max(1) } else { n0 };
+    let mut n = n0;
     while best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
         let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
         let mesh = BezierMesh::fit(&f, knots.clone(), knots);
@@ -592,7 +664,7 @@ fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc
         if n >= 64 {
             break;
         }
-        n = if n < 4 { n + 1 } else { (n * 2).min(64) };
+        n = (n * 2).min(64);
     }
     if best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
         let knots: Vec<f64> = (0..=n0).map(|i| i as f64 / n0 as f64).collect();
@@ -635,6 +707,10 @@ fn split_worst(knots: &mut Vec<f64>, errs: &[f64]) -> bool {
 /// How far, in document pixels, [`placed_warp`]'s fit may stray from the document warp inside the
 /// contents before it takes more patches.
 const PLACED_FIT_TOLERANCE: f64 = 0.25;
+
+/// How far, in document pixels, the grid [`even_grid`] reads back may stray from the stored warp, itself a fit within
+/// [`PLACED_FIT_TOLERANCE`] of the grid it was made from, or a little worse under a strong perspective.
+const EVEN_GRID_TOLERANCE: f64 = 3.0 * PLACED_FIT_TOLERANCE;
 
 /// The knots, over the source box `sb`, that put the patch seams of the warp mesh `m` (over the
 /// document box `b`) on the fit's patch edges, for a placement `inv` (its inverse) that keeps the

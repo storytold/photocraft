@@ -702,6 +702,64 @@ impl BezierMesh {
         BezierMesh { us, vs, points }
     }
 
+    /// This mesh with its points moved so that it sends each sample's normalised position to its target, by least
+    /// squares. Points the samples say little about stay near where they are. `None` when no finite mesh comes out.
+    pub fn fitted_to(&self, samples: &[([f64; 2], [f64; 2])]) -> Option<BezierMesh> {
+        let (nx, n) = (self.nx(), self.points.len());
+        let local = |k: &[f64], s: f64| {
+            let i = k[1..k.len() - 1].partition_point(|&x| x < s);
+            let a = (s - k[i]) / (k[i + 1] - k[i]);
+            let b = 1.0 - a;
+            (i, [b * b * b, 3.0 * a * b * b, 3.0 * a * a * b, a * a * a])
+        };
+        if !self.is_valid() || samples.is_empty() {
+            return None;
+        }
+        // The normal equations for how far each point moves; the small diagonal holds the points no sample reaches.
+        let (mut m, mut rhs) = (vec![0.0f64; n * n], vec![[0.0f64; 2]; n]);
+        for d in 0..n {
+            m[d * n + d] = 1e-7 * samples.len() as f64;
+        }
+        for (at, to) in samples {
+            let ((pi, wu), (pj, wv)) = (local(&self.us, at[0].clamp(0.0, 1.0)), local(&self.vs, at[1].clamp(0.0, 1.0)));
+            let reach: [(usize, f64); 16] = std::array::from_fn(|k| ((3 * pj + k / 4) * nx + 3 * pi + k % 4, wv[k / 4] * wu[k % 4]));
+            let now = self.eval(at[0], at[1]);
+            for &(r, wr) in &reach {
+                rhs[r][0] += wr * (to[0] - now[0]);
+                rhs[r][1] += wr * (to[1] - now[1]);
+                for &(c, wc) in &reach {
+                    m[r * n + c] += wr * wc;
+                }
+            }
+        }
+        // Cholesky: `m` becomes its lower factor, then two triangular solves.
+        for j in 0..n {
+            for i in j..n {
+                let v = m[i * n + j] - (0..j).map(|k| m[i * n + k] * m[j * n + k]).sum::<f64>();
+                m[i * n + j] = if i > j {
+                    v / m[j * n + j]
+                } else if v > 0.0 {
+                    v.sqrt()
+                } else {
+                    return None;
+                };
+            }
+        }
+        for axis in 0..2 {
+            for i in 0..n {
+                let v = rhs[i][axis] - (0..i).map(|k| m[i * n + k] * rhs[k][axis]).sum::<f64>();
+                rhs[i][axis] = v / m[i * n + i];
+            }
+            for i in (0..n).rev() {
+                let v = rhs[i][axis] - (i + 1..n).map(|k| m[k * n + i] * rhs[k][axis]).sum::<f64>();
+                rhs[i][axis] = v / m[i * n + i];
+            }
+        }
+        let points = self.points.iter().zip(&rhs).map(|(p, d)| [p[0] + d[0], p[1] + d[1]]).collect();
+        let mesh = BezierMesh { us: self.us.clone(), vs: self.vs.clone(), points };
+        mesh.is_valid().then_some(mesh)
+    }
+
     /// Control points per row.
     pub fn nx(&self) -> usize {
         3usize.saturating_mul(self.us.len().saturating_sub(1)).saturating_add(1)

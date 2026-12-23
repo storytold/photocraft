@@ -1714,7 +1714,11 @@ fn edge_shift(a: Rect, b: Rect) -> i32 {
 fn a_tiny_warp_keeps_the_placement_of_a_smart_object() {
     for (name, quad) in warp_placements() {
         let (mut s, id) = placed_smart(quad);
-        let (before, bounds) = (flat(&s), active_smart(&s).cache.unwrap().content_bounds());
+        // Where the corners were put; the bounds of the picture itself also hold a faint fringe past slanted edges.
+        let [x, y] = [0, 1].map(|axis| quad.map(|p| p[axis]));
+        let ends = |v: [f64; 4]| [v.into_iter().fold(f64::MAX, f64::min), v.into_iter().fold(f64::MIN, f64::max)].map(|e| e.round() as i32);
+        let ([x0, x1], [y0, y1]) = (ends(x), ends(y));
+        let (before, bounds) = (flat(&s), Rect::new(x0, y0, x1, y1));
         let mut w = opened_warp(&s);
         w.mesh.as_mut().unwrap().points[5][0] += 1.0;
         commit_warp(&mut s, id, &w);
@@ -1752,10 +1756,12 @@ fn a_tiny_warp_keeps_the_placement_of_a_smart_object() {
 /// and a tiny further edit moves the picture no more than that (#27072).
 #[test]
 fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
-    for (name, quad) in warp_placements() {
+    // Points of a 1 x 1 and of a 3 x 3 grid; of the finer one those over the contents, as the others move no pixel.
+    for ((name, quad), n, points) in warp_placements().into_iter().flat_map(|p| [(p, 1, [5usize, 10, 3]), (p, 3, [33, 46, 55])]) {
         let (mut s, id) = placed_smart(quad);
         let mut left = opened_warp(&s);
-        for (i, d) in [(5usize, [25.0, 10.0]), (10, [-15.0, 20.0]), (3, [12.0, -18.0])] {
+        left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, n, n));
+        for (i, d) in points.into_iter().zip([[25.0, 10.0], [-15.0, 20.0], [12.0, -18.0]]) {
             let p = &mut left.mesh.as_mut().unwrap().points[i];
             *p = [p[0] + d[0], p[1] + d[1]];
         }
@@ -1769,7 +1775,9 @@ fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
         let (a, b) = (left.mesh.as_ref().unwrap(), shown.mesh.as_ref().unwrap());
         assert_eq!((a.nx(), a.ny()), (b.nx(), b.ny()), "{name}: the grid has as many lines");
         let worst = a.points.iter().zip(&b.points).map(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1])).fold(0.0, f64::max);
-        assert!(worst < 2.0, "{name}: a point of the grid is {worst} px off");
+        assert_eq!(left.bounds, shown.bounds, "{name}: over the box it was made on");
+        // The points were moved by up to 27 px. Those past the contents of a strong perspective are the least certain.
+        assert!(worst < 5.0, "{name}: a point of the grid is {worst} px off");
 
         let steps = s.active().unwrap().history.past_len();
         assert_eq!(commit_warp(&mut s, id, &shown)["changed"], false, "{name}");
