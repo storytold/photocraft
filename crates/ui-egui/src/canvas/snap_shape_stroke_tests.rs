@@ -74,7 +74,8 @@ fn a_layer_snaps_to_the_path_of_a_stroked_shape() {
 #[test]
 fn a_dragged_stroked_shape_snaps_by_its_path() {
     for (dx, moved) in [(653.0, 650), (657.0, 650), (663.0, 663)] {
-        assert_eq!(drag(&mut test_document(&centred_stroke()), [200.0, 180.0], [dx, 400.0])[0], moved, "dragged by {dx}");
+        // Grabbed near its left edge: a pointer near the window's edge scrolls the view under the drag.
+        assert_eq!(drag(&mut test_document(&centred_stroke()), [120.0, 180.0], [dx, 400.0])[0], moved, "dragged by {dx}");
     }
 }
 
