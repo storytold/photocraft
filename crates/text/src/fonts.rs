@@ -232,12 +232,16 @@ pub struct FontDb {
     face_aliases: HashMap<(String, usize), String>,
     /// This is the shared engine's database: registrations also move [`shared_generation`].
     shared: bool,
-    /// The installed font files known, registered or [waiting](Self::waiting), by canonical path.
+    /// The installed font files known, registered or [waiting](Self::waiting), by [`file_key`].
     #[cfg(not(target_arch = "wasm32"))]
     installed: HashSet<std::path::PathBuf>,
     /// The installed fonts known by name whose files are not registered yet.
     #[cfg(not(target_arch = "wasm32"))]
     waiting: waiting::WaitingFonts,
+    /// The Catalog to read the rest of the installed fonts from ([`Self::ask_font_service`]), while
+    /// only those of the [`folder_catalog`] were read.
+    #[cfg(not(target_arch = "wasm32"))]
+    unasked: Option<Arc<Catalog>>,
     /// The [`Catalog::generation`] the installed fonts were last read at.
     #[cfg(not(target_arch = "wasm32"))]
     catalog_seen: u64,
@@ -248,7 +252,7 @@ pub struct FontDb {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct InstalledUpdate {
     generation: u64,
-    /// (canonical path, path) of each new file.
+    /// ([`file_key`], path) of each new file.
     files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
     /// New faces without a file (a suitcase font).
     unfiled: Vec<craft_font_catalog::FaceInfo>,
@@ -312,6 +316,8 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             waiting: waiting::WaitingFonts::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            unasked: None,
+            #[cfg(not(target_arch = "wasm32"))]
             catalog_seen: 0,
         };
         for (_, bytes) in BUNDLED {
@@ -341,10 +347,14 @@ impl FontDb {
         db
     }
 
-    /// Takes in the installed fonts of the [`installed_catalog`] (its first scan finishes here) by
-    /// name. A family's files are registered when the family is first asked for
-    /// ([`Self::register_waiting`]): registering every file took most of the time of a process that
-    /// draws one text (#27729).
+    /// Takes in the installed fonts by name; a family's files are registered when the family is
+    /// first asked for ([`Self::register_waiting`]).
+    ///
+    /// The fonts come from the [`installed_catalog`] (its first scan finishes here). On Windows,
+    /// where that scan spends most of its time asking DirectWrite and GDI for their files, a
+    /// process whose Catalog has not been scanned reads the font folders and the registry's list
+    /// first, and the rest once a text needs it ([`Self::ask_font_service`]): a command that draws
+    /// one text in an installed font never waits for the font service (#27729).
     pub fn load_system_fonts(&mut self) {
         if self.system_loaded {
             return;
@@ -359,7 +369,48 @@ impl FontDb {
             {
                 let _ = installed_catalog().add_file(&path, Source::App, &Limits::default());
             }
-            self.load_installed(installed_catalog());
+            if cfg!(windows) && !CATALOG_STARTED.load(Ordering::Relaxed) && installed_catalog().generation() == 0 {
+                self.load_folder_fonts(folder_catalog(), Arc::clone(installed_catalog()));
+            } else {
+                self.load_installed(installed_catalog());
+            }
+        }
+    }
+
+    /// [`Self::load_installed`] from the fonts in the font `folders`, before the font service is
+    /// asked through `all`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_folder_fonts(&mut self, folders: &Catalog, all: Arc<Catalog>) {
+        self.load_installed(folders);
+        // The generations compared from here on are those of `all`, which was not read.
+        self.catalog_seen = 0;
+        self.unasked = Some(all);
+    }
+
+    /// Takes in the installed fonts only the font service knows (fonts a font manager or a Store app
+    /// activates from its own folder), if they weren't yet. Everything the folders can't answer for
+    /// certain comes here first: a family or face they lack, a character the default family lacks,
+    /// and lists of families or faces. Whether it asked, so the caller looks again.
+    pub(crate) fn ask_font_service(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(all) = self.unasked.take() {
+            // The files not registered yet are grouped anew, so a family's files from both sources
+            // register in the Catalog's order.
+            for path in self.waiting.files() {
+                self.installed.remove(&file_key(path));
+            }
+            self.load_installed(&all);
+            self.fonts_changed();
+            return true;
+        }
+        false
+    }
+
+    /// Moves the generations that layouts and font lists are cached under.
+    fn fonts_changed(&self) {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+        if self.shared {
+            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -383,9 +434,20 @@ impl FontDb {
         self.refresh_generics();
     }
 
-    /// Registers the installed files that hold family `name`, if they still wait. Every lookup of a
-    /// family in the collection goes through here first ([`Self::family_info`], [`Self::has_family`]).
-    /// The database already lists the family, so no cache or generation changes.
+    /// Makes family `name` ready for a lookup in the collection: registers its installed files, asking
+    /// the font service when the font folders don't have it. Every lookup goes through here first
+    /// ([`Self::family_info`], [`Self::has_family`]).
+    fn prepare_family(&mut self, name: &str) {
+        self.register_waiting(name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.unasked.is_some() && !name.is_empty() && self.fcx.collection.family_id(name).is_none() {
+            self.ask_font_service();
+            self.register_waiting(name);
+        }
+    }
+
+    /// Registers the installed files that hold family `name`, if they still wait. The database
+    /// already lists the family, so no cache or generation changes.
     fn register_waiting(&mut self, name: &str) {
         #[cfg(not(target_arch = "wasm32"))]
         for path in self.waiting.take(name) {
@@ -404,7 +466,7 @@ impl FontDb {
 
     /// The collection's family `name`, its installed files registered.
     pub(crate) fn family_info(&mut self, name: &str) -> Option<FamilyInfo> {
-        self.register_waiting(name);
+        self.prepare_family(name);
         self.fcx.collection.family_by_name(name)
     }
 
@@ -415,9 +477,11 @@ impl FontDb {
         self.register_waiting(DEFAULT_FAMILY);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.waiting.is_empty() || !self.fallbacks.iter().any(|f| self.waiting.lists(f)) || self.default_family_covers(text) {
+            let settled = self.unasked.is_none() && !self.fallbacks.iter().any(|f| self.waiting.lists(f));
+            if settled || self.default_family_covers(text) {
                 return;
             }
+            self.ask_font_service();
             for family in self.fallbacks.clone() {
                 self.register_waiting(&family);
             }
@@ -482,7 +546,7 @@ impl FontDb {
             let new = match &face.path {
                 Some(path) if is_private_font_path(path) => false,
                 Some(path) => {
-                    let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let key = file_key(path);
                     let new = !self.installed.contains(&key);
                     if new && new_keys.insert(key.clone()) {
                         update.files.push((key, path.clone()));
@@ -518,6 +582,8 @@ impl FontDb {
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_installed_in(&mut self, catalog: &Catalog, update: InstalledUpdate) {
         self.catalog_seen = self.catalog_seen.max(update.generation);
+        // Read since generation 0, the update holds what the font service knows too.
+        self.unasked = None;
         if update.files.is_empty() && update.unfiled.is_empty() {
             return;
         }
@@ -535,10 +601,7 @@ impl FontDb {
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        if self.shared {
-            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
-        }
+        self.fonts_changed();
     }
 
     /// Registers font data (TTF/OTF, or every face of a TTC/OTC). Returns the family names added.
@@ -579,10 +642,10 @@ impl FontDb {
         };
         // The installed files of the same family come before these bytes.
         match family {
-            Some(family) => self.register_waiting(family),
+            Some(family) => self.prepare_family(family),
             None => {
                 for name in family_names(blob.as_ref()) {
-                    self.register_waiting(&name);
+                    self.prepare_family(&name);
                 }
             }
         }
@@ -604,10 +667,7 @@ impl FontDb {
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        if self.shared {
-            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
-        }
+        self.fonts_changed();
         names
     }
 
@@ -689,6 +749,7 @@ impl FontDb {
         if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
             return None;
         }
+        self.ask_font_service();
         let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
         families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
     }
@@ -707,6 +768,7 @@ impl FontDb {
 
     /// All family names, sorted.
     pub fn families(&mut self) -> Vec<String> {
+        self.ask_font_service();
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
         let mut v: Vec<String> = self.fcx.collection.family_names().map(str::to_string).collect();
         #[cfg(not(target_arch = "wasm32"))]
@@ -753,7 +815,7 @@ impl FontDb {
     }
 
     pub fn has_family(&mut self, name: &str) -> bool {
-        self.register_waiting(name);
+        self.prepare_family(name);
         self.fcx.collection.family_id(name).is_some()
     }
 
@@ -774,7 +836,11 @@ impl FontDb {
 
     /// The data and collection index of the face of `family` that CSS weight and slant select.
     fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
-        let info = self.family_info(family)?;
+        let mut info = self.family_info(family)?;
+        let exact = |f: &parley::fontique::FontInfo| f.weight().value().round() as u16 == weight && matches!(f.style(), FontStyle::Normal) != italic;
+        if !info.fonts().iter().any(exact) && self.ask_font_service() {
+            info = self.family_info(family)?;
+        }
         let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
         let font = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
         let blob = font.load(Some(&mut self.fcx.source_cache))?;
@@ -854,6 +920,13 @@ impl FontDb {
 
     /// Faces of a family, preserving names even when multiple faces share CSS attributes.
     pub fn faces(&mut self, family: &str) -> Vec<FaceInfo> {
+        self.ask_font_service();
+        self.known_faces(family)
+    }
+
+    /// [`Self::faces`] without asking the font service for more faces of a family the font folders
+    /// have. For a caller that looks for one face and asks when it is not among these.
+    pub(crate) fn known_faces(&mut self, family: &str) -> Vec<FaceInfo> {
         if let Some(faces) = self.face_cache.get(family) {
             return faces.clone();
         }
@@ -913,15 +986,22 @@ impl FontDb {
 
     /// The installed face at an exact weight and slant, preferring the requested style, then Regular.
     pub fn face_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<FaceInfo> {
-        self.faces(family)
-            .into_iter()
-            .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
-            .min_by_key(|face| (requested_style.is_some_and(|name| !face.style.eq_ignore_ascii_case(name)), !face.style.eq_ignore_ascii_case("Regular")))
+        let named = |face: &FaceInfo| requested_style.is_none_or(|name| face.style.eq_ignore_ascii_case(name));
+        let pick = |faces: Vec<FaceInfo>| {
+            faces
+                .into_iter()
+                .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
+                .min_by_key(|face| (!named(face), !face.style.eq_ignore_ascii_case("Regular")))
+        };
+        let face = pick(self.known_faces(family));
+        if face.as_ref().is_some_and(named) || !self.ask_font_service() { face } else { pick(self.known_faces(family)) }
     }
 
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
-        self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
+        let find = |faces: Vec<FaceInfo>| faces.into_iter().find(|f| f.style.eq_ignore_ascii_case(style));
+        let face = find(self.known_faces(family));
+        if face.is_some() || !self.ask_font_service() { face } else { find(self.known_faces(family)) }
     }
 
     /// Whether `family` has a face that draws a style naming the PostScript face `ps` at `weight`
@@ -967,7 +1047,10 @@ impl FontDb {
     /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
-        let faces = self.faces(&family);
+        let mut faces = self.known_faces(&family);
+        if !holds_face(&faces, style) && self.ask_font_service() {
+            faces = self.known_faces(&family);
+        }
         let index = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
@@ -1391,6 +1474,36 @@ pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
     ResolvedFont { family: family.trim().to_string(), weight, italic, exact: false }
 }
 
+/// Whether `faces` has the face `style` names (all it names of PostScript name, style name, weight and
+/// slant), so no other face of the family could be drawn instead.
+fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bool {
+    faces.iter().any(|f| {
+        style.postscript_name.as_ref().is_none_or(|ps| f.postscript_name.as_ref() == Some(ps))
+            && (style.font_style.is_empty() || f.style.eq_ignore_ascii_case(&style.font_style))
+            && f.weight.round() as u16 == style.weight
+            && f.italic == style.italic
+    })
+}
+
+/// Set once the desktop app's Catalog scans on its own ([`start_catalog`]).
+#[cfg(not(target_arch = "wasm32"))]
+static CATALOG_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The fonts in the machine's font folders, the suite's font store and Windows' registry list,
+/// without those only the font service knows ([`FontDb::load_system_fonts`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_catalog() -> &'static Catalog {
+    static FOLDERS: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    FOLDERS.get_or_init(|| Catalog::new(FontEnv::from_process()).with_font_service(false).with_registry(true))
+}
+
+/// What tells one installed file from another: its real path. On Windows, where resolving a path
+/// opens the file, the path the Catalog gives, which lists each real file once.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_key(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) { path.to_string_lossy().to_lowercase().into() } else { path.canonicalize().unwrap_or_else(|_| path.to_path_buf()) }
+}
+
 /// The process's font Catalog: the fonts added at run time, the bundled ones and, where
 /// [`shared`](crate::shared) scans them (`uses_system_fonts`), the installed ones. The engine,
 /// the font picker and the Glyphs panel all read this one, so in tests they offer the same fixed
@@ -1430,6 +1543,7 @@ pub fn installed_catalog() -> &'static Arc<Catalog> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start_catalog(wake: impl Fn() + Send + Sync + 'static) {
     use craft_font_catalog::app::{self, AppFonts};
+    CATALOG_STARTED.store(true, Ordering::Relaxed);
     app::start(AppFonts { on_change: Some(Arc::new(move |_: &Catalog| wake())), ..AppFonts::default() });
 }
 
@@ -1464,7 +1578,7 @@ pub fn installed_font_files() -> Vec<std::path::PathBuf> {
     new_font_files(installed_catalog().faces().iter().filter(|f| is_installed_face(f)), &mut HashSet::new())
 }
 
-/// The files of `faces` whose canonical path isn't in `seen` yet (each added to it), in order,
+/// The files of `faces` whose [`file_key`] isn't in `seen` yet (each added to it), in order,
 /// without the macOS private UI fonts.
 #[cfg(not(target_arch = "wasm32"))]
 fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft_font_catalog::FaceInfo>, seen: &mut HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
@@ -1474,8 +1588,7 @@ fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft_font_catalog::FaceIn
         if is_private_font_path(path) {
             continue;
         }
-        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if seen.insert(key) {
+        if seen.insert(file_key(path)) {
             files.push(path.clone());
         }
     }
@@ -1551,6 +1664,63 @@ mod tests {
             }
         }
         bytes
+    }
+
+    /// Text the font folders can draw doesn't wait for the font service. A family, a face or a
+    /// character they lack does, and so does a list of the families; each then has what the service
+    /// knows (#27729).
+    #[test]
+    fn the_font_service_is_asked_for_what_the_folders_lack() {
+        use craft_font_catalog::{FontEnv, Os};
+        use photocraft_doc::text::{CharStyle, TextRun};
+        // One family in the folders, one only the service knows.
+        let (folder, served) = ("Zetbrains Here", "Zetbrains Else");
+        let dir = std::env::temp_dir().join(format!("photocraft-service-test-{}", std::process::id()));
+        for (place, family) in [("folders", folder), ("elsewhere", served)] {
+            std::fs::create_dir_all(dir.join(place)).unwrap();
+            std::fs::write(dir.join(place).join("Regular.ttf"), renamed_mono(family)).unwrap();
+        }
+        let catalog = |root: &std::path::Path| {
+            let env = FontEnv { os: Os::None, font_store: Some(root.to_path_buf()), ..FontEnv::default() };
+            super::Catalog::new(env).with_font_service(false)
+        };
+        let engine = || {
+            let all = std::sync::Arc::new(catalog(&dir));
+            let mut engine = crate::TextEngine::new();
+            engine.fonts.system_loaded = true;
+            engine.fonts.load_folder_fonts(&catalog(&dir.join("folders")), std::sync::Arc::clone(&all));
+            // The Catalog scans when it is first asked.
+            (engine, move || all.completed_scans() > 0)
+        };
+        let layer = |text: &str, style: CharStyle| photocraft_doc::TextLayer {
+            text: text.to_string(),
+            runs: vec![TextRun { len: text.len(), style }],
+            ..Default::default()
+        };
+        let named = |family: &str| CharStyle { font_family: family.to_string(), ..Default::default() };
+
+        for (what, asks, text, style) in [
+            ("the default family", false, "Name badge", named(super::DEFAULT_FAMILY)),
+            ("a family in the folders", false, "Name badge", named(folder)),
+            ("a family only the service knows", true, "Name badge", named(served)),
+            ("a missing family", true, "Name badge", named("No Such Font")),
+            ("a weight the folders lack", true, "Name badge", CharStyle { weight: 900, ..named(folder) }),
+            ("a character the default family lacks", true, "\u{13000}", named(folder)),
+        ] {
+            let (mut engine, asked) = engine();
+            let _ = engine.layout(&layer(text, style), 72.0);
+            assert_eq!(asked(), asks, "{what}");
+        }
+
+        let (mut engine, asked) = engine();
+        let before = engine.layout(&layer("Name badge", named(folder)), 72.0);
+        assert!(!asked());
+        let listed = engine.fonts.families();
+        assert!(asked() && [folder, served].iter().all(|f| listed.iter().any(|l| l == f)), "{listed:?}");
+        assert!(engine.fonts.has_family(served) && engine.fonts.faces(folder).len() == 1, "the registered file is not taken in twice");
+        let after = engine.layout(&layer("Name badge", named(folder)), 72.0);
+        assert_eq!(before.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(), after.glyphs.iter().map(|g| g.id).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Installed families are listed from the start, and each one's files are registered only when

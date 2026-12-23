@@ -79,6 +79,11 @@ impl WaitingFonts {
         self.families.values().filter(|(_, group)| self.waits(*group)).map(|(name, _)| name.as_str())
     }
 
+    /// The files that still wait.
+    pub(super) fn files(&self) -> impl Iterator<Item = &Path> {
+        self.groups.iter().flatten().map(PathBuf::as_path)
+    }
+
     /// The files to register before looking up family `name`; none once they were taken.
     pub(super) fn take(&mut self, name: &str) -> Vec<PathBuf> {
         if self.is_empty() {
