@@ -163,6 +163,17 @@ impl crate::DocState {
         self.saved_revision = self.revision;
         renamed
     }
+
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
+        if restored.name != self.doc.name {
+            Arc::make_mut(restored).name.clone_from(&self.doc.name);
+        }
+        let source_images = self.doc.file_encoding.source_images;
+        if restored.file_encoding.source_images != source_images {
+            Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
+    }
 }
 
 pub fn str_param<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<&'a str> {
@@ -530,7 +541,7 @@ mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_wrong_format_tests.rs"]

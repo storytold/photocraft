@@ -9,6 +9,10 @@
 use photocraft_doc::text::{TextShape, TextWarp};
 use photocraft_doc::vector::Subpath;
 use photocraft_geom::warp::{StyleWarp, WarpStyle};
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use crate::layout::{LineInfo, TextLayout};
 
@@ -90,18 +94,19 @@ pub fn covers(t: &photocraft_doc::TextLayer, x: f64, y: f64) -> bool {
     !c.format().alpha || c.sample_channel(px, py, c.channels() - 1) > 0.0
 }
 
-/// Whether `t`'s hit is the pixels it shows ([`covers`]) rather than its laid-out lines, because those pixels can sit
+/// Whether `t`'s hit uses the pixels it shows rather than its laid-out lines, because those pixels can sit
 /// off the lines: text set on a path or warped, or imported type that still shows the pixels read from its file
 /// (#24476) where they lie off `laid` (its layout and text → document transform; none to be had counts as off), as
 /// when a font was substituted. Imported type whose layout agrees with its pixels keeps its line boxes, so a press
-/// between its letters still lands on it. The Type tool and `type.hitTest` pick layers by this one rule.
+/// between its letters still lands on it. Warped type uses [`covers`], while imported off-layout type uses
+/// [`covers_imported_line`].
 pub fn hits_by_pixels(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
     deforms(t) || shown_off_layout(t, laid)
 }
 
 /// Whether `t` is imported type, not warped or on a path, that still shows the pixels read from its file where they lie
 /// off `laid` (its layout and text → document transform; none to be had counts as off). Its layout is then drawn
-/// nowhere, so neither its lines nor its bounds are a hit; only the pixels it shows and their bounds are (#24476).
+/// nowhere, so neither its lines nor its bounds are a hit; the shown line bands and raster bounds are (#24476, #25623).
 pub fn shown_off_layout(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
     if deforms(t) || t.cache_from_file == Some(false) {
         return false;
@@ -112,14 +117,23 @@ pub fn shown_off_layout(t: &photocraft_doc::TextLayer, laid: Option<(&crate::Tex
     !laid.is_some_and(|(l, aff)| layout_matches_pixels(l, aff, &t.text, ink))
 }
 
-/// How many caches' shown-ink bounds [`shown_ink`] remembers on a thread.
+/// How many caches of shown ink or line bands to remember on a thread.
 const SHOWN_INK_MEMO: usize = 64;
+
+/// Pixel and scratch read-error generations of a scanned surface.
+type ScanGeneration = (u64, u64);
+
+/// What the line bands of a surface depend on: its pixels, whether its lines are columns, and what joins their parts.
+type BandKey = (ScanGeneration, bool, LineJoin);
 
 thread_local! {
     /// The covered bounds of recently classified caches, by their pixels' generation and the scratch read-error
     /// generation they were scanned in, oldest first.
-    static SHOWN_INK: std::cell::RefCell<std::collections::VecDeque<((u64, u64), photocraft_geom::Rect)>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static SHOWN_INK: std::cell::RefCell<VecDeque<(ScanGeneration, Rect)>> =
+        const { std::cell::RefCell::new(VecDeque::new()) };
+    /// Bands of retained imported pixels, with the same invalidation as covered bounds, by how they were scanned too.
+    static SHOWN_LINES: std::cell::RefCell<VecDeque<(BandKey, Arc<[Rect]>)>> =
+        const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
 #[cfg(test)]
@@ -154,6 +168,189 @@ fn shown_ink(c: &photocraft_raster::Surface) -> photocraft_geom::Rect {
     r
 }
 
+/// Line bands of the retained imported pixels, in document coordinates (#25623), for `t` laid out as `laid`. A run of
+/// adjacent occupied rows (columns, where the lines run down the document) makes one band spanning the first to the
+/// last ink in those rows, including gaps between letters; runs that `laid` tells are parts of one line, as a dot over
+/// its stem, make one band too ([`LineJoin`]). A cache without alpha has one band. `None` where such bands do not
+/// describe the lines, so the pixels are the hit ([`covers`]): lines at an angle to the document's axes share its rows
+/// and columns, and a non-clear default has no finite ink support independent of content bounds.
+pub fn imported_line_bands(t: &photocraft_doc::TextLayer, laid: Option<&TextLayout>) -> Option<Arc<[Rect]>> {
+    let c = t.cache.as_ref()?;
+    if c.format().alpha && c.default_pixel().last().is_some_and(|&a| a > 0.0) {
+        return None;
+    }
+    let columns = lines_run_down(t)?;
+    let join = laid.map_or(LineJoin::default(), |l| LineJoin::new(l, t, columns));
+    let scratch = photocraft_raster::spill::read_error_generation();
+    let key = ((c.generation(), scratch), columns, join);
+    if let Some(bands) = SHOWN_LINES.with_borrow(|memo| memo.iter().find(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+        return Some(bands);
+    }
+    let bands = scan_line_bands(c, columns, join);
+    // A tile that was unreadable before the scan does not move the generation, so ask the tiles as well.
+    if photocraft_raster::spill::check_since(scratch).is_ok() && c.scratch_health().is_ok() {
+        SHOWN_LINES.with_borrow_mut(|memo| {
+            if memo.len() >= SHOWN_INK_MEMO {
+                memo.pop_front();
+            }
+            memo.push_back((key, bands.clone()));
+        });
+    }
+    Some(bands)
+}
+
+/// The high-priority hit for imported type whose visible lines and substituted layout `laid` disagree.
+pub fn covers_imported_line(t: &photocraft_doc::TextLayer, laid: Option<&TextLayout>, x: f64, y: f64) -> bool {
+    imported_line_bands(t, laid).map_or_else(
+        || covers(t, x, y),
+        |bands| bands.iter().any(|r| x >= f64::from(r.x0) && x < f64::from(r.x1) && y >= f64::from(r.y0) && y < f64::from(r.y1)),
+    )
+}
+
+/// Whether `t`'s lines run down (or up) the document rather than across it; `None` at an angle to both axes.
+fn lines_run_down(t: &photocraft_doc::TextLayer) -> Option<bool> {
+    /// The slope up to which a line counts as along an axis: a pixel in a thousand.
+    const STRAIGHT: f64 = 1e-3;
+    let [a, b, c, d, _, _] = t.transform.m;
+    let (x, y) = if t.orientation == photocraft_doc::text::Orientation::Vertical { (c.abs(), d.abs()) } else { (a.abs(), b.abs()) };
+    if x > 0.0 && y <= x * STRAIGHT {
+        Some(false)
+    } else if y > 0.0 && x <= y * STRAIGHT {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// When two runs of ink one below the other are parts of one line, in document pixels across the line: the clear space
+/// between them is at most `gap`, as between a dot and its stem, and together they are no thicker than `line`, which
+/// two whole lines are however tightly they are set. A run that fits both of its neighbours goes with the one before it.
+/// Where there are fewer bands than `lines`, dots standing apart not counted, some lines touch: those thicker than the `thickest` line are taken for
+/// several. The default joins nothing and takes no band for several lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LineJoin {
+    gap: i32,
+    line: i32,
+    thickest: i32,
+    lines: usize,
+}
+
+impl LineJoin {
+    /// From the thinnest line of `l` with a visible character and the closest two of them stand: which run of ink is
+    /// which line is not known, so a larger line beside small ones may keep its dots apart, but small lines never join.
+    fn new(l: &TextLayout, t: &photocraft_doc::TextLayer, columns: bool) -> Self {
+        let [a, b, c, d, _, _] = t.transform.m;
+        let (x, y) = if l.vertical { (a, b) } else { (c, d) };
+        let across = if columns { x.abs() } else { y.abs() };
+        let visible: Vec<&LineInfo> = l.lines.iter().filter(|ln| is_visible(ln, &t.text)).collect();
+        let thickness = visible.iter().map(|ln| ln.ascent + ln.descent);
+        let thickest = f64::from(thickness.clone().fold(0.0, f32::max)) * across;
+        let apart = visible.windows(2).map(|w| (w[1].baseline - w[0].baseline).abs());
+        let line = thickness.chain(apart).filter(|v| *v > 0.0).fold(f32::INFINITY, f32::min);
+        let line = f64::from(line) * across;
+        if !line.is_finite() {
+            return Self::default();
+        }
+        // A sixth of a line is wider than the space under a dot or an accent, and narrower than the one between lines at
+        // ordinary leading.
+        Self { gap: (line / 6.0) as i32, line: line as i32, thickest: thickest.ceil() as i32, lines: visible.len() }
+    }
+}
+
+/// The bands of `c`'s ink along its rows, or along its `columns`. Scans stored tiles only, so empty space between
+/// sparse lines or letters costs no raster work.
+fn scan_line_bands(c: &Surface, columns: bool, join: LineJoin) -> Arc<[Rect]> {
+    let format = c.format();
+    if !format.alpha {
+        let bounds = c.content_bounds();
+        return if bounds.is_empty() { Arc::from([]) } else { Arc::from([bounds]) };
+    }
+    // The ink of each occupied row or column: its first pixel along the line and the one past its last.
+    let mut spans = BTreeMap::<i32, (i32, i32)>::new();
+    let bpp = format.bytes_per_pixel();
+    let alpha = format.channels() - 1;
+    for (coord, tile) in c.tiles() {
+        let Ok(bytes) = tile.try_bytes() else { continue };
+        let origin = coord.rect();
+        let mut add = |across: i32, from: i32, to: i32| {
+            spans.entry(across).and_modify(|s| *s = (s.0.min(from), s.1.max(to))).or_insert((from, to));
+        };
+        let covered = |px: &[u8]| photocraft_color::read_sample(px, format.sample, alpha) > 0.0;
+        // The ink of each of the tile's columns, first and last row.
+        let mut down = [None::<(i32, i32)>; TILE_SIZE as usize];
+        for (row, y) in bytes.chunks_exact(bpp * TILE_SIZE as usize).zip(origin.y0..origin.y1) {
+            let mut pixels = row.chunks_exact(bpp).take(origin.width() as usize);
+            if columns {
+                for (span, _) in down.iter_mut().zip(pixels).filter(|(_, px)| covered(px)) {
+                    span.get_or_insert((y, y)).1 = y;
+                }
+                continue;
+            }
+            let Some(left) = pixels.clone().position(covered) else { continue };
+            let right = pixels.rposition(covered).unwrap_or(left);
+            add(y, origin.x0.saturating_add(left as i32), origin.x0.saturating_add(right as i32 + 1));
+        }
+        for (span, x) in down.iter().zip(origin.x0..origin.x1) {
+            if let Some((top, bottom)) = span {
+                add(x, *top, bottom.saturating_add(1));
+            }
+        }
+    }
+    let rect = |across: i32, (from, to): (i32, i32)| {
+        let next = across.saturating_add(1);
+        if columns { Rect::new(across, from, next, to) } else { Rect::new(from, across, to, next) }
+    };
+    let extent = |r: &Rect| if columns { (r.x0, r.x1) } else { (r.y0, r.y1) };
+    // Joins each rectangle to the one before it where `one` says both are one band.
+    let merge = |parts: Vec<Rect>, one: &dyn Fn(i32, i32) -> bool| {
+        parts.into_iter().fold(Vec::<Rect>::new(), |mut bands, r| {
+            let (from, to) = extent(&r);
+            match bands.last_mut() {
+                Some(last) if one(from.saturating_sub(extent(last).1), to.saturating_sub(extent(last).0)) => *last = last.union(&r),
+                _ => bands.push(r),
+            }
+            bands
+        })
+    };
+    let parts: Vec<Rect> = spans.into_iter().map(|(across, span)| rect(across, span)).collect();
+    let runs = merge(parts.clone(), &|gap, _| gap <= 0);
+    let bands = merge(runs, &|gap, thickness| gap <= join.gap && thickness <= join.line);
+    // Lines that touch, as a descender and an ascender under it, would make one band as long as the longest of them.
+    // Where one ends and the next begins is not known, so such ink is cut in strips no thicker than the gap that joins,
+    // and where its ends jump by more than that, each as long as its own ink: the space beyond a short line's end stays
+    // off it. Not row by row: the canvas grows a claimed area thinner than the pointer.
+    let strip = join.gap.max(1);
+    let thickness = |band: &Rect| extent(band).1.saturating_sub(extent(band).0);
+    let touching = bands.iter().filter(|band| thickness(band) > join.gap).count() < join.lines;
+    let several = |band: &Rect| touching && thickness(band) > join.thickest;
+    let ends = |r: &Rect| if columns { (r.y0, r.y1) } else { (r.x0, r.x1) };
+    let level = |a: i32, b: i32| a.abs_diff(b) <= strip.unsigned_abs();
+    let alike = |a: &Rect, b: &Rect| level(ends(a).0, ends(b).0) && level(ends(a).1, ends(b).1);
+    let mut parts = parts.into_iter().peekable();
+    let mut out = Vec::<Rect>::new();
+    for band in bands {
+        let (start, end) = extent(&band);
+        let own: Vec<Rect> = std::iter::from_fn(|| parts.next_if(|part| extent(part).0 < end)).collect();
+        if several(&band) {
+            let at = |part: &Rect| extent(part).0.saturating_sub(start) / strip;
+            // Each row against the first of its strip, so ends that move a little per row do not add up.
+            let mut first = None::<Rect>;
+            for row in own {
+                match out.last_mut() {
+                    Some(last) if first.is_some_and(|f| at(&f) == at(&row) && alike(&f, &row)) => *last = last.union(&row),
+                    _ => {
+                        out.push(row);
+                        first = Some(row);
+                    }
+                }
+            }
+        } else {
+            out.push(band);
+        }
+    }
+    out.into()
+}
+
 /// Whether a layout's ink in the document and the bounds of the pixels shown for it (`ink`, x0, y0, x1, y1) agree to
 /// within half a line's thickness on every side: the font is the one the file was made with, or one of the same
 /// metrics, so the laid-out lines stand where the glyphs are drawn. The layout's ink is what it draws
@@ -183,9 +380,13 @@ fn layout_matches_pixels(l: &crate::TextLayout, aff: &photocraft_geom::Affine, t
 /// The thickness (ascent + descent, text space) of the first line of `l` with a visible character, or of its first
 /// line when none has one (a paragraph of underlined spaces draws only its underline); `None` without lines.
 fn line_thickness(l: &crate::TextLayout, text: &str) -> Option<f32> {
-    let visible = |ln: &&crate::layout::LineInfo| text.get(ln.range.clone()).is_none_or(|s| s.chars().any(|ch| !ch.is_whitespace()));
-    let ln = l.lines.iter().find(visible).or_else(|| l.lines.first())?;
+    let ln = l.lines.iter().find(|ln| is_visible(ln, text)).or_else(|| l.lines.first())?;
     Some(ln.ascent + ln.descent)
+}
+
+/// Whether line `ln` of `text` has a visible character.
+fn is_visible(ln: &LineInfo, text: &str) -> bool {
+    text.get(ln.range.clone()).is_none_or(|s| s.chars().any(|ch| !ch.is_whitespace()))
 }
 
 impl Warp {
@@ -954,6 +1155,147 @@ mod tests {
         let Some(cache) = layer.cache.as_ref() else { return };
         assert_eq!(shown_ink(cache), Rect::new(0, 0, 30, 30), "changed pixels are scanned again");
         assert_eq!(SHOWN_INK_SCANS.get() - before, 2);
+    }
+
+    #[test]
+    fn imported_bands_join_glyphs_across_tiles_but_leave_the_space_between_lines() {
+        use photocraft_color::PixelFormat;
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let mut cache = Surface::new(format);
+            let ink = [1.0, 0.0, 0.0, 0.5];
+            cache.fill_rect(Rect::new(-8, -3, -2, 4), &ink);
+            cache.fill_rect(Rect::new(260, 0, 264, 6), &ink);
+            cache.fill_rect(Rect::new(15, 20, 25, 30), &ink);
+            // Clear pixels with stored colour cannot extend or join visible bands.
+            cache.fill_rect(Rect::new(-30, 7, 280, 20), &[1.0, 0.0, 0.0, 0.0]);
+            let mut layer = photocraft_doc::TextLayer { cache: Some(cache), cache_from_file: Some(true), ..Default::default() };
+            assert!(covers_imported_line(&layer, None, 130.0, 2.0));
+            assert!(!covers(&layer, 130.0, 2.0));
+            assert!(!covers_imported_line(&layer, None, -9.0, 2.0));
+            assert!(!covers_imported_line(&layer, None, 264.0, 2.0));
+            assert!(!covers_imported_line(&layer, None, 20.0, -4.0));
+            assert!(!covers_imported_line(&layer, None, 20.0, 12.0));
+            assert!(covers_imported_line(&layer, None, 20.0, 25.0));
+            assert!(!covers_imported_line(&layer, None, 130.0, 25.0));
+            assert!(!covers_imported_line(&layer, None, 20.0, 30.0));
+            let before = imported_line_bands(&layer, None).unwrap();
+            assert!(Arc::ptr_eq(&before, &imported_line_bands(&layer, None).unwrap()), "unchanged raster reuses the scanned bands");
+            layer.cache.as_mut().unwrap().fill_rect(Rect::new(15, 6, 25, 20), &ink);
+            assert!(covers_imported_line(&layer, None, 130.0, 12.0), "new ink joins the lines and invalidates their cached bands");
+        }
+    }
+
+    /// A cache with white ink in each of `ink`.
+    fn inked(ink: &[Rect]) -> Surface {
+        let mut cache = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        for r in ink {
+            cache.fill_rect(*r, &[1.0, 1.0, 1.0, 1.0]);
+        }
+        cache
+    }
+
+    /// Lines that run down the document (vertical type, or horizontal type turned a quarter) have their bands along
+    /// their columns: a gap between glyphs of one column is on its line, the space between two columns is not.
+    #[test]
+    fn imported_bands_follow_lines_that_run_down_the_document() {
+        use photocraft_doc::text::Orientation;
+        // Two columns, the first with a gap between its glyphs, across a tile boundary.
+        let cache = inked(&[Rect::new(250, 0, 270, 20), Rect::new(250, 260, 270, 280), Rect::new(300, 0, 320, 280)]);
+        let turned = photocraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2);
+        let layer = |orientation, transform| photocraft_doc::TextLayer {
+            cache: Some(cache.clone()),
+            cache_from_file: Some(true),
+            orientation,
+            transform,
+            ..Default::default()
+        };
+        let upright = photocraft_geom::Affine::IDENTITY;
+        for down in [layer(Orientation::Vertical, upright), layer(Orientation::Horizontal, turned)] {
+            assert!(covers_imported_line(&down, None, 260.0, 140.0), "between the glyphs of a column");
+            assert!(!covers_imported_line(&down, None, 285.0, 10.0), "between the columns");
+            assert!(!covers_imported_line(&down, None, 260.0, 281.0), "below a column's end");
+        }
+        // The same pixels as lines across the document: their rows are what counts.
+        assert!(covers_imported_line(&layer(Orientation::Vertical, turned), None, 285.0, 10.0));
+    }
+
+    /// Lines at an angle share the document's rows and columns, so no band describes them: their pixels are the hit.
+    #[test]
+    fn imported_type_at_an_angle_is_hit_by_its_pixels() {
+        let transform = photocraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_6);
+        let cache = inked(&[Rect::new(0, 0, 10, 10), Rect::new(40, 5, 50, 15)]);
+        let layer = photocraft_doc::TextLayer { cache: Some(cache), cache_from_file: Some(true), transform, ..Default::default() };
+        assert!(imported_line_bands(&layer, None).is_none());
+        assert!(covers_imported_line(&layer, None, 5.0, 7.0));
+        assert!(!covers_imported_line(&layer, None, 25.0, 7.0), "clear pixels in a row of ink");
+    }
+
+    /// The clear rows under a line's dots are on that line, but the dots of the next line are not on the one above, and
+    /// lines set as tightly as their own thickness stay apart.
+    #[test]
+    fn imported_bands_join_the_dots_of_a_line_but_not_the_next_line() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii", style);
+        let pitch = layout.lines[1].baseline - layout.lines[0].baseline;
+        let line = pitch.min(layout.lines[0].ascent + layout.lines[0].descent);
+        let at = |f: f32| (f * line) as i32;
+        // Dots and stems of two lines, a dot's gap a tenth of a line and the lines' half of one.
+        let next = at(1.4);
+        let part = |y0: i32, y1: i32| [Rect::new(0, y0, 5, y1), Rect::new(40, y0, 45, y1)];
+        let ink = [part(0, at(0.1)), part(at(0.2), at(0.9)), part(next, next + at(0.1)), part(next + at(0.2), next + at(0.9))].concat();
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&ink)), ..layer.clone() };
+        let hit = |layer: &photocraft_doc::TextLayer, y: i32| covers_imported_line(layer, Some(&layout), 20.0, f64::from(y));
+        assert!(hit(&shown, at(0.15)), "between the dots and the stems of the first line");
+        assert!(hit(&shown, next + at(0.15)), "and of the second");
+        assert!(!hit(&shown, at(1.15)), "between the lines");
+
+        let tight = [part(0, at(0.9)), part(at(1.0), at(1.9))].concat();
+        let tight = photocraft_doc::TextLayer { cache: Some(inked(&tight)), ..layer };
+        assert!(!hit(&tight, at(0.95)), "a gap as small as a dot's between two whole lines");
+    }
+
+    /// A long line whose descender touches the short line under it: each keeps the gaps between its own glyphs, and the
+    /// space beyond the short line's end is on neither.
+    #[test]
+    fn imported_lines_that_touch_keep_their_own_ends() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii\niiii", style);
+        let thickness = layout.lines[0].ascent + layout.lines[0].descent;
+        let at = |f: f32| (f * thickness) as i32;
+        let long = [Rect::new(0, 0, 5, at(1.0)), Rect::new(100, 0, 105, at(0.8))];
+        let short = [Rect::new(0, at(1.0), 5, at(1.8)), Rect::new(40, at(1.0), 45, at(1.8))];
+        // A third line whose dots stand too far off to join it: no line of their own.
+        let dotted = [Rect::new(0, at(2.5), 5, at(2.58)), Rect::new(0, at(2.85), 5, at(3.5))];
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&[long, short, dotted].concat())), ..layer };
+        let hit = |x: f64, y: i32| covers_imported_line(&shown, Some(&layout), x, f64::from(y));
+        assert!(hit(70.0, at(0.4)), "between the long line's glyphs");
+        assert!(hit(20.0, at(1.4)), "between the short line's glyphs");
+        assert!(!hit(70.0, at(1.4)), "beyond the short line's end");
+        assert!(!hit(70.0, at(0.8)), "right under the long line's last glyph");
+    }
+
+    /// Where lines touch, ink that grows a little longer with each row does not lengthen the rows before it.
+    #[test]
+    fn touching_lines_with_sloped_ends_keep_each_rows_length() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii", style);
+        let bottom = ((layout.lines[0].ascent + layout.lines[0].descent) * 1.8) as i32;
+        let mut ink: Vec<Rect> = (0..10).map(|y| Rect::new(0, y, 100 + 5 * y, y + 1)).collect();
+        ink.push(Rect::new(0, 10, 150, bottom));
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&ink)), ..layer };
+        assert!(covers_imported_line(&shown, Some(&layout), 130.0, 9.0), "on the longer rows");
+        assert!(!covers_imported_line(&shown, Some(&layout), 130.0, 0.0), "beyond the first row's end");
+    }
+
+    /// A file's font can stand taller than the one laid out for it: a line with a band of its own keeps it whole.
+    #[test]
+    fn an_imported_line_taller_than_its_layout_keeps_its_band() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii", style);
+        let at = |f: f32| (f * (layout.lines[0].ascent + layout.lines[0].descent)) as i32;
+        let ink = [Rect::new(0, 0, 5, at(1.4)), Rect::new(100, 0, 105, at(0.8))];
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&ink)), ..layer };
+        assert!(covers_imported_line(&shown, Some(&layout), 70.0, f64::from(at(1.1))));
     }
 
     /// Verifies sampling and perpendicular projection along linear and flipped path geometries, rejecting non-finite coordinates.

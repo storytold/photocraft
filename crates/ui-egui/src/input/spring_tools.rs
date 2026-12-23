@@ -108,7 +108,7 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
     // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
     let hand_overview = tool == Tool::Hand && letter == 'H';
-    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter) || hand_overview).then(|| Spring {
+    app.ui.spring = (!crate::tool_shortcuts::picks(app, before, letter) || hand_overview).then(|| Spring {
         previous: before,
         tool,
         keys: vec![letter],

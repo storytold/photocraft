@@ -210,6 +210,27 @@ fn live(outline: bool) -> bool {
     shown
 }
 
+/// Plates stored as solid ink hold no tiles, but clearing the strip a drag uncovers writes some along its whole length:
+/// on a very tall canvas that is past the limit. Empty plates write nothing (#25413).
+#[test]
+fn clearing_solid_ink_plates_counts_toward_the_limit() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let over = |density: f32| {
+        let mut doc = photocraft_doc::Document::new("inks", photocraft_geom::Size::new(1024, 300_000), ColorMode::Multichannel, SampleType::F32);
+        let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        let id = background.id;
+        doc.layers = vec![background].into();
+        let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);
+        let ink = photocraft_doc::AlphaChannel { spot: Some((photocraft_color::Color::BLACK, 0.0)), ..photocraft_doc::AlphaChannel::new("Ink", plate) };
+        doc.channels = vec![ink; 3];
+        super::exceeds(&doc, &[id], super::LIVE_LIMIT, false)
+    };
+    assert!(over(1.0), "solid plates");
+    assert!(!over(0.0), "empty plates");
+}
+
 /// A layer past the pixel-memory limit isn't copied for each frame of a drag (#6114, #6163).
 #[test]
 fn layers_over_the_limit_are_not_followed_live() {

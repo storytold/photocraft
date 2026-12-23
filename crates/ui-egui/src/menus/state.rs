@@ -36,10 +36,40 @@ pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
 
 /// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
 /// copied system report, the runtime's own copies): the kinds probed before no longer describe it (#18253).
-pub(crate) fn forget_clipboard_kinds_after_copy(ctx: &egui::Context) {
-    if ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)))) {
+pub(crate) fn forget_clipboard_kinds_after_copy(app: &PhotocraftApp) {
+    let ctx = app.ctx();
+    let (text, image) = ctx.output(|o| {
+        let copied = |kind: fn(&egui::OutputCommand) -> bool| o.commands.iter().any(kind);
+        (copied(|c| matches!(c, egui::OutputCommand::CopyText(_))), copied(|c| matches!(c, egui::OutputCommand::CopyImage(_))))
+    });
+    if text {
+        clipboard_text_may_be_newer(app);
+    } else if image {
         forget_clipboard_kinds(ctx);
     }
+}
+
+fn newer_text_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-newer-text")
+}
+
+/// The OS clipboard may hold text newer than the app's own copy: the app copied text, or the window was away and
+/// another application may have. Forgets the probed kinds, and lets type-edit Paste through on a host without a text
+/// probe until the app copies pixels or layers again (#18977).
+pub(crate) fn clipboard_text_may_be_newer(app: &PhotocraftApp) {
+    forget_clipboard_kinds(app.ctx());
+    let revision = app.session.clipboard.revision();
+    app.ctx().data_mut(|d| d.insert_temp(newer_text_id(), revision));
+}
+
+/// Whether type-edit Paste may find text on the OS clipboard. The host's text probe decides; a host without one (the
+/// web build) knows only that a pixel or layer copy nothing has followed is not text (#18977).
+pub(crate) fn type_edit_paste_enabled(app: &PhotocraftApp) -> bool {
+    if app.services.clipboard_has_text.is_some() {
+        return os_clipboard_has_text(app);
+    }
+    let revision = app.session.clipboard.revision();
+    app.session.clipboard.is_none() || app.ctx().data(|d| d.get_temp::<Revision>(newer_text_id())) == Some(revision)
 }
 
 /// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
@@ -332,12 +362,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "select.all" if app.ui.text_edit.is_some() => true,
         // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253). Where the host
         // can probe the OS clipboard, its text decides: text copied after an earlier pixel or layer copy replaced
-        // it, and the session's copy is stale. Hosts that cannot probe text ahead of time (`clipboard_has_text:
-        // None`) go by the session clipboard alone.
-        "edit.paste" if app.ui.text_edit.is_some() => match app.services.clipboard_has_text.as_ref() {
-            Some(_) => os_clipboard_has_text(app),
-            None => app.session.clipboard.is_none(),
-        },
+        // it, and the session's copy is stale.
+        "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy and Paste act on them.
         "edit.copy" if crate::path_components::copies(app) => true,
@@ -569,6 +595,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    // The command's own translation names Free Transform; Free Transform Points is the label's (#16902).
+    if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_POINTS {
+        return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.undo"
         && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
