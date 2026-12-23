@@ -414,12 +414,15 @@ fn crosswise_split_of_an_identity_custom_warp_is_two_by_two() {
 }
 
 #[test]
-fn a_crosswise_split_needs_both_of_its_lines() {
+fn a_crosswise_split_adds_the_line_that_fits() {
     let w = Warp::custom(BezierMesh::identity([200.0, 150.0, 600.0, 450.0], 1, 1), [200.0, 150.0, 600.0, 450.0]);
-    // The vertical line would lie at s = 0.005, inside the refused 1 % of the box edge.
-    assert!(split_warp(&w, Some([202.0, 300.0]), Split::Crosswise).is_none());
-    assert!(split_warp(&w, Some([400.0, 451.0]), Split::Crosswise).is_none());
-    assert!(split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).is_some());
+    // At s = 0.005, inside the refused 1 % of the box edge, and past the bottom edge: one line of the two.
+    for (at, knots) in [([202.0, 300.0], (2, 3)), ([400.0, 451.0], (3, 2)), ([400.0, 300.0], (3, 3))] {
+        let m = split_warp(&w, Some(at), Split::Crosswise).unwrap().mesh.unwrap();
+        assert_eq!((m.us.len(), m.vs.len()), knots, "{at:?}");
+    }
+    // In the corner neither fits.
+    assert!(split_warp(&w, Some([202.0, 151.0]), Split::Crosswise).is_none());
     // A crossing on a line the mesh has already makes the other line only.
     let cut = split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).unwrap();
     let again = split_warp(&cut, Some([400.0, 200.0]), Split::Crosswise).unwrap();
