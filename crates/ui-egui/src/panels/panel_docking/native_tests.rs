@@ -259,6 +259,99 @@ fn screen_mode_shortcuts_survive_focus_in_a_floating_panel() {
     assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
 }
 
+/// #27051: with the keyboard in a floating panel, the View › Screen Mode rows pick their mode from the menu bar and from
+/// automation, and Full Screen Mode from the menu still asks first.
+#[test]
+fn screen_mode_rows_work_with_the_keyboard_in_a_floating_panel() {
+    use craft::ui::runtime::commands::{FireSource, fire};
+    use craft::ui::shell::{ScreenMode, ScreenModeCommands};
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    let ctx = desktop.h.ctx.clone();
+    for (id, mode) in [("view.screenMode.fullScreenWithMenuBar", ScreenMode::FullScreenWithMenuBar), ("view.screenMode.standard", ScreenMode::Standard)] {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, id, json!({})).unwrap();
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "{id}");
+    }
+
+    assert!(fire(&ctx, ScreenModeCommands::FullScreen, FireSource::Menu));
+    desktop.steps(2);
+    assert!(desktop.h.state().dialog_open(), "the menu's Full Screen Mode asks");
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard, "and waits for the answer");
+}
+
+/// #27051: F typed into a text field of a floating panel is text.
+#[test]
+fn f_in_a_floating_panels_text_field_types() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("gradients");
+    let browser = crate::panels::preset_browser::browser_id(crate::panels::preset_browser::GRADIENTS);
+    PresetBrowser::request_rename(&desktop.h.ctx, browser, &crate::panels::preset_browser::PresetKey::Item("Name".into()));
+    desktop.steps(3);
+    desktop.send(
+        viewport,
+        vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("f".into())],
+    );
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+    let host = desktop.host.borrow();
+    let typed = host.windows[&viewport].nodes.values().any(|node| node.value() == Some("f"));
+    assert!(typed, "the field holds the letter");
+}
+
+/// #27051: the window commands a floating panel does carry out stay its own: Move, then the arrow keys, move its window.
+#[test]
+fn a_floating_panel_window_still_moves_from_the_keyboard() {
+    use craft::ui::runtime::commands::{FireSource, WindowCommand, fire};
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    let left = |desktop: &Desktop| desktop.host.borrow().windows[&viewport].rect.left();
+    let before = left(&desktop);
+    assert!(fire(&desktop.h.ctx, WindowCommand::Move, FireSource::Menu));
+    desktop.steps(2);
+    desktop.key(viewport, Key::ArrowRight, Modifiers::NONE);
+    desktop.key(viewport, Key::Enter, Modifiers::NONE);
+    assert!(left(&desktop) > before, "the panel's window moved right from {before}: {}", left(&desktop));
+}
+
+/// #27051: with a floating document window in front, F and Shift+F cycle the application's screen mode, pressed in that
+/// window or in the main one.
+#[test]
+fn screen_mode_shortcuts_work_with_a_floating_document_in_front() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut app = app_with_document();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]})).unwrap();
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(3);
+    let viewport = *desktop.host.borrow().windows.keys().next().expect("the floated document has its own OS window");
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.click(viewport, pos2(100.0, 100.0));
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        desktop.key(viewport, Key::F, modifiers);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the document window");
+    }
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the main window");
+    }
+}
+
 /// #15638: a key pressed in a floating document window (Window › Arrange › Float in Window) reaches
 /// PhotoCraft's shortcut dispatch, as one pressed in the main window does: V picks the Move tool, S the
 /// Clone Stamp, and ⌘Z undoes in the floated document.
