@@ -608,13 +608,23 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
 
 /// With Open Documents as Tabs on, the documents in `new` that just opened join the window of `previous`, the
 /// document that was active before them, as tabs, the active one in front: as a tab next to the active document,
-/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they stay in the docked tabs
-/// where [`sync_documents`] put them, and when it floats they join its window, a window showing another view of a
-/// document (New Window for Document) too. A new document a command already floated keeps its window.
+/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they join its pane of Window ›
+/// Arrange's layouts (#28419), and when it floats they join its window, a window showing another view of a document
+/// (New Window for Document) too. A new document a command already floated keeps its window.
 pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: &[DocId]) {
     let previous = app.ui.extra_views.front(previous);
     let windows = &app.ui.document_windows;
-    if windows.docked.iter().any(|group| group.documents.contains(&previous)) {
+    if let Some(at) = windows.docked.iter().position(|group| group.documents.contains(&previous)) {
+        // [`sync_documents`] put them in the first pane, which held documents already: it keeps those and the one it shows.
+        let active = active_key(app);
+        if let Some((first, others)) = app.ui.document_windows.docked.split_first_mut()
+            && let Some(pane) = at.checked_sub(1).and_then(|other| others.get_mut(other))
+        {
+            let joining: Vec<ViewKey> = first.documents.iter().filter(|key| new.contains(&key.doc)).copied().collect();
+            first.documents.retain(|key| !joining.contains(key));
+            pane.shown = active.filter(|key| joining.contains(key)).or(pane.shown);
+            pane.documents.extend(joining);
+        }
         return;
     }
     let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&previous)) else {
@@ -1702,6 +1712,10 @@ mod floating_minimise_activates_next_tests;
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
 pub(super) mod eyedropper_floating_window_tests;
+
+#[cfg(test)]
+#[path = "arrange_new_document_pane_tests.rs"]
+mod arrange_new_document_pane_tests;
 
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]
