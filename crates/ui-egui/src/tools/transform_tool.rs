@@ -30,6 +30,7 @@ pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVE
 mod commit;
 mod draw;
 mod in_place;
+mod live_mask;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -58,6 +59,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
+pub(crate) use live_mask::{live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key};
 pub(crate) use options_bar::{bar_key, bar_layout_key, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
@@ -202,6 +204,8 @@ pub struct OpenPreview {
     sharpening: Option<sharp_type::Sharpening>,
     /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
     in_place: in_place::InPlace,
+    /// A lone layer mask's live preview ([`live_mask_doc`]).
+    live_mask: Option<live_mask::LiveMask>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -253,6 +257,7 @@ impl OpenPreview {
             resumed: Vec::new(),
             sharpening: None,
             in_place: in_place::InPlace::new(session),
+            live_mask: None,
         }
     }
 

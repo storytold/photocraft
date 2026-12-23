@@ -29,6 +29,8 @@ pub(crate) struct Prepared {
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
     /// [`super::OpenPreview::vacated`].
     vacated: Option<VacatedPart>,
+    /// The moving values of a lone layer mask, previewed through its layer ([`super::live_mask`]).
+    live_mask: Option<photocraft_raster::Surface>,
 }
 
 impl Prepared {
@@ -50,6 +52,7 @@ impl Prepared {
             texture_frame: None,
             source_authorize: None,
             vacated: None,
+            live_mask: None,
         }
     }
 
@@ -92,6 +95,7 @@ impl Prepared {
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
         preview.vacated = self.vacated;
+        preview.live_mask = self.live_mask.map(|lifted| super::live_mask::LiveMask::new(lifted, revision));
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -121,7 +125,7 @@ impl<T: Send + 'static> PendingPreview<T> {
         app: &PhotocraftApp,
         ctx: &egui::Context,
         revision: u64,
-        prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult<T> + Send + 'static,
+        prepare: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> PreviewResult<T> + Send + 'static,
     ) -> Self {
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         let cancel = craft::host::queue::Cancel::new();
@@ -205,7 +209,7 @@ pub(super) fn open_pending_preview(
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    let pending = PendingPreview::new(app, ctx, revision, prepare);
+    let pending = PendingPreview::new(app, ctx, revision, move |canceled| prepare(canceled));
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
         format!("transform-{session}-pending"),
@@ -222,6 +226,7 @@ pub(super) fn open_pending_preview(
 pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     finish_preview(app, ctx, false);
     super::sharp_type::poll(app, ctx);
+    super::live_mask::poll(app, ctx);
 }
 
 /// Publish the prepared snapshot and its moving pixels together. An explicit switch to Warp
@@ -345,6 +350,7 @@ pub(super) fn prepare_layer(
         clip,
         texture_rect: (texture != b).then_some(texture),
         vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
+        live_mask: None,
     })
 }
 
@@ -416,6 +422,7 @@ pub(super) fn prepare_several(
         clip: None,
         texture_rect: None,
         vacated: None,
+        live_mask: None,
     })
 }
 
@@ -442,6 +449,8 @@ pub(super) fn prepare_lone(
     let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
     let mut pd = doc.clone();
+    // Alpha channels, the Quick Mask and disabled masks change no layer: they keep the grey preview.
+    let shows_through_layer = *target == json!("mask") && doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled);
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
         *s = rest;
@@ -461,6 +470,7 @@ pub(super) fn prepare_lone(
         clip: None,
         texture_rect: None,
         vacated: None,
+        live_mask: shows_through_layer.then_some(lifted),
     })
 }
 
