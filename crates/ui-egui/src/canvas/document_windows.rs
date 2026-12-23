@@ -741,23 +741,44 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
-/// Marks `window` when a tool `sampled` in it and it is drawn inside the main window: it has no focus of its own to
-/// gain there, so its sample is noted here (#20144).
-fn mark_embedded_sample(ctx: &egui::Context, window: u64, viewport: egui::ViewportId, sampled: bool) {
-    if sampled && viewport == egui::ViewportId::ROOT {
-        ctx.data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window, viewport }));
+/// Marks `window`, showing `view`, when a tool `sampled` in it and it is drawn inside the main window: it has no focus
+/// of its own to gain there, so its sample is noted here (#20144). A window of another viewport marks itself directly.
+fn mark_embedded_sample(ctx: &egui::Context, window: u64, view: ViewKey, viewport: egui::ViewportId, sampled: bool) {
+    if !sampled {
+        return;
+    }
+    let mark = DeferredActivation { window, view, viewport };
+    if viewport == egui::ViewportId::ROOT {
+        // Held back to the end of the pass ([`settle_embedded_mark`]): a key in this pass came before the sample, so it
+        // still belongs to the window marked before, which may be drawn after this one.
+        ctx.data_mut(|d| d.insert_temp(embedded_sample_key(), mark));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(deferred_activation_key(), mark));
     }
 }
 
 /// Drops the mark of a sample in a window drawn inside the main window ([`DeferredActivation`]) once it no longer
-/// holds: the window came to the front, or a press landed outside it (`pressed_window` is the window pressed in this
-/// pass). No focus change tells either there, as it does for an OS window (#20144).
+/// holds: the window came to the front, it shows another view than the sampled one, or a press landed outside it
+/// (`pressed_window` is the window pressed in this pass). No focus change tells any of it there, as it does for an OS
+/// window (#20144). A sample of this pass replaces the mark first.
 fn settle_embedded_mark(app: &PhotocraftApp, ctx: &egui::Context, pressed_window: Option<u64>) {
+    let sampled = ctx.data_mut(|d| {
+        let sampled = d.get_temp::<DeferredActivation>(embedded_sample_key());
+        d.remove::<DeferredActivation>(embedded_sample_key());
+        sampled
+    });
+    if let Some(sampled) = sampled {
+        ctx.data_mut(|d| d.insert_temp(deferred_activation_key(), sampled));
+    }
     let mark = ctx.data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()));
     let Some(mark) = mark.filter(|mark| mark.viewport == egui::ViewportId::ROOT) else { return };
     let pressed = craft::ui::runtime::pointer::press_state(ctx).press.is_some();
-    let front = window_shows(app, mark.window).is_none_or(|shown| active_key(app) == Some(shown));
-    if front || (pressed && pressed_window != Some(mark.window)) {
+    let shown = window_shows(app, mark.window);
+    // The window shows another view than the sampled one when that view closed or was replaced: the mark is not the
+    // keyboard's claim on the view that took its place.
+    let replaced = shown != Some(mark.view);
+    let front = shown.is_none_or(|shown| active_key(app) == Some(shown));
+    if front || replaced || (pressed && pressed_window != Some(mark.window)) {
         ctx.data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
     }
 }
@@ -1087,7 +1108,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             } else if sampling_press && app.session.active_index() != Some(doc) {
                 // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard
                 // interaction promotes the sampled window in its own input pass, before commands can edit a document.
-                ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
+                mark_embedded_sample(ui.ctx(), id, key, sampling_viewport, true);
             } else {
                 activate_view(app, key);
                 activated_by = Some(id);
@@ -1116,7 +1137,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
         // The active document's own window needs no mark.
-        mark_embedded_sample(ui.ctx(), id, sampling_viewport, sampling_press && app.session.active_index() != Some(doc));
+        mark_embedded_sample(ui.ctx(), id, key, sampling_viewport, sampling_press && app.session.active_index() != Some(doc));
         // The whole window, with the title row it has there above its body.
         pressed_window = press_on(ui.ctx(), layer, output.response.rect).then_some(id).or(pressed_window);
         shown_by_window.push((key, output.response.id));
@@ -1642,12 +1663,19 @@ struct ShownBar {
 #[derive(Clone, Copy)]
 struct DeferredActivation {
     window: u64,
+    /// The view the window showed when it sampled.
+    view: ViewKey,
     viewport: egui::ViewportId,
 }
 
 /// Only the window that last gained OS focus through sampling has a deferred activation.
 fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
+}
+
+/// A sample in a window drawn inside the main window, until the pass ends and it becomes the mark.
+fn embedded_sample_key() -> egui::Id {
+    egui::Id::unique("floating document window embedded sample")
 }
 
 /// The pass (of the main window) in which a key made its sampled window's document active.

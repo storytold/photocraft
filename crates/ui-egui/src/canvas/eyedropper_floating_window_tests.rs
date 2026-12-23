@@ -563,6 +563,64 @@ fn a_modifier_click_on_the_other_fallback_layer_window_in_the_keys_pass_leaves_t
 }
 
 #[test]
+fn a_view_that_replaces_the_sampled_one_in_its_fallback_layer_window_does_not_inherit_the_next_key() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    // The sampled view went (its tab closed with no press or activation elsewhere) and another view of the window's
+    // document, which was not sampled, took its place.
+    let b = desktop.b;
+    let b_doc = desktop.h.state().session.documents()[1].doc.id;
+    let view = desktop.h.state().ui.views[1].clone();
+    let state = desktop.h.state_mut();
+    let second = state.ui.extra_views.mint(b_doc);
+    state.ui.extra_views.insert(second, view);
+    let (group, _) = state.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == b).unwrap();
+    group.documents = vec![second];
+    group.shown = Some(second);
+    desktop.steps(3);
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "the key does not make the window's new view active");
+    assert!(untouched(&desktop, &before, 1), "the key must not edit B through the view that took the sampled one's place");
+    assert!(!untouched(&desktop, &before, 0), "the key edits A");
+}
+
+#[test]
+fn a_sample_elsewhere_in_the_keys_pass_leaves_the_key_with_the_window_sampled_before() {
+    // Three documents: A is active, B is sampled, then one input holds Delete and a sampling press on C, which draws
+    // before B.
+    let mut desktop = Desktop::fallback();
+    let state = desktop.h.state_mut();
+    state.run("file.new", json!({"name":"Source C","width":400,"height":300,"background":"#10c010"})).unwrap();
+    state.run("document.activate", json!({"document":0})).unwrap();
+    state.sync_views();
+    state.ui.views[2].center = [200.0, 150.0];
+    state.ui.views[2].zoom = 0.5;
+    state.ui.views[2].pending.clear();
+    let c_doc = state.session.documents()[2].doc.id;
+    let c = state.ui.document_windows.float(&crate::state::ViewKey::first(c_doc), Rect::from_min_size(pos2(760.0, 560.0), vec2(500.0, 300.0))).unwrap();
+    let floating = &mut state.ui.document_windows.floating;
+    let last = floating.len() - 1;
+    floating.swap(1, last);
+    desktop.steps(6);
+    desktop.sample_b_inside_main();
+    let host = CanvasHost { idx: 2, window: Some(c), view: 0 };
+    let view = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view;
+    let on_c = view.to_screen(Point::new(100.0, 100.0));
+    assert!(view.rect.contains(on_c));
+    let before = contents(&desktop);
+    desktop.inside_main(Event::PointerMoved(on_c));
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: on_c, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(4);
+    assert!(untouched(&desktop, &before, 0), "the key came before the press on C, after the sample in B");
+    assert!(untouched(&desktop, &before, 2), "the key must not edit C");
+    assert!(!untouched(&desktop, &before, 1), "the key edits the sampled B");
+}
+
+#[test]
 fn a_press_while_the_active_document_shows_full_screen_keeps_the_next_key_in_it() {
     let mut desktop = Desktop::fallback();
     desktop.sample_b_inside_main();
