@@ -540,7 +540,8 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
+/// A flattened document (or one of its layers) laid over white, as an opaque RGBA map image, and
+/// whether it is 8-bit.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
         Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
@@ -549,7 +550,9 @@ fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image,
     if buf.rect.is_empty() {
         return None;
     }
-    let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
+    // Displace reads only the colour, so no paint counts as white and partial paint as its mix with white.
+    let data = buf.px.iter().flat_map(|&[r, g, b, a]| [r * a + (1.0 - a), g * a + (1.0 - a), b * a + (1.0 - a), 1.0]).collect();
+    let img = algo::Image { rect: buf.rect, ch: 4, data };
     Some((img, doc.depth == photocraft_color::SampleType::U8))
 }
 
