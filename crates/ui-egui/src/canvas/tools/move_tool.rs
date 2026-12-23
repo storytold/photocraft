@@ -798,6 +798,17 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+        // The keys go to the ⌘ stand-in while it has the pointer, so ⌘-arrows nudge here, not in the preflight (#28294).
+        if let ToolKey::Nudge { direction, mods, .. } = key {
+            let time = self.scope.ctx().input(|i| i.time);
+            return self.state.run.is_none()
+                && self.scope.with_app(|app| {
+                    app.ui.tool != Tool::Move
+                        && mods.cmd
+                        && crate::hold_keys::cmd_nudges(app)
+                        && crate::move_mods::arrow_key(app, *direction, *mods, time, false)
+                });
+        }
         let enter = match key {
             ToolKey::Submit => true,
             ToolKey::Kept(chord) => *chord == DROP_KEYS[0],
