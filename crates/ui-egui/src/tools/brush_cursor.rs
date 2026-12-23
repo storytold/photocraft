@@ -505,6 +505,10 @@ mod eraser_block_caps_lock_cursor_tests;
 mod sampled_cursor_hotspot_tests;
 
 #[cfg(test)]
+#[path = "brush_cursor_small_tip_limit_tests.rs"]
+mod brush_cursor_small_tip_limit_tests;
+
+#[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
 mod brush_tip_outline_tests;
 
