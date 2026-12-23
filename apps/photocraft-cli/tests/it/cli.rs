@@ -90,6 +90,16 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
+/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+#[test]
+fn help_points_a_series_of_pictures_at_serve() {
+    for args in [&["run", "--help"][..], &["--help"]] {
+        let out = ok(bin().args(args)).stdout;
+        let last = out.trim_end().lines().last().unwrap();
+        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+    }
+}
+
 #[test]
 fn scratch_directory_is_a_local_headless_startup_option() {
     for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
