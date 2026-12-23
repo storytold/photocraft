@@ -280,7 +280,14 @@ impl PhotocraftApp {
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
-            .options_bar(options_shown, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar(
+                options_shown,
+                |app| Some(panels::region_versions::options_bar(app)),
+                |ui, _cx, app| {
+                    app.framework.windows.note("options bar", ui);
+                    panels::options_bar(app, ui)
+                },
+            )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             // The grip floats the bar and only the band under the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
@@ -290,6 +297,7 @@ impl PhotocraftApp {
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
+                app.framework.windows.note_main(ui);
                 if home {
                     canvas::document_area(app, ui);
                 } else {
@@ -331,6 +339,7 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        crate::shortcut_dispatch::run_floating_screen_modes(self, &ctx);
         crate::layer_transfer::finish(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
