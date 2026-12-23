@@ -195,6 +195,9 @@ pub struct Framework {
     /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
     /// suite's selection is read.
     started: bool,
+    /// Whether the theme on screen is one the open Preferences window picked and has not saved: a library theme the
+    /// suite is loading must not keep it on screen once the pick is gone (#25942).
+    pub(crate) preview_shown: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -490,6 +493,7 @@ impl Framework {
             synced: None,
             synced_rev: None,
             started: false,
+            preview_shown: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }

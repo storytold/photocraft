@@ -353,6 +353,11 @@ pub(super) struct ThemePreview {
 }
 
 impl ThemePreview {
+    /// Whether nothing was picked, so the saved appearance shows.
+    pub(super) fn is_empty(&self) -> bool {
+        self.mode.is_none() && self.light.is_none() && self.dark.is_none()
+    }
+
     /// `saved` with the picks over it. What was not picked stays the saved value, so a theme change made elsewhere
     /// while the window is open shows at once, also before the window's document has followed it (#11120).
     pub(super) fn over(self, saved: &Interface) -> Interface {

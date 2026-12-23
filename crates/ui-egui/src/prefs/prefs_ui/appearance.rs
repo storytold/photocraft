@@ -267,14 +267,18 @@ pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// theme's definition may have changed under the same id.
 pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let (id, dark) = selected_theme(&shown_interface(app), system_theme(app, ctx));
-    // A library theme the suite is loading: the current look stays until the suite's read shows it.
-    if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) {
+    let previewing = super::dialogs::theme_preview(app).is_some_and(|preview| !preview.is_empty());
+    // A library theme the suite is loading: the current look stays until the suite's read shows it, unless that look
+    // is a Preferences pick that is gone now (Cancel): then the theme shows as far as the suite has it, never the
+    // discarded pick.
+    if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) && (previewing || !app.framework.preview_shown) {
         return;
     }
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
     }
+    app.framework.preview_shown = previewing;
 }
 
 #[cfg(test)]
