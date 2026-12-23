@@ -447,7 +447,7 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
 fn dx12_is_left_out_only_when_an_nvidia_vulkan_adapter_wins_without_it() {
     use wgpu::{Backend as B, DeviceType as T};
     let info = |vendor, ty| wgpu::AdapterInfo { vendor, ..wgpu::AdapterInfo::new(ty, B::Vulkan) };
-    let cases: [(&[(u32, T)], &[(u32, T)], bool); 7] = [
+    let cases: [(&[(u32, T)], &[(u32, T)], bool); 8] = [
         // (DX12 adapters, Vulkan adapters, DX12 left out)
         (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], true),
         (&[(NVIDIA, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], true),
@@ -456,6 +456,8 @@ fn dx12_is_left_out_only_when_an_nvidia_vulkan_adapter_wins_without_it() {
         // No Vulkan driver for the NVIDIA card, for the other card, or at all.
         (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
         (&[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], false),
+        // Vulkan lists only the integrated one of two AMD adapters.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], false),
         (&[(NVIDIA, T::DiscreteGpu)], &[], false),
         (&[(AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
     ];

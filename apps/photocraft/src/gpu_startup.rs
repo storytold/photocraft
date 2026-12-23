@@ -320,13 +320,14 @@ fn wgpu_dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
 }
 
 /// Whether `auto` on Windows picks an NVIDIA card's Vulkan driver whatever DX12 would list ([`rank`]):
-/// `vulkan` has a discrete NVIDIA card and shows every other maker in `dx12_vendors` as not
-/// discrete. DX12 can then stay out of the instance: wgpu opens a device on every DX12 adapter it
-/// lists, and AMD's driver reads its whole shader cache folder for that, seconds before the
-/// window shows.
+/// `vulkan` has a discrete NVIDIA card and as many adapters of every other maker as `dx12_vendors`,
+/// none of them discrete. DX12 can then stay out of the instance: wgpu opens a device on every DX12
+/// adapter it lists, and AMD's driver reads its whole shader cache folder for that, seconds before
+/// the window shows.
 fn nvidia_vulkan_wins(dx12_vendors: &[u32], vulkan: &[wgpu::AdapterInfo]) -> bool {
-    let is_discrete = |vendor: u32| vulkan.iter().filter(|a| a.vendor == vendor).map(|a| a.device_type == wgpu::DeviceType::DiscreteGpu).reduce(|a, b| a || b);
-    is_discrete(NVIDIA) == Some(true) && dx12_vendors.iter().all(|&v| v == NVIDIA || v == MICROSOFT || is_discrete(v) == Some(false))
+    let discrete = |vendor: u32| vulkan.iter().any(|a| a.vendor == vendor && a.device_type == wgpu::DeviceType::DiscreteGpu);
+    let all_listed = |vendor: u32| vulkan.iter().filter(|a| a.vendor == vendor).count() >= dx12_vendors.iter().filter(|&&v| v == vendor).count();
+    discrete(NVIDIA) && dx12_vendors.iter().all(|&v| v == NVIDIA || v == MICROSOFT || (all_listed(v) && !discrete(v)))
 }
 
 /// Whether this is a Remote Desktop session, where a card's Vulkan driver may not draw windows.
