@@ -982,6 +982,13 @@ fn a_groups_transparency_loads_no_selection() {
     }
     s.execute("select.loadSelection", json!({"channel": "mask", "layer": group.0})).unwrap();
     assert_eq!(selection_bounds(&s), Some((100, 50, 60, 40)), "the group's layer mask loads");
+    // From a document of another size too: a group has nothing to load, whatever the canvas. A layer there is refused.
+    s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute("select.loadSelection", json!({"document": 0, "channel": "transparency", "layer": group.0})).unwrap();
+    assert_eq!(result["loaded"], json!(false), "another document's group: {result}");
+    assert_eq!((selection_bounds(&s), s.active().unwrap().history.past_len()), (None, steps), "another document's group changes nothing");
+    assert!(s.execute("select.loadSelection", json!({"document": 0, "channel": "transparency", "layer": rect.0})).is_err());
 }
 
 /// A floating selection drops before most commands, which moves the selection and adds a Move step. Loading a group's

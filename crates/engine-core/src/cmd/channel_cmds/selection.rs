@@ -180,12 +180,13 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
     // loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
     // load their values, as ⌘-clicking them does.
     let luminosity = composite_luminosity(s, p, cmd)?;
-    let src = resolve_source(s, p, cmd, true)?;
+    // Before the source's size check: a group has nothing to load, whatever its document's canvas.
     if let Some(group) = group_transparency(s, p, cmd)? {
         let selected = s.active().is_some_and(|st| st.doc.selection.is_some());
         let reason = format!("\"{group}\" is a group: it has no pixels of its own to load as a selection");
         return Ok(json!({ "selected": selected, "loaded": false, "reason": reason }));
     }
+    let src = resolve_source(s, p, cmd, true)?;
     // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
     // conversion is its own inverse, so it commutes with `invert`.
     let source = &s.documents()[doc_index(s, p, "document")?];
