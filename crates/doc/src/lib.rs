@@ -1026,6 +1026,10 @@ pub enum ColorIndicates {
     SelectedAreas,
 }
 
+/// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
+/// together. Transparency does not count (#29077).
+pub const MAX_CHANNELS: usize = 56;
+
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
 /// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:

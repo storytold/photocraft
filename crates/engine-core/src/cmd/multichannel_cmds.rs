@@ -139,6 +139,8 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
             (Some(d), ColorMode::Duotone) if !d.inks.is_empty() => d.inks.len() as u64,
             _ => cc,
         };
+        // The Quick Mask ends with the conversion, so it needs no room.
+        crate::channel_cmds::admit_mode_channels(inks as usize, doc.channels.len())?;
         let per_px = cc.saturating_mul(4).saturating_add(inks.saturating_mul(8)).saturating_add(16);
         crate::allocation::check_dense(doc.bounds(), per_px, "converting to Multichannel")?;
         let inks = inks_of(doc);
@@ -236,6 +238,8 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
+        let inks = doc.channels.iter().filter(|c| c.spot.is_some()).count();
+        crate::channel_cmds::admit_mode_channels(mode.color_channels(), crate::channel_cmds::extra_channels(doc) - inks)?;
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a

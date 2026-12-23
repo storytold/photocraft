@@ -44,7 +44,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
-    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -128,6 +128,7 @@ macro_rules! spec {
 }
 
 mod calc;
+mod limit;
 mod manage;
 mod planes;
 mod refs;
@@ -138,9 +139,12 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod channel_limit_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
+pub(crate) use limit::{admit_mode_channels, extra_channels};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
@@ -230,7 +234,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            has_doc,
+            limit::active_has_room,
             new_spot
         ),
         spec!(

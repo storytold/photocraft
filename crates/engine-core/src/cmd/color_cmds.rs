@@ -1539,6 +1539,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         }
         return Ok(Value::Null);
     }
+    if doc.mode != mode {
+        crate::channel_cmds::admit_mode_channels(mode.color_channels(), crate::channel_cmds::extra_channels(doc))?;
+    }
     let spec = p.get("profile").and_then(Value::as_str);
     let preserve_indexed_rgb = spec.is_none()
         && doc.mode == ColorMode::Indexed
