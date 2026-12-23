@@ -101,3 +101,72 @@ fn rotating_a_transparent_index_layer_keeps_clear_pixels_clear() {
     let surf = doc.layers[0].surface().unwrap();
     assert_eq!(surf.rgba(0, 0)[3], 0.0, "the corner outside the turned image is clear, not background colour");
 }
+
+/// #26992: Hide Layers refuses the Index layer as its eye does; other documents still hide.
+#[test]
+fn the_index_layer_cannot_be_hidden_from_the_menu() {
+    let mut s = transparent_index_session();
+    let id = s.active().unwrap().doc.layers[0].id;
+    let steps = s.active().unwrap().history.past_len();
+    for (command, params) in [("layer.hideLayers", json!({})), ("layer.hideLayers", json!({"layer": id.0})), ("layer.setProps", json!({"visible": false}))] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains("the Index layer cannot be hidden"), "{command}: {error}");
+        assert!(s.active().unwrap().doc.layer(id).unwrap().visible, "{command}");
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    // Without a transparent entry the layer is an ordinary Background, which hides and shows.
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    s.execute("layer.hideLayers", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.layers[0].visible);
+    s.execute("layer.hideLayers", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layers[0].visible);
+}
+
+/// With the Index layer among several targets nothing is hidden.
+#[test]
+fn hiding_several_layers_with_the_index_layer_hides_none() {
+    let mut s = transparent_index_session();
+    s.edit("second layer", |doc, _| {
+        let copy = photocraft_doc::Layer::new("Above", doc.layers[0].content.clone());
+        doc.layers.push(copy);
+        Ok(())
+    })
+    .unwrap();
+    let ids: Vec<u64> = s.active().unwrap().doc.layers.iter().map(|l| l.id.0).collect();
+    s.execute("layer.select", json!({"layer": ids[0]})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+    s.execute("layer.hideLayers", json!({})).unwrap_err();
+    assert!(s.active().unwrap().doc.layers.iter().all(|l| l.visible));
+    s.execute("layer.hideLayers", json!({"layer": ids[1]})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers.iter().map(|l| l.visible).collect::<Vec<_>>(), [true, false]);
+}
+
+/// A refused hide leaves moved pixels floating: no drop, no History step.
+#[test]
+fn a_refused_hide_keeps_the_floating_selection() {
+    let mut s = transparent_index_session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for (command, params) in [("layer.hideLayers", json!({})), ("layer.setProps", json!({"visible": false}))] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains("the Index layer cannot be hidden"), "{command}: {error}");
+        let state = s.active().unwrap();
+        assert!(state.floating.is_some(), "{command} keeps the piece floating");
+        assert_eq!(state.history.past_len(), steps, "{command} adds no step");
+    }
+}
+
+/// An Index layer that a file brings in hidden can be shown again: Hide Layers toggles it, as for any layer.
+#[test]
+fn a_hidden_index_layer_can_be_shown() {
+    let mut s = transparent_index_session();
+    s.edit("Hidden by the file", |doc, _| {
+        doc.layers[0].visible = false;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.hideLayers", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layers[0].visible);
+}
