@@ -105,3 +105,17 @@ fn edit_adjustment_with_two_layers_selected_works_as_before() {
     assert!(crate::panel_docking::is_front(&app, "properties"), "Properties is shown");
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
+
+/// While the entry is greyed the Layers panel's request gets the reply the command would give, and an earlier failure's
+/// message goes.
+#[test]
+fn the_request_answers_like_the_command_while_two_layers_are_selected() {
+    let (mut app, [solid, gradient, _]) = app();
+    select_both(&mut app, solid, gradient);
+    let ctx = app.ctx().clone();
+    (app.ui.status, app.ui.status_error) = ("an earlier failure".into(), true);
+    let reply = crate::menus::invoke(&mut app, &ctx, CMD, json!({})).unwrap();
+    assert_eq!(reply, json!({"layer": gradient.0, "editor": "fill"}));
+    assert!(crate::panel_docking::is_front(&app, "properties"));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
