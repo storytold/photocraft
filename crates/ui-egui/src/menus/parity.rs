@@ -17,7 +17,6 @@ use crate::menus::is_live;
 /// `no` with `reach: window` ([`desktop_window`]); any other is `unknown`.
 pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("type.convertTextShape", "no", "window", "Type menu convert slot; engine convert ids stay for automation"),
-    ("layer.newAdjustmentLayer.clarityDehaze", "no", "engine-gap", "no Clarity and dehaze adjustment kind yet; the row is greyed (#17622)"),
     ("edit.generativeFill", "no", "engine-gap", "no AI Fill command yet; the rows are greyed (#41)"),
 ];
 
