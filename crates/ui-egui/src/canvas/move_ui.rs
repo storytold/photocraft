@@ -67,6 +67,9 @@ fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step
 pub(crate) fn report_float_error(app: &mut PhotocraftApp, error: String) {
     use photocraft_engine::float_cmds::EMPTY_AREA_ERROR;
     if error == EMPTY_AREA_ERROR {
+        // The failed run put the error in the status bar; the alert that says it takes its place.
+        app.ui.status.clear();
+        app.ui.status_error = false;
         crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
     } else {
         app.ui.status = error;

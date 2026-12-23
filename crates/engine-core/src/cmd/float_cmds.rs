@@ -106,9 +106,14 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        // A mask has a value everywhere, a Multichannel document's pixels are its inks, and a layer whose default pixel
-        // is not clear has pixels where it stores no tile: none of them is empty for want of an outline.
-        let empty = !mask && outline.is_none() && base.default_is_clear() && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        // Judged by the cut pixels, not the outline, which rounds a faint alpha to the selection's depth. Where the layer
+        // stores no tile an opaque default is a pixel too, and it lies outside the cut `b`. A mask has a value everywhere,
+        // and a Multichannel document's pixels are its inks.
+        let empty = !mask
+            && outline.is_none()
+            && piece.covered_bounds().is_empty()
+            && (base.default_is_clear() || b == sel.content_bounds())
+            && !crate::layer_multi_cmds::moves_inks(doc, layer);
         Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 
@@ -573,7 +578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Drop Floating Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask keeps the selection's shape; one history step)"##,
+            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask, or a piece with nothing cut from the layer's stored pixels, keeps the selection's shape; one history step)"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document".into()),
             journal: true,
             run: |s, _| drop_floating(s),

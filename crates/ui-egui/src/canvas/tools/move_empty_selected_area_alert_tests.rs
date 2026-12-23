@@ -41,8 +41,19 @@ fn app(tool: Tool, painted: Option<Rect>) -> (Box<PhotocraftApp>, LayerId) {
     (app, id)
 }
 
-fn alerts(app: &PhotocraftApp) -> usize {
-    crate::dialogs::alerts::alerts(app).len()
+/// The messages of the open alerts, which stay open.
+fn alerts(app: &mut PhotocraftApp) -> Vec<String> {
+    use craft::ui::dialog::StackDialog;
+    let dialogs = &mut app.framework.dialogs;
+    let ids: Vec<_> = dialogs.stack().ids().collect();
+    let message = |id| dialogs.get_by_id::<craft::ui::dialog::HostedAlert>(id)?.json_fields()?.get("message")?.as_str().map(String::from);
+    ids.into_iter().filter_map(message).collect()
+}
+
+/// Every pixel of layer `id`, row by row.
+fn pixels(app: &PhotocraftApp, id: LayerId) -> Vec<[f32; 4]> {
+    let surface = app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    (0..80).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect()
 }
 
 fn steps(app: &PhotocraftApp) -> usize {
@@ -58,10 +69,13 @@ fn press(app: &mut PhotocraftApp, mods: Modifiers) {
     tool_event(app, ToolEvent::Down { x: 25.0, y: 25.0, pressure: 1.0 }, mods);
 }
 
-fn drag_on(app: &mut PhotocraftApp, mods: Modifiers) {
+/// Drags on and releases; whether the selection's outline was shown away from its place during the drag.
+fn drag_on(app: &mut PhotocraftApp, mods: Modifiers) -> bool {
     tool_event(app, ToolEvent::Move { x: 35.0, y: 30.0, pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: 45.0, y: 35.0, pressure: 1.0 }, mods);
+    let followed = crate::canvas::tools::selection::shown_offset(app).is_some_and(|offset| offset != (0, 0));
     tool_event(app, ToolEvent::Up { x: 45.0, y: 35.0 }, mods);
+    followed
 }
 
 fn arrow(app: &mut PhotocraftApp) {
@@ -85,17 +99,17 @@ fn a_drag_of_an_empty_selected_area_alerts_at_the_press_and_changes_nothing() {
     for painted in [None, Some(Rect::new(60, 50, 80, 70))] {
         for (tool, mods) in drags() {
             let (mut app, id) = app(tool, painted);
-            let before = steps(&app);
+            let (before, layer) = (steps(&app), pixels(&app, id));
             press(&mut app, mods);
-            assert_eq!(alerts(&app), 1, "{tool:?} {mods:?}: the press alerts");
-            drag_on(&mut app, mods);
-            assert_eq!(alerts(&app), 1, "{tool:?} {mods:?}: one alert for the whole drag");
+            assert_eq!(alerts(&mut app), [EMPTY_AREA_ERROR], "{tool:?} {mods:?}: the press alerts");
+            assert!(!app.ui.status_error, "{tool:?} {mods:?}: the status bar does not repeat it");
+            assert!(!drag_on(&mut app, mods), "{tool:?} {mods:?}: the outline does not follow the pointer");
+            assert_eq!(alerts(&mut app), [EMPTY_AREA_ERROR], "{tool:?} {mods:?}: one alert for the whole drag");
             // A command that would drop a floating piece: there is none to drop.
             app.run("select.drop", json!({})).unwrap();
             assert_eq!(selected(&app), SELECTED, "{tool:?} {mods:?}: the selection stays");
             assert_eq!(steps(&app), before, "{tool:?} {mods:?}: no history step");
-            let layer = app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
-            assert_eq!((!layer.is_empty()).then_some(layer), painted, "{tool:?} {mods:?}: the layer is unchanged");
+            assert!(pixels(&app, id) == layer, "{tool:?} {mods:?}: the layer is unchanged");
         }
     }
 }
@@ -105,7 +119,7 @@ fn an_arrow_key_on_an_empty_selected_area_alerts_and_changes_nothing() {
     let (mut app, _) = app(Tool::Move, None);
     let before = steps(&app);
     arrow(&mut app);
-    assert_eq!(alerts(&app), 1);
+    assert_eq!(alerts(&mut app), [EMPTY_AREA_ERROR]);
     app.run("select.drop", json!({})).unwrap();
     assert_eq!((selected(&app), steps(&app)), (SELECTED, before));
 }
@@ -116,9 +130,9 @@ fn a_selection_with_one_pixel_of_the_layer_moves() {
         let (mut app, _) = app(tool, Some(Rect::new(39, 39, 40, 40)));
         let before = steps(&app);
         press(&mut app, mods);
-        drag_on(&mut app, mods);
+        assert!(drag_on(&mut app, mods), "{tool:?} {mods:?}: the outline follows the pointer");
         app.run("select.drop", json!({})).unwrap();
-        assert_eq!(alerts(&app), 0, "{tool:?} {mods:?}");
+        assert!(alerts(&mut app).is_empty(), "{tool:?} {mods:?}");
         assert_eq!(steps(&app), before + 1, "{tool:?} {mods:?}");
         assert_ne!(selected(&app), SELECTED, "{tool:?} {mods:?}: the selection went along");
     }
@@ -140,5 +154,5 @@ fn the_command_answers_with_an_error_and_no_dialog() {
     let (mut app, _) = app(Tool::RectMarquee, None);
     assert_eq!(app.run("select.float", json!({"dx": 5, "dy": 0})), Err(EMPTY_AREA_ERROR.to_string()));
     assert!(floating(app.session.active().unwrap()).is_none(), "nothing floats");
-    assert_eq!(alerts(&app), 0, "automation gets no dialog");
+    assert!(alerts(&mut app).is_empty(), "automation gets no dialog");
 }

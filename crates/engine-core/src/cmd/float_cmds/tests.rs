@@ -463,6 +463,24 @@ fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
     s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
     s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
     assert!(floating(s.active().unwrap()).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    // A hole cleared in it holds no pixels.
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// The faintest pixel of a 16-bit layer is a pixel, though its alpha rounds to nothing in an 8-bit selection (#27188).
+#[test]
+fn the_faintest_pixel_is_not_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, 1.0 / 65535.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
 }
 
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the
