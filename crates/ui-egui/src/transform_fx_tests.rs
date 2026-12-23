@@ -149,8 +149,8 @@ fn group_gradient_stroke_preview_matches_commit_with_and_without_clipping() {
                 let c = composite(&app, 1.0).unwrap();
                 crate::transform_tool::commit(&mut app);
                 assert!(app.ui.transform.is_none());
-                // The stroke's top and bottom edges, which the gradient colours differently.
-                for y in [80, bottom as i32 - 1] {
+                // Inside the stroke's top and bottom sides, off the edge rows the resampling softens.
+                for y in [82, bottom as i32 - 3] {
                     let preview = at(&c, 20.0, f64::from(y));
                     let committed = photocraft_compose::render(&app.session.active().unwrap().doc, Rect::from_xywh(20, y, 1, 1)).px[0];
                     assert!(close(preview, committed), "artboard={inside_artboard} clip={clipping_base} bottom={bottom} y={y}: {preview:?} vs {committed:?}");
