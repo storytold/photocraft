@@ -244,9 +244,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     match event {
         LayersEvent::Select(select) => {
             // Before the select, so a click on a mask thumbnail targets its mask from the composite.
-            if select.click && click_targets_composite(st, &select.change) {
-                actions.push(("channel.target".into(), json!({"channel": "composite"})));
-            }
+            target_composite_on_click(st, &select, actions);
             match &select.row {
                 Some(LayerRowKey::Filters(id, row)) => {
                     let index = row.and_then(|r| filter_index(id, r));
@@ -474,6 +472,13 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
     if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
         let mask = if v.filter { "filter" } else { "layer" };
         actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
+    }
+}
+
+/// Targets the composite for a primary-button click that leaves the active channel ([`click_targets_composite`]).
+fn target_composite_on_click(st: &photocraft_engine::DocState, select: &LayerSelect<LayerId>, actions: &mut Vec<Action>) {
+    if select.click && click_targets_composite(st, &select.change) {
+        actions.push(("channel.target".into(), json!({"channel": "composite"})));
     }
 }
 
