@@ -19,6 +19,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
     "notes.delete.confirmation",
+    "type.characterStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
