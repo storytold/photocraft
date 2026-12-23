@@ -936,6 +936,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     } else {
         result.remember(ctx);
     }
+    if command == DIFFUSE {
+        remember_diffuse_preview(ctx);
+    }
     if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
         remember_match_color_selections(ctx, &result.fields);
     }
@@ -944,6 +947,33 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
+}
+
+pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+
+/// Where Diffuse's Preview box is remembered.
+const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
+
+/// The Preview box of the Diffuse dialog that closed last, by OK or Cancel.
+fn diffuse_closing_preview() -> egui::Id {
+    egui::Id::unique("diffuse closing preview")
+}
+
+/// Diffuse's Preview box: on until an OK stored it off. The close observer cannot tell OK from Cancel, so it only
+/// notes the box; [`remember_diffuse_preview`] stores it once the confirmed filter ran.
+pub(crate) fn diffuse_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    if saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW)) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(|ctx, _, preview| ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview)))
+}
+
+fn remember_diffuse_preview(ctx: &egui::Context) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    if let Some(preview) = ctx.data(|data| data.get_temp::<bool>(diffuse_closing_preview())) {
+        set_saved_value(ctx, &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
     }
 }
 
