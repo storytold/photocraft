@@ -276,6 +276,12 @@ fn denied_artboard_working_profile_leaves_the_selection_floating_and_writes_noth
     s.execute("edit.colorSettings", json!({"workingRgb": path.to_string_lossy()})).unwrap();
     let layer = s.active().unwrap().doc.layer(LayerId(clear)).unwrap().children().unwrap()[0].id.0;
     s.execute("layer.select", json!({"layer": layer})).unwrap();
+    // Only a layer's own pixels float (#27188).
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(LayerId(layer)).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());

@@ -111,12 +111,14 @@ fn an_empty_target_refusal_keeps_the_float_selection_and_history_for_execute_and
     for start_job in [false, true] {
         let mut s = session();
         s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+        // An empty layer's pixels cannot float (#27188); its mask can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
         // Keep a redo state too: an accidental Move would discard it.
         s.execute("select.deselect", json!({})).unwrap();
         s.undo();
         assert!(s.active().unwrap().history.can_redo(), "fixture must contain a redo state");
-        s.execute("select.float", json!({"dx": 1})).unwrap();
+        s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
         assert!(s.active().unwrap().history.can_redo(), "floating must retain the redo state before refusal");
         assert!(s.is_enabled(BW), "empty targets remain available");
         let st = s.active().unwrap();

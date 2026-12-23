@@ -415,7 +415,7 @@ fn the_outline_is_what_the_moved_pixels_took() {
 }
 
 /// Where the selection is the moved piece already (the Background, which has no transparency)
-/// or the piece has no outline (a mask, or only transparent pixels), the selection just moves.
+/// or the piece has no outline (a mask), the selection just moves. Only transparent pixels do not float (#27188).
 #[test]
 fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // The Background.
@@ -428,10 +428,15 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // Only transparent pixels selected.
     let (mut s, _) = session();
     s.execute("select.rect", json!({"x": 40, "y": 5, "width": 10, "height": 10})).unwrap();
-    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    assert!(floating(s.active().unwrap()).unwrap().parts.outline().is_none());
+    let steps = s.active().unwrap().history.past_len();
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 5, "dy": 0, "copy": copy})).unwrap_err();
+        assert_eq!(err.to_string(), super::EMPTY_AREA_ERROR);
+        assert!(floating(s.active().unwrap()).is_none());
+    }
     s.execute("select.drop", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(45, 5, 55, 15), "an empty piece");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 5, 50, 15), "an empty area stays");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
     // The mask: it has no transparency of its own.
     let (mut s, id) = session();
     s.edit("mask", |doc, _| {
