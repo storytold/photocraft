@@ -120,6 +120,7 @@ impl PrefixCache {
 
     /// Drops the cache when it holds document `doc` (closed, say).
     pub fn forget(&self, doc: DocId) {
+        super::forget_haze(doc);
         let mut inner = self.lock();
         if inner.context.as_ref().is_some_and(|d| d.id == doc) {
             inner.clear();
@@ -127,7 +128,8 @@ impl PrefixCache {
     }
 
     /// Drops the cache unless it holds a document `keep` accepts (the open ones).
-    pub fn retain(&self, keep: impl FnOnce(DocId) -> bool) {
+    pub fn retain(&self, keep: impl Fn(DocId) -> bool) {
+        super::retain_haze(&keep);
         let mut inner = self.lock();
         if inner.context.as_ref().is_some_and(|d| !keep(d.id)) {
             inner.clear();
