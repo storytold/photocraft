@@ -3136,6 +3136,9 @@ mod group_warp_greyed_tests;
 #[path = "warp_bend_handle_tests.rs"]
 mod warp_bend_handle_tests;
 
+#[path = "skew_sign_tests.rs"]
+mod skew_sign_tests;
+
 // ---- A smart object's box keeps referencing its own bounds ----
 
 /// The smart object on the active layer.
