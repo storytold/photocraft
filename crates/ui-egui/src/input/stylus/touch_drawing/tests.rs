@@ -406,7 +406,7 @@ fn without_known_ids_a_forceless_contact_is_a_finger() {
 /// A pen whose pointer events are made here, because egui-winit still follows the palm, leaves no button held.
 #[test]
 fn a_pen_over_a_resting_hand_always_releases_its_press() {
-    for (cancelled, switched_off) in [(true, false), (false, true), (true, true)] {
+    for (cancelled, switched_off, hand_first) in [(true, false, false), (false, true, false), (true, true, false), (true, false, true), (false, false, true)] {
         let mut s = Screen::new(true);
         let at = s.center();
         let held = |s: &Screen| s.app.ctx.input(|input| input.pointer.primary_down());
@@ -417,9 +417,13 @@ fn a_pen_over_a_resting_hand_always_releases_its_press() {
         if switched_off {
             s.app.state_mut().run("prefs.set", json!({"path": "tools.disableTouchDrawing", "value": false})).unwrap();
         }
+        if hand_first {
+            s.touch(FINGER, TouchPhase::End, at + vec2(120.0, 90.0), None);
+            assert!(held(&s), "the hand's lift is not the pen's");
+        }
         s.touch(PEN, if cancelled { TouchPhase::Cancel } else { TouchPhase::End }, at + vec2(30.0, 0.0), None);
         s.app.run_steps(3);
-        assert!(!held(&s), "cancelled {cancelled}, switched off {switched_off}");
+        assert!(!held(&s), "cancelled {cancelled}, switched off {switched_off}, hand lifted first {hand_first}");
     }
 }
 

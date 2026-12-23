@@ -576,6 +576,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    // eframe sends the press of a browser touch before its touch event, so the canvas cannot tell it from the mouse's.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "tools.disableTouchDrawing", |r| r.hidden());
+    }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
         r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });

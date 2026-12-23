@@ -401,7 +401,7 @@ impl eframe::App for PhotocraftApp {
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pens = self.services.pen_touches.as_ref().map(|touches| touches());
         let modifiers = ctx.input(|i| i.modifiers);
-        let disabled = self.session.prefs().tools.disable_touch_drawing;
+        let disabled = cfg!(not(target_arch = "wasm32")) && self.session.prefs().tools.disable_touch_drawing;
         let pen_down = self.stylus.route_touches(raw_input, disabled, pens, modifiers);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);
         // The OS's moves.

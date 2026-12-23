@@ -165,6 +165,9 @@ impl TouchDrawing {
                 self.pen_pointer(TouchPhase::Start, id, pos, force, modifiers, &mut out);
             } else if self.driven == Some(id) && !owns {
                 self.pen_pointer(phase, id, pos, force, modifiers, &mut out);
+            } else if self.driven == Some(id) && phase == TouchPhase::Cancel {
+                // The finger lifted first, so egui-winit follows the pen, but it cancels a contact without a release.
+                out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
             }
             if ends {
                 self.driven = self.driven.filter(|driven| *driven != id);
