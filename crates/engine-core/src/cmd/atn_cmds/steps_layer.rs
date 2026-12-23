@@ -401,6 +401,10 @@ pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     if id == "layer.duplicate" && jbool(p, "inPlace") == Some(true) {
         return None;
     }
+    // Nor can a step hold the artboard a copy goes into yet: a plain one would leave the copy beside the original.
+    if id == "layer.duplicate" && ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+        return None;
+    }
     let mut d = match id {
         "layer.duplicate" => desc("null").with("null", layer_ref(p)?),
         "image.duplicate" => {
