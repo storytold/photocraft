@@ -144,10 +144,10 @@ pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Vec
         .collect()
 }
 
-/// What a change of `doc` to 32 bits says about its Light layers, which it merges into the pixels.
+/// What a change of `doc` to 32 bits says about its Light layers, which it removes, with the look of the visible ones merged into any pixels beneath.
 pub(crate) fn light_merged(doc: &photocraft_doc::Document) -> Option<String> {
     let names = light_layer_names(doc, |_| true)?;
-    Some(format!("a 32-bit document holds no Light layers: {names} can no longer be edited, the look of the visible ones was merged with the layers beneath"))
+    Some(format!("a 32-bit document holds no Light layers: {names} removed; pixels beneath a visible one keep its look"))
 }
 
 /// [`fit_light`] for every layer of `doc` after its colour mode or bit depth changed.
