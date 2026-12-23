@@ -312,7 +312,8 @@ enum BrushesEvent {
 
 /// The row the panel highlights, for the footer's bin (#27488): the current preset's, until a search clears it or a
 /// Shift, Ctrl or Cmd click, which picks nothing, moves it. The list keeps its highlight to itself and reports each
-/// change, which this follows.
+/// change, which this follows. It reports none when the highlighted row's preset goes and it highlights the current
+/// one again, so [`Highlight::among`] does the same.
 #[derive(Clone, Default)]
 struct Highlight {
     current: Option<BrushKey>,
@@ -325,6 +326,16 @@ impl Highlight {
         if self.current == current { self } else { Self { row: current.clone(), current } }
     }
 
+    /// The highlight over the library `presets`: the current preset's once no row has the highlighted key, for good,
+    /// so a preset that later takes that key does not take the highlight back.
+    fn among(mut self, presets: &[BrushPreset]) -> Self {
+        let shown = |key: &BrushKey| key.preset_in(presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
+        if self.row.as_ref().is_some_and(|row| !shown(row)) {
+            self.row.clone_from(&self.current);
+        }
+        self
+    }
+
     /// Follows a change the list reports.
     fn follow(&mut self, change: &SelectionChange<BrushKey>) {
         match change {
@@ -335,10 +346,9 @@ impl Highlight {
         }
     }
 
-    /// The highlighted preset among `rows`; the current one once the highlighted one is gone, as the list shows it.
+    /// The highlighted preset, when it is one of `rows`.
     fn preset(&self, rows: &[BrushKey]) -> Option<BrushKey> {
-        let row = self.row.as_ref()?;
-        if rows.contains(row) { Some(row) } else { self.current.as_ref().filter(|key| rows.contains(key)) }.cloned()
+        self.row.as_ref().filter(|row| rows.contains(row)).cloned()
     }
 }
 
@@ -367,7 +377,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let revision = app.ui.brushes_panel.revision();
     let current = current_key(&app.session.tools);
     let highlight_id = ui.scope_id().with("brushes-highlight");
-    let mut highlight = ui.data(|data| data.get_temp::<Highlight>(highlight_id)).unwrap_or_default().at(current.clone());
+    let mut highlight = ui.data(|data| data.get_temp::<Highlight>(highlight_id)).unwrap_or_default().at(current.clone()).among(&app.session.tools.presets);
     let mut sent = Vec::new();
     let props = BrushesProps {
         presets: &app.session.tools.presets,
@@ -646,12 +656,13 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
             let current = tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)) && tools.current_preset_occurrence == nth;
             (!current).then(|| ("tools.setBrush", set_brush_preset(name, nth)))
         }
-        PresetEvent::Rename { key, text, .. } => {
-            let text = text.trim().to_string();
+        PresetEvent::Rename { key, text: typed, .. } => {
+            let text = typed.trim().to_string();
             match key {
                 BrushKey::Preset(_) | BrushKey::Duplicate { .. } => {
                     let (name, nth) = key.preset_name()?;
-                    if text.is_empty() || text == name {
+                    // `typed` too: a name with a space at an end, committed unchanged, is not a rename.
+                    if text.is_empty() || text == name || typed == name {
                         return None;
                     }
                     let mut p = preset_params(name, nth);

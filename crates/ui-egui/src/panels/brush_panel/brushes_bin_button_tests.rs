@@ -154,3 +154,27 @@ fn the_bin_deletes_the_highlighted_one_of_two_presets_with_the_same_name() {
         assert_eq!(names(&h).len(), if shown.is_empty() { 2 } else { 1 }, "row {row}: highlighted {shown:?}");
     }
 }
+
+#[test]
+fn the_bin_deletes_the_preset_whose_name_ends_with_a_space_and_not_its_unpadded_namesake() {
+    let mut h = panel_over(PresetView::List, &["Ink ", "Ink"]);
+    click_row(&mut h, "Ink ");
+    click_bin(&mut h);
+    assert_eq!(names(&h), ["Ink"]);
+}
+
+#[test]
+fn a_preset_that_comes_back_does_not_take_the_bin_from_the_highlighted_row() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Alpha");
+    let beta = rows(&h, "Beta")[0];
+    click_with(&mut h, beta, PointerButton::Primary, Modifiers::COMMAND);
+    h.state_mut().run("brush.presets.delete", serde_json::json!({"name": "Beta"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(highlighted(&h), ["Alpha"], "the list highlights the loaded preset again");
+    std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets).push(kit("Beta"));
+    h.run_steps(4);
+    assert_eq!(highlighted(&h), ["Alpha"]);
+    click_bin(&mut h);
+    assert_eq!(names(&h), ["Beta"]);
+}
