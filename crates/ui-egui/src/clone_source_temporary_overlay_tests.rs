@@ -39,8 +39,27 @@ fn alt_shift_shows_the_overlay_only_while_both_keys_are_held() {
     assert!(held(&mut h, ALT_SHIFT), "again");
     assert!(!held(&mut h, Modifiers::SHIFT), "Alt released");
     assert!(!held(&mut h, ALT_SHIFT | Modifiers::CTRL), "with Ctrl");
+    assert!(!held(&mut h, ALT_SHIFT | Modifiers::COMMAND), "with Command");
+    assert!(held(&mut h, ALT_SHIFT), "Command released");
     assert!(!h.state().session.presets().clone.overlay.show, "the setting is untouched");
     assert_eq!(h.state().session.active().unwrap().revision, revision, "no edit");
+}
+
+#[test]
+fn alt_shift_keeps_the_overlay_hidden_during_a_stroke() {
+    let mut h = overlay_off(Tool::CloneStamp);
+    let from = crate::guide_cursor_tests::screen(&h, 150.0, 150.0);
+    let to = crate::guide_cursor_tests::screen(&h, 170.0, 150.0);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    assert!(crate::canvas::paint_tool::stroking(h.state()).is_some(), "a stroke is in progress");
+    assert!(!held(&mut h, ALT_SHIFT), "stroke in progress");
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(crate::canvas::paint_tool::stroking(h.state()).is_none(), "the stroke ended");
+    assert!(held(&mut h, ALT_SHIFT), "between strokes again");
 }
 
 #[test]
