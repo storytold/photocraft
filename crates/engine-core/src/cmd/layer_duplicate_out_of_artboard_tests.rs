@@ -119,10 +119,42 @@ fn drags_explicit_offsets_and_a_new_document_keep_the_canvas_place() {
     let Scene { mut s, in_two, .. } = scene(400, 300);
     assert_eq!(duplicate(&mut s, &[in_two], json!({"centerOutside": false})), [at(310, 110, 30)]);
     assert_eq!(duplicate(&mut s, &[in_two], json!({"offset": [5, 0]})), [at(315, 110, 30)]);
+    s.set_active(1);
+    artboard(&mut s, "Target", [50, 60, 200, 150]);
+    s.set_active(0);
+    let onto = duplicate(&mut s, &[in_two], json!({"artboard": "Target", "offset": [5, 0], "centerOutside": false}));
+    // Counted from the canvas as before, 310,110 is off that board, so the copy is centred in it.
+    assert_eq!(onto, [at(135, 120, 30)], "an artboard picked with an explicit offset");
     s.execute("layer.select", json!({"layer": in_two.0})).unwrap();
     s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(super::layer_copy_cmds::shown_bounds(&doc.layers[0]), Some(at(310, 110, 30)));
+}
+
+/// The move from the artboard's origin takes unlinked masks along, on a layer and on a group, and leaves them unlinked:
+/// the copy shows what the source shows.
+#[test]
+fn unlinked_masks_keep_their_place_on_the_layer() {
+    let Scene { mut s, in_two, .. } = scene(400, 300);
+    let shown = Rect::from_xywh(315, 115, 10, 10);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": in_two.0})).unwrap()["layer"].as_u64().unwrap());
+    for masked in [in_two, group] {
+        s.edit("mask", |doc, _| {
+            for id in [in_two, group] {
+                doc.layer_mut(id).unwrap().mask = (id == masked).then(|| {
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface.fill_rect(shown, &[1.0]);
+                    mask.linked = false;
+                    mask
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(duplicate(&mut s, &[masked], json!({})), [at(15, 15, 10)]);
+        let copy = s.documents()[1].active_layer.unwrap();
+        assert!(!s.documents()[1].doc.layer(copy).unwrap().mask.as_ref().unwrap().linked);
+    }
 }
 
 /// An artboard near one end of the coordinate range and a target near the other: the move does not fit, and nothing

@@ -509,11 +509,26 @@ fn copy_placement(
     (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
 }
 
-/// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
-/// moves them with the layer.
-fn linked_mask_bounds(layer: &Layer) -> Rect {
-    let own = layer.mask.as_ref().filter(|m| m.linked).map_or(Rect::EMPTY, |m| m.surface.content_bounds());
-    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&linked_mask_bounds(l)))
+/// The bounds of what the masks of `layer` and its children that are linked (or, with `linked` false, unlinked) hold
+/// other than their default value: a translation moves the linked ones with the layer.
+fn mask_bounds(layer: &Layer, linked: bool) -> Rect {
+    let own = layer.mask.as_ref().filter(|m| m.linked == linked).map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l, linked)))
+}
+
+/// Moves the unlinked masks of `layers` and their children, which [`translate_copies`] leaves in place.
+fn shift_unlinked_masks(layers: &mut [Layer], dx: i32, dy: i32) {
+    for l in layers {
+        if let Some(m) = l.mask.as_mut().filter(|m| !m.linked) {
+            m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx, dy);
+        }
+        if let Some(m) = l.vector_mask.as_mut().filter(|m| !m.linked) {
+            m.path = m.path.transform(&photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
+        }
+        if let Some(children) = l.children_mut() {
+            shift_unlinked_masks(children, dx, dy);
+        }
+    }
 }
 
 /// The origin of the artboard that holds every one of the layers `ids`, else 0,0: with layers from different artboards,
@@ -664,12 +679,13 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Copies out of one artboard keep their place inside it (#28104): their coordinates count from its origin, also for
     // whether they lie off the destination. An explicit placement counts from the canvas, and so does a drag.
     let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
-    let (ox, oy) = if board.is_some() || (center_outside && !placed_by_params) { shared_artboard_origin(&sdoc, &ids) } else { (0, 0) };
+    let (ox, oy) = if (board.is_some() || center_outside) && !placed_by_params { shared_artboard_origin(&sdoc, &ids) } else { (0, 0) };
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let paints = photocraft_compose::shape_paint::ShapePaints::new(&sdoc);
         let mut measured = Rect::EMPTY;
         // Unlinked masks stay in document coordinates, even when the board has an offset.
-        let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
+        // They move only from the source artboard's origin to 0,0.
+        let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b).translate(ox, oy);
         // Adjustment layers copied on their own are placed by their masks.
         let counted = copies.layers.iter().any(counts_for_placement);
         let each: Vec<Rect> = copies
@@ -715,9 +731,21 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
     // What moves: the copies' measured pixels (not the source canvas `placed` falls back to) and their linked masks,
     // which move with them also where they reach past the layer's pixels.
-    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&linked_mask_bounds(l)));
+    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&mask_bounds(l, true)));
+    // The unlinked masks move by the source artboard's origin alone.
+    let rebased = copies.layers.iter().fold(Rect::EMPTY, |r, l| r.union(&mask_bounds(l, false)));
+    let (mx, my) = (-f64::from(ox), -f64::from(oy));
     let fits = |v: i32, d: f64| [d, f64::from(v) + d].iter().all(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
-    if (board.is_some() || (ox, oy) != (0, 0)) && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
+    if (board.is_some() || (ox, oy) != (0, 0))
+        && !(fits(moved.x0, dx)
+            && fits(moved.x1, dx)
+            && fits(moved.y0, dy)
+            && fits(moved.y1, dy)
+            && fits(rebased.x0, mx)
+            && fits(rebased.x1, mx)
+            && fits(rebased.y0, my)
+            && fits(rebased.y1, my))
+    {
         return Err(bad("the copies would land outside the coordinates a layer can have there"));
     }
     let (dx, dy) = (dx as i32, dy as i32);
@@ -738,6 +766,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             ctx.check()?;
             ctx.progress(0.5, "Placing layers");
             translate_copies(&mut copies, &work_dest, dx, dy);
+            if (ox, oy) != (0, 0) {
+                // Fits: checked above.
+                shift_unlinked_masks(&mut copies.layers, ox.saturating_neg(), oy.saturating_neg());
+            }
             Ok(copies)
         },
         move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, activate),
