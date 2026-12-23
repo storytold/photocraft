@@ -76,6 +76,9 @@ pub(crate) struct OpenBatch {
     base: usize,
     /// The `seq` of every member whose document is in place.
     opened: Vec<usize>,
+    /// The member with the highest `seq` whose document is in place, and that document: the one the
+    /// set leaves active, whichever order the opens finish in (#28779).
+    last: Option<(usize, DocId)>,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -434,7 +437,7 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), last: None, failures: Vec::new() });
     id
 }
 
@@ -469,6 +472,22 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     app.jobs.batches = keep;
     for batch in done {
         app.show_open_failure_alerts(batch.failures);
+    }
+}
+
+/// A member of a set has opened and been made active ([`after_open`]): the set's last member opened so
+/// far stays the active document, so a member that finishes after a later one does not take over from it.
+/// A later member whose document has since been closed no longer counts.
+pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>, document: DocId) {
+    let Some(order) = order else { return };
+    let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) else { return };
+    let later = batch.last.filter(|(seq, _)| *seq > order.seq).map(|(_, doc)| doc);
+    match later.and_then(|doc| app.session.documents().iter().position(|st| st.doc.id == doc)) {
+        Some(index) => {
+            app.session.set_active(index);
+            app.sync_views();
+        }
+        None => batch.last = Some((order.seq, document)),
     }
 }
 
@@ -1106,7 +1125,9 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())
+    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    keep_last_active(app, order, document);
+    Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
