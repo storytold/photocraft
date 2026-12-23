@@ -725,8 +725,8 @@ pub struct ToolOptions {
     /// Perspective Crop's Show Grid.
     #[serde(default = "yes")]
     pub perspective_crop_grid: bool,
-    /// Magic Eraser opacity % (tolerance, anti-alias and contiguous are shared with the Magic Wand
-    /// and Paint Bucket).
+    /// Magic Eraser opacity %. Its Tolerance, Contiguous and Anti-alias are the `magic_eraser_*`
+    /// fields above.
     pub magic_eraser_opacity: f32,
     /// Background Eraser: sampling (continuous | once | backgroundSwatch), limits (discontiguous |
     /// contiguous | findEdges), tolerance % and Protect Foreground Color.
