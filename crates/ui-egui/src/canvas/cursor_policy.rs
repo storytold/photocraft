@@ -265,7 +265,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         return true;
     }
     // These tools need a raster layer when painting the content of a Smart Object or fill layer
-    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    // (#19625), in every mode and depth (#28282). A mask is a different target and keeps each tool's
+    // existing cursor rule. The Remove tool has another cursor there, not drawn yet.
     if matches!(
         tool,
         Tool::Brush
@@ -273,18 +274,22 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             | Tool::Eraser
             | Tool::PaintBucket
             | Tool::CloneStamp
+            | Tool::PatternStamp
             | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
             | Tool::Blur
+            | Tool::Sharpen
             | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
             | Tool::Smudge
             | Tool::SpotHealing
+            | Tool::Healing
             | Tool::MixerBrush
             | Tool::BackgroundEraser
             | Tool::MagicEraser
             | Tool::ColorReplacement
     ) && let Some(state) = app.session.active()
-        && state.doc.mode == photocraft_doc::ColorMode::Rgb
-        && state.doc.depth == photocraft_color::SampleType::U8
         && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
         && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
         && state.doc.shown_at(path)

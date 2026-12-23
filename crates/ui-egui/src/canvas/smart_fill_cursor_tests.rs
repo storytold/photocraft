@@ -15,6 +15,7 @@ const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
 const MASK_PAINT: [Tool; 10] =
     [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::PaintBucket, Tool::CloneStamp, Tool::Blur, Tool::Dodge, Tool::Smudge, Tool::SpotHealing, Tool::MixerBrush];
 const MASK_REFUSED: [Tool; 3] = [Tool::BackgroundEraser, Tool::MagicEraser, Tool::ColorReplacement];
+const RETOUCH: [Tool; 6] = [Tool::Healing, Tool::PatternStamp, Tool::Sharpen, Tool::Burn, Tool::Sponge, Tool::ArtHistoryBrush];
 const CONTROLS: [Tool; 4] = [Tool::Gradient, Tool::Move, Tool::RectMarquee, Tool::Eyedropper];
 
 fn pixel_layer() -> AppHarness {
@@ -47,11 +48,25 @@ fn smart_object_and_fill_content_show_the_blocked_cursor_for_the_measured_tools(
         let mut h = pixel_layer();
         let controls = CONTROLS.map(|tool| cursor(&mut h, tool));
         content_layer(&mut h, smart);
-        for tool in MASK_PAINT.into_iter().chain(MASK_REFUSED).chain([Tool::HistoryBrush]) {
+        for tool in MASK_PAINT.into_iter().chain(MASK_REFUSED).chain(RETOUCH).chain([Tool::HistoryBrush]) {
             assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}");
             assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed);
         }
         assert_eq!(CONTROLS.map(|tool| cursor(&mut h, tool)), controls, "the other tools keep their cursors");
+    }
+}
+
+#[test]
+fn the_blocked_cursor_shows_in_every_mode_and_depth() {
+    for smart in [true, false] {
+        for command in ["image.mode.bits16", "image.mode.bits32", "image.mode.cmyk", "image.mode.grayscale", "image.mode.lab"] {
+            let mut h = pixel_layer();
+            h.state_mut().run(command, json!({})).unwrap();
+            content_layer(&mut h, smart);
+            for tool in [Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::CloneStamp, Tool::Blur, Tool::Healing] {
+                assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}, after {command}");
+            }
+        }
     }
 }
 
