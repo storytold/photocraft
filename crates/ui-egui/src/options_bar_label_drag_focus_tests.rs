@@ -131,3 +131,46 @@ fn escape_after_the_drag_keeps_the_value_and_leaves_the_field() {
     assert_eq!(opacity(&h), 31.0);
     assert!(!field(&h).is_focused());
 }
+
+#[test]
+fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_value() {
+    let dragged = |from: f32, by: i32| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.ui.tool = Tool::RectMarquee;
+        app.ui.tool_options.feather = from;
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        let at = h
+            .query_all(egui_kittest::kittest::by().include_labels())
+            .find(|n| n.accesskit_node().role() == Role::Label && n.accesskit_node().label().is_some_and(|l| l.starts_with("Feather")))
+            .map(|n| n.rect().center())
+            .expect("the Feather label");
+        h.hover_at(at);
+        h.run_steps(1);
+        button(&mut h, at, true);
+        for i in 1..=by.abs() {
+            h.hover_at(at + vec2((i * by.signum()) as f32, 0.0));
+            h.run_steps(1);
+        }
+        button(&mut h, at + vec2(by as f32, 0.0), false);
+        let feather = h.state().ui.tool_options.feather;
+        assert!((feather - from).abs() > 1.0, "the drag moved Feather well past its first step");
+        (h, feather)
+    };
+    let (mut h, feather) = dragged(2.0, 30);
+    h.key_press(Key::A);
+    h.event(Event::Text("a".into()));
+    h.run_steps(6);
+    assert_eq!(h.state().ui.tool, Tool::PathSelection, "the letter is its tool's key");
+    assert_eq!(h.state().ui.tool_options.feather, feather, "and keeps the dragged value");
+
+    // `*2` is read by the field's codec, `*1,000` (a grouped thousand) by Feather's own reading of the other mark.
+    for (typed, factor, from, by) in [("*2", 2.0, 2.0, 30), ("*1,000", 1000.0, 3.2, -30)] {
+        let (mut h, feather) = dragged(from, by);
+        h.event(Event::Text(typed.into()));
+        h.run_steps(2);
+        press(&mut h, Key::Enter);
+        let got = h.state().ui.tool_options.feather;
+        assert!((got - feather * factor).abs() < 0.06, "{typed} starts from the dragged value: {feather} gave {got}");
+    }
+}

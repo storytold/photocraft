@@ -215,7 +215,16 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // An emptied field commits no number; the reference application reads it as 0. A value outside 0 to 1000 is
     // clamped without an alert, as in the reference application (#19768).
     if let Some(next) = shown.value().copied() {
-        app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
+        let next = next.unwrap_or(0.0);
+        app.ui.tool_options.feather = next as f32;
+        // A drag on the label focuses the field on its way (#27194). The value it leaves, not one from the middle of
+        // the drag, is what a refused letter gives back and what an operator starts from.
+        if ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+            ui.data_mut(|data| {
+                data.insert_temp(start_id, next as f32);
+                data.insert_temp(edit_start_id, next);
+            });
+        }
     }
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
