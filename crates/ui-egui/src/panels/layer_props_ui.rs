@@ -245,6 +245,34 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
     }
 }
 
+/// Follows the Properties › Transform fields' hold on the keyboard while a transform box is open ([`follow_transform_hold`])
+/// and, while it lasts, takes Ctrl/Cmd+A, the digits and Tab for the panel (#25387): no widget has the focus after a click
+/// in the fields, so these keys would select all, set an opacity and hide the panels behind the box. Every other key keeps
+/// what it does.
+pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::keymap::{Chord, Key, Mods};
+    const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    follow_transform_hold(app, ctx);
+    let here = app.properties_transform_rect.is_some_and(|(viewport, ..)| viewport == ctx.viewport_id());
+    // A capture takes the key from every widget, so none is made while one has the focus or a dialog or popup is open.
+    // It lasts until the window's next input and is made again in each pass of the hold.
+    if !app.properties_transform_holds_enter || !here || app.dialog_open() || ctx.any_popup_open() || ctx.memory(|m| m.focused()).is_some() {
+        return;
+    }
+    let owner = egui::Id::unique("photocraft-properties-transform-keys");
+    for chord in [Chord::new(Mods::CMD, Key::A), Chord::plain(Key::Tab)].into_iter().chain(DIGITS.map(Chord::plain)) {
+        craft::ui::runtime::keys::capture(ctx, owner, chord);
+    }
+    // A key of this pass (Escape cancelling the box, Shift+Tab hiding the panels) can end the hold after the captures
+    // above were made, and a capture reaches the window's next input hook. One more pass, which makes none, lets the
+    // next key reach the document instead of being withheld by that one. It is asked for only after a key press, so an
+    // idle hold repaints nothing. The runtime's own record of the pass's keys is read, not egui's input: the runtime
+    // takes a bare Escape and Tab out of egui's input and answers them itself.
+    if craft::ui::runtime::keys::keyed(ctx) {
+        ctx.request_repaint();
+    }
+}
+
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
 /// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
@@ -253,7 +281,7 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
 /// viewport can land in it, and a press of any other viewport ends the hold.
-pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Shift+Tab and Tab hide the panel without a change of the layout.
     let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
     if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
