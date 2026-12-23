@@ -216,7 +216,8 @@ fn pointer(app: &mut PhotocraftApp, event: ToolEvent) {
     crate::canvas::tool_event(app, event, egui::Modifiers::NONE);
 }
 
-/// Moves the held corner to `dx`, `dy` past the canvas's.
+/// Moves the held corner to `dx`, `dy` past the canvas's in the view as it is now. The view keeps the frame centred, so a
+/// frame `w` wide becomes `2 * (CANVAS[0] + dx) - w` wide.
 fn drag_to(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let [x, y] = CANVAS.map(f64::from);
     pointer(app, ToolEvent::Move { x: x + dx, y: y + dy, pressure: 1.0 });
@@ -284,9 +285,8 @@ fn recovered_scratch_reads_composite_the_pixels_again() {
 #[test]
 fn a_frame_between_pixels_previews_what_the_crop_keeps() {
     let mut app = dragged(document());
-    drag_to(&mut app, 23.4, 12.4);
     let [x, y] = CANVAS.map(f64::from);
-    pointer(&mut app, ToolEvent::Up { x: x + 23.4, y: y + 12.4 });
+    pointer(&mut app, ToolEvent::Up { x: x + 41.7, y: y + 26.2 });
     crate::canvas::testing::frame(&mut app);
     let frame = crate::crop_ui::frame(&app).unwrap().rect;
     assert!(frame.x1.fract() > 0.1 && frame.x1.fract() < 0.5, "between pixels: {frame:?}");
@@ -330,9 +330,10 @@ fn a_refused_frame_is_not_tried_again_while_it_grows() {
     drag_to(&mut app, 310_000.0, 10.0);
     let refused = past(&app);
     assert!(refused.bands.is_empty(), "the crop refuses {:?}", refused.area);
-    drag_to(&mut app, 320_000.0, 20.0);
+    drag_to(&mut app, 640_000.0, 20.0);
+    assert!(crate::crop_ui::frame(&app).unwrap().rect.x1 > f64::from(refused.area.x1), "the frame grew");
     assert_eq!(past(&app).area, refused.area, "the first refusal is kept");
-    drag_to(&mut app, 20.0, 10.0);
+    drag_to(&mut app, 330_060.0, 30.0);
     assert!(!past(&app).bands.is_empty(), "a frame the crop takes shows again");
 }
 
