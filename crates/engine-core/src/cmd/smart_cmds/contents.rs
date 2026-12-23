@@ -454,6 +454,17 @@ pub(super) fn rebase_record(sm: &mut SmartObject, [x0, y0, x1, y1]: [f64; 4]) ->
     changed
 }
 
+/// `layer`'s placement restated for contents of size `frame`, then its PSD record dropped: for a
+/// caller that is about to give it contents of that size. Without a `frame` the placement stays.
+pub fn detach_psd_in_frame(layer: &mut Layer, frame: Option<(f64, f64)>) {
+    if let LayerContent::Smart(sm) = &mut layer.content
+        && let Some((m, pixels)) = units_fit(sm, || frame.map(|(w, h)| [0.0, 0.0, w, h]))
+    {
+        compose_fit(sm, &m, None, pixels);
+    }
+    detach_psd(layer);
+}
+
 /// `layer`'s placement restated for the pixels of the contents it still has in `doc`, then its PSD
 /// record dropped: for a caller that is about to give it other contents.
 pub fn detach_psd_in_pixels(doc: &Document, layer: &mut Layer) {

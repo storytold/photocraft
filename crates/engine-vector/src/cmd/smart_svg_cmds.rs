@@ -328,6 +328,8 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
     let (imported, _) = import(&name, svg.as_bytes(), 4 * MAX_PIXELS).map_err(|error| bad(UPDATE, format!("can't import edited SVG contents: {error}")))?;
     let size = imported.document.size;
     let mut warnings = imported.warnings;
+    // The frame of each instance a native save keeps, which is the size of the new preview.
+    let mut kept_frames = Vec::new();
     if native {
         // Shared instances normally borrow one immutable source and preview allocation. The
         // check is pure in those bytes and the claimed hash, so run it once per identity while
@@ -358,6 +360,7 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
             {
                 return Err(bad(UPDATE_VECTOR, "the saved preview must keep the original source-pixel frame"));
             }
+            kept_frames.push(frame);
         }
     }
     if size.area() > MAX_PIXELS {
@@ -371,10 +374,14 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         native.then(|| photocraft_doc::VectorPreview { source_hash: *blake3::hash(&replacement_bytes).as_bytes(), svg: Arc::new(svg.as_bytes().to_vec()) });
     let mut replacements: Vec<Layer> = Vec::with_capacity(ids.len());
     let mut pixels = 0u64;
-    for instance in ids {
+    for (index, instance) in ids.into_iter().enumerate() {
         let mut replacement = doc.layer(instance).cloned().ok_or(EngineError::NoLayer(instance))?;
-        // While it still has the contents its PSD record is about.
-        crate::smart_cmds::detach_psd_in_pixels(doc, &mut replacement);
+        // While it still has the contents its PSD record is about. A native save is drawn from a
+        // preview of the frame checked above, not at the size the source itself decodes to.
+        match kept_frames.get(index) {
+            Some(frame) => crate::smart_cmds::detach_psd_in_frame(&mut replacement, *frame),
+            None => crate::smart_cmds::detach_psd_in_pixels(doc, &mut replacement),
+        }
         let LayerContent::Smart(sm) = &mut replacement.content else { return Err(EngineError::NoLayer(instance)) };
         let bounds = placed_bounds(sm, size)?;
         let extent = if sm.filters_enabled && sm.smart_filters.iter().any(|filter| filter.visible) { bounds.union(&doc.bounds()) } else { bounds };
