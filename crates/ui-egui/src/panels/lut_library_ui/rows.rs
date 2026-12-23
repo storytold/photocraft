@@ -28,6 +28,7 @@ pub(super) struct Pack {
 
 #[derive(Clone)]
 pub(super) struct Listing {
+    /// The library's `packs_rev` this was read at.
     pub rev: u64,
     pub packs: Arc<Vec<Pack>>,
     /// `Pack/path.cube` → (pack index, LUT index).
@@ -74,7 +75,7 @@ impl Listing {
             }
         }
         let packs = infos.into_iter().map(|info| Pack { root: build_tree(&info), info }).collect();
-        Listing { rev: lib.rev, packs: Arc::new(packs), ids: Arc::new(ids) }
+        Listing { rev: lib.packs_rev, packs: Arc::new(packs), ids: Arc::new(ids) }
     }
 }
 
@@ -192,12 +193,12 @@ impl Source<'_> {
     }
 }
 
-/// The listing for this frame, rebuilt when the library changed.
+/// The listing for this frame, read again (a walk of the library) only when its packs changed.
 pub(super) fn listing(app: &PhotocraftApp, ui: &egui::Ui) -> Option<Listing> {
     let lib = app.session.lut_library()?;
     let id = egui::Id::unique("lutlib-listing");
     if let Some(cached) = ui.data(|d| d.get_temp::<Listing>(id))
-        && cached.rev == lib.rev
+        && cached.rev == lib.packs_rev
     {
         return Some(cached);
     }

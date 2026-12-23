@@ -118,6 +118,9 @@ pub struct LutLibrary {
     root: PathBuf,
     /// Bumped whenever the packs, favourites or recent list change, so views can cache them.
     pub rev: u64,
+    /// Bumped only when the packs may have changed. Reading them walks the whole library, so a view
+    /// must not do that again for a star or a used LUT.
+    pub packs_rev: u64,
     state: state::State,
 }
 
@@ -212,7 +215,13 @@ impl LutLibrary {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         let state = state::State::load(&root);
-        LutLibrary { root, rev: 0, state }
+        LutLibrary { root, rev: 0, packs_rev: 0, state }
+    }
+
+    /// The packs may have changed: views read them again.
+    pub fn packs_changed(&mut self) {
+        self.rev += 1;
+        self.packs_rev += 1;
     }
 
     pub fn root(&self) -> &Path {
@@ -272,7 +281,7 @@ impl LutLibrary {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.state.forget_pack(name);
         self.state.save(&self.root);
-        self.rev += 1;
+        self.packs_changed();
         Ok(())
     }
 

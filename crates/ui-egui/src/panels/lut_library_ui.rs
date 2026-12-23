@@ -184,7 +184,7 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
         .inner;
 
     let lib = app.session.lut_library();
-    let redundant = lib.map(|l| scans.redundant(&ctx, l.root(), l.rev)).unwrap_or_default();
+    let redundant = lib.map(|l| scans.redundant(&ctx, l.root(), l.packs_rev)).unwrap_or_default();
     let (favorites, recent): (Vec<String>, Vec<String>) = lib.map(|l| (l.favorites().to_vec(), l.recent().to_vec())).unwrap_or_default();
     let empty = (std::sync::Arc::new(Vec::new()), std::sync::Arc::new(HashMap::new()));
     let (packs, ids) = listing.as_ref().map_or((&empty.0, &empty.1), |l| (&l.packs, &l.ids));

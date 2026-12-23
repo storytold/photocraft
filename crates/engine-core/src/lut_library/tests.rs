@@ -178,9 +178,9 @@ fn remove_pack_is_exact_and_stays_inside_the_library() {
         assert!(lib.remove_pack(bad).is_err(), "{bad:?}");
     }
     assert_eq!(lib.list().unwrap().len(), 2);
-    let rev = lib.rev;
+    let (rev, packs_rev) = (lib.rev, lib.packs_rev);
     lib.remove_pack("p").unwrap();
-    assert_eq!(lib.rev, rev + 1);
+    assert_eq!((lib.rev, lib.packs_rev), (rev + 1, packs_rev + 1));
     assert_eq!(lib.list().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["q"]);
 }
 

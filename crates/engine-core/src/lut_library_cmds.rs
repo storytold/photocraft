@@ -84,7 +84,7 @@ fn install_pack(s: &mut Session, p: &Value) -> Result<Value> {
         |s, report: InstallReport| {
             if let Some(lib) = s.lut_library_mut() {
                 lib.prune_state();
-                lib.rev += 1;
+                lib.packs_changed();
             }
             Ok(json!({
                 "pack": report.pack,
@@ -150,7 +150,7 @@ fn used(s: &mut Session, p: &Value) -> Result<Value> {
 fn rescan(s: &mut Session, _: &Value) -> Result<Value> {
     let lib = library_mut(s, "lut.rescan")?;
     lib.prune_state();
-    lib.rev += 1;
+    lib.packs_changed();
     Ok(json!({"rev": lib.rev}))
 }
 

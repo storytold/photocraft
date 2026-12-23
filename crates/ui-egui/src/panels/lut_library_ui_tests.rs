@@ -161,6 +161,29 @@ fn a_picked_lut_shows_up_under_recent_and_a_starred_one_under_favorites() {
     assert!(h.query_by_label("Favorites (1)").is_some());
 }
 
+/// benandez (photocraft#1171): reading the packs walks the library on the UI thread, so a star or an
+/// applied LUT keeps the listing that is there.
+#[test]
+fn starring_or_applying_a_lut_does_not_read_the_library_again() {
+    let library = LutLibrary::new(temp("reread-lib"));
+    library.install(&pack_source("reread-src"), Some("Packs"), false, &mut |_, _| true).unwrap();
+    let mut h = harness(library);
+    let packs = |h: &H| h.ctx.data(|d| d.get_temp::<super::rows::Listing>(egui::Id::unique("lutlib-listing"))).unwrap().packs;
+    let before = packs(&h);
+    h.get_by_label_contains("Packs (3)").click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Small").click_accesskit();
+    h.run_steps(4);
+    h.state_mut().run("lut.favorite", json!({"id": "Packs/Medium.cube"})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label("Recent (1)").is_some() && h.query_by_label("Favorites (1)").is_some());
+    assert!(std::sync::Arc::ptr_eq(&before, &packs(&h)), "the packs were read again");
+
+    h.state_mut().run("lut.rescan", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!std::sync::Arc::ptr_eq(&before, &packs(&h)), "a rescan reads them again");
+}
+
 fn drop_on(h: &mut H, path: &std::path::Path) {
     let ctx = h.ctx.clone();
     let mut f = craft::ui::runtime::drag::OsFile::default();
