@@ -69,6 +69,9 @@ pub enum FormatError {
     LimitExceeded(String),
     #[error("`{path}` is NaN or infinite, which a .pcraft manifest cannot hold; reset that value and save again")]
     NonFinite { path: String },
+    /// A save refused because a load would refuse what it writes. Nothing was written.
+    #[error("the document was not saved, because the .pcraft file could not be opened again: {0}")]
+    CannotReopen(String),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("manifest JSON: {0}")]
