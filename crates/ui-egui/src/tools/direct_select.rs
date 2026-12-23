@@ -1,6 +1,7 @@
 //! Direct Selection tool (A, #790), the Convert Point tool (#3204), the anchor point tools, the
 //! Curvature Pen on finished paths, the Pens' ⌘/Ctrl (Direct Selection) and the Pen's ⌥/Alt
-//! (Convert Point) modifiers, as in Photoshop. They edit the paths the canvas shows: the targeted
+//! (Convert Point) modifiers, as in Photoshop. Their ⌘⌥ is Path Selection ([`temporary_path_selection`]), which
+//! `vector_ui::host` runs in place of the tool. They edit the paths the canvas shows: the targeted
 //! vector mask, the active shape layer's path or the active type layer's Type Path, the saved path
 //! selected in the Paths panel, and the work path.
 //!
@@ -140,6 +141,10 @@ pub struct DirectSelection {
     /// until the path's structure changes (#10854).
     #[serde(skip)]
     pub(crate) signature: Option<crate::path_components::SelectionSignature>,
+    /// The components a pen or anchor tool's ⌘⌥ press selected as the temporary Path Selection tool (#25463):
+    /// they move with that press's drag and are deselected when it ends.
+    #[serde(skip)]
+    pub(crate) temporary: bool,
 }
 
 /// The cached structural check for one document revision. Type Paths are generated only when
@@ -327,6 +332,13 @@ pub(crate) fn keep_after_command(app: &mut PhotocraftApp, mut selection: DirectS
 /// Is an overlay gesture of the path tools running? Esc and the modal gates read it.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
     app.ui.direct_selection.editing.is_some()
+}
+
+/// Whether `mods` make `tool` the temporary Path Selection tool: ⌘⌥ (Ctrl+Alt) with a pen or anchor tool (#25463).
+/// With ⇧ or the Mac's Control as well was not measured, so those keep the tool they had.
+pub(crate) fn temporary_path_selection(tool: Tool, mods: Mods) -> bool {
+    let pens = matches!(tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint);
+    pens && mods.cmd && mods.alt && !mods.shift && !mods.ctrl
 }
 
 /// The overlay's path tool for `tool` with `mods` held. ⌘/Ctrl makes the Freeform Pen Direct

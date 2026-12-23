@@ -11,7 +11,7 @@ use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::Draw;
 use serde_json::json;
 
@@ -48,6 +48,33 @@ impl Default for VectorTools {
             path_selection: Default::default(),
             press_mods: Mods::default(),
         }
+    }
+}
+
+impl VectorTools {
+    /// Whether a pen or anchor tool stands as Path Selection in this pass: ⌘⌥ held
+    /// ([`crate::direct_select::temporary_path_selection`]), read at the press and kept until the button comes up,
+    /// whatever keys change meanwhile. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
+    /// drawing was not measured).
+    pub(crate) fn path_selection_held(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+        let tool = app.ui.tool;
+        if tool == Tool::PathSelection {
+            return false;
+        }
+        if self.path_selection.drag().is_some() {
+            return true;
+        }
+        let frame = craft::ui::runtime::pointer::frame(ctx);
+        let mods = match (&frame.press, frame.press_mods) {
+            (Some(_), Some(pressed)) => pressed,
+            (None, _) if !frame.buttons.is_empty() || frame.release.is_some() => return false,
+            _ => frame.mods,
+        };
+        crate::direct_select::temporary_path_selection(tool, mods)
+            && app.ui.direct_selection.editing.is_none()
+            && app.ui.pen.as_ref().is_none_or(|pen| pen.draft.knots.is_empty())
+            && !self.freeform.draft.is_open()
+            && self.freeform.closed.is_none()
     }
 }
 
@@ -134,7 +161,9 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
 
 /// The Vector family's tool for one pass: the selected tool, configured from the app.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, host: CanvasHost) -> FamilyTool<'a> {
-    let which = scope.with_app(|app| configure(app, state));
+    // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
+    let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
+    let which = scope.with_app(|app| if !others_gesture && state.path_selection_held(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
@@ -396,6 +425,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
+                app.ui.direct_selection.temporary = app.ui.tool != Tool::PathSelection;
                 state.path_selection.pressed_on_selected(on_selected);
                 if let Some(owner) = VectorOwner::capture(app) {
                     state.path_selection.owned_by(owner);
@@ -407,6 +437,11 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 }
             }
         }
+    }
+    // The drag ended or was cancelled: the pen or anchor tool shows no component selection, and its ⌘ (Direct
+    // Selection) moves the anchor pressed, not the component it was in (#25463).
+    if app.ui.direct_selection.temporary && state.path_selection.drag().is_none() {
+        crate::path_components::deselect_components(app);
     }
 }
 

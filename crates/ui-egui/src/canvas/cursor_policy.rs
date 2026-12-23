@@ -133,13 +133,15 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release.
+/// away from the pointer only on release. As the temporary tool of a pen or anchor tool's ⌘⌥ (#25463) it is the solid
+/// arrow wherever the pointer is.
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
+    let temporary = app.ui.tool != Tool::PathSelection;
     let over = mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at));
-    Cursor::Painted(PaintedCursor::arrow(!over))
+    Cursor::Painted(PaintedCursor::arrow(!(temporary || over)))
 }
 
 /// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.

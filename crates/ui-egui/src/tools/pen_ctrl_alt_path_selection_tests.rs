@@ -1,0 +1,164 @@
+//! #25463: ⌘⌥ (Ctrl+Alt) held with a pen or anchor tool is the temporary Path Selection tool, as in the reference
+//! application: a drag moves the whole component pressed, under the solid arrow. ⌘ alone stays Direct Selection.
+
+use craft::behavior::{Cursor, PaintedCursor};
+use egui::Modifiers;
+use photocraft_doc::Path;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing::{move_to, press, release};
+use crate::guide_cursor_tests::{harness, hover};
+use crate::state::Tool;
+
+const TOOLS: [Tool; 6] = [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen, Tool::AddAnchorPoint, Tool::DeleteAnchorPoint, Tool::ConvertPoint];
+const BOTH: Modifiers = Modifiers { alt: true, ..Modifiers::COMMAND };
+const SAVED: &str = "Path 1";
+const FIRST: [[f64; 2]; 4] = [[100.0, 100.0], [200.0, 100.0], [200.0, 200.0], [100.0, 200.0]];
+const SECOND: [[f64; 2]; 4] = [[400.0, 300.0], [500.0, 300.0], [500.0, 400.0], [400.0, 400.0]];
+
+/// An 800 × 600 document with one pixel layer and `tool`, and no path.
+fn no_path(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#e02020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    crate::canvas::testing::open_fitted(&mut app);
+    app.ui.tool = tool;
+    app
+}
+
+/// [`no_path`] with two closed squares saved as "Path 1", which is targeted.
+fn setup(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = no_path(tool);
+    let path = json!({"subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]});
+    app.run("path.set", json!({"name": SAVED, "path": path})).unwrap();
+    app.ui.selected_path = Some(SAVED.into());
+    app
+}
+
+/// A drag pressed with `held`; the keys are let go before the button when `let_go`.
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], held: Modifiers, let_go: bool) {
+    press(app, from, held);
+    let mods = if let_go { Modifiers::NONE } else { held };
+    move_to(app, [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0], mods);
+    move_to(app, to, mods);
+    release(app, to, mods);
+}
+
+fn saved(app: &PhotocraftApp) -> Path {
+    app.session.active().unwrap().doc.paths.iter().find(|p| p.name == SAVED).unwrap().path.clone()
+}
+
+/// How far each anchor of the two squares is from where it started, to the hundredth of a pixel.
+fn moves(app: &PhotocraftApp) -> Vec<[f64; 2]> {
+    let path = saved(app);
+    let now = path.subpaths.iter().flat_map(|s| s.knots.iter().map(|k| [k.anchor.x, k.anchor.y]));
+    let round = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
+    now.zip(FIRST.into_iter().chain(SECOND)).map(|(a, b)| [round(a[0] - b[0]), round(a[1] - b[1])]).collect()
+}
+
+/// [`moves`] when the first square alone moved by `d`.
+fn first_moved(d: [f64; 2]) -> Vec<[f64; 2]> {
+    [[d; 4], [[0.0; 2]; 4]].concat()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+#[test]
+fn ctrl_alt_drag_on_a_segment_moves_its_whole_component_in_one_step() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        let before = steps(&app);
+        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+        assert_eq!(moves(&app), first_moved([30.0, 40.0]), "{tool:?}: the pressed component moved, the other stayed");
+        assert_eq!(steps(&app), before + 1, "{tool:?}: one History step");
+        assert_eq!(app.ui.tool, tool, "the tool stays selected");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(moves(&app), first_moved([0.0; 2]), "{tool:?}: one undo puts it back");
+    }
+}
+
+#[test]
+fn a_press_on_an_anchor_keeps_path_selection_after_the_keys_are_let_go() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        drag(&mut app, [100.0, 100.0], [130.0, 140.0], BOTH, true);
+        assert_eq!(moves(&app), first_moved([30.0, 40.0]), "{tool:?}: the press chose the tool of the drag");
+    }
+}
+
+#[test]
+fn ctrl_alone_still_moves_one_anchor_after_a_ctrl_alt_drag() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+        drag(&mut app, [130.0, 140.0], [120.0, 120.0], Modifiers::COMMAND, false);
+        let mut expected = first_moved([30.0, 40.0]);
+        expected[0] = [20.0, 20.0];
+        assert_eq!(moves(&app), expected, "{tool:?}: only the pressed anchor moved");
+    }
+}
+
+#[test]
+fn alt_pressed_during_a_ctrl_drag_does_not_move_the_component() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        press(&mut app, [100.0, 100.0], Modifiers::COMMAND);
+        move_to(&mut app, [110.0, 110.0], Modifiers::COMMAND);
+        move_to(&mut app, [120.0, 120.0], BOTH);
+        release(&mut app, [120.0, 120.0], BOTH);
+        assert_eq!(moves(&app)[1..], first_moved([0.0; 2])[1..], "{tool:?}: the other anchors stay");
+        assert_eq!(moves(&app)[0], [20.0, 20.0], "{tool:?}: the pressed anchor follows to the release");
+    }
+}
+
+#[test]
+fn ctrl_alt_drag_on_a_pixel_layer_without_a_path_changes_nothing() {
+    for tool in TOOLS {
+        let mut app = no_path(tool);
+        let (doc, before) = (app.session.active().unwrap().doc.clone(), steps(&app));
+        drag(&mut app, [300.0, 300.0], [350.0, 340.0], BOTH, false);
+        assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "{tool:?}: the document is untouched");
+        assert_eq!(steps(&app), before, "{tool:?}: no History step");
+        assert!(app.ui.pen.is_none(), "{tool:?}: no path was begun");
+    }
+}
+
+/// ⌘⌥ while a path is being drawn was not measured: it is not Path Selection, which would move the whole Work Path.
+#[test]
+fn ctrl_alt_on_a_path_being_drawn_leaves_its_other_anchors() {
+    let mut app = no_path(Tool::Pen);
+    for at in [[100.0, 100.0], [200.0, 100.0], [200.0, 200.0]] {
+        press(&mut app, at, Modifiers::NONE);
+        release(&mut app, at, Modifiers::NONE);
+    }
+    drag(&mut app, [100.0, 100.0], [130.0, 140.0], BOTH, false);
+    let work = app.session.active().unwrap().doc.work_path.clone().expect("the path drawn");
+    let last = work.subpaths[0].knots[2].anchor;
+    assert!((last.x - 200.0).abs() < 0.01 && (last.y - 200.0).abs() < 0.01, "the last anchor stays: {last:?}");
+}
+
+#[test]
+fn ctrl_alt_shows_the_solid_arrow_until_it_is_let_go() {
+    let solid = Some(Cursor::Painted(PaintedCursor::arrow(false)));
+    let mut h = harness(Tool::Pen);
+    h.state_mut()
+        .run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[60, 60], [160, 60], [160, 160], [60, 160]]}]}}))
+        .unwrap();
+    for tool in TOOLS {
+        h.state_mut().ui.tool = tool;
+        for (x, y) in [(110.0, 60.0), (300.0, 250.0)] {
+            let mut cursor = |mods| {
+                hover(&mut h, x, y, mods);
+                h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
+            };
+            assert_eq!(cursor(BOTH), solid, "{tool:?} at {x},{y}");
+            assert_ne!(cursor(Modifiers::NONE), solid, "{tool:?} at {x},{y}: the tool's own pointer again");
+        }
+    }
+}

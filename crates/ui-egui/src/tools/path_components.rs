@@ -48,7 +48,7 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
 /// The selected components: their path and the first subpath of each, in order. With Direct
 /// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
-/// tool (they show no selection, so they act on none).
+/// tool (they show no selection, so they act on none), except during a pen or anchor tool's ⌘⌥ drag.
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     let (r, path) = selection_target(app)?;
     let components = path.components();
@@ -62,10 +62,10 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>
 /// The path the component selection is on, when it may be acted on: the checks `selected` makes
 /// before it works out the components.
 fn selection_target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
-    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
+    let sel = &app.ui.direct_selection;
+    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !sel.temporary {
         return None;
     }
-    let sel = &app.ui.direct_selection;
     if !crate::direct_select::still_valid(app, sel) {
         return None;
     }
