@@ -57,6 +57,9 @@ fn a_drag_onto_another_floating_window_takes_the_colour_drawn_there_for_every_sa
         let options = &mut desktop.h.state_mut().ui.tool_options.eyedropper;
         options.source = source;
         options.size = SampleSize::ALL[SampleSize::ALL.len() - 1];
+        // The last drag scrolled A.
+        desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
+        desktop.steps(2);
         // A press averages a large box: only the drag's end matters here.
         let a = desktop.at(false, [250.0, 200.0]);
         let viewport = desktop.viewport(false);
@@ -112,6 +115,8 @@ fn a_release_before_the_other_windows_frame_arrives_takes_its_colour_when_it_doe
         let b = desktop.at(true, [150.0, 150.0]);
         let from_a = desktop.from_a(b);
         desktop.button(false, from_a, false);
+        // The tool host may hand the tool the release a pass after its move.
+        desktop.steps(2);
         near(desktop.h.state().session.tools.foreground, RED);
         if changed {
             desktop.h.state_mut().run("tools.setColors", json!({"foreground": "#112233"})).unwrap();
