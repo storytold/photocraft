@@ -8,7 +8,7 @@ use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
-use photocraft_geom::warp::{StyleWarp, Warp, WarpStyle};
+use photocraft_geom::warp::{StyleWarp, WarpStyle};
 
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
@@ -42,6 +42,16 @@ static GLYPHS: [StyleGlyph; 17] = [
     StyleGlyph(WarpStyle::Cylinder),
 ];
 
+/// The icon of `style`; Custom, whose shape is the user's, has none.
+pub(crate) fn style_icon(style: WarpStyle) -> Option<IconSpec<'static>> {
+    GLYPHS.iter().find(|g| g.0 == style).map(|glyph| IconSpec::glyph(glyph))
+}
+
+/// Whether `style` starts a group of Transform Warp's menu: the groups of Warp Text's, then Cylinder on its own.
+pub(crate) fn starts_transform_group(style: WarpStyle) -> bool {
+    GROUP_STARTS.contains(&style) || style == WarpStyle::Cylinder
+}
+
 /// The Cylinder icon's values over the unit box (left, bottom, right, top, both arcs' depths, wrap): arcs shallow enough
 /// to read as a can at icon size, and a wrap that leaves the grid's sides on its silhouettes.
 const CYLINDER: [f64; 7] = [0.0, 1.0, 0.8, 0.0, 0.3, 0.3, 0.5];
@@ -56,7 +66,7 @@ impl StyleGlyph {
         let unit = [0.0, 0.0, 1.0, 1.0];
         // Prepared once for the whole icon; None (no preset) leaves every point where it is.
         let warp = StyleWarp::new(self.0, 50.0, 0.0, 0.0, false, unit);
-        let cylinder = (self.0 == WarpStyle::Cylinder).then(|| Warp::cylinder(&CYLINDER, unit)).flatten();
+        let cylinder = (self.0 == WarpStyle::Cylinder).then(|| photocraft_geom::warp::Warp::cylinder(&CYLINDER, unit)).flatten();
         let map = |x: f64, y: f64| match (&cylinder, &warp) {
             (Some(cylinder), _) => cylinder.map(x, y),
             (None, Some(warp)) => warp.apply(x, y),
@@ -102,16 +112,6 @@ impl Glyph for StyleGlyph {
             painter.add(Shape::line(line.into_iter().map(at).collect(), stroke));
         }
     }
-}
-
-/// The icon of `style`; Custom, whose shape is the user's, has none.
-pub(crate) fn style_icon(style: WarpStyle) -> Option<IconSpec<'static>> {
-    GLYPHS.iter().find(|g| g.0 == style).map(|glyph| IconSpec::glyph(glyph))
-}
-
-/// Whether `style` starts a group of Transform Warp's menu: the groups of Warp Text's, then Cylinder on its own.
-pub(crate) fn starts_transform_group(style: WarpStyle) -> bool {
-    GROUP_STARTS.contains(&style) || style == WarpStyle::Cylinder
 }
 
 /// The Style row with an icon beside each option and a separator before each group.

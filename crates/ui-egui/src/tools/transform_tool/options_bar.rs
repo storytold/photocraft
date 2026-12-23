@@ -371,13 +371,9 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 /// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
 /// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
+    let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     // The icons and groups of the reference's menu, shared with Warp Text (#29007).
-    let entry = |s: WarpStyle| {
-        WarpStyleEntry::new(s.id(), s.label())
-            .preset(s.is_preset())
-            .icon(warp_text_styles::style_icon(s))
-            .starts_group(warp_text_styles::starts_transform_group(s))
-    };
+    let entry = |s: WarpStyle| entry(s).icon(warp_text_styles::style_icon(s)).starts_group(warp_text_styles::starts_transform_group(s));
     WarpStyle::all()
         .filter(|s| *s != WarpStyle::None)
         .map(|s| match s {
