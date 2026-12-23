@@ -735,6 +735,13 @@ pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: u
         }
         None => {}
     }
+    // A press on a chip that is let go anywhere else opens that chip's Color Picker too, as in the reference application
+    // (#27766). With the Eyedropper in hand that release was not measured and samples nothing.
+    if let Some(well) = out.released_away
+        && app.ui.tool != Tool::Eyedropper
+    {
+        chip_action(app, if well == Well::Secondary { "background" } else { "foreground" });
+    }
     if out.swap {
         chip_command(app, "tools.swapColors");
     }
@@ -758,6 +765,10 @@ mod toolbar_bitmap_swatch_tests;
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_swatch_drag_off_tests.rs"]
+mod toolbar_swatch_drag_off_tests;
 
 #[cfg(test)]
 #[path = "../screen_mode_button_shift_click_tests.rs"]
