@@ -93,14 +93,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
         let hint = t.hint_state();
-        let held_point = t.holds_reference_point();
         need_warp = apply_edits(t, &edits, now);
         t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
-        // A drag from the Move tool's controls shows a hidden reference point only while it lasts (#25467).
-        if held_point && !t.holds_reference_point() && t.session.reference_point() != settings.show_reference_point {
-            t.session.apply(TransformEdit::ReferencePoint(settings.show_reference_point), now);
-            ui.ctx().request_repaint();
-        }
         // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
         if t.hint_state() != hint {
             ui.ctx().request_repaint();

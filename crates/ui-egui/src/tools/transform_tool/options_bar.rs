@@ -38,7 +38,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(t) = app.ui.transform.as_mut() else { return };
     let reference_point = app.session.prefs().tools.show_reference_point;
     let now = ui.input(|i| i.time);
-    if t.session.reference_point() != reference_point && !t.holds_reference_point() {
+    if t.session.reference_point() != reference_point {
         t.session.apply(TransformEdit::ReferencePoint(reference_point), now);
     }
     let t = t.clone();

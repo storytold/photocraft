@@ -1,5 +1,5 @@
-//! #25467: the Move tool's transform controls draw the box and its handles without the reference point, until a drag
-//! from the box's centre takes hold of it. The whole window runs: the options bar takes part in the drag.
+//! #25467: the Move tool's transform controls draw and take the reference point only with the Show Reference Point
+//! preference on. The whole window runs: the options bar takes part in the drag.
 
 use egui::{Event, Modifiers, PointerButton, Shape};
 use egui_kittest::Harness;
@@ -14,8 +14,8 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 const CENTRE: [f64; 2] = [300.0, 275.0];
 const CORNER: [f64; 2] = [200.0, 200.0];
 
-/// A layer filled round [`CENTRE`] at 100 % with the Move tool's transform controls on, and the reference point's
-/// checkbox at `point`.
+/// A layer filled round [`CENTRE`] at 100 % with the Move tool's transform controls on, and the Show Reference
+/// Point preference at `point`.
 fn move_controls(point: bool) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -74,48 +74,58 @@ fn move_to(h: &mut AppHarness, at: [f64; 2]) {
     h.run_steps(3);
 }
 
-fn pivot(h: &AppHarness) -> [f64; 2] {
-    let pivot = h.state().ui.transform.as_ref().expect("Free Transform is open").session.pivot();
-    [pivot.x, pivot.y]
-}
-
-/// The point appears under a drag from the centre, follows it to the end, and afterwards shows as the checkbox says.
-#[test]
-fn the_controls_draw_no_reference_point_and_a_centre_drag_still_moves_it() {
-    for point in [false, true] {
-        let mut h = move_controls(point);
-        assert!(marks_at(&h, CORNER) > 0, "the corner handle is drawn");
-        assert_eq!(marks_at(&h, CENTRE), 0, "checkbox {point}: no reference point before the first press");
-
-        move_to(&mut h, CENTRE);
-        button(&mut h, CENTRE, true);
-        let mut to = CENTRE;
-        for _ in 0..5 {
-            to = [to[0] + 10.0, to[1] + 6.0];
-            move_to(&mut h, to);
-        }
-        assert!(marks_at(&h, to) > 0, "checkbox {point}: the dragged point is drawn");
-        button(&mut h, to, false);
-        let at = pivot(&h);
-        assert!((at[0] - to[0]).abs() <= 1.0 && (at[1] - to[1]).abs() <= 1.0, "checkbox {point}: the point follows the whole drag: {at:?}");
-        assert_eq!(marks_at(&h, to) > 0, point, "checkbox {point}: the session's point after the release");
-
-        h.key_press(egui::Key::Escape);
-        h.run_steps(6);
-        assert!(h.state().ui.transform.is_none(), "one Escape closes the session");
-        assert_eq!(marks_at(&h, CENTRE), 0, "checkbox {point}: the controls are back without the point");
+/// Drags from the box's centre by (50, 30) in steps and returns where the drag ended.
+fn drag_the_centre(h: &mut AppHarness) -> [f64; 2] {
+    move_to(h, CENTRE);
+    button(h, CENTRE, true);
+    let mut to = CENTRE;
+    for _ in 0..5 {
+        to = [to[0] + 10.0, to[1] + 6.0];
+        move_to(h, to);
     }
+    button(h, to, false);
+    to
 }
 
-/// A session opened from a corner handle shows the reference point as the options bar's checkbox says.
+fn layer_bounds(h: &AppHarness) -> photocraft_geom::Rect {
+    let st = h.state().session.active().unwrap();
+    photocraft_engine::transform_cmds::transform_bounds(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+}
+
 #[test]
-fn a_session_opened_from_the_controls_follows_the_reference_point_checkbox() {
-    for point in [false, true] {
-        let mut h = move_controls(point);
-        move_to(&mut h, CORNER);
-        button(&mut h, CORNER, true);
-        button(&mut h, CORNER, false);
-        assert!(h.state().ui.transform.is_some(), "a corner click opens Free Transform");
-        assert_eq!(marks_at(&h, CENTRE) > 0, point, "checkbox {point}: the session's point");
+fn with_the_preference_off_no_point_is_drawn_and_a_centre_drag_moves_the_layer() {
+    let mut h = move_controls(false);
+    let before = layer_bounds(&h);
+    assert!(marks_at(&h, CORNER) > 0, "the corner handle is drawn");
+    assert_eq!(marks_at(&h, CENTRE), 0, "no reference point");
+    drag_the_centre(&mut h);
+    assert!(h.state().ui.transform.is_none(), "no Free Transform");
+    assert_eq!(layer_bounds(&h), before.translate(50, 30), "the layer moves with the drag");
+}
+
+#[test]
+fn with_the_preference_on_a_centre_drag_moves_the_drawn_point_to_its_end() {
+    let mut h = move_controls(true);
+    let before = layer_bounds(&h);
+    assert!(marks_at(&h, CENTRE) > 0, "the reference point is drawn");
+    let to = drag_the_centre(&mut h);
+    let pivot = h.state().ui.transform.as_ref().expect("the drag opens Free Transform").session.pivot();
+    assert!((pivot.x - to[0]).abs() <= 1.0 && (pivot.y - to[1]).abs() <= 1.0, "the point follows the whole drag: {pivot:?}");
+    assert!(marks_at(&h, to) > 0, "and stays drawn after the release");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert!(h.state().ui.transform.is_none(), "Escape closes the session");
+    assert_eq!(layer_bounds(&h), before, "the layer stays where it was");
+    assert!(marks_at(&h, CENTRE) > 0, "the point is back at the centre");
+}
+
+/// The canvas is kept between frames, so a change of the preference alone has to run it again.
+#[test]
+fn a_change_of_the_preference_shows_at_once() {
+    let mut h = move_controls(false);
+    for point in [true, false] {
+        h.state_mut().run("prefs.set", json!({"path": "tools.showReferencePoint", "value": point})).unwrap();
+        h.run_steps(4);
+        assert_eq!(marks_at(&h, CENTRE) > 0, point, "preference {point}");
     }
 }

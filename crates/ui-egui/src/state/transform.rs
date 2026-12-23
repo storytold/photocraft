@@ -211,12 +211,6 @@ impl FreeTransform {
         self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
     }
 
-    /// Whether the canvas's open press holds the reference point. It then stays shown whatever the setting says: the
-    /// box drops the press of a point that is hidden under it.
-    pub(crate) fn holds_reference_point(&self) -> bool {
-        matches!(self.drag, Some((BoxPart::Pivot, _)))
-    }
-
     /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
     /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
     /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
