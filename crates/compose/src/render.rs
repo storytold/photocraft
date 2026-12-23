@@ -132,21 +132,28 @@ struct HazeMemo {
     colours: HazeByLayer,
 }
 static HAZE_MEMO: std::sync::Mutex<Option<HazeMemo>> = std::sync::Mutex::new(None);
-/// How often [`retain_haze`] ran; read and changed under the lock of [`HAZE_MEMO`]. A render that
-/// was finding its colours meanwhile doesn't keep them: its document may be the closed one.
+/// How often a document was forgotten ([`forget_haze`]) or a remembered value dropped
+/// ([`retain_haze`]); read and changed under the lock of [`HAZE_MEMO`]. A render that was finding
+/// its colours meanwhile doesn't keep them: its document may be the closed one. A [`retain_haze`]
+/// that drops nothing doesn't count, so the per-pass prune leaves the renders of open documents be.
 static HAZE_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Drops the remembered haze colours (and the document copy that goes with them) when they are
-/// of document `doc`, closed or replaced.
+/// of document `doc`, closed or replaced. A render of `doc` that is finding its colours now
+/// doesn't keep them either.
 pub fn forget_haze(doc: photocraft_doc::DocId) {
-    retain_haze(|d| d != doc);
+    let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if memo.as_ref().is_some_and(|m| m.key.id == doc) {
+        *memo = None;
+    }
 }
 
 /// Drops the remembered haze colours unless they are of a document `keep` accepts (the open ones).
 pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
     let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if memo.as_ref().is_some_and(|m| !keep(m.key.id)) {
+        HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *memo = None;
     }
 }
