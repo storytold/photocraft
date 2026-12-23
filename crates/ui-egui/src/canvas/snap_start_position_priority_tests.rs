@@ -21,7 +21,7 @@ fn drag_p(by: [f64; 2]) -> [i32; 2] {
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [500.0, 350.0];
+    app.ui.views[0].center = [180.0, 180.0];
     app.ui.views[0].clear_pending();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;

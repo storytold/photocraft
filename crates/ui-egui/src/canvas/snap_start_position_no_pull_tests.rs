@@ -19,7 +19,7 @@ fn drag(by: [f64; 2], smart_guides: bool) -> ([i32; 2], Vec<SnapLine>) {
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [500.0, 400.0];
+    app.ui.views[0].center = [700.0, 500.0];
     app.ui.views[0].clear_pending();
     app.run("layer.new.layer", json!({"name": "B"})).unwrap();
     app.run("select.rect", json!({"x": 600, "y": 400, "width": 150, "height": 120})).unwrap();
