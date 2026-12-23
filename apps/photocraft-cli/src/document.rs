@@ -401,21 +401,28 @@ mod cut_text_warning_tests {
     use super::*;
     use crate::test_support::{Invoke, invoke};
 
-    fn create_and_restyle(size: u32) -> Invoke {
+    const RED: &str = r##"{"color":"#ff0000"}"##;
+
+    fn create_and_restyle(size: u32, style: &str) -> Invoke {
         let params = json!({"text": "Enormous headline that cannot fit", "name": "Head", "box": [20, 20, 200, 80], "size": size}).to_string();
         let new = r#"{"width":640,"height":240}"#;
-        invoke(&["run", "--new", new, "--cmd", "type.create", "--params", &params, "--cmd", "type.setStyle", "--params", r##"{"color":"#ff0000"}"##])
+        invoke(&["run", "--new", new, "--cmd", "type.create", "--params", &params, "--cmd", "type.setStyle", "--params", style])
     }
 
     #[test]
-    fn run_warns_once_per_layer_whose_box_cuts_its_text() {
-        let Invoke { code, stdout, stderr } = create_and_restyle(70);
+    fn run_warns_about_a_cut_layer_again_only_when_the_numbers_change() {
+        let Invoke { code, stdout, stderr } = create_and_restyle(70, RED);
         assert_eq!(code, 0, "{stderr}");
         assert_eq!(stderr.matches("warning: type layer \"Head\"").count(), 1, "{stderr}");
         let created: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
         assert!(created["warnings"][0].as_str().unwrap().contains("Head"), "{created}");
 
-        let Invoke { code, stderr, .. } = create_and_restyle(12);
+        // A new size needs another height: the step that set it says so.
+        let Invoke { code, stderr, .. } = create_and_restyle(70, r#"{"size":60}"#);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stderr.matches("warning: type layer \"Head\"").count(), 2, "{stderr}");
+
+        let Invoke { code, stderr, .. } = create_and_restyle(12, RED);
         assert_eq!(code, 0, "{stderr}");
         assert!(!stderr.contains("Head"), "{stderr}");
     }

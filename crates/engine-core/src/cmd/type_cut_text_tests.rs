@@ -56,9 +56,27 @@ fn text_that_fits_and_point_text_report_nothing() {
     let mut s = session();
     assert_silent(&boxed(&mut s, 12, 80.0));
     assert_silent(&s.execute("type.info", json!({})).unwrap());
-    // Only a blank line is left over: no letter is missing.
-    assert_silent(&s.execute("type.create", json!({"text": "Hi\n\n\n\n", "box": [20, 20, 200, 30], "size": 20})).unwrap());
+    // Only blank lines or an invisible character are left over: no letter is missing.
+    for text in ["Hi\n\n\n\n", "Hi\n\u{200D}"] {
+        let created = s.execute("type.create", json!({"text": text, "box": [20, 20, 200, 30], "size": 20})).unwrap();
+        assert_silent(&created);
+        let lines = s.execute("type.info", json!({})).unwrap()["lines"].clone();
+        assert!(lines.as_array().unwrap().last().unwrap()["end"].as_u64().unwrap() < text.chars().count() as u64, "nothing left over: {lines}");
+    }
     assert_silent(&s.execute("type.create", json!({"text": HEADLINE, "x": 20, "y": 200, "size": 120})).unwrap());
+}
+
+/// Negative paragraph spacing moves the last line back over earlier ones; the box still has to reach the furthest.
+#[test]
+fn the_needed_size_covers_the_furthest_line_not_the_last() {
+    let mut s = session();
+    for (orientation, small, key) in [("vertical", [0.0, 0.0, 10.0, 200.0], "widthNeeded"), ("horizontal", [0.0, 0.0, 200.0, 10.0], "heightNeeded")] {
+        let text = json!({"text": "A\nB", "orientation": orientation, "box": small, "size": 40, "leading": 40, "spaceAfter": -60});
+        let cut = s.execute("type.create", text).unwrap()["textCut"].clone();
+        let mut enough = small;
+        enough[if orientation == "vertical" { 2 } else { 3 }] = cut[key].as_f64().unwrap();
+        assert_silent(&s.execute("type.edit", json!({"box": enough})).unwrap());
+    }
 }
 
 #[test]

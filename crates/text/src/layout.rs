@@ -25,7 +25,7 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
-mod lines;
+pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
 mod shaping;
