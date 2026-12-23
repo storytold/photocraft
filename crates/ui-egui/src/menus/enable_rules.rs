@@ -5,7 +5,7 @@
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
-use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, SampleType};
 
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
@@ -63,7 +63,8 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - several layers selected with a type layer among them: Select and Mask, Layer Via Cut, Fill,
 ///   Stroke, Content-Aware Fill, Delete and Fill Selection and the filters;
 /// - a type layer or smart object: Free Transform;
-/// - a single shape layer that is visible and unlocked: Free Transform (#27744);
+/// - a single shape layer that is shown (it and its groups visible) and unlocked (no lock of its own
+///   or of a group), in an RGB 8 bit document: Free Transform (#27744);
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
@@ -71,8 +72,9 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
 ///
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
-/// measured keep their state: several pixel or shape layers, a hidden or locked shape layer, a lock
-/// or visibility held by a group, hidden type, smart or adjustment layers, and the menu bar.
+/// measured keep their state: several pixel or shape layers, a hidden or locked shape layer (also
+/// through a group), a shape layer in another colour mode or bit depth, a lock or visibility held by
+/// a group for other layer kinds, hidden type, smart or adjustment layers, and the menu bar.
 pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     const ROWS: [&str; 8] = [
         "select.selectAndMask",
@@ -107,7 +109,14 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) 
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
-        LayerContent::Shape(_) => id == "edit.freeTransform" && selected.len() == 1 && layer.visible && layer.locks == Default::default(),
+        LayerContent::Shape(_) => {
+            id == "edit.freeTransform"
+                && selected.len() == 1
+                && st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == SampleType::U8
+                && st.doc.path_of(layer.id).is_some_and(|p| st.doc.shown_at(&p))
+                && st.doc.effective_locks(layer.id) == Default::default()
+        }
         _ => false,
     }
 }
