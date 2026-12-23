@@ -16,6 +16,16 @@ fn zoom_label_uses_the_regions_decimal_separator() {
 }
 
 #[test]
+fn whole_and_fractional_zooms_use_the_same_digits() {
+    let i18n = crate::i18n::framework_i18n_in_number_region("ar-EG");
+    i18n.set_region(&craft::i18n::Region::from_tag("ar-EG"), craft::i18n::Digits::Locale);
+    for pct in [100.0, 66.7, 1600.0] {
+        let zoom = fmt_zoom(&i18n, pct);
+        assert!(!zoom.chars().any(|c| c.is_ascii_digit()), "{pct}: {zoom}");
+    }
+}
+
+#[test]
 fn tab_title_writes_the_zoom_as_the_system_region_does() {
     // The title and the expected zoom both read the shared number format, which another test sets for its own run.
     let _format = crate::i18n::lock_shared_number_format();

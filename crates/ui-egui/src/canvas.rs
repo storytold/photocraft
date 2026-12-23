@@ -152,9 +152,10 @@ pub struct CanvasCache {
     pub on_gpu: bool,
 }
 
-/// Zoom label: "100", or one decimal with the number region's separator ("33.3", "33,3").
+/// Zoom label in the number region's digits: "100", or one decimal with the region's separator ("33.3", "33,3").
 pub fn fmt_zoom(i18n: &craft::i18n::I18n, pct: f32) -> String {
-    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { i18n.format().number_ungrouped(f64::from(pct), 1) }
+    let decimals = if (pct - pct.round()).abs() < 0.05 { 0 } else { 1 };
+    i18n.format().number_ungrouped(f64::from(pct), decimals)
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
