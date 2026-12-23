@@ -151,6 +151,27 @@ fn a_masked_groups_own_effects_follow_the_mask() {
     }
 }
 
+/// A filtered Smart Object shown in a moving group while the box is open is drawn without its filters,
+/// also when the group is composited for the effects of the masked group around it.
+#[test]
+fn a_smart_object_shown_in_a_styled_masked_group_has_no_filters() {
+    let (mut app, id) = document("smart object");
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 6.0})).unwrap();
+    let inner = group(&mut app, |_| {});
+    let outer = group(&mut app, |g| g.mask = Some(hiding(Rect::new(150, 0, 200, 160))));
+    app.session.execute("layer.select", json!({ "layer": outer.0 })).unwrap();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "color": "#ff0000", "position": "outside"})).unwrap();
+    app.session.execute("layer.select", json!({ "layer": inner.0 })).unwrap();
+    edit(&mut app, |doc| doc.layer_mut(id).unwrap().visible = false);
+    open_box(&mut app);
+    edit(&mut app, |doc| doc.layer_mut(id).unwrap().visible = true);
+    follow_edits(&mut app);
+    let shown = preview_points(&mut app, 1.0, &[(31, 85)]);
+    let blurred = document_at(&app, 31, 85);
+    assert!(shown[0][2] > 250 && shown[0][0] < 5, "the object's edge is sharp: {shown:?}");
+    assert!(blurred[0] > 20, "the document's is blurred: {blurred:?}");
+}
+
 /// A mask that is off hides nothing; switched on while the box is open, it hides again.
 #[test]
 fn a_disabled_mask_hides_nothing_until_it_is_switched_on() {
