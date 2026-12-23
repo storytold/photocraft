@@ -123,11 +123,8 @@ impl Spot<'_> {
     /// applied, all ones when a mask is disabled.
     fn mask(&self, l: &Layer) -> f32 {
         // The compositor's feathered mask ends at the canvas; past it the masks count unblurred.
-        if !self.off_canvas
-            && photocraft_compose::masks::has_feather(l)
-            && let Some(m) = photocraft_compose::masks::combined_mask(l, self.doc.bounds())
-        {
-            return m.sample_channel(self.x, self.y, 0);
+        if !self.off_canvas && photocraft_compose::masks::has_feather(l) {
+            return photocraft_compose::masks::feathered_value_at(l, self.doc.bounds(), self.x, self.y);
         }
         let pixel = l.mask.as_ref().map_or(1.0, |m| m.value(self.x, self.y));
         match &l.vector_mask {
