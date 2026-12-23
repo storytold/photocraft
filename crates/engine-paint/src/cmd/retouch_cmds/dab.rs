@@ -1073,11 +1073,17 @@ pub struct LiveDab {
     /// #12682, #12665), so its points keep the time the canvas gave them.
     airbrush: bool,
     point_bounds: PointBounds,
-    /// The rendered extent so far and the plain generator it comes from, for Color Replacement: its
-    /// commit refuses a stroke by that extent (`reject_huge_extent`), so the preview does too.
+    /// The rendered extent so far and the plain generator it comes from, when the pen's
+    /// tilt can stretch the dabs ([`commit_reads_tilt`]): the commit refuses a stroke by that
+    /// extent (`reject_huge_extent`), so the preview does too.
     extent: Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
     /// Keeps point timestamps (`timed_points`): Dodge Airbrush and Smudge with Spacing off.
     timed: bool,
+}
+
+/// Whether the commit of `cmd` reads the pen's tilt from its points, so its preview must too.
+fn commit_reads_tilt(cmd: &str) -> bool {
+    matches!(cmd, "paint.colorReplacement" | "paint.backgroundEraser")
 }
 
 impl LiveDab {
@@ -1213,7 +1219,7 @@ impl LiveDab {
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
             point_bounds: PointBounds::EMPTY,
-            extent: (cmd == "paint.colorReplacement").then(|| (photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0), Rect::EMPTY)),
+            extent: commit_reads_tilt(cmd).then(|| (photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0), Rect::EMPTY)),
             timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
@@ -1293,7 +1299,8 @@ impl LiveDab {
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// The position and pressure of `pts` are used, and - for a Dodge or Burn stroke with Airbrush
     /// build-up on (#12682, #12665) or Smudge with Spacing off (#23527) - their times. Color
-    /// Replacement also takes the tilt, as its commit does; no other stroke does, and none the rotation.
+    /// Replacement and the Background Eraser also take the tilt, as their commits do; no other
+    /// stroke does, and none the rotation.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1321,8 +1328,7 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        // Color Replacement's commit reads the tilt of its points, so its preview keeps it too.
-        let keeps_tilt = self.cmd == "paint.colorReplacement";
+        let keeps_tilt = commit_reads_tilt(&self.cmd);
         // Keep each point's time only for commands that parse times (`self.timed`), so live
         // previews and commits agree for every `LiveDab` caller (#12682, #23527).
         let pts: Vec<_> = pts

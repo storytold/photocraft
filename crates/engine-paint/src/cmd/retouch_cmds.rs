@@ -599,7 +599,7 @@ mod tests;
 mod heal_ignore_adjustments_tests;
 
 #[cfg(test)]
-mod color_replacement_tilt_tests;
+mod live_dab_tilt_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
