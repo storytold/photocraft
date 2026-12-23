@@ -158,6 +158,22 @@ fn a_call_that_names_a_layer_is_judged_on_that_layer() {
     assert_eq!(history_len(&app), steps + 2, "nothing else changed");
 }
 
+/// #28115: a flip that names its target is judged on that target, not on the Channels panel's.
+#[test]
+fn a_flip_that_names_an_alpha_channel_runs_over_a_hidden_layer() {
+    let mut app = app_with_pixel_layer();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    let steps = history_len(&app);
+    let flip = |target: Value| json!({"id": "edit.transform.flipHorizontal", "params": {"target": target}});
+    control(&mut app, "ui.menu.invoke", flip(json!({"channel": 0}))).unwrap();
+    assert_eq!(history_len(&app), steps + 1, "the alpha channel turned");
+    let err = control(&mut app, "ui.menu.invoke", flip(json!("pixels"))).expect_err("the hidden layer's pixels");
+    assert!(err.contains("hidden"), "{err}");
+    assert_eq!(history_len(&app), steps + 1, "the hidden layer did not");
+}
+
 #[test]
 fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them() {
     let mut app = app_with_smart_object();

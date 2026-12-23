@@ -278,15 +278,20 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
 }
 
 /// [`hidden_layer_blocks`] for a call with `params`: one that names the `layer` it works on is judged on that layer,
-/// not the active one (#28115). The engine judges a named flip, rotation or warp itself, with its target. The items
-/// that open a box take no layer and always open on the active one.
+/// not the active one (#28115). The engine judges a warp that names its layer, and a flip or rotation that names its
+/// layer or its `target` (an alpha channel turns instead of the hidden layer). The items that open a box take neither
+/// and always open on the active layer.
 fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
-    let names_layer =
-        params.get("layer").is_some_and(|l| !l.is_null()) && photocraft_engine::commands::find(id).is_some_and(|spec| spec.params.contains("\"layer\":id"));
+    let given = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
+    let preset = crate::transform_tool::preset_for_command(id).is_some();
+    if preset && (given("layer") || given("target")) {
+        return false;
+    }
+    let names_layer = given("layer") && photocraft_engine::commands::find(id).is_some_and(|spec| spec.params.contains("\"layer\":id"));
     if !names_layer {
         return hidden_layer_blocks(app, id);
     }
-    if id == "edit.transform.warp" || crate::transform_tool::preset_for_command(id).is_some() {
+    if id == "edit.transform.warp" {
         return false;
     }
     let named = photocraft_engine::cmd::explicit_layer(&app.session, params).ok().flatten();
