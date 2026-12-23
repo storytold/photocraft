@@ -238,8 +238,15 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
     let stem = sanitize_stem(stem_src);
     let path = store_profile(&dir, &profile_dirs(), &stem, bytes)?;
     invalidate_cache();
-    let description = if parsed.description.trim().is_empty() { stem } else { parsed.description.trim().to_string() };
-    Ok(InstalledProfile { path: path.to_string_lossy().into_owned(), description, class: parsed.class, color_space: parsed.color_space })
+    let path = path.to_string_lossy().into_owned();
+    // Without a description the listing labels a file by its own stem, which differs from `stem`
+    // when an identical profile was reused under another name.
+    let description = if parsed.description.trim().is_empty() {
+        Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem)
+    } else {
+        parsed.description.trim().to_string()
+    };
+    Ok(InstalledProfile { path, description, class: parsed.class, color_space: parsed.color_space })
 }
 
 fn import_err(msg: impl Into<String>) -> EngineError {
@@ -304,9 +311,12 @@ fn store_profile(dir: &Path, installed: &[PathBuf], stem: &str, bytes: &[u8]) ->
     for d in installed {
         collect(d, 0, &mut files);
     }
-    // Sizes first, so only possible matches are read. An unreadable file is passed over.
+    // Sizes first, so only possible matches are read. An unreadable file is passed over, and so is
+    // one whose path is not valid Unicode: the reply names the path as text, which would then
+    // name another file.
     let same = files.into_iter().find(|f| {
-        std::fs::metadata(f).is_ok_and(|m| m.len() == bytes.len() as u64)
+        f.to_str().is_some()
+            && std::fs::metadata(f).is_ok_and(|m| m.len() == bytes.len() as u64)
             && photocraft_format::read_file_limited(f, MAX_BYTES).is_ok_and(|existing| existing == bytes)
     });
     if let Some(path) = same {
