@@ -37,12 +37,12 @@ fn rgb_32_bit_writes_the_plain_difference() {
 #[test]
 fn leaving_quick_mask_with_values_below_zero_gives_a_valid_selection() {
     let mut s = session("rgb", 32);
+    // The mask is 1 on the selected right half and 0 on the left, so the left goes below zero.
+    s.execute("select.rect", json!({"x": 8, "y": 0, "width": 8, "height": 16})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("edit.fill", color(0.5, "normal")).unwrap();
-    // White on the right half, so that something stays selected after the subtraction.
-    let q = s.active_mut().unwrap().doc.quick_mask.as_mut().unwrap();
-    q.surface.fill_rect(photocraft_geom::Rect::new(8, 0, 16, 16), &[1.0]);
     s.execute("edit.fill", color(SOURCE, "subtract")).unwrap();
+    let left = s.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.sample_channel(4, 8, 0);
+    assert!(left < -0.7, "{left}");
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     let sel = s.active().unwrap().doc.selection.as_ref().expect("the right half stays selected");
     assert_eq!(sel.sample_channel(4, 8, 0), 0.0, "below zero selects nothing");
