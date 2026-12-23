@@ -1512,7 +1512,7 @@ fn active_pixels(s: &Session) -> (Rect, Vec<f32>) {
 
 #[test]
 fn the_bicubic_variants_scale_integer_pixels_with_their_own_filters() {
-    // 32-bit RGB draws every smooth method as Bilinear (`transform_float_bilinear_tests`).
+    // 32-bit RGB and Grayscale draw every smooth method as Bilinear (`transform_float_bilinear_tests`).
     for depth in [8, 16] {
         let run = |interp: &str| {
             let mut s = session_depth(depth);
