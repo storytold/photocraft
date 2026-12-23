@@ -197,6 +197,9 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
+    if app.ui.panels.context_task_bar {
+        crate::tools::selection_task_bar::cache_selection_bounds(app);
+    }
     let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
