@@ -665,6 +665,11 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
 fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
     if !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
         photocraft_engine::check_command_parameter_keys(id, &params)?;
+        // The engine's run would clear an earlier error from the status bar on success; this one is as much a success.
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
         return Ok(Value::Null);
     }
     app.run_typed(id, params)

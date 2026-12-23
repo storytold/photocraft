@@ -73,6 +73,17 @@ fn a_request_with_undocumented_parameters_is_refused_while_two_layers_are_select
     assert!(!crate::panel_docking::is_front(&app, "properties"), "Properties stays closed");
 }
 
+#[test]
+fn showing_properties_for_two_selected_layers_clears_an_earlier_error_from_the_status_bar() {
+    let (mut app, [solid, gradient, _]) = app();
+    select_both(&mut app, solid, gradient);
+    app.ui.status = "An earlier command failed".into();
+    app.ui.status_error = true;
+    double_click(&mut app, gradient);
+    assert!(crate::panel_docking::is_front(&app, "properties"), "a Gradient fill shows Properties");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
 /// The name's menu has no Edit Adjustment... for several layers, the thumbnail's has.
 #[test]
 fn edit_adjustment_with_two_layers_selected_works_as_before() {
