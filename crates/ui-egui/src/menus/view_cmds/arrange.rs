@@ -264,6 +264,7 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         cascade_floating(app);
         return Ok(json!({"arrange": k}));
     }
+    let before_tile = matches!(command, ArrangeCommands::Tile).then(|| sizes_before_tile(app));
     let mut space = space(app);
     if matches!(command, ArrangeCommands::FloatInWindow)
         && let Some(idx) = app.session.active_index()
@@ -293,16 +294,15 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
         space = space.n_up_in_pane_order();
     }
-    let before_tile = matches!(command, ArrangeCommands::Tile).then(|| sizes_before_tile(app));
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
-    if let Some(before) = before_tile {
-        remember_tiled(app, &before);
-    }
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
         place_windows(app, FLOAT_ALL_STEP, true, |_| true);
     }
     if matches!(command, ArrangeCommands::FloatInWindow) {
         show_last_tab(app);
+    }
+    if let Some(before) = before_tile {
+        remember_tiled(app, &before);
     }
     crate::canvas::document_area::apply_arranged(app, arranged);
     match arranged {
