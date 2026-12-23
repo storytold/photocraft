@@ -7,7 +7,6 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, ShellWords, Title, TitleBar, Wrapped};
@@ -548,13 +547,62 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
         let Some(at) = group.documents.iter().position(|k| *k == key) else { continue };
         group.documents.remove(at);
         if group.shown == Some(key) {
-            group.shown = group.documents.get(at).or_else(|| at.checked_sub(1).and_then(|before| group.documents.get(before))).copied();
+            group.shown = next_shown(&group.documents, at);
         }
     }
     windows.docked.retain(|group| !group.documents.is_empty());
     windows.floating.retain(|(group, _)| !group.documents.is_empty());
     app.ui.extra_views.remove(key);
     true
+}
+
+/// The view a group shows after the view at `at` left its `documents`: the one that took its place, else the one before.
+fn next_shown(documents: &[ViewKey], at: usize) -> Option<ViewKey> {
+    documents.get(at).or_else(|| at.checked_sub(1).and_then(|before| documents.get(before))).copied()
+}
+
+/// Whether the floating window `window` holds the keyboard. The command may come from the main window's menu, which
+/// holds the keyboard then. A window drawn inside the main one has no focus of its own.
+fn window_holds_keyboard(app: &PhotocraftApp, window: u64) -> bool {
+    let host = WindowHost::of(app.ctx());
+    host.viewport_of(window_id(window)).and_then(|viewport| host.facts(viewport)).is_none_or(|facts| facts.focused)
+}
+
+/// Whether [`close_active_view`] would make another document active: the active view is one of two of its document, in
+/// a floating window that holds the keyboard and then shows a view of a different document.
+pub(crate) fn close_hands_over_to_another_document(app: &PhotocraftApp) -> bool {
+    let Some(key) = active_key(app) else { return false };
+    if views_of(app, key.doc).len() < 2 {
+        return false;
+    }
+    let Some((group, _)) = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&key)) else { return false };
+    let mut documents = group.documents.clone();
+    let Some(at) = documents.iter().position(|k| *k == key) else { return false };
+    documents.remove(at);
+    let shown = if group.shown == Some(key) { next_shown(&documents, at) } else { group.shown };
+    shown.or_else(|| documents.first().copied()).is_some_and(|shown| shown.doc != key.doc) && window_holds_keyboard(app, group.id)
+}
+
+/// File > Close and its shortcut on the active view: closes it when its document has another view ([`close_view`]), and
+/// a floating window of tabs that stays then activates the view it shows, as after its tab's close button. `false`
+/// (nothing changes) when the document has no other view.
+pub(crate) fn close_active_view(app: &mut PhotocraftApp) -> bool {
+    let Some(key) = active_key(app) else { return false };
+    let window = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&key)).map(|(group, _)| group.id);
+    if !close_view(app, key) {
+        return false;
+    }
+    if let Some(window) = window {
+        let focused = window_holds_keyboard(app, window);
+        activate_shown(app, window, focused, None);
+    }
+    true
+}
+
+/// Whether a pending Perspective Crop quad keeps the active view open against [`close_active_view`]: its document has
+/// another view, and the tab's close button would keep it too.
+pub(crate) fn perspective_crop_keeps_active_view(app: &PhotocraftApp) -> bool {
+    active_key(app).is_some_and(|key| views_of(app, key.doc).len() > 1 && super::tabs::perspective_crop_keeps(app, key))
 }
 
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
@@ -806,6 +854,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let title = bar_title.shown(&Env::of(ui).words::<ShellWords>());
         let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            app.framework.windows.note_document(ui);
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -849,9 +898,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             {
                 // The commands routed here by the menu bar or a shortcut ordinarily run inside the canvas.
                 // Put them after the app's queued requests so the window can honor the same final command.
-                let chain = CommandChain::default();
-                while let Some((command, _)) = take_around::<ViewCommands>(ui.ctx(), host.canvas_id(), &chain) {
-                    view.request(command);
+                if super::document_display::queue_routed_commands(ui.ctx(), host.canvas_id(), &mut view) {
                     fit_or_fill = asked_fit_or_fill(&view);
                 }
             }

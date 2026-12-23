@@ -47,7 +47,8 @@ pub use begin::{
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
 pub(crate) use commit::{
-    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset, unsaved_transform,
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
+    transform_document, unsaved_transform,
 };
 pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -626,6 +627,9 @@ mod background_selection_preview_tests;
 
 #[cfg(test)]
 mod locked_alert_text_tests;
+
+#[cfg(test)]
+mod warp_position_lock_selection_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;
