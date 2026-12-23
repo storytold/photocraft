@@ -60,6 +60,7 @@ mod clipping_semantics;
 mod close_document;
 mod cmyk_flatten_profile;
 mod collapse_all_groups_history;
+mod color_balance_layer_sticky_pl;
 mod command_lookup;
 mod content_aware_fill_atn;
 mod content_aware_fill_options;
