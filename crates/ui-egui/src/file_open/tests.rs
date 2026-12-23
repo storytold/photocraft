@@ -2164,9 +2164,9 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 }
 
 /// File > Open as Smart Object... runs each file as a tracked background job like File > Open
-/// does: a tab per file, the documents landing in name order, untitled, failures reported.
+/// does: a tab per file, the documents landing in the order picked (#28779), untitled, failures reported.
 #[test]
-fn open_as_smart_object_opens_in_the_background_in_name_order() {
+fn open_as_smart_object_opens_in_the_background_in_the_order_picked() {
     let ctx = egui::Context::default();
     let (dir, paths) = files("open-as-so-bg", &["two.png", "one.png", "bad.png"], &png_bytes(8, 6));
     std::fs::write(&paths[2], b"not an image").unwrap();
@@ -2179,7 +2179,7 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     assert!(app.session.documents().is_empty(), "nothing is on the UI thread's critical path");
 
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
-    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
+    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["two-1", "one-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
     assert_eq!(
         open_error_messages(&app),
