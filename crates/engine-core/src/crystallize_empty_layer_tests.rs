@@ -155,8 +155,9 @@ fn a_refused_call_leaves_the_floating_piece_and_the_history_alone() {
     }
 }
 
-/// Some imported backgrounds are opaque by default, and only the canvas tells whether they are empty. With all of the
-/// canvas in a piece beside it, the layer is empty only after the drop: the refusal takes the drop back.
+/// The layer can be empty only after the drop when the drop loses its piece, as when the tiles it needs can't be
+/// allocated: the refusal takes the drop back and the piece floats again. The piece is swapped for one cut from an
+/// erased copy of the layer, which holds nothing, to stand in for that failure.
 #[test]
 fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
     for start_job in [false, true] {
@@ -171,7 +172,37 @@ fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("select.all", json!({})).unwrap();
         s.execute("select.float", json!({"dx": 40})).unwrap();
+        let st = s.active().unwrap();
+        let mut erased = (*st.doc).clone();
+        let canvas = erased.bounds();
+        erased.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.0; 4]);
+        let lost = crate::float_cmds::CutParts::new(&erased, painted, false, [1.0; 4], false).unwrap();
+        s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(lost);
         refused_while_floating(&mut s, json!({"cellSize": 5}), start_job);
+    }
+}
+
+/// Some imported backgrounds are opaque by default. Moving all of the canvas into a piece beside it leaves the canvas
+/// clear and the paint beside it, which is not an empty layer: the drop happens and the filter runs, as a command and as
+/// a background job.
+#[test]
+fn a_piece_dropped_beside_the_canvas_on_an_opaque_default_layer_still_runs() {
+    for start_job in [false, true] {
+        let (mut s, painted, _) = session();
+        s.edit("an imported background", |doc, _| {
+            let mut surface = Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+            surface.fill_rect(doc.bounds(), &[0.8, 0.2, 0.1, 1.0]);
+            *doc.layer_mut(painted).unwrap().surface_mut().unwrap() = surface;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.float", json!({"dx": 40})).unwrap();
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a piece floats");
+        let call = json!({"cellSize": 5});
+        if start_job { s.start(CRYSTALLIZE, call).map(drop) } else { s.execute(CRYSTALLIZE, call).map(drop) }.expect("paint beside the canvas is not empty");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "the piece dropped");
     }
 }
 
@@ -179,6 +210,27 @@ fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
 fn a_layer_with_pixels_only_outside_the_canvas_runs() {
     let (mut s, _, empty) = session();
     s.edit("off canvas", |doc, _| {
+        doc.layer_mut(empty).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 50, 50), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    runs(&mut s, json!({"cellSize": 5}));
+}
+
+/// An opaque default shows wherever nothing is stored, but a layer erased over the canvas still runs when it has paint
+/// beside the canvas; the default colour there is only fill.
+#[test]
+fn an_opaque_default_layer_with_pixels_only_outside_the_canvas_runs() {
+    let (mut s, _, empty) = session();
+    s.edit("erased, with paint beside the canvas", |doc, _| {
+        let mut surface = Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+        surface.fill_rect(doc.bounds(), &[0.0; 4]);
+        *doc.layer_mut(empty).unwrap().surface_mut().unwrap() = surface;
+        Ok(())
+    })
+    .unwrap();
+    refused(&mut s, CRYSTALLIZE, json!({"cellSize": 5}));
+    s.edit("paint beside the canvas", |doc, _| {
         doc.layer_mut(empty).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 50, 50), &[0.8, 0.2, 0.1, 1.0]);
         Ok(())
     })
