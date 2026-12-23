@@ -144,6 +144,8 @@ pub(crate) struct PrefsDialog {
     saved_rev: u64,
     /// The language the document's labels are in: the draft's language, which previews before Apply.
     labels: Lang,
+    /// The app's own language, whose rules the window's search matches and sorts by whatever the draft previews.
+    host_lang: Lang,
     /// Cached framework words for that same draft language, including the footer and window title.
     words: Arc<Words>,
     /// What the custom rows read from the app, as of the last `feed`.
@@ -180,10 +182,10 @@ impl PrefsDialog {
         }
     }
 
-    /// Every setting the search text matches, as the search's results panel lists them.
+    /// Every setting the search text matches, in the order the search's results panel lists them.
     fn results(&self) -> Vec<Suggestion> {
         let Some(doc) = self.doc.as_ref().filter(|_| !self.state.search.trim().is_empty()) else { return Vec::new() };
-        let code = crate::i18n::framework_i18n().code(self.labels);
+        let code = crate::i18n::framework_i18n().code(self.host_lang);
         let collator = Collator::new(code);
         results(&doc.pages(), &Matcher::new(&Folder::new(code), self.state.search.trim()), |a, b| collator.compare(a, b))
     }
@@ -209,6 +211,7 @@ impl PrefsDialog {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
+        self.host_lang = host.lang();
         // The draft's language previews inside the window; the main window keeps the committed one.
         let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
@@ -418,6 +421,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         state,
         saved_rev,
         labels: host.lang(),
+        host_lang: host.lang(),
         words,
         custom,
         pick: None,

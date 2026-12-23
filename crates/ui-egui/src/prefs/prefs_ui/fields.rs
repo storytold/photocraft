@@ -906,7 +906,9 @@ const TOOLS_HELP: [(&str, &str); 21] = [
 
 /// English hover text of the General rows the window draws, which the search's results panel shows under their labels
 /// (#25898).
-const GENERAL_HELP: [(&str, &str); 8] = [
+const GENERAL_HELP: [(&str, &str); 11] = [
+    ("colorPicker", "Which color picker opens when you click a color: the system's or PhotoCraft's own."),
+    ("imageInterpolation", "How Image Size and transforms work out new pixels, unless you choose another way there."),
     ("autoShowHomeScreen", "Shows the Home screen whenever no document is open."),
     ("skipTransformWhenPlacing", "Places a file at once, without the transform box to size and turn it first."),
     ("useLegacyFreeTransform", "Dragging a corner handle scales freely, and Shift keeps the proportions; off, it is the other way round."),
@@ -914,6 +916,7 @@ const GENERAL_HELP: [(&str, &str); 8] = [
     ("exportClipboard", "Copied pixels can be pasted into other apps too."),
     ("resizeImageDuringPlace", "Fits a placed image that is larger than the document to the document's size."),
     ("alwaysCreateSmartObjectsWhenPlacing", "Placed files become Smart Objects; off, they become pixel layers."),
+    ("createNewLayerWhenBrushing", "Painting on a Smart Object or type layer goes into a new layer above it; off, PhotoCraft asks to rasterize it."),
     ("automaticallyCheckUpdates", "Looks for a newer release once each time PhotoCraft starts."),
 ];
 

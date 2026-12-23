@@ -100,6 +100,39 @@ fn a_general_setting_shows_what_it_does_under_its_label() {
 }
 
 #[test]
+fn every_general_setting_found_says_what_it_does() {
+    let mut h = searching("");
+    for text in ["interpolation", "new layer when brushing", "updates", "transform"] {
+        set(&mut h, "search", json!(text)).expect("search is a field");
+        let found = fields(&h)["results"].as_array().cloned().unwrap();
+        let general: Vec<_> = found.iter().filter(|result| result["page"] == json!("general")).collect();
+        assert!(!general.is_empty(), "{text} is on General: {found:?}");
+        assert!(general.iter().all(|result| result["description"].is_string()), "{general:?}");
+    }
+}
+
+/// Turkish folds `I` to a dotless i. The window previews it before Apply, while its search keeps the app's rules.
+#[test]
+fn the_fields_list_what_the_panel_lists_while_another_language_previews() {
+    let mut h = searching("I");
+    assert!(super::dialogs::set_draft(h.state_mut(), "interface.language", craft::ui::patterns::preferences::PrefValue::Choice("tr".into())));
+    h.run_steps(4);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    let listed = fields(&h)["results"].as_array().cloned().unwrap();
+    let listed: Vec<_> = listed.iter().map(|result| result["label"].as_str().unwrap().to_string()).collect();
+    let lists: Vec<Vec<String>> = h
+        .query_all_by_role(Role::List)
+        .chain(h.query_all_by_role(Role::ListBox))
+        .map(|list| {
+            let rows = list.children_recursive().filter(|row| matches!(row.accesskit_node().role(), Role::ListItem | Role::ListBoxOption));
+            rows.filter_map(|row| row.accesskit_node().label()).collect()
+        })
+        .collect();
+    assert!(lists.iter().any(|shown| shown.len() > 1 && listed.starts_with(shown)), "{listed:?} begins as the panel does: {lists:?}");
+}
+
+#[test]
 fn a_click_on_a_result_shows_its_page() {
     let mut h = results("grid");
     let before = fields(&h);
