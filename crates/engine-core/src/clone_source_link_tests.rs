@@ -43,6 +43,14 @@ fn turning_the_link_on_sets_the_height_to_the_width() {
 }
 
 #[test]
+fn turning_the_link_on_with_scale_stores_the_scale_as_given() {
+    let mut s = crate::session();
+    set(&mut s, json!({"linked": false, "width": 40, "height": 90}));
+    set(&mut s, json!({"linked": true, "scale": [70, 120]}));
+    assert_eq!(size(&s), ([70.0, 120.0], true));
+}
+
+#[test]
 fn a_linked_width_or_height_sets_the_other_to_the_same_value() {
     let mut s = crate::session();
     set(&mut s, json!({"width": 50}));
