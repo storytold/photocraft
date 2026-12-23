@@ -169,24 +169,38 @@ fn a_relative_path_is_not_watched() {
     assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
 }
 
-/// What the automation read authority of a test answers: bytes, or a refusal.
+/// What the automation read authority of a test answers: bytes, or a refusal's message.
 type Authority = std::rc::Rc<std::cell::RefCell<Result<Vec<u8>, String>>>;
 
 /// An app in which automation opened a 16×12 `art.png` through a read authority that answers
 /// what the test sets. The document keeps the full path of a real file in a new folder, which
 /// the watcher looks at; nothing but the authority is to read that file's bytes.
 fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String, Authority) {
+    let authority: Authority = std::rc::Rc::new(std::cell::RefCell::new(Ok(png(16, 12))));
+    let answers = authority.clone();
+    let (app, dir, file) = automation_app_reading(move |_| answers.borrow().clone());
+    (app, dir, file, authority)
+}
+
+/// [`automation_app`] whose read authority runs `read` with the file's full path.
+fn automation_app_reading(read: impl Fn(&str) -> Result<Vec<u8>, String> + 'static) -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("art.png").to_string_lossy().into_owned();
     std::fs::write(&file, png(16, 12)).unwrap();
-    let authority: Authority = std::rc::Rc::new(std::cell::RefCell::new(Ok(png(16, 12))));
-    let (answers, save_path) = (authority.clone(), file.clone());
+    let (save_path, located) = (file.clone(), file.clone());
     let services = Services {
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
         automation_read: Some(Box::new(move |_: &str| {
-            answers.borrow().clone().map(|bytes| crate::AutomationReadResult { name: "art.png".into(), bytes, save_path: Some(save_path.clone()) })
+            read(&save_path)
+                .map(|bytes| crate::AutomationReadResult { name: "art.png".into(), bytes, save_path: Some(save_path.clone()) })
+                .map_err(photocraft_engine::EngineError::Other)
+        })),
+        automation_locate: Some(Box::new(move |_: &str| Some(located.clone()))),
+        file_stamp: Some(Box::new(|path: &str| {
+            let meta = std::fs::metadata(path).ok()?;
+            Some(crate::FileStamp { len: meta.len(), modified: meta.modified().ok() })
         })),
         ..Default::default()
     };
@@ -198,7 +212,7 @@ fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String, Authority
     assert!(matches!(crate::control::handle(&mut app, &ctx, &request), crate::control::Reply::Done(_)), "app.open answers at once");
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some(file.as_str()), "the document keeps its full path");
     frames(&mut app);
-    (app, dir, file, authority)
+    (app, dir, file)
 }
 
 // A document automation opened follows its file, and what it shows then is what the read
@@ -342,4 +356,87 @@ fn a_full_path_automation_asked_for_gets_no_digest() {
     let id = app.session.active().unwrap().doc.id.0;
     write_elsewhere(&file, &png(40, 12));
     assert!(!app.doc_watch.watch.disk_differs(&id, std::path::Path::new(&file), None), "no version, so no digest, of a file automation opened");
+}
+
+// Another app writes the file while the read authority reads it for `app.open`: the document shows
+// the version before, so the new one is a change.
+#[test]
+fn a_version_written_while_automation_opens_the_file_is_found() {
+    let opened = std::cell::Cell::new(false);
+    let (app, _dir, _file) = automation_app_reading(move |file| {
+        if opened.replace(true) {
+            return Ok(png(40, 12));
+        }
+        write_elsewhere(file, &png(40, 12));
+        Ok(png(16, 12))
+    });
+    assert_eq!(width(&app), 40);
+}
+
+// Saved while the setting is off, nothing is read back; once it is on, the same bytes again are
+// still not a change.
+#[test]
+fn the_same_bytes_after_a_save_with_the_setting_off_are_not_a_change() {
+    let (mut app, _dir, file, _authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    app.session.edit_prefs(|p| p.general.auto_update_open_documents = false);
+    frames(&mut app);
+    write_elsewhere(&file, &png(16, 12));
+    app.remember_stamp(doc, &file);
+    app.automation_document_saved(doc);
+    app.session.edit_prefs(|p| p.general.auto_update_open_documents = true);
+    frames(&mut app);
+    let revision = app.session.active().unwrap().revision;
+    write_elsewhere(&file, &png(16, 12));
+    frames(&mut app);
+    assert_eq!(app.session.active().unwrap().revision, revision, "no reload");
+}
+
+// Another app writes the file once more while Reload reads it: Save still asks before replacing that version.
+#[test]
+fn a_version_written_while_a_reload_reads_the_file_is_still_asked_about_at_save() {
+    let reads = std::cell::Cell::new(0);
+    let (mut app, _dir, file) = automation_app_reading(move |file| {
+        reads.set(reads.get() + 1);
+        match reads.get() {
+            1 => Ok(png(16, 12)),
+            2 => Ok(png(40, 12)),
+            _ => {
+                write_elsewhere(file, &png(64, 12));
+                Ok(png(40, 12))
+            }
+        }
+    });
+    let doc = app.session.active().unwrap().doc.id;
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    let id = asking(&app).expect("the question is open");
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(width(&app), 40, "the version that was read");
+    assert!(app.changed_on_disk(doc, &file));
+}
+
+// Reload throws unsaved changes away as File › Revert does, so a policy that refuses that command to automation
+// refuses the answer too. Cancel changes nothing and is not judged.
+#[test]
+fn automation_that_may_not_revert_may_not_answer_reload() {
+    let (mut app, _dir, file) = app();
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.revert" { Err(photocraft_engine::EngineError::Other("revert denied".into())) } else { Ok(()) }));
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    let ctx = app.ctx().clone();
+    let mut answer = |choice: &str| {
+        let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
+        match crate::control::handle(&mut app, &ctx, &request) {
+            crate::control::Reply::Done(reply) => reply,
+            _ => panic!("the answer comes at once"),
+        }
+    };
+    assert_eq!(answer("reload")["error"], "revert denied");
+    assert_eq!(answer("cancel")["ok"], true);
+    assert_eq!(width(&app), 16);
+    assert!(app.session.active().unwrap().is_dirty() && asking(&app).is_none());
 }

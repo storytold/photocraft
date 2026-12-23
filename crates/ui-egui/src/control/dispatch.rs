@@ -1892,6 +1892,9 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
+    // The version about to be read: one another app writes during the open is a change.
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = automation_location(app, path).and_then(|file| crate::doc_watch::version_at(&file));
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
@@ -1936,7 +1939,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             app.doc_watch.opening_for_automation(false);
             #[cfg(not(target_arch = "wasm32"))]
             if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
-                app.doc_watch.opened_by_automation(doc, path, &own, &bytes);
+                app.doc_watch.opened_by_automation(doc, path, &own, &bytes, version);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

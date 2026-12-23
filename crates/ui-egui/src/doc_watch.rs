@@ -7,7 +7,7 @@
 //!
 //! - **Off**, no file is watched and none is read: only the size and times of a version PhotoCraft
 //!   itself read or wrote are kept, so a version another app wrote meanwhile is found once the
-//!   setting is turned on.
+//!   setting is turned on. A question that waits for its document keeps waiting until then.
 //! - **PhotoCraft's own reads and writes** (open, save, a reload) are recorded with the watcher
 //!   ([`PhotocraftApp::remember_stamp`]), so they never count as a change.
 //! - **A version with the same contents** (`touch`, a sync tool's attributes, a checkout of
@@ -74,6 +74,15 @@ pub(crate) struct DocWatch {
     /// The version each file had just before an open began to read it, by path: a version written
     /// between that read and the end of the open is a change.
     reading: HashMap<String, FileStamp>,
+    /// The version a save's worker wrote, while that save is recorded: one another app wrote
+    /// before the save's frame came is a change.
+    wrote: Option<FileStamp>,
+}
+
+/// The version the file at `path`, a full path, has now.
+pub(crate) fn version_at(path: &str) -> Option<FileStamp> {
+    let path = Path::new(path);
+    path.is_absolute().then(|| FileStamp::at(path)).flatten()
 }
 
 /// A document automation opened.
@@ -117,30 +126,39 @@ impl Default for DocWatch {
             opening_for_automation: false,
             on: false,
             reading: HashMap::new(),
+            wrote: None,
         }
     }
 }
 
 impl DocWatch {
     /// `app.open` starts (`true`) or ends opening a document. While it does, the version the
-    /// open records ([`Self::known_now`]) is kept from [`FileWatch`]: the document is not yet
+    /// open records ([`Self::known_as`]) is kept from [`FileWatch`]: the document is not yet
     /// known to be automation's, and a path the agent gave in full would have its digest taken.
     pub(crate) fn opening_for_automation(&mut self, opening: bool) {
         self.opening_for_automation = opening;
     }
 
     /// Automation opened `doc`, whose own file is `path`, from `bytes`, which its read authority
-    /// read for the path `asked`.
-    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, path: &str, bytes: &[u8]) {
-        let own = Path::new(path).is_absolute().then(|| FileStamp::at(Path::new(path))).flatten();
+    /// read for the path `asked`; `read` is the version the file had just before that.
+    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, path: &str, bytes: &[u8], read: Option<FileStamp>) {
+        let own = read.or_else(|| version_at(path));
         self.automation.insert(doc.0, Automation { asked: asked.to_owned(), path: path.to_owned(), loaded: Some(hash(bytes)), own });
+        // Without it the watcher would start from the version it finds first.
+        if self.on {
+            self.watch.known_stamp_only_as(doc.0, Path::new(path), own);
+            self.untold = true;
+        }
     }
 
-    /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change. A
-    /// path that is not a full one is not looked at. For a document automation opened only the
-    /// file's stamp is kept: the watcher takes no digest of its bytes.
-    pub(crate) fn known_now(&mut self, doc: DocId, path: &str) {
-        self.known_as(doc, path, None);
+    /// The version a save's worker wrote, before that save is recorded; `None` after.
+    pub(crate) fn wrote(&mut self, version: Option<FileStamp>) {
+        self.wrote = version;
+    }
+
+    /// The version the save being recorded wrote, once.
+    pub(crate) fn take_wrote(&mut self) -> Option<FileStamp> {
+        self.wrote.take()
     }
 
     /// An open is about to read the file at `path`.
@@ -158,8 +176,11 @@ impl DocWatch {
         self.known_as(doc, path, read);
     }
 
-    /// [`Self::known_now`] of the version `read`, or of the one the file has now without it.
-    fn known_as(&mut self, doc: DocId, path: &str, read: Option<FileStamp>) {
+    /// PhotoCraft read or wrote the version `read` of `doc`'s file at `path`, or without it the one
+    /// the file has now: that version is not a change. A path that is not a full one is not looked
+    /// at. For a document automation opened only the file's stamp is kept: the watcher takes no
+    /// digest of its bytes.
+    pub(crate) fn known_as(&mut self, doc: DocId, path: &str, read: Option<FileStamp>) {
         self.checking.remove(&doc.0);
         self.ask.remove(&doc.0);
         if !Path::new(path).is_absolute() || self.opening_for_automation {
@@ -180,8 +201,9 @@ impl DocWatch {
         self.untold = true;
     }
 
-    /// The setting is off: nothing is watched, and what was found is dropped. The versions
-    /// PhotoCraft knows stay recorded.
+    /// The setting is off: nothing is watched. The versions PhotoCraft knows stay recorded, and so
+    /// do the changes found but not answered yet: the watcher does not report them again, so they
+    /// go on once the setting is back on.
     fn turn_off(&mut self) {
         if !std::mem::take(&mut self.on) {
             return;
@@ -189,8 +211,6 @@ impl DocWatch {
         self.watch.set([]);
         self.listed.clear();
         self.files.clear();
-        self.checking.clear();
-        self.ask.clear();
     }
 
     /// The setting was turned on: each file that still has the version its document came from
@@ -275,6 +295,7 @@ impl PhotocraftApp {
         }
         if !self.doc_watch.on {
             self.doc_watch.turn_on();
+            self.note_saved_while_off();
         }
         // When the list changed, and when PhotoCraft read or wrote a file since: handing the
         // list over is also how the watcher's thread learns of that version. Without it the
@@ -375,8 +396,25 @@ impl PhotocraftApp {
         }
         let asked = automation.asked.clone();
         match self.services.automation_read.as_mut() {
-            Some(read) => read(&asked).map(|file| file.bytes),
+            Some(read) => read(&asked).map(|file| file.bytes).map_err(|e| e.to_string()),
             None => Err("automation read authority is not configured".into()),
+        }
+    }
+
+    /// The setting was turned on: the bytes of documents automation opened that were saved while it
+    /// was off are read through the read authority now, so the same bytes again are not a change. Only
+    /// while the file has the version the save wrote, before and after that read.
+    fn note_saved_while_off(&mut self) {
+        let saved: Vec<(u64, String, FileStamp)> =
+            self.doc_watch.automation.iter().filter(|(_, a)| a.loaded.is_none()).filter_map(|(id, a)| Some((*id, a.path.clone(), a.own?))).collect();
+        for (id, path, own) in saved {
+            if version_at(&path) != Some(own) {
+                continue;
+            }
+            let loaded = self.automation_bytes(id).ok().filter(|_| version_at(&path) == Some(own)).map(|bytes| hash(&bytes));
+            if let Some(automation) = self.doc_watch.automation.get_mut(&id) {
+                automation.loaded = loaded;
+            }
         }
     }
 
@@ -439,7 +477,7 @@ impl PhotocraftApp {
             Ok(loaded) => {
                 // This version is the document's own now (Save no longer asks about it). One written
                 // while it was read is not: the watcher finds it next.
-                self.record_disk_stamp(doc, &path);
+                self.record_disk_version(doc, &path, change.stamp);
                 self.doc_watch.known_as(doc, &path, Some(change.stamp));
                 if let Some(automation) = self.doc_watch.automation.get_mut(&doc.0) {
                     automation.loaded = loaded;

@@ -141,6 +141,58 @@ fn a_version_written_while_the_file_opens_is_found() {
     assert_eq!(width(&app), 40, "the version written meanwhile");
 }
 
+// A question that waits for its document to come to the front survives turning the setting off and on again.
+#[test]
+fn a_waiting_question_is_asked_after_the_setting_was_off() {
+    let (mut app, dir, file) = app();
+    set(&mut app, true);
+    frames(&mut app);
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    let other = dir.path().join("other.png").to_string_lossy().into_owned();
+    std::fs::write(&other, png(8)).unwrap();
+    app.open_path(&other).unwrap();
+    write_elsewhere(&file, &png(40));
+    frames(&mut app);
+    let asking = |app: &PhotocraftApp| crate::dialogs::alerts::prompt_tagged::<crate::doc_watch::ReloadAsk>(app).is_some();
+    assert!(!asking(&app), "the document is not in front");
+    set(&mut app, false);
+    frames(&mut app);
+    set(&mut app, true);
+    let index = app.session.documents().iter().position(|d| d.path.as_deref() == Some(file.as_str())).unwrap();
+    app.session.set_active(index);
+    frames(&mut app);
+    assert!(asking(&app));
+}
+
+// Another program writes the file after a background save wrote it and before the window records the save: that
+// version is a change, and Save asks before replacing it.
+#[test]
+fn a_version_written_before_a_background_save_is_recorded_is_found() {
+    let (mut app, _dir, file) = app();
+    let doc = app.session.active().unwrap().doc.id;
+    app.services.save_file = Some(std::sync::Arc::new(|_, path, _, ctl| {
+        ctl.commit()?;
+        std::fs::write(path, png(16)).map_err(|e| e.to_string())?;
+        Ok(Vec::new())
+    }));
+    app.background_jobs = true;
+    app.save_as(Some(file.clone())).unwrap();
+    let worker = app.jobs.saves.first().expect("the save runs in the background").state.clone();
+    let started = std::time::Instant::now();
+    while !worker.finished() && started.elapsed().as_secs() < 30 {
+        std::thread::yield_now();
+    }
+    write_elsewhere(&file, &png(40));
+    let ctx = app.ctx().clone();
+    while app.saving() && started.elapsed().as_secs() < 30 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    assert!(app.changed_on_disk(doc, &file), "Save asks");
+    set(&mut app, true);
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
+}
+
 #[test]
 fn the_general_page_shows_the_box_unticked_and_saves_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {

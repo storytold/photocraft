@@ -918,7 +918,23 @@ impl PhotocraftApp {
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
         self.record_disk_stamp(doc, path);
         #[cfg(not(target_arch = "wasm32"))]
-        self.doc_watch.known_now(doc, path);
+        {
+            // A background save's file may have been written again since its worker wrote it.
+            let wrote = self.doc_watch.take_wrote();
+            if let Some(wrote) = wrote {
+                self.record_disk_version(doc, path, wrote);
+            }
+            self.doc_watch.known_as(doc, path, wrote);
+        }
+    }
+
+    /// [`Self::record_disk_stamp`] of `version`, which the document read or wrote, whatever the file is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_disk_version(&mut self, doc: photocraft_doc::DocId, path: &str, version: craft::platform::watch::FileStamp) {
+        if self.services.file_stamp.is_some() {
+            let stamp = crate::services::FileStamp { len: version.len(), modified: version.modified() };
+            self.disk_stamps.insert(doc, (path.to_string(), stamp));
+        }
     }
 
     /// The part of [`Self::remember_stamp`] that File › Save's "changed on disk" question reads.

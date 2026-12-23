@@ -337,6 +337,11 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     if is_unsaved(app, id) {
         return if choice == "cancel" { None } else { crate::discard_ui::pending_command(app) };
     }
+    // Reload replaces the unsaved changes with the file, as File › Revert does.
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_prompt::<crate::doc_watch::ReloadAsk>(app, id) {
+        return (choice != "cancel").then(|| ("file.revert".into(), json!({})));
+    }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
     match key.as_str() {
