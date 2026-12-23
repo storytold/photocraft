@@ -72,7 +72,7 @@ fn the_groups_stand_as_in_the_reference_application() {
         (Role::CheckBox, "Low Resolution Previews"),
         (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
         (Role::SpinButton, "Effect Cache (MB)"),
-        (Role::CheckBox, "Foreground composite caching"),
+        (Role::CheckBox, "Foreground Composite Caching"),
     ] {
         assert!(h.get_by_role_and_label(role, label).rect().top() >= history.bottom(), "{label} is below History & Cache");
     }
@@ -111,6 +111,14 @@ fn a_saved_gpu_choice_shows_as_on_and_stays() {
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, USE_GRAPHICS).accesskit_node().toggled(), Some(Toggled::True));
     apply_window(h.state_mut()).unwrap();
     assert_eq!(performance(&h).rendering_mode, Some(RenderingMode::Gpu));
+    h.run_steps(3);
+    for (mode, on) in [(RenderingMode::Cpu, false), (RenderingMode::Auto, true)] {
+        click(&mut h, Role::CheckBox, USE_GRAPHICS);
+        apply_window(h.state_mut()).unwrap();
+        h.run_steps(3);
+        let now = performance(&h);
+        assert_eq!((now.rendering_mode, now.use_gpu), (Some(mode), on));
+    }
 }
 
 #[test]
@@ -135,6 +143,46 @@ fn advanced_settings_keeps_the_backend_on_ok_and_drops_it_on_cancel() {
         h.run_steps(3);
         assert_eq!(performance(&h).gpu_backend, kept, "{button}");
     }
+}
+
+#[test]
+fn preferences_waits_for_the_advanced_dialog() {
+    let mut h = page();
+    click(&mut h, Role::Button, "Advanced Settings…");
+    let enabled = |h: &H, role, label: &str| h.get_all_by_role_and_label(role, label).filter(|node| !node.accesskit_node().is_disabled()).count();
+    assert_eq!(enabled(&h, Role::Button, "OK"), 1, "only the dialog's own OK");
+    assert_eq!(enabled(&h, Role::CheckBox, USE_GRAPHICS), 0, "the page behind takes no input");
+    assert!(apply_window(h.state_mut()).is_err(), "automation can't confirm the window either");
+    assert!(window_open(h.state()));
+    h.run_steps(3);
+    press_in_advanced(&mut h, "Cancel");
+    assert_eq!(enabled(&h, Role::Button, "OK"), 1, "the window's OK is back");
+    apply_window(h.state_mut()).unwrap();
+}
+
+/// The check box is the choice of the processor: startup ignores a saved CPU backend while it is on.
+#[test]
+fn the_backend_list_leaves_the_processor_to_the_check_box() {
+    let mut h = page_with(|app| {
+        app.run("prefs.set", json!({"values": {"performance.renderingMode": "auto", "performance.gpuBackend": "cpu"}})).unwrap();
+    });
+    click(&mut h, Role::Button, "Advanced Settings…");
+    click(&mut h, Role::ComboBox, "GPU Backend");
+    assert!(h.query_all_by_role(Role::ListBoxOption).count() > 1, "the list is open");
+    assert!(h.query_by_label("CPU (no GPU acceleration)").is_none());
+}
+
+#[test]
+fn an_untouched_advanced_dialog_keeps_a_backend_set_meanwhile() {
+    let mut h = page();
+    click(&mut h, Role::Button, "Advanced Settings…");
+    h.state_mut().run("prefs.set", json!({"values": {"performance.gpuBackend": "gl"}})).unwrap();
+    h.run_steps(3);
+    let set = performance(&h).gpu_backend;
+    assert_ne!(set, GpuBackend::Auto);
+    press_in_advanced(&mut h, "OK");
+    apply_window(h.state_mut()).unwrap();
+    assert_eq!(performance(&h).gpu_backend, set);
 }
 
 #[test]

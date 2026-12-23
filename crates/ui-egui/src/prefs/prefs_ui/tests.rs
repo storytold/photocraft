@@ -2628,7 +2628,7 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let label = "Foreground composite caching";
+    let label = "Foreground Composite Caching";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
     checkbox.scroll_to_me();
