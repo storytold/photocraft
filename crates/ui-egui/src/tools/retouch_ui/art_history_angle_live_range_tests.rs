@@ -112,17 +112,23 @@ fn an_angle_out_of_range_applies_again_once_an_edit_brings_it_back() {
 }
 
 #[test]
-fn an_edit_back_to_the_end_of_the_range_applies_it_at_the_latest_with_enter() {
-    let mut h = bar(0.0);
-    select_all(&mut h);
-    h.event(egui::Event::Text("1180".into()));
-    h.run_steps(2);
-    assert_eq!(angle(&h), 0.0, "a number pasted past the range is held back");
-    press(&mut h, Key::Home);
-    press(&mut h, Key::Delete);
-    press(&mut h, Key::Enter);
-    assert_eq!(alert(&mut h), None, "the text now reads 180");
-    assert_eq!(angle(&h), 180.0);
+fn an_edit_that_brings_a_number_back_to_the_end_of_the_range_applies_it_at_once() {
+    for (text, end) in [("1180", 180.0), ("-1180", -180.0)] {
+        let mut h = bar(0.0);
+        select_all(&mut h);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        assert_eq!(angle(&h), 0.0, "{text} pasted: past the range");
+        press(&mut h, Key::Home);
+        if end < 0.0 {
+            press(&mut h, Key::ArrowRight);
+        }
+        press(&mut h, Key::Delete);
+        assert_eq!(angle(&h), end, "{text} without its first 1");
+        press(&mut h, Key::Enter);
+        assert_eq!(alert(&mut h), None);
+        assert_eq!(angle(&h), end);
+    }
 }
 
 #[test]
