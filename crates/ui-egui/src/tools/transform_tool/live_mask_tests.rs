@@ -312,6 +312,23 @@ fn a_lone_alpha_channel_keeps_the_grey_preview() {
     assert!(live_mask_doc(&mut app).is_none());
 }
 
+/// #27065: what a selected part of a pixel layer's linked mask does in the reference is not measured,
+/// so the box keeps the grey preview there; unlinked, the mask previews live.
+#[test]
+fn a_selected_part_of_a_pixel_layers_linked_mask_keeps_the_grey_preview() {
+    for linked in [true, false] {
+        let mut app = masked_app(linked);
+        app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 24})).unwrap();
+        app.ui.mask_target = true;
+        begin(&mut app, &gpu_ctx()).unwrap();
+        assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")), "linked={linked}");
+        move_box(&mut app, 6.0, 0.0);
+        crate::canvas::display_doc(&mut app, 0);
+        assert_eq!(live_mask_drawn(&app), !linked, "linked={linked}");
+        assert_eq!(live_mask_doc(&mut app).is_some(), !linked, "linked={linked}");
+    }
+}
+
 /// #9691 review: switching Nearest Neighbor on with the box still builds the lone mask's frame
 /// again, so the canvas shows the interpolation the commit uses.
 #[test]
