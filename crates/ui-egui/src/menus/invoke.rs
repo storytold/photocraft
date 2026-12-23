@@ -1116,8 +1116,8 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             let mut params = if params.is_null() { json!({}) } else { params.clone() };
             // Ending the edit deletes a new layer left empty and selects a neighbour, and names a new layer after its
             // text. So the layer is looked up first: the command then refuses instead of outlining the neighbour, and
-            // finds a layer given by its old name. Params the engine refuses leave the edit open.
-            if params.is_object()
+            // finds a layer given by its old name. A call the engine refuses leaves the edit open.
+            if app.session.precheck(id, &params).is_ok()
                 && let Ok(layer) = photocraft_engine::commands::layer_param(&app.session, &params)
                 && app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|target| matches!(target.content, photocraft_doc::LayerContent::Text(_)))
             {
