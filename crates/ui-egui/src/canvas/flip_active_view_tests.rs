@@ -6,7 +6,7 @@ use egui::vec2;
 use egui_kittest::Harness;
 use serde_json::json;
 
-use super::super::document_windows::{activate_view, active_key, host_of, views_of};
+use super::super::document_windows::{activate_view, active_key, host_of, view_of, views_of};
 use crate::PhotocraftApp;
 use crate::state::ViewKey;
 use crate::theme::AppTheme;
@@ -85,7 +85,8 @@ fn a_flip_stays_with_its_view_in_a_floating_window_and_with_its_document() {
     assert!(mirrored(&h, second) && !mirrored(&h, first), "only the floating window's document is mirrored");
     invoke(&mut h, "window.arrange.newWindowForDocument");
     let new = active_key(h.state()).unwrap();
-    assert!(new != second && mirrored(&h, second) && !mirrored(&h, new) && !checked(&h), "a new window starts unmirrored");
+    assert!(new != second && !mirrored(&h, new) && !checked(&h), "a new window starts unmirrored");
+    assert!(view_of(h.state(), second).expect("the view it came from is open").flip_horizontal, "the view it came from stays mirrored");
     activate(&mut h, first);
     assert!(!checked(&h));
     invoke(&mut h, "window.arrange.consolidateAllToTabs");

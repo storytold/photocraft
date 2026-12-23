@@ -840,8 +840,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     }
     match id {
         "view.extras" => {
-            o.extras = flag_param(p, o.extras);
-            Ok(json!(o.extras))
+            let was = o.extras;
+            let on = flag_param(p, was);
+            o.extras = on;
+            if was && !on {
+                app.ui.document_show.extras_turned_off();
+            }
+            Ok(json!(on))
         }
         "view.pixelAspectRatioCorrection" => {
             o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);

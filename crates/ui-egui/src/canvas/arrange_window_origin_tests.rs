@@ -155,16 +155,17 @@ fn float_all_in_windows_cascades_from_the_document_area() {
 }
 
 #[test]
-fn new_window_for_document_opens_over_the_document_area() {
+fn a_second_view_floats_over_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(1, Some(window), 1.0);
     let area = area_on_desktop(&app, window);
     // A docked document's second view is a tab (#16893): no window opens.
     arranged(&mut app, &ctx, "newWindowForDocument", json!({})).expect("a second view opens");
     assert!(placed(&app).is_empty(), "the second view of a docked document is a tab");
-    // A floating document's second view opens in a window of its own, over the document area.
+    // Each view floated has a window of its own, over the document area.
     arranged(&mut app, &ctx, "floatInWindow", json!({})).expect("the front view floats");
-    arranged(&mut app, &ctx, "newWindowForDocument", json!({})).expect("a third view opens");
+    let document = app.session.documents()[0].doc.id;
+    arranged(&mut app, &ctx, "floatInWindow", json!({ "document": document.0, "view": 0 })).expect("the first view floats");
     let windows = placed(&app);
     assert_eq!(windows.len(), 2, "one new window beside the floating one");
     assert!((windows[0].min - area.min).length() < 0.5, "the floating view opens at the document area's top-left: {windows:?}, the area is {area:?}");
