@@ -45,10 +45,13 @@ fn enter_on_opening_focus(ctx: &egui::Context) -> bool {
 fn drop_repeat_activation(ctx: &egui::Context) {
     let repeated = keys::pass_events(ctx).iter().any(|(_, event)| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, .. }));
     let Some(focused) = focus::focused_rec(ctx).filter(|_| repeated) else { return };
-    let id = Some(focused.stop.id);
-    let mut intents = keys::intents_of(ctx, id, false);
-    if intents.take(keys::Intent::Activate) {
-        keys::settle(ctx, id, &intents);
+    // The runtime gives a group member's activation to the group's root, any other control's to the control itself.
+    for id in [focused.stop.id, focused.stop.root] {
+        let id = Some(id);
+        let mut intents = keys::intents_of(ctx, id, false);
+        if intents.take(keys::Intent::Activate) {
+            keys::settle(ctx, id, &intents);
+        }
     }
 }
 
