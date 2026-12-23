@@ -992,7 +992,7 @@ mod tests {
         let mut preview = DetailPreview::new(source.clone(), PixelRect::new(0, 0, 16, 16), Coverage::None);
         let whole = PixelRect::new(0, 0, 16, 16);
         let tile = |surface: &Surface| Tile { rect: whole, surface: surface.clone() };
-        preview.wanted = Some(Wanted { order: 2, params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
+        preview.wanted = Some(Wanted { order: 2, asked: Instant::now(), params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
         preview.active = true;
         let (tx, rx) = std::sync::mpsc::channel();
         preview.pending = Some((1, whole, rx, Arc::default()));
