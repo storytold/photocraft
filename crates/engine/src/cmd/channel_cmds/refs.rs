@@ -299,7 +299,8 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
 
 /// Apply Image / Calculations blending: the separable layer modes plus Add and Subtract with
 /// scale and offset. Calculations also accepts Darker Color and Lighter Color, which it maps to
-/// Normal (see `Blending::parse_calculations`); Apply Image refuses them.
+/// Normal (see `Blending::parse_calculations`) when its sources are 8-bit RGB or grayscale
+/// documents, the measured case; Apply Image refuses them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blending {
     Mode(BlendMode),
@@ -313,9 +314,17 @@ impl Blending {
     }
 
     /// Calculations blending: accepts Darker Color and Lighter Color in addition to the
-    /// separable modes, treating both as Normal on single channels.
+    /// separable modes, treating both as Normal on single channels. `calculations` then refuses
+    /// them for sources that are not 8-bit RGB or grayscale.
     pub(super) fn parse_calculations(p: &Value) -> std::result::Result<Self, String> {
         Self::parse_inner(p, true)
+    }
+
+    /// Whether `blending` names Darker Color or Lighter Color (which `parse_calculations` maps
+    /// to Normal).
+    pub(super) fn is_darker_lighter(p: &Value) -> bool {
+        let name = p.get("blending").and_then(Value::as_str).unwrap_or("multiply").to_ascii_lowercase();
+        matches!(crate::commands::blend_from_str(&name), Some(BlendMode::DarkerColor | BlendMode::LighterColor))
     }
 
     fn parse_inner(p: &Value, allow_darker_lighter: bool) -> std::result::Result<Self, String> {

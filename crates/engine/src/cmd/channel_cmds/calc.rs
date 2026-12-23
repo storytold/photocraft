@@ -2,6 +2,8 @@ use super::manage::gray_document;
 use super::planes::{channel_format, edit_mode, next_alpha_name, plane_surface, read_plane, tone};
 use super::refs::{Blending, bad, doc_index, mask_plane, source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target_of, target_surface};
+use photocraft_color::SampleType;
+
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
 
 // ---------------------------------------------------------------------------------------------
@@ -103,8 +105,21 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.calculations";
     let blending = Blending::parse_calculations(p).map_err(|e| bad(cmd, e))?;
     let opacity = p.get("opacity").and_then(Value::as_f64).unwrap_or(100.0).clamp(0.0, 100.0) as f32 / 100.0;
-    let s1 = source(s, &source_spec(p, "source1", "source1").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
-    let s2 = source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
+    let spec1 = source_spec(p, "source1", "source1").unwrap_or_else(|| json!({}));
+    let spec2 = source_spec(p, "source2", "source2").unwrap_or_else(|| json!({}));
+    let s1 = source(s, &spec1, cmd, true)?.remove(0);
+    let s2 = source(s, &spec2, cmd, true)?.remove(0);
+    // Darker Color and Lighter Color act like Normal only where that was measured: 8-bit RGB and
+    // grayscale sources. Any other source keeps refusing them.
+    if Blending::is_darker_lighter(p) {
+        for spec in [&spec1, &spec2] {
+            let d = &s.documents()[doc_index(s, spec, "document")?].doc;
+            if !matches!(edit_mode(d), ColorMode::Rgb | ColorMode::Grayscale) || d.depth != SampleType::U8 {
+                let name = p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+                return Err(bad(cmd, format!("unsupported blending `{name}`")));
+            }
+        }
+    }
     let mask = mask_plane(s, p, cmd)?;
     // Source 1 is blended onto Source 2.
     let out: Vec<f32> =

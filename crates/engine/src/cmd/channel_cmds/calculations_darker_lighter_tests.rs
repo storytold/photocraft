@@ -88,6 +88,7 @@ fn darker_and_lighter_color_match_normal_with_opacity_and_mask() {
 
     // Mask "Alpha 1" (inverted)
     let normal_mask_inv = run_calc(&mut s, "normal", None, Some(true)).unwrap();
+    assert_eq!(normal_mask_inv, [100, 50, 255, 25]);
     assert_eq!(run_calc(&mut s, "darkerColor", None, Some(true)).unwrap(), normal_mask_inv);
     assert_eq!(run_calc(&mut s, "lighterColor", None, Some(true)).unwrap(), normal_mask_inv);
 }
@@ -113,5 +114,20 @@ fn unknown_blending_still_errors_and_apply_image_unchanged() {
             )
             .unwrap_err();
         assert_eq!(err, unsupported("image.applyImage", name));
+    }
+}
+
+#[test]
+fn darker_and_lighter_color_are_refused_for_unmeasured_sources() {
+    let unsupported = |name: &str| EngineError::BadParams { cmd: "image.calculations".into(), msg: format!("unsupported blending `{name}`") };
+    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("gray", 16), ("cmyk", 8), ("lab", 8)] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        for (blending, name) in [("darkerColor", "darkercolor"), ("lighterColor", "lightercolor")] {
+            let p = json!({"source1": {}, "source2": {}, "blending": blending});
+            assert_eq!(s.execute("image.calculations", p).unwrap_err(), unsupported(name), "{mode} {depth}-bit");
+        }
+        // Normal keeps working there.
+        s.execute("image.calculations", json!({"source1": {}, "source2": {}, "blending": "normal"})).unwrap();
     }
 }
