@@ -461,3 +461,27 @@ fn enter_opens_the_gradient_picker_in_the_window() {
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
     });
 }
+
+/// #27162: the picker's first button has the focus, but the second Enter closes the picker, and holding it does not open it again.
+#[test]
+fn a_second_enter_closes_the_gradient_picker_in_the_window() {
+    in_each_window(Tool::Gradient, |d| {
+        let at = d.at(90.0, 70.0);
+        d.send(vec![Event::PointerMoved(at)]);
+        let opened = |d: &Desktop| crate::gradient_ui::enter_picker::opened_at(d.app()).is_some();
+        d.press(Key::Enter, Modifiers::NONE);
+        d.steps(3);
+        assert!(opened(d), "the first Enter opens it");
+        let key = |pressed, repeat| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+        d.send(vec![key(true, false)]);
+        assert!(!opened(d), "the second one closes it");
+        for _ in 0..3 {
+            d.send(vec![key(true, true)]);
+            d.steps(2);
+        }
+        assert!(!opened(d), "it stays closed while the key is held");
+        d.send(vec![key(false, false)]);
+        d.press(Key::Enter, Modifiers::NONE);
+        assert!(opened(d), "a new press opens it");
+    });
+}
