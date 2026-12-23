@@ -66,6 +66,9 @@ struct Run {
     moved: bool,
     /// The refusal message was shown.
     prompted: bool,
+    /// The refused drag would have moved whole layers (one from outside the selection, or a ⌘ stand-in), so the alert
+    /// ignores the locks of the selected pixels, as `move_lock::blocked` does.
+    whole_layers: bool,
     /// The float at the press of a pixels drag (an ⌥-drag drops it and floats a copy).
     floating_before: Option<Floating>,
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
@@ -92,6 +95,7 @@ impl Run {
             offset: (0, 0),
             moved: false,
             prompted: false,
+            whole_layers: false,
             floating_before: None,
             picked: false,
             lines: Vec::new(),
@@ -284,7 +288,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // (production's `command_moves_layer` check in tool_input.rs `tool_event_with_view`). With the tools on which ⌘ is
     // the Move tool, the press picks the layer under the pointer first and the lock check below refuses only a move.
     if standing_in && super::family(app.ui.tool) == super::Family::Selection && crate::move_lock::blocked(app, true) {
-        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+        let mut run = Run::plain(Kind::Refused, p);
+        run.whole_layers = true;
+        return (ToolAction::Claimed, Some(run));
     }
     let marquee = |app: &mut PhotocraftApp, add: bool, auto: bool, clear: bool| {
         // PLAN: assumed `move_box::begin(app, p, add, move_auto_select, clear_on_empty)` as today.
@@ -379,9 +385,12 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             return (ToolAction::Claimed, Some(run));
         }
         let Some(guides) = crate::move_lock::released_drag(app, standing_in) else {
-            return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+            let mut run = Run::plain(Kind::Refused, p);
+            run.whole_layers = standing_in || outside;
+            return (ToolAction::Claimed, Some(run));
         };
         let mut run = Run::plain(Kind::LockedDrag, p);
+        run.whole_layers = standing_in || outside;
         if guides {
             run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
             run.box_rect = moving_box(app, false);
@@ -693,7 +702,8 @@ impl CanvasTool for MoveRun<'_> {
             }
             Kind::Refused => {
                 if !std::mem::replace(&mut run.prompted, true) {
-                    self.scope.with_app(crate::move_lock::prompt);
+                    let whole = run.whole_layers;
+                    self.scope.with_app(|app| if whole { crate::move_lock::prompt_whole_layers(app) } else { crate::move_lock::prompt(app) });
                 }
             }
             Kind::LockedDrag if run.gesture.is_none() => run.moved = true,
@@ -736,7 +746,8 @@ impl CanvasTool for MoveRun<'_> {
             // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
             // alert closes.
             if run.moved {
-                let id = self.scope.with_app(crate::move_lock::prompt);
+                let whole = run.whole_layers;
+                let id = self.scope.with_app(|app| if whole { crate::move_lock::prompt_whole_layers(app) } else { crate::move_lock::prompt(app) });
                 cx.add_snapped(run.lines.iter().copied());
                 let canvas = self.scope.with_app(|app| canvas_of(app, self.host));
                 self.state.held = canvas.filter(|_| !run.lines.is_empty()).map(|canvas| (canvas, id, std::mem::take(&mut run.lines)));
