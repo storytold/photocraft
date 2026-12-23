@@ -122,7 +122,8 @@ fn the_copy_lands_in_the_picked_artboard_at_the_measured_place() {
 #[test]
 fn a_centred_pixel_stays_on_an_artboard_one_pixel_wide() {
     let mut app = app();
-    app.session.execute("layer.select", json!({"layer": id(&app, "Loose").0})).unwrap();
+    let loose = id(&app, "Loose");
+    app.session.execute("layer.select", json!({"layer": loose.0})).unwrap();
     app.session.execute("layer.new.layer", json!({"name": "Dot"})).unwrap();
     fill(&mut app.session, Rect::from_xywh(10, 10, 1, 1));
     app.session.execute("layer.new.artboard", json!({"name": "Thin", "rect": [550, 100, 1, 150]})).unwrap();
