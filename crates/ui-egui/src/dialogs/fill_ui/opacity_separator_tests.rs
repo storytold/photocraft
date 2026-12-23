@@ -132,6 +132,77 @@ fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
     }
 }
 
+/// A normal full app frame with a host for `locale`: the app's own number format reaches both dialogs through the
+/// shared Blending rows.
+fn app_frame(command: &str, locale: &str) -> H {
+    let command = command.to_owned();
+    let locale = locale.to_owned();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.framework.use_number_region(&locale);
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+        app
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, &command, json!({})).unwrap();
+    h.run_steps(4);
+    h
+}
+
+/// The Opacity field inside the dialog titled `title`; the app frame also shows the options bar's fields.
+fn dialog_opacity<'a>(h: &'a H, title: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::Dialog, title)
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
+        .unwrap_or_else(|| panic!("the {title} dialog's Opacity field"))
+}
+
+/// Types `text` over the dialog `title`'s Opacity field and leaves it with Tab, as `type_over` does in a
+/// dialog-only harness.
+fn type_over_dialog(h: &mut H, title: &str, text: &str) {
+    let at = dialog_opacity(h, title).rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(1);
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
+#[test]
+fn the_app_frame_number_region_reaches_fill_and_stroke() {
+    use craft::ui::runtime::env::Env;
+
+    // A comma region and a point region: whichever the machine itself writes, the other host differs from the shared
+    // system format, so the dialogs' reading proves the app's host format reaches them.
+    for (locale, decimal, other) in [("de-DE", ',', '.'), ("en-US", '.', ',')] {
+        for (command, title) in [(super::COMMAND, "Fill"), (crate::dialogs::stroke_ui::COMMAND, "Stroke")] {
+            let what = format!("{title} ({locale})");
+            let mut h = app_frame(command, locale);
+            assert_eq!(Env::of_root(&h.ctx).format().separators().0, decimal, "{what}: the app frame reads the host");
+            // The other mark is dropped: "1.5" in the comma region and "1,5" in the point region are 15, with no alert.
+            type_over_dialog(&mut h, title, &format!("1{other}5"));
+            assert_eq!(dialog_opacity(&h, title).accesskit_node().numeric_value(), Some(15.0), "{what}: typed 1{other}5");
+            assert_eq!(alert(&h), None, "{what}: 1{other}5 is 15 % with no alert");
+            // The region's mark is the decimal: "1,5" is 1.5 %, rounded to 2 with the integer alert.
+            type_over_dialog(&mut h, title, &format!("1{decimal}5"));
+            assert_eq!(dialog_opacity(&h, title).accesskit_node().numeric_value(), Some(2.0), "{what}: typed 1{decimal}5");
+            let message = alert(&h).unwrap_or_else(|| panic!("{what}: 1{decimal}5 raises the integer alert"));
+            assert!(message.contains("integer between 1") && message.contains("100"), "{what}: {message}");
+        }
+    }
+}
+
 #[test]
 fn the_reading_on_a_comma_and_a_point_region() {
     for (typed, read) in [("12.3", 123.0), ("1.5", 15.0), ("1.000", 1000.0), ("12,", 12.0), ("50,5", 50.5), ("-5", 5.0)] {
