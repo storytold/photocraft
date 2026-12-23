@@ -692,15 +692,16 @@ pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone:
     if tone.is_neutral() || w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| px.len() < n) {
         return;
     }
-    let forward = |v: f32| crate::develop::tone(curve, v.clamp(0.0, 1.0)).clamp(0.0, 1.0).powf(1.0 / 1.8);
+    let top = crate::develop::curve_top(curve);
+    let forward = |v: f32| crate::develop::tone(curve, v.clamp(0.0, top)).clamp(0.0, 1.0).powf(1.0 / 1.8);
     // The inverse from a table over s = √v (the encoding is steep near 0).
     const N: usize = 4096;
-    let table: Vec<f32> = (0..=N).map(|i| forward((i as f32 / N as f32).powi(2))).collect();
+    let table: Vec<f32> = (0..=N).map(|i| forward((i as f32 / N as f32).powi(2) * top)).collect();
     let inverse = |e: f32| {
         let i = table.partition_point(|t| *t < e).clamp(1, N);
         let (a, b) = (table[i - 1], table[i]);
         let f = if b > a { ((e - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
-        (((i - 1) as f32 + f) / N as f32).powi(2)
+        (((i - 1) as f32 + f) / N as f32).powi(2) * top
     };
     let linear = |p: &[f32; 4]| [inverse(p[0]), inverse(p[1]), inverse(p[2])];
     // Full-size images (the detail preview develops 16–45 MP): rows in parallel, and the linear

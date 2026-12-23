@@ -46,6 +46,8 @@
 
 mod cameras;
 mod color;
+#[cfg(test)]
+mod default_tone_curve_tests;
 mod demosaic;
 mod develop;
 mod error;

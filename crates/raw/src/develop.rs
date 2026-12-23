@@ -1077,11 +1077,15 @@ fn gain_row(s: &Sensor, y: usize, x0: usize, w: usize, k: usize) -> Option<Vec<f
 
 /// Linear 0..1 → gamma-1.8 16-bit code. Tabulated over `s = sqrt(v)`, where
 /// the curve `s^(2/1.8)` is smooth down to 0, with linear interpolation
-/// (error below 0.2 code values).
+/// (error below 0.2 code values, or 2 for a curve that goes on to 8).
 struct GammaLut {
     table: Vec<f32>,
     /// `[table[i], table[i + 1] - table[i]]`: the same interpolation from one load.
     pairs: Vec<[f32; 2]>,
+    /// The largest input told apart from the ones above it: 1, or more for a tone curve that goes on above 1.
+    top: f32,
+    /// Table steps per 1 of `sqrt(v)`.
+    scale: f32,
 }
 
 const GAMMA_STEPS: usize = 4096;
@@ -1096,13 +1100,15 @@ impl GammaLut {
 
     /// The gamma-1.8 encoding after a tone curve (see [`Sensor::tone_curve`]; empty: none).
     fn with_curve(curve: &[[f32; 2]]) -> Self {
+        let top = curve_top(curve);
+        let end = top.sqrt();
         let table = (0..=GAMMA_STEPS + 1)
             .map(|i| {
-                let s = (i as f32 / GAMMA_STEPS as f32).min(1.0);
+                let s = (i as f32 / GAMMA_STEPS as f32).min(1.0) * end;
                 tone(curve, s * s).clamp(0.0, 1.0).powf(1.0 / 1.8) * 65535.0
             })
             .collect();
-        Self::from_table(table)
+        Self::from_table(table, top)
     }
 
     /// The gamma-1.8 encoding after a fitted [`ToneCurve`] (`None`: none, plain gamma 1.8).
@@ -1116,12 +1122,13 @@ impl GammaLut {
                 }
             })
             .collect();
-        Self::from_table(table)
+        Self::from_table(table, 1.0)
     }
 
-    fn from_table(table: Vec<f32>) -> Self {
+    /// `table` holds the codes for even steps of `sqrt(v)` up to `v = top`, and the last one twice.
+    fn from_table(table: Vec<f32>, top: f32) -> Self {
         let pairs = table.windows(2).map(|p| [p[0], p[1] - p[0]]).collect();
-        GammaLut { table, pairs }
+        GammaLut { table, pairs, top, scale: GAMMA_STEPS as f32 / top.sqrt() }
     }
 
     /// [`Self::encode`] of every sample of `v` into `out` (at most [`ENCODE_BLOCK`] samples):
@@ -1130,9 +1137,10 @@ impl GammaLut {
     fn encode_into(&self, v: &[f32], out: &mut [u16]) {
         let mut xs = [0.0f32; ENCODE_BLOCK];
         let n = v.len().min(ENCODE_BLOCK).min(out.len());
+        let (top, scale) = (self.top, self.scale);
         for (x, &v) in xs[..n].iter_mut().zip(&v[..n]) {
-            let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-            *x = v.sqrt() * GAMMA_STEPS as f32;
+            let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, top) };
+            *x = v.sqrt() * scale;
         }
         for (o, &x) in out[..n].iter_mut().zip(&xs[..n]) {
             let i = (x as usize).min(GAMMA_STEPS);
@@ -1144,13 +1152,18 @@ impl GammaLut {
 
     #[inline]
     fn encode(&self, v: f32) -> u16 {
-        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        let x = v.sqrt() * GAMMA_STEPS as f32;
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, self.top) };
+        let x = v.sqrt() * self.scale;
         let i = (x as usize).min(GAMMA_STEPS);
         let f = x - i as f32;
         let (a, b) = (self.table[i], self.table[i + 1]);
         (a + (b - a) * f + 0.5) as u16
     }
+}
+
+/// The input above which `curve` shows one value: 1, or its last point's where that lies above 1.
+pub(crate) fn curve_top(curve: &[[f32; 2]]) -> f32 {
+    curve.last().map_or(1.0, |last| last[0]).clamp(1.0, 64.0)
 }
 
 /// `curve` at linear `v`: linear interpolation between the points in log₂ of the input, a line
@@ -2154,6 +2167,8 @@ mod tests {
                 (50706, Val::Byte(vec![1, 4, 0, 0])),
                 (50714, Val::Double(vec![0.])),
                 (50717, Val::Double(vec![0.5])),
+                // A straight ProfileToneCurve: without one the file gets the default curve.
+                (50940, Val::Double(vec![0., 0., 1., 1.])),
             ]);
             file.chain = vec![image];
             file.build()

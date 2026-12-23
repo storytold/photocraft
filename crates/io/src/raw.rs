@@ -608,6 +608,27 @@ mod tests {
         assert!(matches!(import_raw_with("a.dng", &bytes, &tight), Err(IoError::Raw(RawError::LimitExceeded(_)))));
     }
 
+    /// Open and the dialog's decode both take the default curve of a DNG that states none (#28599).
+    #[test]
+    fn a_dng_without_a_tone_curve_opens_with_the_default_one() {
+        use photocraft_raw::testgen::DngSpec;
+        let grey = |tone_curve| {
+            let spec = DngSpec { tone_curve, ..DngSpec::monochrome(16, 16, vec![(0.18 * 65535.0) as u16; 256]) };
+            let bytes = spec.build();
+            let opened = import_raw("a.dng", &bytes).unwrap();
+            let value = opened.document.layers[0].surface().unwrap().rgba(8, 8)[1];
+            (value, RawDecode::new(&bytes).unwrap().tone_curve().last().copied())
+        };
+        let (plain, end) = grey(Some(vec![0.0, 0.0, 1.0, 1.0]));
+        // 16-bit ProPhoto RGB, a 1.8 power: 0.18 as it is, and the measured 166 of 255.
+        assert!((plain - 0.18f32.powf(1.0 / 1.8)).abs() < 0.005, "{plain}");
+        assert_eq!(end, Some([1.0, 1.0]));
+        let (lifted, end) = grey(None);
+        let measured = photocraft_color::convert::srgb_to_linear(166.0 / 255.0).powf(1.0 / 1.8);
+        assert!((lifted - measured).abs() < 0.005, "{lifted}, not {measured}");
+        assert!(end.is_some_and(|end| end[0] > 7.9), "the curve goes on above diffuse white: {end:?}");
+    }
+
     #[test]
     fn the_developed_note_says_which_demosaic_method_was_used() {
         let note = format!("NEF: {DEVELOPED_NOTE} (mhc demosaic, as-shot white balance) into 16-bit ProPhoto RGB");
