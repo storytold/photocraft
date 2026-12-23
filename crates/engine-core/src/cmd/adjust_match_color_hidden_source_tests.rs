@@ -54,3 +54,19 @@ fn a_hidden_group_still_excludes_its_hidden_child_as_a_source() {
     assert_eq!(source.len(), 2);
     assert!(source.iter().all(|pixel| pixel[3] == 0.0));
 }
+
+/// A 32-bit document holds linear light: a layer's colours are read as the canvas shows them.
+#[test]
+fn a_32_bit_group_is_read_with_the_dehaze_the_canvas_shows() {
+    let mut doc = Document::new("Source", Size::new(2, 1), ColorMode::Rgb, SampleType::F32);
+    let mut photo = Layer::raster("photo", doc.pixel_format());
+    photo.surface_mut().unwrap().write_region(doc.bounds(), &[1.0, 1.0, 1.0, 1.0, 0.2, 0.2, 0.2, 1.0]);
+    let dehaze = photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 };
+    let group = Layer::group("group", vec![photo, Layer::new("dehaze", photocraft_doc::LayerContent::Adjustment(dehaze))]);
+    let id = group.id;
+    doc.layers.push(group);
+    let (read, _) = stats_pixels(&doc, Some(id.0), false).unwrap();
+    let shown = photocraft_compose::flatten(&doc).into_px();
+    assert!(shown[1][0] < 0.19, "dehazed: {shown:?}");
+    assert!((read[1][0] - shown[1][0]).abs() < 1e-3, "{read:?}, shown {shown:?}");
+}
