@@ -14,8 +14,10 @@ use serde_json::Value;
 
 use crate::PhotocraftApp;
 
-/// Plays `waveform` on the haptic mouse, if the app has one.
+/// Plays `waveform` on the haptic mouse, if the app has one. The preference may have changed since the frame began
+/// (a `prefs.set` over the control channel), so it applies here again.
 pub(crate) fn play(app: &PhotocraftApp, waveform: Waveform) {
+    apply_preference(app);
     if let Some(h) = &app.services.haptics {
         h.play(waveform);
     }
