@@ -309,10 +309,10 @@ fn build(
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, [], Some(grid));
     if options.on && options.guides {
         // The drawn guides, each over the length it is drawn with (#27081).
-        for (along, position, extent) in crate::rulers::drawn_guides(doc, st.active_layer, prefs) {
-            let mut guide = SnapTarget::new(along, position, SnapKind::Guide);
-            guide.pull_extent = extent;
-            t.add(guide);
+        for guide in crate::rulers::drawn_guides(doc, st.active_layer, prefs) {
+            let mut target = SnapTarget::new(guide.along, guide.position, SnapKind::Guide);
+            target.pull_extent = guide.extent;
+            t.add(target);
         }
     }
     if equal_gaps {

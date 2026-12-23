@@ -188,15 +188,20 @@ fn document_looks(g: &GuidesGridAndSlices) -> Looks {
     Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
 }
 
-/// The guides of `doc` drawn while `active_layer` is active, as [`show`] places them: the axis each runs along, its
-/// position and the extent it is drawn over, `None` across the whole view. Snapping pulls to these (#27081).
-pub(crate) fn drawn_guides(
-    doc: &photocraft_doc::Document,
-    active_layer: Option<photocraft_doc::LayerId>,
-    g: &GuidesGridAndSlices,
-) -> Vec<(Axis, f64, Option<(f64, f64)>)> {
+/// A guide of the document as [`show`] draws it.
+pub(crate) struct DrawnGuide {
+    /// The axis it runs along.
+    pub(crate) along: Axis,
+    pub(crate) position: f64,
+    /// The length it is drawn over; `None` across the whole view.
+    pub(crate) extent: Option<(f64, f64)>,
+}
+
+/// The guides of `doc` drawn while `active_layer` is active, as [`show`] places them. Snapping pulls to these (#27081).
+pub(crate) fn drawn_guides(doc: &photocraft_doc::Document, active_layer: Option<photocraft_doc::LayerId>, g: &GuidesGridAndSlices) -> Vec<DrawnGuide> {
     let (boards, looks) = (boards_of(doc, active_layer), document_looks(g));
-    let placed = |vertical: bool, position: f64| place(&boards, &looks, vertical, position).map(|(_, extent)| (along(vertical), position, extent));
+    let placed =
+        |vertical: bool, position: f64| place(&boards, &looks, vertical, position).map(|(_, extent)| DrawnGuide { along: along(vertical), position, extent });
     let vertical = doc.guides.vertical.iter().filter_map(|x| placed(true, *x));
     vertical.chain(doc.guides.horizontal.iter().filter_map(|y| placed(false, *y))).collect()
 }
