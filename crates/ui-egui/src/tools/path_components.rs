@@ -79,9 +79,15 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
     app.ui.direct_selection = DirectSelection::default();
 }
 
+/// The [`selected`] components a Path Operations pick acts on: none during a pen or anchor tool's ⌘⌥ drag, whose menu
+/// and keys set the next path's operation (#25463).
+fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+    selected(app).filter(|_| !app.ui.direct_selection.temporary)
+}
+
 /// The operation every selected component has, for the menu's icon; `None` when they differ.
 pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
-    let (_, path, heads) = selected(app)?;
+    let (_, path, heads) = operated(app)?;
     let mut ops = heads.iter().filter(|h| **h < path.subpaths.len()).map(|h| op_value(path.effective_op(*h)));
     let first = ops.next()?;
     ops.all(|o| o == first).then_some(first)
@@ -97,7 +103,7 @@ pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
         crate::vector_ui::set_path_op(app, op);
         return Ok(());
     }
-    let selection = selected(app);
+    let selection = operated(app);
     if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
         crate::vector_ui::set_path_op(app, op);
     }
@@ -466,6 +472,13 @@ pub(crate) fn duplicated_at(path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) ->
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
+}
+
+/// Whether a drag moves the path the selected components are on: some of them move on their own ([`move_selected`]), all
+/// of them as `whole`, the path a whole-path move edits. That one can be another path: it takes no Type Path, and an
+/// active shape layer comes before the Work Path even while it is hidden.
+pub(crate) fn drag_moves_selected(app: &PhotocraftApp, whole: Option<PathRef>) -> bool {
+    moving_selected(app).is_some() || selected(app).is_some_and(|(r, ..)| whole == Some(r))
 }
 
 /// The selected components' subpath indices, in order.

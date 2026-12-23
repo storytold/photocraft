@@ -223,6 +223,85 @@ fn ctrl_alt_drag_in_the_hole_of_a_shape_changes_nothing() {
 }
 
 #[test]
+fn ctrl_alt_drag_on_a_locked_shape_keeps_the_selected_path() {
+    for tool in TOOLS {
+        for target in ["work", SAVED] {
+            let (mut app, pressed, _) = shape_off_the_target(tool, target, json!([{"closed": true, "knots": FIRST}]));
+            let active = active_layer(&app);
+            app.run("layer.select", json!({"layer": pressed})).unwrap();
+            app.run("layer.lockLayers", json!({"all": true})).unwrap();
+            app.run("layer.select", json!({"layer": active})).unwrap();
+            let before = shape(&app, pressed);
+            drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+            assert_eq!(shape(&app, pressed), before, "{tool:?}: the locked shape stays");
+            assert_eq!(app.ui.selected_path.as_deref(), Some(target), "{tool:?}: {target} is still the target");
+            assert_eq!(active_layer(&app), active, "{tool:?}: the active layer stays");
+        }
+    }
+}
+
+fn active_layer(app: &PhotocraftApp) -> u64 {
+    app.session.active().unwrap().active_layer.unwrap().0
+}
+
+#[test]
+fn a_ctrl_alt_click_on_the_selected_path_keeps_the_layer() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        app.run("shape.create", json!({"kind": "rect", "rect": [50, 50, 300, 200], "fill": "#2050c0"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.ui.selected_path = Some(SAVED.into());
+        let active = active_layer(&app);
+        press(&mut app, [150.0, 100.0], BOTH);
+        release(&mut app, [150.0, 100.0], BOTH);
+        assert_eq!(active_layer(&app), active, "{tool:?}: the path was pressed, not the shape under it");
+    }
+}
+
+/// The Work Path is the path a whole-path move would edit behind a Type Path, and a hidden shape in front of the Work
+/// Path: neither moves for the path pressed.
+#[test]
+fn ctrl_alt_drag_moves_no_other_path_than_the_one_pressed() {
+    for tool in TOOLS {
+        let mut app = no_path(tool);
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": [[100, 20], [100, 180]]}]}})).unwrap();
+        app.run("type.create", json!({"x": 20, "y": 70, "text": "On a path", "size": 24})).unwrap();
+        app.run("type.attachToPath", json!({})).unwrap();
+        app.ui.selected_path = None;
+        let (work, before) = (panel_path(&app, "work"), steps(&app));
+        assert!(work.is_some(), "the Work Path is there");
+        assert!(matches!(crate::direct_select::active_paths(&app)[0].0, crate::direct_select::PathRef::TypePath(_)), "the Type Path is in front");
+        drag(&mut app, [100.0, 100.0], [130.0, 140.0], BOTH, false);
+        assert_eq!(panel_path(&app, "work"), work, "{tool:?}: the Work Path stays");
+        assert_eq!(steps(&app), before, "{tool:?}: no History step");
+
+        let mut app = no_path(tool);
+        let rect = json!({"kind": "rect", "rect": [600, 100, 100, 100], "fill": "#20c050"});
+        let hidden = app.run("shape.create", rect).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": FIRST}]}})).unwrap();
+        app.ui.selected_path = None;
+        assert_eq!(active_layer(&app), hidden, "the hidden shape is active");
+        let before = shape(&app, hidden);
+        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+        assert_eq!(shape(&app, hidden), before, "{tool:?}: the hidden shape stays");
+    }
+}
+
+#[test]
+fn a_path_operation_picked_during_the_drag_leaves_the_component() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        press(&mut app, [450.0, 300.0], BOTH);
+        move_to(&mut app, [465.0, 320.0], Modifiers::NONE);
+        crate::path_components::set_op(&mut app, "subtract").unwrap();
+        release(&mut app, [480.0, 340.0], Modifiers::NONE);
+        assert_eq!(saved(&app).subpaths[1].op, photocraft_doc::PathOp::Combine, "{tool:?}: the pick is for the next path");
+        assert_eq!(moves(&app), [[[0.0; 2]; 4], [[30.0, 40.0]; 4]].concat(), "{tool:?}: the drag goes on");
+    }
+}
+
+#[test]
 fn a_tool_switch_during_the_drag_ends_the_temporary_path_selection() {
     for tool in TOOLS {
         for other in [Tool::Brush, Tool::PathSelection] {

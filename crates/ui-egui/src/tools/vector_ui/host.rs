@@ -37,8 +37,8 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
-    /// The last temporary Path Selection press (⌘⌥ with a pen or anchor tool) was off every component: its drag moves
-    /// nothing, where Path Selection's own would move the whole path.
+    /// The last temporary Path Selection press (⌘⌥ with a pen or anchor tool) was off every component a drag can move:
+    /// its drag moves nothing, where Path Selection's own would move the whole path.
     pressed_off_components: bool,
 }
 
@@ -430,9 +430,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 if !temporary && app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
-                state.pressed_off_components = temporary && !super::path_ops::temporary_press_lands(app, at, tol);
+                let lands = !temporary || super::path_ops::temporary_press_lands(app, at, tol);
                 let on_selected = crate::path_components::press(app, at, shift);
                 app.ui.direct_selection.temporary = temporary;
+                state.pressed_off_components = !lands || (temporary && !super::path_ops::drag_moves_pressed(app));
                 state.path_selection.pressed_on_selected(on_selected);
                 // Without an owner the drag shows no move.
                 if !state.pressed_off_components

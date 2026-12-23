@@ -1210,7 +1210,7 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
 /// Whether a temporary Path Selection press (a pen or anchor tool's ⌘⌥, #25463) at `at` has something to move. Off
 /// every component of the targeted path it selects the shape layer it picks there now, not at the release, so the press
 /// selects that shape's component and the drag moves it alone. A press the pick takes off every component of the shape
-/// (in the hole of a component) lands on nothing and changes no target.
+/// (in the hole of a component), or a locked shape, lands on nothing and changes no target.
 pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
     if crate::path_components::over_target_component(app, at, tol) {
         return true;
@@ -1221,7 +1221,7 @@ pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: 
         .active()
         .and_then(|st| st.doc.layer(id))
         .is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if crate::path_components::component_at(&shape.path, at, tol).is_some()));
-    if !on_component {
+    if !on_component || !crate::direct_select::writable(app, &PathRef::Layer(id.0)) {
         return false;
     }
     select_picked_layer(app, id);
@@ -1230,6 +1230,11 @@ pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: 
         app.ui.selected_path = None;
     }
     matches!(target_path_ref(app), Some((PathRef::Layer(target), _)) if target == id.0)
+}
+
+/// Whether a drag moves the path whose component a temporary press selected, not another one in its place.
+pub(super) fn drag_moves_pressed(app: &PhotocraftApp) -> bool {
+    crate::path_components::drag_moves_selected(app, target_path_ref(app).map(|(target, _)| target))
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
@@ -1248,6 +1253,11 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
 pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
+        // A temporary press already selected the layer it landed on, and a component of the targeted path comes before a
+        // shape layer there (`temporary_press_lands`).
+        if app.ui.direct_selection.temporary {
+            return;
+        }
         match path_selection_pick(app, start, tol) {
             Some(id) => select_picked_layer(app, id),
             // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects
