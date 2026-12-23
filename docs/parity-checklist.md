@@ -101,8 +101,8 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 * Pixel Aspect Ratio › D1/DV NTSC Widescreen (1.21) (`view.pixelAspectRatio.d1DvNtscWidescreen`): headless: unknown
 * Pixel Aspect Ratio › HDV 1080/DVCPRO HD 720 (1.33) (`view.pixelAspectRatio.hdv1080`): headless: unknown
 * Pixel Aspect Ratio › D1/DV PAL Widescreen (1.46) (`view.pixelAspectRatio.d1DvPalWidescreen`): headless: unknown
-* Pixel Aspect Ratio › DVCPRO HD 1080/HDV 1080 (1.5) (`view.pixelAspectRatio.dvcproHd1080`): headless: unknown
 * Pixel Aspect Ratio › Anamorphic 2:1 (2) (`view.pixelAspectRatio.anamorphic2To1`): headless: unknown
+* Pixel Aspect Ratio › DVCPRO HD 1080 (1.5) (`view.pixelAspectRatio.dvcproHd1080`): headless: unknown
 * Pixel Aspect Ratio Correction (`view.pixelAspectRatioCorrection`): headless: unknown
 * Zoom In (`view.zoomIn`): headless: unknown
 * Zoom Out (`view.zoomOut`): headless: unknown
