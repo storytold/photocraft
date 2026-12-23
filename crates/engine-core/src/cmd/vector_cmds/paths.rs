@@ -1,3 +1,5 @@
+use crate::cmd::selection_cmds;
+
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
@@ -618,21 +620,60 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(v)) if matches!(v.as_str(), "replace" | "add" | "subtract" | "intersect") => SelectionMode::parse(v),
         _ => return Err(bad("path.toSelection", "`mode` must be replace, add, subtract or intersect")),
     };
-    let area = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    let mut mask = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(area);
-    if !aa {
-        for v in &mut mask {
-            *v = if *v >= 0.5 { 1.0 } else { 0.0 };
-        }
-    }
-    if feather > 0.0 {
-        mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
-    }
+    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+    let made = PathMask::new(&path, canvas, aa, feather)?;
     let selected = s.edit("Make Selection", |doc, _| {
-        doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
+        let alone = mode == SelectionMode::Replace || doc.selection.is_none();
+        // A path that covers no pixel of the canvas selects nothing by itself (#29268).
+        doc.selection = if alone && !made.on_canvas { None } else { selection_cmds::combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode) };
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// A path drawn as a selection mask over `area`, which may reach past the canvas.
+struct PathMask {
+    coverage: Vec<f32>,
+    area: Rect,
+    /// Whether the path itself, without its feather, covers any of the canvas.
+    on_canvas: bool,
+}
+
+impl PathMask {
+    /// Draws `path` over its own bounds and the feather's spread, up to the limit a lasso selection has. An inverted path
+    /// has no bounds and is drawn over the canvas. Refused when the mask can't fit in memory.
+    fn new(path: &Path, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
+        let raster = vector::fill_rasterizer(path, vector::DEFAULT_TOLERANCE);
+        let limit = selection_cmds::selection_limit(canvas);
+        let area = raster.pixel_bounds().map_or(canvas, |bounds| selection_cmds::feather_window(bounds, limit, feather));
+        crate::memory_gate::ensure("make the selection", mask_need(area, feather))?;
+        let mut coverage = raster.render(area);
+        if !anti_alias {
+            coverage.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
+        }
+        let on_canvas = covers(&coverage, area, canvas);
+        if feather > 0.0 {
+            coverage = sel::feather(&coverage, area.width() as usize, area.height() as usize, feather);
+        }
+        Ok(Self { coverage, area, on_canvas })
+    }
+}
+
+/// Bytes the mask over `area` takes at its peak: a feather also holds a pass and the result.
+fn mask_need(area: Rect, feather: f32) -> u64 {
+    let copies = if feather > 0.0 { 3 } else { 1 };
+    copies * u64::from(area.width()) * u64::from(area.height()) * size_of::<f32>() as u64
+}
+
+/// Whether the mask `coverage` over `area` selects any pixel of `canvas`.
+fn covers(coverage: &[f32], area: Rect, canvas: Rect) -> bool {
+    let shared = area.intersect(&canvas);
+    if shared.is_empty() {
+        return false;
+    }
+    let (left, right) = ((shared.x0 - area.x0) as usize, (shared.x1 - area.x0) as usize);
+    let rows = coverage.chunks_exact(area.width() as usize).skip((shared.y0 - area.y0) as usize).take(shared.height() as usize);
+    rows.flat_map(|row| &row[left..right]).any(|v| *v > 0.0)
 }
 
 /// `path.toSelection` with the combine mode fixed by the command (⌘⇧↩ adds, ⌘⌥↩ subtracts,

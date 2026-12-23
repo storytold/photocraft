@@ -440,6 +440,9 @@ mod fill_stroke_subpaths_tests;
 mod triangle_history_names_tests;
 
 #[cfg(test)]
+mod make_selection_off_canvas_tests;
+
+#[cfg(test)]
 mod line_arrowhead_history_names_tests;
 
 #[cfg(test)]

@@ -261,6 +261,29 @@ fn a_flattened_copy_of_a_sparse_document_is_refused_before_it_is_flattened() {
     assert!(path.exists());
 }
 
+/// A path far past the canvas draws a mask several canvases wide (#29268), and a feather holds three.
+#[test]
+fn make_selection_that_does_not_fit_leaves_the_selection_and_history() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let far = json!({"closed": true, "knots": [[-900, -900], [1300, -900], [1300, 1200], [-900, 1200]]});
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [far]}})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let selected = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|selection| selection.content_bounds());
+    let (before, selection) = (state(&s), selected(&s));
+    let room_for_one = headroom::RESERVE + 2200 * 2100 * 4 + MIB;
+    for (available, feather, fits) in [(SMALL, 0, false), (room_for_one, 5, false), (room_for_one, 0, true)] {
+        room.set(Some(available));
+        let made = s.execute("path.toSelection", json!({"feather": feather}));
+        assert_eq!(made.is_ok(), fits, "feather {feather}, {available} bytes: {made:?}");
+        if let Err(err) = made {
+            assert!(err.to_string().contains("Not enough memory to make the selection"), "{err}");
+            assert_eq!(state(&s), before);
+            assert_eq!(selected(&s), selection, "the selection is kept");
+        }
+    }
+}
+
 #[test]
 fn everything_passes_without_a_simulation() {
     let _room = Room::new(None);
