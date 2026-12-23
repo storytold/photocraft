@@ -325,6 +325,43 @@ fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
     assert!(interpolation.is_none() && opacity_stops.len() == curve.len() && opacity_stops.iter().zip(&curve).all(same), "{opacity_stops:?}");
 }
 
+/// A gradient's record brings a fade back that depends on where the file holds the fill: a fill layer's curve beside the
+/// path of a shape without a block of its own, such as a drawn one, and the shared ramp in a shape's own block. A fill
+/// pasted with the other fade is saved as its stops, and one that is the same all along keeps its record in both places.
+#[test]
+fn a_fill_pasted_into_a_shape_keeps_its_fade_through_a_psd() {
+    let flat = [(0.0, 0.6), (1.0, 0.6)];
+    let at = |stops: &[(f32, f32)], t: f32| {
+        let k = stops.partition_point(|s| s.0 < t).clamp(1, stops.len() - 1);
+        let ((a, from), (b, to)) = (stops[k - 1], stops[k]);
+        from + (to - from) * ((t - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)
+    };
+    // The opacity stops, whether the fill has a fill layer's curve, and where the record stays: beside the path, in the shape's own block.
+    for (opacity, curve, beside, own) in [(FADE, false, false, true), (FADE, true, true, false), (flat, false, true, true), (flat, true, true, true)] {
+        let src = record("smooth", 100.0, &opacity, &[]);
+        let (mut s, id) = faded(8);
+        let mut pasted = fill(doc(&s), id).clone();
+        let want = if curve { bake_fill_opacity(&src) } else { bake_interpolation_opacity(&src) }.unwrap();
+        let Fill::Gradient { stops, opacity_stops, interpolation, .. } = &mut pasted else { panic!("not a gradient fill") };
+        (*stops, *opacity_stops, *interpolation) = (bake_interpolation(&src), want.clone(), Some(Box::new(src)));
+        let own_block = photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(&pasted)).unwrap();
+        s.path_fill_clipboard = Some(pasted);
+        s.execute("shape.create", json!({"kind": "rect", "rect": [20, 20, 380, 280]})).unwrap();
+        s.execute("path.style.pasteFill", json!({})).unwrap();
+        let psd = photocraft_io::export(doc(&s), "drawn.psd", &Default::default()).unwrap();
+        let back = photocraft_io::import("drawn.psd", &psd.bytes).unwrap().document;
+        let shape = back.layers.iter().find_map(|l| if let LayerContent::Shape(shape) = &l.content { shape.fill.clone() } else { None });
+        for (place, read, kept) in [("beside the path", shape.expect("the shape comes back"), beside), ("own block", own_block, own)] {
+            let Fill::Gradient { opacity_stops, interpolation, .. } = read else { panic!("not a gradient: {read:?}") };
+            assert_eq!(interpolation.is_some(), kept, "{place}, {opacity:?}, fill layer's curve: {curve}");
+            for t in (0..=50).map(|k| k as f32 / 50.0) {
+                let (got, want) = (at(&opacity_stops, t), at(&want, t));
+                assert!((got - want).abs() < 2e-3, "{place}, {opacity:?}, fill layer's curve: {curve}: {got} at {t}, was {want}");
+            }
+        }
+    }
+}
+
 /// A white layer with the overlay `src`, drawn with the opacity stops `opacity`, written to a PSD and read back.
 fn overlay_through_a_psd(src: &GradientInterpolation, opacity: Vec<(f32, f32)>) -> Document {
     let mut s = white(8);

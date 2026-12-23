@@ -765,15 +765,16 @@ impl Ex<'_> {
             });
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
+                let write = if matches!(l.content, LayerContent::Shape(_)) { blocks::write_shape_fill } else { blocks::write_fill };
                 let written = match shift {
                     // The file measures the phase from the document origin, not from the corner
                     // of the layer's hide-all mask.
                     Some(by) => {
                         let mut written = f.clone();
                         blocks::shift_pattern_phase(&mut written, by);
-                        blocks::write_fill(&written)
+                        write(&written)
                     }
-                    None => blocks::write_fill(f),
+                    None => write(f),
                 };
                 regenerated.push(written);
             }

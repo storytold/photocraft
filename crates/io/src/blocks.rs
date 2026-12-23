@@ -619,6 +619,13 @@ pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
     (k, VersionedDescriptor::new(d).to_bytes())
 }
 
+/// [`write_fill`] for a shape without a `vscg` block, such as a drawn one: its fill goes beside the path, where
+/// [`parse_fill`] reads it as a fill layer's. A fill with the ramp that shapes store is written as its stops (#27126).
+pub fn write_shape_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
+    let (k, d) = fill_desc(f, crate::gradient_bake::fill_interpolation_matches);
+    (k, VersionedDescriptor::new(d).to_bytes())
+}
+
 /// The fill or stroke a shape stores itself, as (block key, descriptor with class `null`). Its gradient's record brings
 /// the shared opacity curve back, so a gradient with a fill layer's curve is written as its stops (#27126).
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {

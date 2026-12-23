@@ -293,7 +293,13 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
 /// [`interpolation_matches`] for a layer effect and for the fill and stroke a shape stores itself: a file's record gives
 /// them the shared opacity curve, so one whose stops follow a fill layer's curve must be saved with those stops (#27126).
 pub fn shared_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
-    interpolation_matches(src, stops, opacity) && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
+    interpolation_matches(src, stops, opacity) && (constant_opacity(&src.opacity_stops) || opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity))
+}
+
+/// [`interpolation_matches`] for a shape whose fill is saved beside its path, where it is read as a fill layer's: its
+/// record gives the fill layer's curve, so a fill with the ramp that shapes store must be saved with its stops (#27126).
+pub fn fill_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    interpolation_matches(src, stops, opacity) && (constant_opacity(&src.opacity_stops) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,

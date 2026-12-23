@@ -47,7 +47,7 @@ fn bake_inputs(f: &Fill) -> Option<BakeInputs<'_>> {
 
 /// [`rebake_with`] for the fill or stroke of a shape, which keeps the kind of ramp it has: the shared one that shapes
 /// store, or a fill layer's curve when the shape was read from a fill layer with a vector mask (#27126). An opacity that is
-/// the same all along doesn't tell which one it had; it gets the shared one.
+/// the same all along doesn't always tell which one it had; then it gets the shared one.
 pub fn rebake(edited: Fill, before: &Fill, original: &Fill) -> Fill {
     let from_layer = matches!(original, Fill::Gradient { opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::bake_fill_opacity(src).as_ref() == Some(opacity_stops) && gradient_bake::bake_interpolation_opacity(src).as_ref() != Some(opacity_stops));
