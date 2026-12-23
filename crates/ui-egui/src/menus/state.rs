@@ -252,6 +252,15 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
         return true;
     }
+    // Split edits the open channel's inline mesh. Checking the underlying layer or asking
+    // the engine without a mesh would instead test a change to the stored document warp.
+    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.target.is_some())
+        && (crate::transform_tool::split_for_command(id).is_some() || id == "edit.transform.removeWarpSplit")
+    {
+        return t.session.warp().is_some()
+            && crate::transform_tool::committing(app).is_none()
+            && (id != "edit.transform.removeWarpSplit" || crate::transform_tool::picked_inner_anchor(app));
+    }
     // Photoshop greys these for the Background layer, other layer kinds or single-layer documents.
     if crate::enable_rules::disabled(app, id) {
         return false;
@@ -389,8 +398,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         | "edit.transform.distort"
         | "edit.transform.perspective" => match &app.ui.transform {
             Some(t) => t.session.warp().is_none(),
-            None => app.session.active().and_then(|s| s.active_layer).is_some(),
+            None => crate::move_ui::floating_channel(app).is_some() || app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        "edit.transform.warp" => crate::transform_tool::resolved_params(app, &Value::Null).is_ok_and(|params| app.session.is_enabled_with(id, &params)),
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),

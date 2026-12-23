@@ -623,6 +623,34 @@ fn drive<T>(mut work: impl StepWork<T>, ctx: &JobCtx) -> Result<T> {
 /// Runs one slice of a cooperative job: `Ok(None)` when it has more to do.
 type Stepper = Box<dyn FnMut(&JobCtx, web_time::Instant) -> Result<Option<Payload>> + Send>;
 
+/// A geometry worker reads the document after a floating channel move.
+/// Publish that move only if the worker succeeds, preserving the original
+/// float through cancellation, worker errors and stale results.
+struct ChannelDrop {
+    parts: Weak<crate::float_cmds::FloatingParts>,
+    offset: (i32, i32),
+    placed: Arc<Document>,
+}
+
+impl ChannelDrop {
+    fn apply(&self, s: &mut Session) -> Result<()> {
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let same = crate::float_cmds::floating(st)
+            .filter(|f| f.offset == self.offset && self.parts.as_ptr() == Arc::as_ptr(&f.parts))
+            .ok_or_else(|| EngineError::Other("the floating selection changed while the transform ran".into()))?;
+        let label = same.step_name.clone().unwrap_or_else(|| "Move".into());
+        st.floating = None;
+        if self.offset != (0, 0) {
+            // The admission drop already placed and calibrated these samples.
+            s.edit_after_calibration(&label, |doc, _| {
+                *doc = (*self.placed).clone();
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
 struct Running {
     id: JobId,
     command: String,
@@ -647,6 +675,7 @@ struct Running {
     coalesce: Option<String>,
     color_restrict: Option<crate::color_channels::Restriction>,
     isolated_transform: bool,
+    channel_drop: Option<ChannelDrop>,
     filter_mask_layer: Option<LayerId>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
@@ -1024,6 +1053,7 @@ fn new_job<T: Send + 'static>(
         coalesce: s.coalesce_request.clone(),
         color_restrict: s.color_restrict,
         isolated_transform: false,
+        channel_drop: None,
         filter_mask_layer: s.filter_mask_layer,
         layers,
         rx: None,
@@ -1895,6 +1925,10 @@ impl Session {
         self.active().and_then(|st| self.job_on(st.doc.id))
     }
 
+    pub(crate) fn channel_drop_pending(&self) -> bool {
+        self.active().is_some_and(|st| self.jobs.running.iter().any(|job| job.doc == Some(st.doc.id) && job.channel_drop.is_some()))
+    }
+
     pub(crate) fn channel_transform_running(&self) -> bool {
         self.active().is_some_and(|st| self.channel_transform_running_on(st.doc.id))
     }
@@ -1969,7 +2003,12 @@ impl Session {
         // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
-        let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
+        // View edits and geometry commands also validate arguments (such
+        // as a Warp mesh) after admission, when a float has already dropped.
+        let checkpoint = if crate::float_cmds::view_edits_document(id)
+            || crate::channel_transform::resolves_geometry(id)
+            || id == "layer.translate"
+            || (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
         {
@@ -2001,14 +2040,28 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
-        if result.is_err()
-            && let Some((index, state, action_history)) = checkpoint
-            && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
+        if let Some((index, state, action_history)) = checkpoint
+            && let Some(current) = self.docs.get_mut(index).filter(|st| st.doc.id == state.doc.id)
         {
-            // In place, so the document keeps its identity (`Tracked::source`): a clone would be a new one, and the
-            // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
-            *self.docs[index] = state.into_inner();
-            self.action_history = action_history;
+            // A worker can still refuse geometry after dispatch. It keeps
+            // the placed source, but must validate against the live, pre-drop
+            // document when it lands. Never roll back later edits or views.
+            let mut restore = result.is_err();
+            if let Ok(Started::Job(jid)) = &result
+                && crate::channel_transform::resolves_geometry(id)
+                && let Some(f) = crate::float_cmds::floating(&state)
+                && matches!(f.parts.as_ref(), crate::float_cmds::FloatingParts::Channel { .. })
+                && let Some(job) = self.jobs.running.iter_mut().find(|job| job.id == *jid && job.doc == Some(state.doc.id))
+            {
+                job.snapshot = Some(Arc::downgrade(&state.doc));
+                job.channel_drop = Some(ChannelDrop { parts: Arc::downgrade(&f.parts), offset: f.offset, placed: current.doc.clone() });
+                restore = true;
+            }
+            if restore {
+                // In place so the UI keeps its Tracked document identity.
+                **current = state.into_inner();
+                self.action_history = action_history;
+            }
         }
         self.sync_mask_overlays();
         result
@@ -2527,17 +2580,26 @@ impl Session {
             }),
             _ => None,
         };
-        self.coalesce_request = coalesce.clone();
-        self.color_restrict = *color_restrict;
-        self.filter_mask_layer = *filter_mask_layer;
+        // The pending Move is a separate history step, before applying the
+        // transform's colour restriction or coalescing key. Roll both back
+        // together if the completed worker cannot be applied.
+        let checkpoint = job.channel_drop.as_ref().and_then(|_| self.active().map(|st| (st.clone(), self.action_history.clone())));
         // Apply-time hooks can dispatch commands too. Keep the same single-step recording
         // contract as synchronous dispatch without truncating work done while the worker ran.
         let nested_from = self.journal.len();
         let recording = if *journal && crate::actions_record::replayable(command) { self.recording.target.take() } else { None };
         let applied_from = target.and_then(|i| self.docs.get(i)).map(|st| (st.doc.id, st.revision));
         let r = match apply {
-            Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, payload)))
-                .unwrap_or_else(|_| Err(EngineError::Other(format!("`{label}` failed with an internal error (logged); the document is unchanged")))),
+            Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(drop) = &job.channel_drop {
+                    drop.apply(self)?;
+                }
+                self.coalesce_request = coalesce.clone();
+                self.color_restrict = *color_restrict;
+                self.filter_mask_layer = *filter_mask_layer;
+                f(self, payload)
+            }))
+            .unwrap_or_else(|_| Err(EngineError::Other(format!("`{label}` failed with an internal error (logged); the document is unchanged")))),
             None => Err(EngineError::Other("internal error: job applied twice".into())),
         };
         if self.recording.target.is_none() {
@@ -2547,6 +2609,13 @@ impl Session {
         self.color_restrict = None;
         self.filter_mask_layer = None;
         self.hint_before = None;
+        if r.is_err()
+            && let Some((state, actions)) = checkpoint
+            && let Some(current) = target.and_then(|i| self.docs.get_mut(i)).filter(|st| st.doc.id == state.doc.id)
+        {
+            **current = state;
+            self.action_history = actions;
+        }
         // Finish successful command bookkeeping on the document the job edited.
         // Restoring the viewed document first would attribute Fade and slice updates
         // to that document instead, when the user switched tabs mid-job.

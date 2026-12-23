@@ -6,7 +6,7 @@ use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformReques
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
 use super::{
-    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
+    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
     preset_for_command, swap_mode_texels,
 };
 
@@ -162,20 +162,16 @@ pub fn commit(app: &mut PhotocraftApp) {
     let interpolation = interpolation.id();
     // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
     // is not flat over the source and would be stored as a warp (#27783).
-    let warp = warp.map(|w| if w.replaces_stored && w.warp.is_identity() { Warp::none(w.warp.bounds) } else { w.warp });
+    let warp = warp.map(|w| w.command_warp());
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
-        (Some(p), Some(m)) if warp.is_none() => {
-            let b = p.frame;
-            let mapped = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| {
-                let at = m.apply(Point::new(x, y));
-                [at.x, at.y]
-            });
+        (Some(_), Some(m)) if warp.is_none() => {
+            let (frame, mapped) = m.geometry();
             if mapped.iter().flatten().any(|v| !v.is_finite()) {
                 return keep_open(app, t, preview, DEGENERATE_BOX.into());
             }
-            ([b.x0, b.y0, b.x1, b.y1], mapped)
+            (frame, mapped)
         }
         (Some(_), None) if warp.is_none() => return keep_open(app, t, preview, DEGENERATE_BOX.into()),
         _ => (rect, quad),
@@ -237,10 +233,8 @@ pub fn commit(app: &mut PhotocraftApp) {
         crate::cas_transform::commit(app, &t, options)
     } else if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
-        let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
-        if let Some(target) = &t.target {
-            p["target"] = target.clone();
-        }
+        let mut p = json!({"rect": w.bounds, "warp": w, "interpolation": interpolation});
+        set_receiver(&t, &mut p);
         // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
         let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
         if t.free_transform_warp && pixels {
@@ -249,14 +243,7 @@ pub fn commit(app: &mut PhotocraftApp) {
         app.run("edit.transform.warp", p)
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
-        if t.layers.is_empty() {
-            p["layer"] = json!(t.layer);
-        } else {
-            p["layers"] = json!(t.layers);
-        }
-        if let Some(target) = &t.target {
-            p["target"] = target.clone();
-        }
+        set_receiver(&t, &mut p);
         app.run("edit.transform", p)
     };
     app.session.tools.background = live_background;
@@ -276,6 +263,21 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(v) if v.get("changed") == Some(&json!(false)) => {}
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
+    }
+}
+
+/// Document channels can be edited with no active layer. Never send the box's placeholder layer id for them.
+fn set_receiver(t: &FreeTransform, p: &mut serde_json::Value) {
+    if let Some(target) = &t.target {
+        p["target"] = target.clone();
+        if target == "quickMask" || target.get("channel").is_some() {
+            return;
+        }
+    }
+    if t.layers.is_empty() {
+        p["layer"] = json!(t.layer);
+    } else {
+        p["layers"] = json!(t.layers);
     }
 }
 
@@ -915,7 +917,7 @@ pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if id == "edit.freeTransformCopy" && crate::canvas::multiple_color_target(app) && crate::vector_ui::free_transform_path(app).is_none() {
+    if id == "edit.freeTransformCopy" && super::begin::unsupported_copy_target(app) {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;

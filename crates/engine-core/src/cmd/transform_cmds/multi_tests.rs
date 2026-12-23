@@ -588,8 +588,11 @@ fn scalar_resamplers_observe_cancellation_during_a_plane() {
         let progress = |_: f32| cancel.store(true, Ordering::Relaxed);
         let ctl = Interrupt::new(&check, &progress);
         let h = Homography([8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 1.0]);
-        let result =
-            if selected { warp_gray_selected_with(&source, &selection, &h, Interp::Bicubic, &ctl) } else { warp_gray_with(&source, &h, Interp::Bicubic, &ctl) };
+        let result = if selected {
+            warp_gray_selected_with(&source, &selection, &h, Interp::Bicubic, source.default_pixel()[0], &ctl)
+        } else {
+            warp_gray_with(&source, &h, Interp::Bicubic, &ctl)
+        };
         assert!(cancel.load(Ordering::Relaxed), "the native resampler must report progress through the job's interrupt");
         assert!(matches!(result, Err(EngineError::Cancelled)));
         assert!(source == before);

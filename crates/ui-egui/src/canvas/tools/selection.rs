@@ -440,7 +440,10 @@ impl PcSelection {
             let b = st.doc.bounds();
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
-        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
+        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| {
+            let (outline, offset) = f.outline_at_offset();
+            Piece { offset, outline: outline.cloned() }
+        });
         let selection = st.and_then(|st| st.doc.selection.clone());
         let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
         Self {
@@ -1213,6 +1216,9 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
         }
         EditEvent::Cancel { .. } => {
             *prompted = false;
+            if crate::move_ui::discard_stale_float_drag(app) {
+                return;
+            }
             crate::move_ui::cancel_channel_drag(app);
             // A cut that never moved goes back, so Undo isn't spent on it.
             if piece_offset(app) == Some((0, 0)) {
@@ -1230,11 +1236,8 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if crate::move_ui::begin_channel_drag(app, copy) {
         return;
     }
-    let floating = piece_offset(app).is_some();
-    if floating && !copy {
-        return;
-    }
-    if floating && !run(app, "select.drop", json!({})) {
+    if piece_offset(app).is_some() {
+        crate::move_ui::begin_existing_float_drag(app, copy);
         return;
     }
     // PLAN: assumed `move_lock::pixels_locked(app: &PhotocraftApp) -> bool` (tools-w65).
@@ -1263,6 +1266,9 @@ fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: Selecti
 fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
     let [dx, dy] = drag.delta;
+    if pixels && crate::move_ui::discard_stale_float_drag(app) {
+        return;
+    }
     if pixels && app.channel_drag.is_some() {
         if crate::move_lock::pixels_locked(app) {
             crate::move_ui::cancel_channel_drag(app);
@@ -1296,7 +1302,9 @@ pub(crate) fn floating_outline(app: &PhotocraftApp, idx: usize) -> Option<photoc
     if app.session.active_index() != Some(idx) {
         return None;
     }
-    photocraft_engine::float_cmds::floating(app.session.active()?)?.parts.outline().cloned()
+    let f = photocraft_engine::float_cmds::floating(app.session.active()?)?;
+    // The overlay wraps the document selection at the accumulated offset during a drag.
+    if f.wrapped_outline.is_some() { None } else { f.parts.outline().cloned() }
 }
 
 /// Where the selection is drawn relative to where it is: a floating piece's offset plus a drag in progress, else the

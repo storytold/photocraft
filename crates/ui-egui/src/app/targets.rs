@@ -73,6 +73,7 @@ impl PhotocraftApp {
     /// mode wins, as the engine routes those itself.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
         if (id.starts_with("edit.transform") && (params.get("layer").is_some_and(|v| !v.is_null()) || params.get("layers").is_some_and(|v| !v.is_null())))
+            || (id == "select.float" && self.session.active().and_then(photocraft_engine::float_cmds::floating).is_some())
             || !photocraft_engine::channel_cmds::follows_target(id)
             || params.get("target").is_some()
         {

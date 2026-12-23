@@ -102,7 +102,7 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), reason.into()));
         }
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
-        let run_params = if channel_transform::geometric(id) { channel_transform::command_params(self, id, &run_params)? } else { run_params };
+        let run_params = if channel_transform::resolves_geometry(id) { channel_transform::command_params(self, id, &run_params)? } else { run_params };
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -170,7 +170,7 @@ impl Session {
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         let params = channel_cmds::inject_target(self, id, params.clone());
-        let params = if channel_transform::geometric(id) {
+        let params = if channel_transform::resolves_geometry(id) {
             match channel_transform::command_params(self, id, &params) {
                 Ok(p) => p,
                 Err(e) => return Some(e.to_string()),
@@ -197,14 +197,34 @@ impl Session {
         if warp_cmds::inline_edit(spec.id, params) {
             return Ok(());
         }
-        if spec.id == "select.float" && (channel_cmds::is_channel_target(params) || (params.get("target").is_none() && channel_cmds::edits_channel(self))) {
-            return Err("Use layer.translate to move or copy selected channel samples".into());
+        if spec.id == "select.float" {
+            return crate::float_cmds::can_float_target(self, params);
+        }
+        // Check the plane before dispatch drops a pending selection. The Smart
+        // Objects alias must also pass its host check below.
+        if matches!(spec.id, "edit.transform.warp" | "layer.smartObjects.warp") && channel_transform::isolated_job(spec.id, params) {
+            let st = self.active().ok_or("no document open")?;
+            let layer = commands::explicit_layer(self, params).map_err(|e| e.to_string())?.or(st.active_layer);
+            channel_transform::check_locks(&st.doc, layer, params).map_err(|e| e.to_string())?;
+            if channel_transform::is_color(params) {
+                if !layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))) {
+                    return Err("colour transforms require a raster layer".into());
+                }
+            } else {
+                crate::transform_cmds::lone_target(&st.doc, layer, params).map_err(|e| e.to_string())?;
+            }
+            if spec.id == "edit.transform.warp" {
+                return Ok(());
+            }
         }
         if (channel_transform::geometric(spec.id) || spec.id == "layer.translate") && channel_cmds::is_channel_target(params) {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
+        }
+        if matches!(spec.id, "edit.transform.warp" | "layer.smartObjects.warp") {
+            return warp_cmds::one_warp_target(self, spec.id, params);
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());

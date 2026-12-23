@@ -245,7 +245,7 @@ fn explicit_target_overrides_the_panel_and_an_explicit_layer_moves_whole() {
 }
 
 #[test]
-fn targeted_linked_and_unlinked_masks_transform_alone_including_warp() {
+fn targeted_masks_carry_the_host_only_when_linked_without_a_selection_including_warp() {
     for linked in [false, true] {
         for warp in [false, true] {
             let mut s = session(ColorMode::Rgb, SampleType::U16);
@@ -266,7 +266,7 @@ fn targeted_linked_and_unlinked_masks_transform_alone_including_warp() {
                 ("edit.transform", json!({"matrix":[1,0,0,1,4,0],"interpolation":"nearest"}))
             };
             s.execute(cmd, p).unwrap();
-            assert_eq!(surface(&s).to_interleaved(Rect::new(0, 0, 12, 8)), before);
+            assert_eq!(surface(&s).to_interleaved(Rect::new(0, 0, 12, 8)) != before, linked);
             let st = s.active().unwrap();
             let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
             assert_eq!(mask.linked, linked);
@@ -625,7 +625,7 @@ fn isolated_warp_preserves_samples_outside_an_explicit_frame() {
                             pattern.write_pixel(x, y, &[(x + y + 1) as f32 / 24.0]);
                         }
                     }
-                    doc.layer_mut(active.unwrap()).unwrap().mask = Some(LayerMask { surface: pattern.clone(), ..LayerMask::reveal_all() });
+                    doc.layer_mut(active.unwrap()).unwrap().mask = Some(LayerMask { surface: pattern.clone(), linked: false, ..LayerMask::reveal_all() });
                     doc.channels[0].surface = pattern.clone();
                     doc.quick_mask.as_mut().unwrap().surface = pattern;
                     Ok(())
@@ -970,7 +970,7 @@ fn native_raster_masks_honour_selections_at_every_depth_with_or_without_linking(
                     let st = s.active().unwrap();
                     let id = st.active_layer.unwrap();
                     let layer = st.doc.layer(id).unwrap();
-                    assert_eq!(layer.surface(), before.layer(id).unwrap().surface());
+                    assert_eq!(layer.surface() != before.layer(id).unwrap().surface(), linked && kind == 0, "{depth:?}/{linked}/{kind}/{warp}");
                     let mask = layer.mask.as_ref().unwrap();
                     assert_eq!(mask.linked, linked);
                     assert_eq!(mask.surface.format().sample, depth);

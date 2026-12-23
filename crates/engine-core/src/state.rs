@@ -283,7 +283,7 @@ pub struct FileMenuState {
 // Colour channel restriction (`color_channels`)
 
 /// A bounded, cheap-to-copy set of native colour components (never transparency).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub struct ColorChannels(u64);
 
 /// The colour channels the running command may change, on one layer.

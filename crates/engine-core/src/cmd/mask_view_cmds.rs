@@ -153,6 +153,13 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ⌥-clicking another layer's mask selects that layer, as in Photoshop.
     if want.is_some() && s.active().and_then(|st| st.active_layer) != Some(layer) {
+        if crate::channel_transform::locked(s) {
+            return Err(EngineError::Other(crate::channel_transform::LOCKED.into()));
+        }
+        // Selecting another host ends the move, just like layer.select.
+        if s.active().and_then(crate::float_cmds::floating).is_some() {
+            crate::float_cmds::drop_floating(s)?;
+        }
         s.select_layer(layer)?;
     }
     let transform_locked = crate::channel_transform::locked(s);
@@ -169,7 +176,13 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
         crate::channel_cmds::fix_view(st);
         // A view change: redraw without recompositing, and keep a clean document clean.
         let clean = st.saved_revision == st.revision;
+        let floating = crate::float_cmds::floating(st).is_some();
         st.revision += 1;
+        // A mask overlay on this layer changes no source samples. Carry only
+        // a still-valid piece across the redraw revision.
+        if floating && let Some(f) = &mut st.floating {
+            f.revision = st.revision;
+        }
         st.record_unknown_damage();
         if clean {
             st.saved_revision = st.revision;

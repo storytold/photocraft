@@ -718,8 +718,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             picture_cost(ctx, &mut picture_ms, "overlay display", started);
         }
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
-        space.paint_picture(ctx, transform_picture);
-        space.paint_picture(ctx, clipping);
+        // A channel texture already includes the transformed pixels. In
+        // particular the RGB layer must not cover a moving grayscale mask.
+        if isolated_texture.is_none() && super::channel_transform_preview::linked_mask_layer(app, idx).is_none() {
+            space.paint_picture(ctx, transform_picture);
+            space.paint_picture(ctx, clipping);
+        }
         // Layer Edges is above the picture and below the guides and selection controls.
         if let Some(edges) = super::transform_controls::layer_edges(app, idx) {
             space.paint_picture(ctx, layer_edge_shapes(&space.view, ppp, &edges));
@@ -936,6 +940,24 @@ pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize, window: Option<u64
     (ants.filter(|_| !tinted), tinted)
 }
 
+/// A wrapped channel already includes the translation in its coverage. Its tint
+/// stays in canvas coordinates, just like the marching ants.
+pub(super) fn selection_tint_source(
+    app: &PhotocraftApp,
+    idx: usize,
+    window: Option<u64>,
+) -> Option<(std::borrow::Cow<'_, photocraft_raster::Surface>, (i32, i32))> {
+    let offset = ants_shown(app, idx, window)?;
+    if app.session.active_index() == Some(idx)
+        && let Some(f) = crate::move_ui::floating_channel(app)
+        && f.wrapped_outline.is_some()
+    {
+        return Some((crate::move_ui::wrapped_float_outline(app, f)?, (0, 0)));
+    }
+    let selection = app.session.documents().get(idx)?.doc.selection.as_ref()?;
+    Some((std::borrow::Cow::Borrowed(selection), offset))
+}
+
 /// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
 /// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
 fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, window: Option<u64>, label: &str) {
@@ -952,11 +974,10 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
         show_selection(app, ui, rect, idx, window, label);
         return;
     }
-    let (dx, dy) = ants_shown(app, idx, window).unwrap_or_default();
+    let Some((selection, (dx, dy))) = selection_tint_source(app, idx, window) else { return };
     let Some(state) = app.session.documents().get(idx) else { return };
     let doc = &state.doc;
-    let Some(selection) = doc.selection.as_ref() else { return };
-    let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
+    let tint = crate::selection_brush_preview::SelectionTint::new(&selection, [doc.size.width, doc.size.height], color);
     let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
     let display = if (dx, dy) == (0, 0) { display } else { display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1) };
     display.show_at(ui, rect);

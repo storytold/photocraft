@@ -288,7 +288,7 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         return false;
     }
     let p = serde_json::json!({ "target": target });
-    if *target == "mask" {
+    if *target == "mask" && photocraft_engine::transform_cmds::selection_lone_target(st, None, &p).is_ok_and(|t| t.is_some()) {
         return st.active_layer.is_some() && photocraft_engine::channel_transform::check_locks(&st.doc, st.active_layer, &p).is_err();
     }
     let moved = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
@@ -314,7 +314,9 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     if app.ui.transform.is_some() || st.doc.selection.is_some() || !st.doc.layer(id).is_some_and(|layer| layer.artboard().is_some()) {
         return false;
     }
-    if crate::canvas::paint_target(app) != "pixels" || crate::vector_ui::free_transform_path(app).is_some() {
+    if !crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|p| p["target"] == "pixels")
+        || crate::vector_ui::free_transform_path(app).is_some()
+    {
         return false;
     }
     let targets = photocraft_engine::transform_cmds::selection_targets(st);
@@ -326,6 +328,9 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if channel_box(app, id) {
+        return None;
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
@@ -363,7 +368,25 @@ fn editing_here(app: &crate::PhotocraftApp) -> bool {
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
 }
 
+/// A channel owns the box before and after the float is dropped. Other selected
+/// layers and linked partners are not part of this transform.
+fn channel_box(app: &crate::PhotocraftApp, id: &str) -> bool {
+    matches!(
+        id,
+        "edit.freeTransform"
+            | "edit.transform.scale"
+            | "edit.transform.rotate"
+            | "edit.transform.skew"
+            | "edit.transform.distort"
+            | "edit.transform.perspective"
+            | "edit.transform.warp"
+    ) && (crate::move_ui::floating_channel(app).is_some() || app.ui.transform.as_ref().is_some_and(|t| t.target.is_some()))
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if channel_box(app, id) {
+        return false;
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
     }
@@ -412,7 +435,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if transform && (target.is_object() || target == "quickMask") {
         return false;
     }
-    if target == "mask" && (transform || id == "edit.transform.again") {
+    if target == "mask"
+        && (transform || id == "edit.transform.again")
+        && photocraft_engine::transform_cmds::selection_lone_target(st, None, &serde_json::json!({"target":target})).is_ok_and(|t| t.is_some())
+    {
         return lock_blocks_transform(app, &target);
     }
     if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {

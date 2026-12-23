@@ -889,11 +889,11 @@ fn targeted_unlinked_mask_transforms_alone() {
 }
 
 #[test]
-fn targeted_linked_mask_moves_alone() {
-    // An explicit mask target stays isolated even when linked.
+fn targeted_linked_mask_moves_with_its_layer() {
+    // Photoshop: a linked mask can't move without its layer.
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
     s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 40, 50], "target": "mask"})).unwrap();
-    assert_eq!(active_bounds(&s), Rect::new(10, 10, 30, 20));
+    assert_eq!(active_bounds(&s), Rect::new(50, 60, 70, 70));
     assert!(mask_at(&s, 55, 65) < 0.01);
 }
 
@@ -1385,9 +1385,10 @@ fn adjustment_layer_linked_mask_is_lone_target() {
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30));
 }
 
-/// Whole-layer transforms still include the adjustment layer's mask and its selected or linked peers.
+/// An adjustment layer selected or linked with a pixel layer transforms with it: its linked mask is
+/// a target of its own only when the layer is on its own.
 #[test]
-fn an_adjustment_mask_moves_with_the_selected_or_linked_whole_layers() {
+fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
     for linked in [false, true] {
         let mut s = session_depth(8);
         let pixels = s.active().unwrap().active_layer.unwrap();
@@ -1401,29 +1402,30 @@ fn an_adjustment_mask_moves_with_the_selected_or_linked_whole_layers() {
             s.execute("layer.select", json!({"layer": adjustment.0})).unwrap();
         }
         assert_eq!(s.active().unwrap().active_layer, Some(adjustment));
-        s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "pixels"})).unwrap();
+        s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
         let after = s.active().unwrap().doc.layer(pixels).unwrap().surface().unwrap().content_bounds();
         assert_eq!(after.x0, before.x0 + 7, "linked {linked}: the pixel layer moves too");
     }
 }
 
-/// Isolate an explicitly targeted raster mask even when the layer has a linked vector mask.
+/// Measured on the reference application: a selection limits a transform to the targeted mask, also when the
+/// layer has a linked vector mask; without a selection both masks move with the layer.
 #[test]
-fn a_targeted_raster_mask_is_isolated_from_its_linked_vector_mask() {
+fn a_selected_mask_moves_without_its_linked_vector_mask() {
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
     s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
     let alone = |s: &Session| {
         let st = s.active().unwrap();
         lone_target(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().is_some()
     };
-    assert!(alone(&s));
+    assert!(!alone(&s));
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
     assert!(alone(&s));
 }
 
-/// A whole-layer transform carries both linked masks of an adjustment layer.
+/// The layer mask and the linked vector mask of an adjustment layer stay in line.
 #[test]
-fn a_whole_adjustment_layer_moves_its_linked_vector_mask() {
+fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
     let mut s = session_depth(8);
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
@@ -1441,8 +1443,60 @@ fn a_whole_adjustment_layer_moves_its_linked_vector_mask() {
     .unwrap();
     assert!(adjustment(&s).linked);
     let before = adjustment(&s).path.control_bounds().unwrap();
-    s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "pixels"})).unwrap();
+    s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
     assert!((adjustment(&s).path.control_bounds().unwrap().0 - before.0 - 7.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_linked_path_frames_an_adjustments_uniform_raster_mask() {
+    let mut s = session_depth(8);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.5, 10.5), (39.5, 10.5), (39.5, 39.5), (10.5, 39.5)])]);
+    s.edit("path", |doc, _| {
+        doc.layer_mut(id).unwrap().vector_mask.as_mut().unwrap().path = path.clone();
+        Ok(())
+    })
+    .unwrap();
+    let original = s.active().unwrap().doc.clone();
+    let mut layer = original.layer(id).unwrap().clone();
+    assert!(layer.mask.as_ref().unwrap().surface.content_bounds().is_empty());
+    assert_eq!(transform_frame(&original, &layer), Rect::new(10, 10, 40, 40));
+    layer.vector_mask.as_mut().unwrap().linked = false;
+    assert!(transform_frame(&original, &layer).is_empty());
+    for (command, p) in [("edit.transform", json!({"dx":7,"target":"mask"})), ("edit.transform.warp", json!({"style":"arc","bend":40,"target":"mask"}))] {
+        s.execute(command, p).unwrap();
+        let changed = s.active().unwrap().doc.layer(id).unwrap();
+        let moved = &changed.vector_mask.as_ref().unwrap().path;
+        assert_ne!(*moved, path);
+        if command == "edit.transform" {
+            assert_eq!(moved.control_bounds().unwrap().0, 17.5);
+        }
+        assert_eq!(changed.mask, original.layer(id).unwrap().mask);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, original);
+    }
+}
+
+#[test]
+fn lock_all_refuses_an_unlinked_mask_before_writing_samples() {
+    for selected in [false, true] {
+        let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.lockLayers", json!({"all":true})).unwrap();
+        if selected {
+            s.execute("select.rect", json!({"x":10, "y":10, "width":10, "height":10})).unwrap();
+        }
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let err = s.execute("edit.transform", json!({"target":"mask","dy":40})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        let st = s.active().unwrap();
+        assert!(st.doc.layer(id).unwrap().locks.all);
+        assert_eq!(st.doc, before);
+        assert_eq!(st.history.past_len(), history);
+    }
 }
 
 #[test]

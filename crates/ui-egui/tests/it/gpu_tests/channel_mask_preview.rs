@@ -50,6 +50,10 @@ fn harness(linked: bool, zoom: f32) -> Option<Harness> {
                 Ok(())
             })
             .unwrap();
+            if linked {
+                // With a selection the linked mask, too, transforms without the host pixels.
+                s.execute("select.rect", json!({"x":40,"y":30,"width":190,"height":170})).unwrap();
+            }
             let app = h.state_mut();
             app.sync_views();
             app.ui.tool = photocraft_ui_egui::state::Tool::Move;

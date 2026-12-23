@@ -75,7 +75,7 @@ fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
         return false;
     }
     match photocraft_engine::float_cmds::floating(st) {
-        Some(f) => st.doc.effective_locks(f.layer).pixels,
+        Some(f) => f.layer.is_some_and(|id| st.doc.effective_locks(id).pixels),
         None => st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l)),
     }
 }
@@ -133,7 +133,7 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     if let Some(target) = crate::move_ui::channel_target(app) {
         return target.lock_reason(&st.doc).is_some();
     }
-    if standing_in {
+    if standing_in && photocraft_engine::float_cmds::floating(st).is_none() {
         return layers_locked(app);
     }
     // `moves_selected_pixels_with` is false for a layer whose pixels can't float: then the Move tool

@@ -74,6 +74,42 @@ fn warp_style_on_type_is_warp_text() {
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
 }
 
+/// A linked mask follows the type layer into Warp Text. This changes a replaceable
+/// text style, so editing or removing the style must not bake it into the mask.
+/// A selection isolates the same mask and uses the ordinary scalar Warp instead.
+#[test]
+fn linked_type_mask_follows_warp_text_unless_isolated() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("pattern", |doc, _| {
+        let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        assert!(mask.linked);
+        mask.surface.fill_rect(Rect::new(12, 30, 30, 50), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    let layer = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().clone();
+    let before = layer(&s);
+    let params = json!({"target":"mask","style":"arc","bend":45,"rect":[5,20,60,70]});
+    s.execute("edit.transform.warp", params.clone()).unwrap();
+    assert!(matches!(layer(&s).content, LayerContent::Text(t) if t.warp.is_some()));
+    assert_eq!(layer(&s).mask, before.mask);
+    s.execute("edit.transform.warp", json!({"target":"mask","style":"none","rect":[5,20,60,70]})).unwrap();
+    assert!(matches!(layer(&s).content, LayerContent::Text(t) if t.warp.is_none()));
+    assert_eq!(layer(&s).mask, before.mask);
+
+    s.execute("select.rect", json!({"x":5,"y":20,"width":55,"height":50})).unwrap();
+    let before = layer(&s);
+    s.execute("edit.transform.warp", params).unwrap();
+    assert_eq!(layer(&s).content, before.content);
+    assert_ne!(layer(&s).mask, before.mask);
+    assert!(s.undo());
+    assert_eq!(layer(&s), before);
+}
+
 /// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
 /// None, so this is how the warp is removed. On unwarped type it changes nothing.
 #[test]
@@ -639,7 +675,7 @@ fn scalar_warp_uses_native_fold_stacking() {
         let expected = warp_mesh_gray_with(&source, &map, Fold::IN_PLACE, Interp::Nearest);
         let rows = warp_mesh_gray_with(&source, &map, Fold::Rows, Interp::Nearest);
         assert_ne!(expected.read_region(frame), rows.read_region(frame), "the fixture distinguishes fold order: {sample:?}");
-        let actual = warp_scalar(&source, None, frame, &warp, Interp::Nearest, &Interrupt::NONE).unwrap();
+        let actual = warp_scalar(&source, None, frame, &warp, Interp::Nearest, None, &Interrupt::NONE).unwrap();
         assert_eq!(actual.read_region(frame), expected.read_region(frame), "native scalar fold: {sample:?}");
     }
 }

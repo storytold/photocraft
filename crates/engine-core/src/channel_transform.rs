@@ -87,10 +87,16 @@ pub(crate) fn geometric(id: &str) -> bool {
     )
 }
 
+/// The Smart Objects alias normally warps the object. An explicit mask still follows
+/// the same linkage decision as Edit > Transform > Warp.
+pub(crate) fn resolves_geometry(id: &str) -> bool {
+    geometric(id) || id == "layer.smartObjects.warp"
+}
+
 /// Classify the operation a background job actually performs. The Smart Objects Warp alias
 /// defaults to whole-object edits, but accepts explicit scalar targets through the same worker.
 pub(crate) fn isolated_job(id: &str, p: &Value) -> bool {
-    (geometric(id) || id == "layer.smartObjects.warp")
+    resolves_geometry(id)
         && (is_color(p)
             || matches!(
                 crate::channel_cmds::target_of(p),
@@ -108,7 +114,11 @@ pub(crate) fn command_params(s: &Session, id: &str, p: &Value) -> Result<Value> 
                 && p.get("layers").is_none_or(Value::is_null)
                 && s.active().is_some_and(|st| st.channel_view.target == ChannelTarget::VectorMask)));
     if !vector {
-        return params(s, p);
+        // Resolve the Smart Objects alias before checking the number of layers.
+        // An omitted or null target always means the object, whatever the panel shows.
+        let resolved = params_with_default(s, p, id == "layer.smartObjects.warp")?;
+        // Presets need the original target for the history label before resolving the frame.
+        return if matches!(id, "edit.transform" | "edit.transform.warp" | "layer.smartObjects.warp") { transform_target(s, resolved) } else { Ok(resolved) };
     }
     if p.get("layers").is_some_and(|v| !v.is_null()) {
         return Err(bad("a vector-mask target cannot be combined with layers"));
@@ -121,8 +131,28 @@ pub(crate) fn command_params(s: &Session, id: &str, p: &Value) -> Result<Value> 
     Ok(out)
 }
 
+/// Resolve layer linkage before choosing the preview, frame or worker. A worker only has the
+/// document, not the layer selection, so it must receive the same whole-layer decision.
+pub fn transform_target(s: &Session, mut p: Value) -> Result<Value> {
+    if p["target"] == "mask" {
+        if p.get("layers").is_some_and(|v| !v.is_null()) {
+            return Err(bad("a mask target cannot be combined with layers"));
+        }
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let named = crate::commands::explicit_layer(s, &p)?;
+        if crate::transform_cmds::selection_lone_target(st, named, &p)?.is_none() {
+            p["target"] = json!("pixels");
+        }
+    }
+    Ok(p)
+}
+
 /// Resolve once, without selecting a channel (which would also change its eyes).
 pub fn params(s: &Session, p: &Value) -> Result<Value> {
+    params_with_default(s, p, false)
+}
+
+fn params_with_default(s: &Session, p: &Value, whole_object: bool) -> Result<Value> {
     let mut out = if p.is_null() { json!({}) } else { p.clone() };
     let map = out.as_object_mut().ok_or_else(|| bad("params must be an object"))?;
     if map.get("layer").is_some_and(Value::is_null) {
@@ -141,22 +171,20 @@ pub fn params(s: &Session, p: &Value) -> Result<Value> {
             map.insert("target".into(), json!("pixels"));
             return Ok(out);
         }
-        if target.get("colors").is_some() {
+        if target.get("colors").is_some() || target.get("color").is_some() {
             let count = s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc));
             let colors = crate::color_channels::explicit(p, count)?.ok_or_else(|| bad("invalid colour target"))?;
             map.insert("target".into(), canonical_target(colors));
             return Ok(out);
         }
         let valid = matches!(target.as_str(), Some("pixels" | "mask" | "quickMask"))
-            || target.as_object().is_some_and(|o| {
-                o.len() == 1 && (o.get("color").or_else(|| o.get("channel"))).is_some_and(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()).is_some())
-            });
+            || target.as_object().is_some_and(|o| o.len() == 1 && o.get("channel").is_some_and(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()).is_some()));
         if !valid {
             return Err(bad("target must be pixels, mask, quickMask, {color:index} or {channel:index}"));
         }
         return Ok(out);
     }
-    if map.contains_key("layer") || map.get("layers").is_some_and(|v| !v.is_null()) {
+    if whole_object || map.contains_key("layer") || map.get("layers").is_some_and(|v| !v.is_null()) {
         map.insert("target".into(), json!("pixels"));
         return Ok(out);
     }
@@ -180,7 +208,7 @@ pub fn is_color(p: &Value) -> bool {
     p.get("target").is_some_and(|t| t.get("color").is_some() || t.get("colors").is_some())
 }
 
-fn canonical_target(colors: crate::color_channels::ColorChannels) -> Value {
+pub(crate) fn canonical_target(colors: crate::color_channels::ColorChannels) -> Value {
     if colors.len() == 1 { json!({"color": colors.indices().next().unwrap_or(0)}) } else { colors.params() }
 }
 
@@ -196,11 +224,15 @@ pub(crate) fn native_area(doc: &Document, layer: Option<LayerId>) -> Result<Rect
 fn source_budget(doc: &Document, layer: Option<LayerId>, colors: crate::color_channels::ColorChannels) -> Result<u64> {
     let id = layer.ok_or_else(|| bad("no active layer"))?;
     let fmt = doc.layer(id).and_then(|l| l.surface()).ok_or_else(|| bad("colour transforms require a raster layer"))?.format();
-    let bytes = tiled_pixels(native_area(doc, layer)?).and_then(|n| n.checked_mul(fmt.sample.bytes() as u64)).and_then(|n| n.checked_mul(colors.len() as u64));
+    // A wrapped Move reads the entire native plane, including sparse samples
+    // outside the canvas. Check the same extent as extraction before lifting.
+    let native = native_area(doc, layer)?;
+    let bytes = tiled_pixels(native).and_then(|n| n.checked_mul(fmt.sample.bytes() as u64)).and_then(|n| n.checked_mul(colors.len() as u64));
     if bytes.is_none_or(|n| n > 512 * 1024 * 1024) {
         return Err(bad("channel transform sources exceed the 512 MiB working buffer limit"));
     }
     let bytes = bytes.ok_or_else(|| bad("channel transform source size overflow"))?;
+    validate_area(native)?;
     crate::transform_cmds::check_source_budget(bytes)?;
     Ok(bytes)
 }
@@ -215,6 +247,9 @@ pub(crate) fn retained_source_bytes(doc: &Document, layer: Option<LayerId>, para
 /// must not enlarge later components' write regions within the same transaction.
 pub(crate) struct Plane {
     pub surface: Surface,
+    /// Value left by a cut. With a selection this can differ from the stored
+    /// value outside the layer, which must survive between disjoint patches.
+    pub cut_fill: f32,
     params: Value,
     area: Option<Rect>,
 }
@@ -235,10 +270,6 @@ impl Plane {
 
 /// Captured scalar sources share geometry and the original selection; the edit transaction
 /// publishes their writes together or discards them all on failure.
-pub(crate) fn planes(doc: &Document, layer: Option<LayerId>, p: &Value, background: [f32; 4]) -> Result<Option<Vec<Plane>>> {
-    planes_with_interrupt(doc, layer, p, background, &photocraft_raster::Interrupt::NONE)
-}
-
 pub(crate) fn planes_with_interrupt(
     doc: &Document,
     layer: Option<LayerId>,
@@ -246,19 +277,31 @@ pub(crate) fn planes_with_interrupt(
     background: [f32; 4],
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<Option<Vec<Plane>>> {
+    planes_in(doc, layer, p, background, None, ctl)
+}
+
+/// A translated selection only needs the original and destination samples.
+/// Transforms that can sample the entire source leave the region unrestricted.
+fn planes_in(
+    doc: &Document,
+    layer: Option<LayerId>,
+    p: &Value,
+    background: [f32; 4],
+    region: Option<Rect>,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Option<Vec<Plane>>> {
     if let Some(colors) = crate::color_channels::explicit(p, crate::channel_cmds::color_count(doc))? {
         source_budget(doc, layer, colors)?;
-        let area = Some(native_area(doc, layer)?);
         let mut out = Vec::new();
         for k in colors.indices() {
             let mut target = p.clone();
             target["target"] = json!({"color": k});
-            let source = plane_with_interrupt(doc, layer, &target, background, ctl)?.ok_or_else(|| bad("missing transform channel"))?;
-            out.push(Plane { params: target, surface: source, area });
+            let source = plane_with_interrupt(doc, layer, &target, background, region, ctl)?.ok_or_else(|| bad("missing transform channel"))?;
+            out.push(source);
         }
         Ok(Some(out))
     } else {
-        Ok(plane_with_interrupt(doc, layer, p, background, ctl)?.map(|source| vec![Plane { params: p.clone(), surface: source, area: None }]))
+        Ok(plane_with_interrupt(doc, layer, p, background, None, ctl)?.map(|source| vec![source]))
     }
 }
 
@@ -310,7 +353,7 @@ pub fn visible(s: &Session, p: &Value) -> Result<bool> {
 
 /// Scalar source at the document's native sample depth; None means an ordinary layer transform.
 pub fn plane(doc: &Document, layer: Option<LayerId>, p: &Value, background: [f32; 4]) -> Result<Option<Surface>> {
-    plane_with_interrupt(doc, layer, p, background, &photocraft_raster::Interrupt::NONE)
+    Ok(plane_with_interrupt(doc, layer, p, background, None, &photocraft_raster::Interrupt::NONE)?.map(|source| source.surface))
 }
 
 fn plane_with_interrupt(
@@ -318,13 +361,19 @@ fn plane_with_interrupt(
     layer: Option<LayerId>,
     p: &Value,
     background: [f32; 4],
+    region: Option<Rect>,
     ctl: &photocraft_raster::Interrupt,
-) -> Result<Option<Surface>> {
+) -> Result<Option<Plane>> {
     if ctl.cancelled() {
         return Err(EngineError::Cancelled);
     }
     let Some(k) = color_index(p)? else {
-        return crate::transform_cmds::lone_target(doc, layer, p).map(|s| s.cloned());
+        return Ok(crate::transform_cmds::lone_target(doc, layer, p)?.map(|surface| Plane {
+            params: p.clone(),
+            surface: surface.clone(),
+            area: None,
+            cut_fill: surface.default_pixel().first().copied().unwrap_or(0.0),
+        }));
     };
     let id = layer.ok_or_else(|| bad("no active layer"))?;
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -338,9 +387,16 @@ fn plane_with_interrupt(
     let space = photocraft_compose::cmyk_space(doc);
     let native = photocraft_color::convert::with_cmyk_space(space.as_ref(), || from_rgba(&fmt, background));
     let fill = native.get(k).copied().ok_or_else(|| bad("missing background component"))?;
-    let mut out = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, fmt.sample, false), &[fill]);
-    let area = native_area(doc, layer)?;
-    validate_area(area)?;
+    let scalar = PixelFormat::new(ColorMode::Grayscale, fmt.sample, false);
+    let mut out = Surface::with_default(scalar, &[fill]);
+    let cut_fill = out.default_pixel().first().copied().unwrap_or(fill);
+    if doc.selection.is_some() {
+        let outside = source.default_pixel().get(k).copied().ok_or_else(|| bad("missing colour sample"))?;
+        out = Surface::with_default(scalar, &[outside]);
+    }
+    let native = native_area(doc, layer)?;
+    validate_area(native)?;
+    let area = region.map_or(native, |r| native.intersect(&r));
     for tile in area.tiles() {
         if ctl.cancelled() {
             return Err(EngineError::Cancelled);
@@ -353,7 +409,7 @@ fn plane_with_interrupt(
         }
         out.try_write_region(r, &gray)?;
     }
-    Ok(Some(out))
+    Ok(Some(Plane { params: p.clone(), surface: out, area: Some(area), cut_fill }))
 }
 
 /// Resolve and validate an interactive scalar frame without allocating its full-resolution source.
@@ -381,7 +437,6 @@ fn source_bounds_inner(doc: &Document, layer: Option<LayerId>, p: &Value) -> Res
         if colors.indices().any(|k| k >= surface.format().mode.color_channels()) {
             return Err(bad("colour channel index is out of range"));
         }
-        validate_area(native_area(doc, layer)?)?;
         return bounds(doc, layer, surface, p).map(Some);
     }
     crate::transform_cmds::lone_target(doc, layer, p)?
@@ -463,6 +518,8 @@ pub fn check_locks(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<
         return Ok(());
     }
     let id = layer.ok_or_else(|| bad("no active layer"))?;
+    // An unlinked mask ignores position locks, but paint_surface still
+    // enforces Lock All (including group locks) when writing its samples.
     let mut copy = doc.clone();
     crate::extra_cmds::background_to_layer(&mut copy, id);
     let locks = copy.effective_locks(id);

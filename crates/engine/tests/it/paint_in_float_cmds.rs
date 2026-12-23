@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 7 test(s).
+//! Floating-selection tests that also need the paint commands.
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
@@ -24,6 +24,39 @@ fn session() -> (Session, LayerId) {
 
 fn alpha(d: &Document, id: LayerId, x: i32, y: i32) -> f32 {
     d.layer(id).unwrap().surface().unwrap().rgba(x, y)[3]
+}
+
+#[test]
+fn sampler_edits_land_the_channel_move_but_queries_and_refusals_leave_it_pending() {
+    for (command, params) in [
+        ("view.colorSamplers.add", json!({"x":12,"y":12})),
+        ("view.colorSamplers.move", json!({"index":0,"x":12,"y":12})),
+        ("view.colorSamplers.delete", json!({"index":0})),
+        ("view.colorSamplers.clear", json!({})),
+    ] {
+        let (mut s, _) = session();
+        s.execute("view.colorSamplers.add", json!({"x":4,"y":4})).unwrap();
+        let original = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("select.float", json!({"target":{"color":1},"dx":3})).unwrap();
+        let preview = displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_ne!(preview.layers, original.layers);
+        s.execute("view.colorSamplers.list", json!({})).unwrap();
+        assert!(s.execute("view.colorSamplers.move", json!({"index":99,"x":12,"y":12})).is_err());
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).unwrap().offset, (3, 0));
+        assert_eq!(st.doc, original);
+        assert_eq!(st.history.past_len(), steps);
+        s.execute(command, params).unwrap();
+        let st = s.active().unwrap();
+        assert!(floating(st).is_none());
+        assert_eq!(*st.doc, preview);
+        assert_eq!(st.history.past_len(), steps + 2);
+        assert!(s.undo());
+        assert_eq!(*s.active().unwrap().doc, preview);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, original);
+    }
 }
 
 /// Copying leaves the original pixels, at every depth; the move is one undo step.

@@ -87,7 +87,7 @@ fn the_fill_rows_keep_a_floating_piece_only_when_refused() {
     for cmd in ["path.style.copyFill", "path.style.pasteFill"] {
         assert!(s.execute(cmd, json!({})).is_err(), "{cmd} is refused on the pixel layer");
         let st = s.active().unwrap();
-        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((id, (15, 0))), "{cmd} leaves the piece floating");
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((Some(id), (15, 0))), "{cmd} leaves the piece floating");
         assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{cmd} drops nothing");
     }
     // Paste Fill named a shape layer goes through, so the piece drops into the pixel layer first.
@@ -104,7 +104,7 @@ fn the_fill_rows_keep_a_floating_piece_only_when_refused() {
 /// Redo: no Move step is recorded and the redo states survive.
 #[test]
 fn history_panel_steps_put_the_piece_back_and_keep_the_redo_states() {
-    for back in ["edit.undo", "history.stepBackward"] {
+    for back in ["edit.undo", "history.undo", "history.stepBackward"] {
         let (mut s, id) = session();
         let steps = s.active().unwrap().history.past_len();
         s.execute("select.float", json!({"dx": 20, "dy": 0})).unwrap();
@@ -113,7 +113,7 @@ fn history_panel_steps_put_the_piece_back_and_keep_the_redo_states() {
         assert!(floating(st).is_none() && alpha(&st.doc, id, 12, 12) == 1.0, "{back}: piece back");
         assert_eq!((st.history.past_len(), st.history.can_redo()), (steps, false), "{back}: no Move step");
     }
-    for forward in ["edit.redo", "history.stepForward"] {
+    for forward in ["edit.redo", "history.redo", "history.stepForward"] {
         let (mut s, id) = session();
         // A redo state (the deselection), then a moved piece over the selection undo restored.
         s.execute("select.deselect", json!({})).unwrap();
@@ -134,6 +134,29 @@ fn history_panel_steps_put_the_piece_back_and_keep_the_redo_states() {
         let st = s.active().unwrap();
         assert_eq!(floating(st).map(|f| f.offset), Some((20, 0)), "{forward}: still floating");
         assert_eq!(st.history.past_len(), steps);
+    }
+}
+
+#[test]
+fn history_aliases_cancel_the_channel_move_without_replacing_a_redo_state() {
+    for dx in [0, 2] {
+        let (mut s, _) = session();
+        s.execute("select.deselect", json!({})).unwrap();
+        assert!(s.undo());
+        let before = s.active().unwrap().doc.clone();
+        let lift = json!({"target":{"color":0},"dx":dx});
+        s.execute("select.float", lift.clone()).unwrap();
+        s.execute("history.undo", json!({})).unwrap();
+        let st = s.active().unwrap();
+        assert!(floating(st).is_none());
+        assert_eq!(st.doc, before);
+        assert!(st.history.can_redo());
+        s.execute("select.float", lift).unwrap();
+        s.execute("history.redo", json!({})).unwrap();
+        let st = s.active().unwrap();
+        assert!(floating(st).is_none());
+        assert_eq!(st.doc.layers, before.layers);
+        assert!(st.doc.selection.is_none());
     }
 }
 
@@ -345,7 +368,7 @@ fn float_shares_interior_tiles_on_cut_and_place() {
     s.execute("select.float", json!({})).unwrap();
     let st = s.active().unwrap();
     let orig = st.doc.layer(id).unwrap().surface().unwrap();
-    let parts = &floating(st).unwrap().parts;
+    let FloatingParts::Layer(parts) = floating(st).unwrap().parts.as_ref() else { panic!("expected layer pixels") };
     let tc1 = photocraft_geom::TileCoord { tx: 1, ty: 1 };
     let tc2 = photocraft_geom::TileCoord { tx: 2, ty: 2 };
     // Interior tiles of `piece` share the original layer's Arc<Tile>.
@@ -577,7 +600,7 @@ fn floating_mask_drag_frame_matches_the_area_buffer() {
     s.execute("select.float", json!({"dx": 0, "dy": 0, "target": "mask"})).unwrap();
     let st = s.active().unwrap();
     let f = floating(st).unwrap();
-    let parts = &f.parts;
+    let FloatingParts::Layer(parts) = f.parts.as_ref() else { panic!("expected layer mask") };
     assert!(parts.mask && !parts.piece_bounds.is_empty());
     for (dx, dy) in [(13, 7), (-261, 3), (300, -140)] {
         let shown = displayed(st, (dx, dy)).unwrap();

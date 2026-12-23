@@ -1490,10 +1490,18 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
+    let floating = s.active().and_then(crate::float_cmds::floating).is_some();
     s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
+    // The origin is persisted, but the floating source and selection are unchanged.
+    if floating
+        && let Some(st) = s.active_mut()
+        && let Some(f) = &mut st.floating
+    {
+        f.revision = st.revision;
+    }
     Ok(json!({"x": origin[0], "y": origin[1]}))
 }
 

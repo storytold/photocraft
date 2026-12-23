@@ -170,11 +170,18 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
 }
 
 pub(crate) fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    // Warp and the video-layer prompt preflight the same channel the box will capture.
+    if params.is_null()
+        && let Some(f) = crate::move_ui::floating_channel(app)
+    {
+        return Ok(json!({"target": f.parts.target_param()}));
+    }
+    let implicit = params.get("target").is_none_or(serde_json::Value::is_null);
     let mut params = photocraft_engine::channel_transform::params(&app.session, params).map_err(|e| e.to_string())?;
-    if params.get("layer").is_none() && params["target"] == "pixels" && crate::canvas::paint_target(app) == "mask" {
+    if implicit && params.get("layer").is_none() && params["target"] == "pixels" && crate::canvas::paint_target(app) == "mask" {
         params["target"] = json!("mask");
     }
-    Ok(params)
+    photocraft_engine::channel_transform::transform_target(&app.session, params).map_err(|e| e.to_string())
 }
 
 /// [`begin`] for Edit > Transform > Skew, Distort and Perspective: a locked layer among several selected
@@ -206,7 +213,22 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     if app.session.active_job().is_some() {
         return Err("Wait for the document operation to finish before starting a transform".into());
     }
-    if params.get("layer").is_none()
+    // A pending channel owns the selection and the controls framing it. Capture
+    // its receiver before dropping it, even when the Channels panel differs.
+    let mut params = params;
+    if entry != Entry::Frame
+        && params.get("layer").is_none()
+        && params.get("target").is_none()
+        && let Some(f) = crate::move_ui::floating_channel(app)
+    {
+        params["target"] = f.parts.target_param();
+        if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
+            return Err(photocraft_engine::channel_transform::HIDDEN.into());
+        }
+        if crate::move_ui::channel_piece_bounds(app, f).is_none_or(|b| b.is_empty()) {
+            return Err("Could not transform: nothing is selected".into());
+        }
+    } else if params.get("layer").is_none()
         && let Some((params, path)) = crate::vector_ui::free_transform_path(app)
     {
         return begin_path(app, params, path);
@@ -218,19 +240,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     let target = params["target"].clone();
     let st = app.session.active().ok_or("no document")?;
     let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
-    // A linked reveal-all fill mask has no bounds of its own. Let the layer
-    // check below retain the fill's existing empty-layer behaviour.
-    let empty_fill_mask = target == "mask"
-        && doc.selection.is_none()
-        && st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| {
-            matches!(layer.content, LayerContent::Fill(_))
-                && layer
-                    .mask
-                    .as_ref()
-                    .is_some_and(|mask| mask.linked && mask.surface.content_bounds().is_empty() && mask.surface.default_pixel().first() == Some(&1.0))
-        });
-    let lone =
-        if empty_fill_mask { None } else { photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())? };
+    let lone = photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())?;
     if let Some(bounds) = lone {
         if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
             return Err(photocraft_engine::channel_transform::HIDDEN.into());
@@ -494,7 +504,7 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
     let layer = state.active_layer?;
     if state.doc.layer(layer)?.video.is_none()
         || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
-        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+        || resolved_params(app, &serde_json::Value::Null).ok()?["target"] != "pixels"
         || crate::vector_ui::free_transform_path(app).is_some()
     {
         return None;
@@ -707,14 +717,26 @@ fn warp_refusal_before_box(app: &PhotocraftApp) -> Option<&'static str> {
     if targets_frame_clip(app, layer) { Some(WARP_FRAME) } else { matches!(layer.content, LayerContent::Group(_)).then_some(WARP_GROUP) }
 }
 
+/// A pending channel owns the selection even when the panel shows the composite.
+pub(super) fn unsupported_copy_target(app: &PhotocraftApp) -> bool {
+    if let Some(f) = crate::move_ui::floating_channel(app) {
+        use photocraft_engine::{channel_transform::channel_move::MoveTarget, float_cmds::FloatingParts};
+        // Layer via Copy cannot duplicate a saved channel or Quick Mask. It
+        // would lift unrelated pixels and clear the channel's selection.
+        return !matches!(f.parts.as_ref(), FloatingParts::Channel {target: MoveTarget::Color(_, colors),..} if colors.len() == 1);
+    }
+    crate::canvas::multiple_color_target(app) && crate::vector_ui::free_transform_path(app).is_none()
+}
+
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
 /// its selected pixels, as Layer via Copy) and transforms the copy (#352).
 pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    let path_target = crate::vector_ui::free_transform_path(app).is_some();
-    if crate::canvas::multiple_color_target(app) && !path_target {
+    if unsupported_copy_target(app) {
         return Err("Free Transform a Copy requires the composite or one colour channel".into());
     }
-    let params = resolved_params(app, &json!({}))?;
+    let mut params = resolved_params(app, &serde_json::Value::Null)?;
+    let floating_colour = crate::move_ui::floating_channel(app).is_some();
+    let path_target = !floating_colour && crate::vector_ui::free_transform_path(app).is_some();
     if !path_target && !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
         return Err(photocraft_engine::channel_transform::HIDDEN.into());
     }
@@ -731,15 +753,21 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if linked {
         return begin_with_params(app, ctx, params, Entry::Command);
     }
-    let selection = selected && params["target"] != "mask" && viewed.is_none();
-    if viewed.is_some() || params["target"] == "mask" {
+    // An overlay shown after a colour lift is only a view of the host.
+    let copy_mask_host = !floating_colour && (viewed.is_some() || params["target"] == "mask");
+    if copy_mask_host {
         // A selected mask copies its host unchanged, then transforms only the copied mask.
         // Pixel Layer via Copy would crop/rasterize the host and lose the captured target.
         crate::move_ui::duplicate_for_geometry(app, false)?;
     } else {
-        app.run(if selection { "layer.new.layerViaCopy" } else { "layer.duplicate" }, if selection { json!({}) } else { json!({"inPlace": true}) })?;
+        app.run(if selected { "layer.new.layerViaCopy" } else { "layer.duplicate" }, if selected { json!({}) } else { json!({"inPlace": true}) })?;
     }
     let made = app.session.active().and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer)));
+    // Layer via Copy dropped the floating colour. Keep its priority over
+    // a selected work path by naming the new receiver explicitly.
+    if floating_colour && let Some((_, layer)) = made {
+        params["layer"] = json!(layer.0);
+    }
     if let Err(e) = begin_with_params(app, ctx, params, Entry::Command) {
         if let Some((document, layer)) = made {
             take_back_made(app, document, layer, true);
@@ -1367,7 +1395,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let mut flat = sm.clone();
     flat.warp = None;
     let path = st.path.as_deref();
-    let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
+    let authorize = super::source_authorization(app);
     let unfiltered = has_rendered_smart_filters(&flat);
     let rendered = photocraft_engine::smart_cmds::with_source_context(path, authorize, || {
         if unfiltered { photocraft_engine::smart_cmds::render_below_filter(&doc, &flat, 0) } else { photocraft_engine::smart_cmds::render(&doc, &flat) }

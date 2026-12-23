@@ -25,7 +25,7 @@ impl Geometry {
             rect: t.rect_array(),
             quad: t.quad_array(),
             interpolation: t.session.interpolation().id().into(),
-            warp: t.session.warp().map(|w| w.warp.clone()),
+            warp: t.session.warp().map(|w| w.command_warp()),
             target: t.target.clone(),
         }
     }

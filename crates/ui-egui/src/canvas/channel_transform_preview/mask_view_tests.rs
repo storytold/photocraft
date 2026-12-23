@@ -15,6 +15,9 @@ fn ordinary_mask_target_starts_without_changing_eyes_and_previews_only_the_mask(
                 Ok(())
             })
             .unwrap();
+        if linked {
+            a.run("select.rect", json!({"x":0,"y":0,"width":12,"height":24})).unwrap();
+        }
         a.ui.mask_target = true;
         let before = a.session.active().unwrap().doc.clone();
         let eyes = a.session.active().unwrap().channel_view.clone();
@@ -49,6 +52,7 @@ fn preview_uploads_match_canvas_sampling_for_full_reduced_and_capped_sources() {
             a.sync_views();
         }
         a.run("layer.layerMask.revealAll", json!({})).unwrap();
+        a.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
         a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
         let ctx = egui::Context::default();
         ctx.input_mut(|i| i.max_texture_side = max_side);

@@ -48,6 +48,7 @@ fn colour_eye_exits_grayscale_mask_view_without_unlocking_the_transform_target()
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width":32,"height":24})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
     app.run("channel.target", json!({"channel":"mask"})).unwrap();
     app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
     let mut h = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(

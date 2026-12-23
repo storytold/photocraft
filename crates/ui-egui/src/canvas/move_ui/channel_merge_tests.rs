@@ -5,6 +5,146 @@ use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, Size};
 
 #[test]
+fn pending_channel_float_keeps_its_target_through_drag_nudge_and_drop() {
+    for tool in [Tool::Move, Tool::RectMarquee] {
+        let (mut app, layer) = selected_pixels(16);
+        app.ui.tool = tool;
+        app.run("channel.target", json!({"channel":"green"})).unwrap();
+        let st = app.session.active().unwrap();
+        let before = st.doc.clone();
+        let history = st.history.past_len();
+        app.run("select.float", json!({"target":{"color":0},"dx":2,"copy":true})).unwrap();
+        assert!(crate::canvas::transform_controls::frame(&app).is_none());
+        if tool == Tool::Move {
+            app.ui.tool_options.move_show_transform = true;
+            assert_eq!(crate::canvas::transform_controls::frame(&app).unwrap().x0, 10.0);
+            app.ui.tool_options.move_show_transform = false;
+        }
+        let m = if tool == Tool::Move { egui::Modifiers::NONE } else { egui::Modifiers { command: true, mac_cmd: true, ..Default::default() } };
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+        assert_eq!(offset(&app), Some((2, 0)), "{tool:?} press: {}", app.ui.status);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 19.0, y: 16.0, pressure: 1.0 }, m);
+        assert_eq!(floating_offset(&app), Some((5, 0)), "{tool:?} drag: {}", app.ui.status);
+        let shown = display_doc(&mut app, 0).unwrap().0;
+        assert_eq!(shown.layer(layer).unwrap().surface().unwrap().sample_channel(28, 12, 0), 1.0);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 19.0, y: 16.0 }, m);
+        assert_eq!(offset(&app), Some((5, 0)), "{tool:?}");
+        assert_eq!(display_doc(&mut app, 0).unwrap().0.layers, shown.layers);
+        crate::move_mods::nudge(&mut app, 1.0, 0.0, false);
+        assert_eq!(offset(&app), Some((6, 0)));
+        assert_eq!(app.session.active().unwrap().history.past_len(), history);
+        app.run("select.drop", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), history + 1);
+        let pixels = st.doc.layer(layer).unwrap().surface().unwrap();
+        assert_eq!(pixels.sample_channel(29, 12, 0), 1.0);
+        assert_eq!(pixels.sample_channel(29, 12, 1), 0.0);
+        assert!(app.session.undo());
+        assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_refused_marquee_copy_drag_leaves_the_original_channel_cut_in_place() {
+    // Simulate reduced Memory Usage after a lift without affecting other tests.
+    const CHILD: &str = "PHOTOCRAFT_MARQUEE_COPY_BUDGET_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "canvas::move_ui::tests::channel_merge_tests::a_refused_marquee_copy_drag_leaves_the_original_channel_cut_in_place",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let (mut app, _) = selected_pixels(16);
+    app.ui.tool = Tool::RectMarquee;
+    app.run("select.float", json!({"target":{"colors":[0,1]},"dx":2})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    let mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
+    photocraft_engine::transform_cmds::set_budget(1);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16., y: 16., pressure: 1. }, mods);
+    assert!(app.ui.status_error && app.ui.status.contains("Memory Usage"), "{}", app.ui.status);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 19., y: 16., pressure: 1. }, mods);
+    assert_eq!(floating_offset(&app), Some((2, 0)));
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 19., y: 16. }, mods);
+    assert_eq!(offset(&app), Some((2, 0)));
+    assert!(app.channel_drag.is_none());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc, before);
+    assert_eq!(st.history.past_len(), history);
+}
+
+#[test]
+fn the_channel_framed_by_the_move_controls_is_the_one_that_transforms() {
+    use crate::canvas::transform_controls::{ControlsPress, begin_controls, frame};
+    for (controls, visible) in [(true, false), (true, true), (false, true)] {
+        let (mut app, _) = selected_pixels(16);
+        app.ui.tool_options.move_show_transform = true;
+        app.run("channel.target", json!({"channel":"green"})).unwrap();
+        app.run("channel.setVisible", json!({"channel":"red","visible":visible})).unwrap();
+        app.run("select.float", json!({"target":{"color":0},"dx":2,"copy":true})).unwrap();
+        let bounds = frame(&app).unwrap();
+        let ctx = app.ctx().clone();
+        if !visible {
+            assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Refused);
+            assert!(app.ui.transform.is_none());
+            assert_eq!(offset(&app), Some((2, 0)), "refusal leaves the move pending");
+            continue;
+        }
+        if controls {
+            assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+        } else {
+            crate::transform_tool::begin(&mut app, &ctx).unwrap();
+        }
+        let t = app.ui.transform.as_ref().unwrap();
+        assert_eq!(t.target, Some(json!({"color":0})));
+        assert_eq!(t.session.rect(), bounds);
+        assert!(offset(&app).is_none());
+        crate::transform_tool::cancel(&mut app);
+    }
+}
+
+#[test]
+fn a_mask_thumbnail_does_not_redirect_a_floating_colour_or_its_duplicate() {
+    let (mut app, layer) = selected_pixels(8);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    let before = app.session.active().unwrap().doc.layer(layer).unwrap().mask.clone();
+    app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+    app.run("select.float", json!({"dx":1})).unwrap();
+    assert_eq!(offset(&app), Some((3, 0)));
+    crate::move_mods::nudge(&mut app, 4.0, 0.0, true);
+    assert_eq!(offset(&app), Some((4, 0)));
+    app.run("select.drop", json!({})).unwrap();
+    let l = app.session.active().unwrap().doc.layer(layer).unwrap();
+    assert_eq!(l.mask, before);
+    assert_eq!(l.surface().unwrap().sample_channel(30, 12, 0), 1.0);
+}
+
+#[test]
+fn replacing_a_floating_channel_at_the_same_offset_refreshes_the_canvas() {
+    let mut app = photo(64, 64, 8);
+    app.run("select.rect", json!({"x":8,"y":8,"width":20,"height":18})).unwrap();
+    let mut keys = Vec::new();
+    for color in [0, 1] {
+        app.session.execute("select.float", json!({"dx":4, "target":{"color":color}})).unwrap();
+        let (shown, key) = display_doc(&mut app, 0).unwrap();
+        let expected = photocraft_engine::float_cmds::displayed(app.session.active().unwrap(), (0, 0)).unwrap();
+        assert_eq!(shown.layers, expected.layers);
+        keys.push(key);
+        app.session.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
 fn move_drag_with_all_inks_targeted_previews_and_commits_the_whole_picture() {
     let mut app = photo(64, 64, 8);
     app.run("image.mode.multichannel", json!({})).unwrap();
@@ -1157,4 +1297,155 @@ fn cancelling_a_saved_channel_copy_drag_leaves_the_document_and_history_alone() 
     assert!(app.move_preview.is_none());
     assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
     assert_eq!(app.session.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn selection_brush_tint_wraps_with_a_floating_channel_before_drop() {
+    let (mut app, _) = selected_pixels(16);
+    app.ui.tool = Tool::SelectionBrush;
+    app.run("select.float", json!({"target":{"color":0},"dx":54,"wrap":true})).unwrap();
+    assert_eq!(crate::canvas::document_display::selection_look(&app, 0, None), (None, true));
+    let (coverage, offset) = crate::canvas::document_display::selection_tint_source(&app, 0, None).unwrap();
+    assert_eq!(offset, (0, 0));
+    assert!(matches!(coverage, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(coverage.sample_channel(63, 12, 0), 1.);
+    assert_eq!(coverage.sample_channel(2, 12, 0), 1.);
+    assert_eq!(coverage.sample_channel(16, 12, 0), 0.);
+    let shown = coverage.into_owned();
+    app.run("select.drop", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.selection.as_ref(), Some(&shown));
+}
+
+#[test]
+fn pattern_preview_wraps_a_floated_channel_through_a_drag_and_nudge() {
+    let (mut app, layer) = selected_pixels(16);
+    app.ui.view.pattern_preview = true;
+    let original = app.session.active().unwrap().doc.clone();
+    app.run("select.float", json!({"target":{"color":0},"copy":true})).unwrap();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16., y: 16., pressure: 1. }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 6., y: 16., pressure: 1. }, m);
+    let shown = display_doc(&mut app, 0).unwrap().0;
+    // A drag ten pixels left on a 64-pixel tile has the same reduced offset
+    // as release. The selection crosses the seam at both stages.
+    let preview_offset = wrapped_selection_offset(&app, 0);
+    assert_eq!(preview_offset, Some((54, 0)));
+    let (coverage, tint_offset) = crate::canvas::document_display::selection_tint_source(&app, 0, None).unwrap();
+    assert_eq!(tint_offset, (0, 0));
+    assert_eq!(Some(coverage.as_ref()), shown.selection.as_ref());
+    assert_eq!(shown.layer(layer).unwrap().surface().unwrap().sample_channel(62, 12, 0), 1.);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 6., y: 16. }, m);
+    assert_eq!(offset(&app), preview_offset);
+    assert_eq!(display_doc(&mut app, 0).unwrap().0.layers, shown.layers);
+    crate::move_mods::nudge(&mut app, -1., 0., false);
+    let shown = display_doc(&mut app, 0).unwrap().0;
+    assert_eq!(shown.layer(layer).unwrap().surface().unwrap().sample_channel(61, 12, 0), 1.);
+    assert_eq!(shown.selection.as_ref().unwrap().sample_channel(61, 12, 0), 1.);
+    app.ui.tool_options.move_show_transform = true;
+    let frame = crate::canvas::transform_controls::frame(&app).unwrap();
+    assert_eq!((frame.x0, frame.x1), (0., 64.));
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.selection, shown.selection);
+    assert_eq!(st.doc.layers, shown.layers);
+    assert!(app.session.undo());
+    assert_eq!(app.session.active().unwrap().doc.layers, original.layers);
+}
+
+#[test]
+fn releasing_a_cancelled_channel_drag_cannot_lift_or_shift_another_selection() {
+    for tool in [Tool::Move, Tool::RectMarquee] {
+        for replace in [false, true] {
+            let (mut app, _) = selected_pixels(16);
+            app.ui.tool = tool;
+            app.run("channel.target", json!({"channel":"green"})).unwrap();
+            app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+            let m = if tool == Tool::Move { egui::Modifiers::NONE } else { egui::Modifiers { command: true, mac_cmd: true, ..Default::default() } };
+            crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16., y: 16., pressure: 1. }, m);
+            crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 19., y: 16., pressure: 1. }, m);
+            assert_eq!(floating_offset(&app), Some((5, 0)));
+            app.session.execute("edit.undo", json!({})).unwrap();
+            if replace {
+                // Even a replacement with an identical target and the same document revision is a different piece.
+                app.session.execute("select.float", json!({"target":{"color":0},"dx":1})).unwrap();
+                assert_eq!(floating_offset(&app), Some((1, 0)));
+            }
+            let before = app.session.active().unwrap().doc.clone();
+            crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 19., y: 16. }, m);
+            assert_eq!(offset(&app), replace.then_some((1, 0)), "{tool:?} replacement={replace}");
+            assert!(app.channel_drag.is_none());
+            assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        }
+    }
+}
+
+#[test]
+fn outline_only_floating_channel_preserves_the_resting_preview_until_release() {
+    let (mut app, layer) = selected_pixels(16);
+    app.session.edit_prefs(|p| p.interface.show_bounding_box_when_dragging_layer = true);
+    app.run("select.float", json!({"target":{"color":0},"copy":true,"dx":2})).unwrap();
+    let (rest, key) = display_doc(&mut app, 0).unwrap();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16., y: 16., pressure: 1. }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 20., y: 16., pressure: 1. }, m);
+    assert_eq!(floating_offset(&app), Some((6, 0)));
+    let (shown, k) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(k, key);
+    assert!(std::sync::Arc::ptr_eq(&shown, &rest));
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 20., y: 16. }, m);
+    let landed = display_doc(&mut app, 0).unwrap().0;
+    assert_eq!(landed.layer(layer).unwrap().surface().unwrap().sample_channel(29, 12, 0), 1.);
+    app.run("select.drop", json!({})).unwrap();
+    assert_eq!(landed.layers, app.session.active().unwrap().doc.layers);
+}
+
+#[test]
+fn an_oversized_saved_channel_float_moves_only_the_outline_during_drag() {
+    let (mut app, _) = selected_pixels(8);
+    app.run("channel.new", json!({})).unwrap();
+    app.session
+        .edit("sparse selection", |doc, _| {
+            doc.size = Size::new(8192, 8192);
+            doc.selection.as_mut().unwrap().write_pixel(8191, 8191, &[1.]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.float", json!({"target":{"channel":0}})).unwrap();
+    assert!(display_doc(&mut app, 0).is_none());
+    assert!(app.move_preview.as_ref().unwrap().too_big);
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16., y: 16., pressure: 1. }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 20., y: 16., pressure: 1. }, m);
+    assert_eq!(floating_offset(&app), Some((4, 0)));
+    assert!(display_doc(&mut app, 0).is_none());
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 20., y: 16. }, m);
+    assert_eq!(offset(&app), Some((4, 0)));
+    app.run("edit.undo", json!({})).unwrap();
+}
+
+#[test]
+fn floating_default_colour_samples_cannot_open_an_out_of_bounds_transform() {
+    for dx in [4, 10] {
+        let (mut app, _) = selected_pixels(8);
+        app.run("select.rect", json!({"x":56,"y":8,"width":8,"height":8})).unwrap();
+        app.run("select.float", json!({"target":{"color":0},"copy":true,"dx":dx})).unwrap();
+        app.ui.tool_options.move_show_transform = true;
+        let before = app.session.active().unwrap().history.past_len();
+        let ctx = app.ctx().clone();
+        let frame = crate::canvas::transform_controls::frame(&app);
+        display_doc(&mut app, 0).unwrap();
+        assert_eq!(crate::canvas::transform_controls::frame(&app), frame);
+        if dx == 4 {
+            let frame = frame.unwrap();
+            assert_eq!((frame.x0, frame.x1), (60., 64.));
+            crate::transform_tool::begin(&mut app, &ctx).unwrap();
+            assert_eq!(app.ui.transform.as_ref().unwrap().session.rect(), frame);
+            crate::transform_tool::cancel(&mut app);
+        } else {
+            assert!(frame.is_none());
+            assert!(crate::transform_tool::begin(&mut app, &ctx).is_err());
+            assert_eq!(offset(&app), Some((dx, 0)));
+            assert_eq!(app.session.active().unwrap().history.past_len(), before);
+        }
+    }
 }

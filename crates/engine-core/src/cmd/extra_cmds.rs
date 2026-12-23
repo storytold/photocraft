@@ -312,7 +312,7 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"layer":id|name? (ignored for saved channels and Quick Mask),"layers":[id,…]? (whole layers only; mutually exclusive with layer or a mask or channel target),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry; scalar channels and explicitly targeted masks turn alone regardless of linking; an explicit layer without target transforms the layer)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id|name? (ignored for saved channels and Quick Mask),"layers":[id,…]? (whole layers only; mutually exclusive with layer or a mask or channel target),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry; scalar channels and unlinked masks turn alone, linked masks follow the same rules as Free Transform; an explicit layer without target transforms the layer)}"#;
 
 /// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
@@ -352,7 +352,9 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         };
         return s.execute("path.transform", json!({"name": "layer", "layer": id.0, "vectorMask": true, "matrix": m}));
     }
-    let p = &crate::channel_transform::params(s, p)?;
+    let resolved = crate::channel_transform::params(s, p)?;
+    let layer_label = crate::channel_cmds::target_of(&resolved) == crate::channel_cmds::Target::Pixels;
+    let p = &crate::channel_transform::transform_target(s, resolved)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // Scalar targets turn alone; an explicit layer without a target retains whole-layer behaviour.
     let (b, mut params, centre) =
@@ -362,8 +364,10 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 let ids = match crate::transform_cmds::layers_param(&d.doc, p)? {
                     Some(ids) => ids,
                     None => match crate::commands::explicit_layer(s, p)? {
+                        // Properties flips about the named layer's own box (#11217).
                         Some(id) => vec![id],
-                        None => crate::transform_cmds::selection_targets(d),
+                        // An implicit Free Transform box includes linked partners.
+                        None => crate::transform_cmds::box_targets(&d.doc, &crate::transform_cmds::selection_targets(d)),
                     },
                 };
                 // Keep implicit selection routing so edit.transform enforces its Background/link rules.
@@ -389,7 +393,7 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     params["interpolation"] = json!("nearest");
     // Layers take the command's name; a mask, channel or Quick Mask target keeps "Free Transform"
     // (the reference's names there are not measured, #17898).
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+    if layer_label {
         use crate::transform_cmds::{FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE};
         params["stepName"] = json!(match kind {
             "flipHorizontal" => FLIP_HORIZONTAL,

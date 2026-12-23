@@ -89,6 +89,7 @@ pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Res
     let Some(st) = s.active() else { return Ok(()) };
     // Transform Again takes no params: it moves the selected layers, or the panel's alpha channel or Quick Mask.
     let p = if again { crate::channel_transform::params(s, &Value::Null)? } else { crate::channel_transform::command_params(s, id, p)? };
+    let p = crate::channel_transform::transform_target(s, p)?;
     if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
         return Ok(());
     }
@@ -308,7 +309,23 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
         LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),
     };
-    if content.is_empty() { layer.mask.as_ref().map_or(Rect::EMPTY, |m| photocraft_compose::bounds::content_bounds(&m.surface)) } else { content }
+    if !content.is_empty() {
+        return content;
+    }
+    let Some(mask) = &layer.mask else { return Rect::EMPTY };
+    let bounds = photocraft_compose::bounds::content_bounds(&mask.surface);
+    // A uniform linked mask on an adjustment has no painted bounds. Its
+    // linked vector path still moves and can supply the transform frame.
+    if bounds.is_empty()
+        && mask.linked
+        && matches!(layer.content, LayerContent::Adjustment(_))
+        && let Some(vector) = layer.vector_mask.as_ref().filter(|v| v.linked)
+        && let Some((x0, y0, x1, y1)) = vector.path.control_bounds()
+        && [x0, y0, x1, y1].iter().all(|v| v.is_finite() && v.abs() <= f64::from(1 << 28))
+    {
+        return Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+    }
+    bounds
 }
 
 /// Warp a surface whose pixels outside the content read as `default` (masks, selections):
@@ -435,13 +452,14 @@ fn split_gray_selected_with(s: &Surface, sel: &Surface, cut_fill: Option<f32>, c
     Ok(Some((lifted, rest)))
 }
 
-/// [`warp_gray`] limited to a selection. The vacated area reads as the surface default.
-fn warp_gray_selected_with(s: &Surface, sel: &Surface, h: &Homography, interp: Interp, ctl: &Interrupt) -> Result<Surface> {
-    move_gray_selected_with(
+/// [`warp_gray`] limited to a selection. Colour components supply their native background fill.
+fn warp_gray_selected_with(s: &Surface, sel: &Surface, h: &Homography, interp: Interp, fill: f32, ctl: &Interrupt) -> Result<Surface> {
+    place_gray_selection(
         s,
         sel,
         &|lifted, src| warp_surface_with(lifted, src, h, interp, ctl)?.ok_or(EngineError::Cancelled),
         &|s| warp_gray_with(s, h, interp, ctl),
+        Some(fill),
         ctl,
     )
 }
@@ -504,8 +522,10 @@ fn covered_value(under: f32, over: f32, coverage: f32) -> f32 {
 }
 
 /// The surface Free Transform moves by itself when the params target one (`"target"`): an
-/// raster layer mask, an alpha channel or the Quick Mask. Explicit mask targeting isolates even a
-/// linked mask; an ordinary layer transform still carries its linked masks.
+/// unlinked layer mask, a targeted mask limited by a selection or on an adjustment layer (which
+/// has no pixels of its own), an alpha channel or the Quick Mask. `None` means the layer, with its
+/// linked masks (a targeted *linked* mask without a selection moves together with its layer, as in
+/// Photoshop).
 pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
     use crate::channel_cmds::Target;
     let surface = match crate::channel_cmds::target_of(p) {
@@ -514,7 +534,12 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other("layer has no mask".into()))?;
-            Ok(Some(&m.surface))
+            // An adjustment layer linked to others moves its whole link group, as any linked layer does (#11217),
+            // and its mask keeps moving with a linked vector mask unless a selection limits the transform to the mask.
+            let adjustment =
+                || matches!(l.content, LayerContent::Adjustment(_)) && !l.vector_mask.as_ref().is_some_and(|v| v.linked) && box_targets(doc, &[id]) == [id];
+            let alone = !m.linked || doc.selection.is_some() || adjustment();
+            Ok(alone.then_some(&m.surface))
         }
         // A filter mask is not transformed on its own: the smart object transforms, as in Photoshop.
         Target::FilterMask => Ok(None),
@@ -529,6 +554,17 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
         return Err(bad("a mask or channel transform requires one component without alpha"));
     }
     Ok(surface)
+}
+
+/// [`lone_target`] of a command on `named`, or on the layer selection without one: several selected layers
+/// transform together, so the active layer's *linked* mask is no target of its own then.
+pub fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
+    let layer = named.or(st.active_layer);
+    let linked = || layer.and_then(|id| st.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
+    if named.is_none() && st.selected_layers().len() > 1 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask && linked() {
+        return Ok(None);
+    }
+    lone_target(&st.doc, layer, p)
 }
 
 /// The frame Free Transform starts from on a lone target: its painted content (the whole canvas
@@ -1058,7 +1094,7 @@ fn apply_transform(
         && m.linked
     {
         m.surface = match lift {
-            Some(lift) => warp_gray_selected_with(&m.surface, lift.sel, h, interp.pixels, ctl)?,
+            Some(lift) => warp_gray_selected_with(&m.surface, lift.sel, h, interp.pixels, m.surface.default_pixel().first().copied().unwrap_or(0.0), ctl)?,
             None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas, ctl)?,
         };
     }
@@ -1708,7 +1744,7 @@ fn transform_doc(
                 let src = sel.as_ref().map_or_else(|| surf.content_bounds(), Surface::content_bounds);
                 check_budget(src, h, "mask or channel", surf.format())?;
                 let moved = match &sel {
-                    Some(sel) => warp_gray_selected_with(surf, sel, h, interp, ctl)?,
+                    Some(sel) => warp_gray_selected_with(surf, sel, h, interp, plane.cut_fill, ctl)?,
                     None => warp_gray_with(surf, h, interp, ctl)?,
                 };
                 plane.write(doc, id, moved, ctl)?;
@@ -1772,7 +1808,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation (Bicubic Automatic out of the box; an axis-aligned resize can use different filters per axis; 32-bit RGB layer pixels, raster masks and saved channels use Bilinear for smooth methods),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a single component, mask including linked masks, alpha/spot channel or Quick Mask transforms alone; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
+        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation (Bicubic Automatic out of the box; an axis-aligned resize can use different filters per axis; 32-bit RGB layer pixels, raster masks and saved channels use Bilinear for smooth methods),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a colour component, alpha/spot channel, Quick Mask or unlinked mask transforms alone; a linked mask follows the layer unless a selection isolates it or it is the only movable mask of a lone adjustment layer; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,

@@ -265,6 +265,16 @@ fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
             h.run_steps(4);
             assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
             assert!(greyed(&h, FREE_TRANSFORM), "{held}, linked {linked}: the mask is hidden or locked");
+            if linked {
+                run(&mut h, "view.layerMask", json!({"mode": "gray"}));
+                assert!(greyed(&h, FREE_TRANSFORM), "viewing a linked mask does not release its host");
+                set_props(&mut h, video, &json!({"locks":{"all":false}, "visible":true}));
+                h.get_by_label(FREE_TRANSFORM).click();
+                h.run_steps(4);
+                assert!(conversion_question(h.state()).is_some(), "the linked mask moves with the video layer");
+                assert!(h.state().ui.transform.is_none());
+                continue;
+            }
             let ctx = h.ctx.clone();
             assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
             assert!(h.state().ui.transform.is_none());

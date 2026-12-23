@@ -76,6 +76,12 @@ impl SessionWarp {
 }
 
 impl SessionWarp {
+    /// Reset must clear a placed object's stored warp. A flat document-space
+    /// mesh would be inverse-mapped through the placement and deform it again.
+    pub(crate) fn command_warp(&self) -> photocraft_geom::warp::Warp {
+        if self.replaces_stored && self.warp.is_identity() { photocraft_geom::warp::Warp::none(self.warp.bounds) } else { self.warp.clone() }
+    }
+
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
@@ -152,6 +158,13 @@ pub struct DocMap {
 }
 
 impl DocMap {
+    /// The document-space geometry shared by placed-layer previews and commits.
+    pub(crate) fn geometry(&self) -> ([f64; 4], [[f64; 2]; 4]) {
+        let [x0, y0, x1, y1] = self.frame;
+        let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| self.apply(Point::new(x, y)));
+        (self.frame, quad_array(quad))
+    }
+
     /// `p` carried through the map.
     pub fn apply(&self, p: Point) -> Point {
         let (x, y) = self.h.apply(p.x, p.y);

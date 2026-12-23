@@ -414,6 +414,38 @@ fn dropping_back_on_the_source_copies_nothing() {
 }
 
 #[test]
+fn a_floating_channel_cannot_transfer_pixels_or_multiple_layers_on_tab_hover() {
+    for several in [false, true] {
+        let (mut h, paint) = harness();
+        let app = h.state_mut();
+        if several {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("layer.select", json!({"layer":paint.0, "mode":"add"})).unwrap();
+            assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        }
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.extras.snap = false;
+        app.run("select.rect", json!({"x":4,"y":6,"width":10,"height":10})).unwrap();
+        app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+        let src = app.session.documents()[0].doc.clone();
+        let dest = app.session.documents()[1].doc.clone();
+        let ctx = app.ctx().clone();
+        crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 8.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+        crate::canvas::tool_event(app, crate::canvas::ToolEvent::Move { x: 18.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+        assert!(super::layer_drag(app).is_some_and(|d| d.moves_selection));
+        assert!(super::move_drag(app, &ctx).is_none());
+        super::over_tab(app, &ctx, crate::state::ViewKey::first(dest.id));
+        assert_eq!(app.session.active_index(), Some(0));
+        assert!(app.canvas_tools.mover.dragging());
+        assert!(crate::move_ui::floating_channel(app).is_some());
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &src));
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &dest));
+        assert!(super::get(&ctx).is_none());
+    }
+}
+
+#[test]
 fn a_saved_channel_copy_drag_cannot_turn_into_a_layer_transfer() {
     let (mut h, _) = harness();
     let app = h.state_mut();

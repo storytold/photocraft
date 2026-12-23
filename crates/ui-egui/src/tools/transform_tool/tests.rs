@@ -2564,6 +2564,23 @@ fn free_transform_a_copy_of_a_targeted_mask_on_a_linked_layer_still_copies() {
 }
 
 #[test]
+fn linked_mask_target_transforms_the_layer() {
+    let mut app = masked_app(true);
+    app.ui.mask_target = true;
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).target, None);
+    // The box frames what the mask shows, not the hidden left half of the square (#12724).
+    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // Moved 10 px right, the hidden pixels go along with the shown ones.
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    commit(&mut app);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
+}
+
+#[test]
 fn pixel_target_keeps_a_linked_mask_with_the_layer() {
     let mut app = masked_app(true);
     app.ui.mask_target = false;
@@ -3558,9 +3575,10 @@ mod free_transform_smart_filter_preview_tests;
 #[path = "warp_guide_options_tests.rs"]
 mod warp_guide_options_tests;
 
-/// A targeted raster mask keeps its own box with several layers selected, whatever its link state.
+/// With several layers selected the active layer's unlinked mask still has a box of its own; a linked one moves with
+/// the layers.
 #[test]
-fn a_targeted_mask_is_isolated_among_several_layers() {
+fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
     for linked in [false, true] {
         let mut app = masked_app(linked);
         let masked = app.session.active().unwrap().active_layer.unwrap();
@@ -3571,7 +3589,6 @@ fn a_targeted_mask_is_isolated_among_several_layers() {
         app.ui.mask_target = true;
         let ctx = app.ctx().clone();
         begin(&mut app, &ctx).unwrap();
-        assert_eq!(open(&app).target, Some(json!("mask")), "linked {linked}");
-        assert!(open(&app).layers.is_empty(), "the other selected layers stay in place");
+        assert_eq!(open(&app).target.is_some(), !linked, "linked {linked}");
     }
 }

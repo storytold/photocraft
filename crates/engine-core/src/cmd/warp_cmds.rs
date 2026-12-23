@@ -30,31 +30,37 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Transform › Warp takes one layer: not several (whatever their kind), not one that linked layers move with
 /// (visible or not, locked or not), and not a group or an artboard, the targets the menu greys (#18500, #25370,
 /// #25371).
-fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn one_warp_target(s: &Session, cmd: &str, params: &Value) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
-    has_layer(s)?;
-    let st = s.active().ok_or("no document")?;
+    let st = s.active().ok_or("no active layer")?;
     let doc = &st.doc;
-    // A group (an artboard is one) is refused whatever is selected with it.
-    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(Layer::is_group) {
+    let id = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
+    let layer = doc.layer(id).ok_or("no such layer")?;
+    if cmd == "layer.smartObjects.warp" && !matches!(layer.content, LayerContent::Smart(_)) {
+        return Err("the active layer is not a smart object".into());
+    }
+    // An isolated plane is one surface even when the host has linked partners.
+    if crate::channel_transform::isolated_job(cmd, params) {
+        return Ok(());
+    }
+    if layer.is_group() {
         return Err("Warp doesn't work on a group".into());
     }
-    let targets = crate::transform_cmds::selection_targets(st);
-    if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
+    // A read-only availability query must see the selection dispatch would see
+    // with an explicitly named layer active, including its linked partners.
+    let targets = if Some(id) == st.active_layer {
+        crate::transform_cmds::selection_targets(st)
+    } else {
+        let selected = crate::selected_in(doc, Some(id), st.selection());
+        crate::transform_cmds::targets_of(doc, &selected, Some(id))
+    };
+    if targets.as_slice() != [id] {
         return Err(ONE_LAYER.into());
     }
     if crate::transform_cmds::box_targets(doc, &targets).iter().any(|id| !targets.contains(id)) {
         return Err(ONE_LAYER.into());
     }
     Ok(())
-}
-
-fn active_smart(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document")?;
-    match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Smart(_)) => Ok(()),
-        _ => Err("the active layer is not a smart object".into()),
-    }
 }
 
 fn rect_f(r: Rect) -> [f64; 4] {
@@ -391,7 +397,7 @@ fn warp_layer_inner(
                 &whole,
                 ctl,
             )?,
-            Some(sel) => warp_scalar(&m.surface, Some(sel), rect, w, interp, ctl)?,
+            Some(sel) => warp_scalar(&m.surface, Some(sel), rect, w, interp, None, ctl)?,
             // Whole-layer transforms carry the complete linked mask, whose content can
             // extend beyond the layer's pixel bounds (or the explicit warp frame). The
             // scalar-channel working-area cap must not reject an ordinary layer warp.
@@ -556,7 +562,7 @@ fn step_name(cmd: &str, p: &Value) -> Result<&'static str> {
 
 /// Lift only scalar samples inside the source frame, leaving all other samples in place.
 /// Coverage also includes default-valued samples, which must move with a selected mask.
-fn warp_scalar(s: &Surface, selection: Option<&Surface>, frame: Rect, w: &Warp, interp: Interp, ctl: &Interrupt) -> Result<Surface> {
+fn warp_scalar(s: &Surface, selection: Option<&Surface>, frame: Rect, w: &Warp, interp: Interp, fill: Option<f32>, ctl: &Interrupt) -> Result<Surface> {
     let area = selection.map_or(frame, |sel| frame.intersect(&sel.content_bounds()));
     let mut coverage = Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Grayscale, photocraft_color::SampleType::F32, false));
     for tile in area.tiles() {
@@ -569,11 +575,12 @@ fn warp_scalar(s: &Surface, selection: Option<&Surface>, frame: Rect, w: &Warp, 
         coverage.try_write_region(r, &values)?;
     }
     let map = |x, y| w.map(x, y);
-    crate::transform_cmds::move_gray_selected_with(
+    crate::transform_cmds::place_gray_selection(
         s,
         &coverage,
         &|src, bounds| warp_mesh_surface_checked(src, bounds, &map, Fold::IN_PLACE, interp, Outline::Antialiased, ctl)?.ok_or(EngineError::Cancelled),
         &|_| Err(bad("edit.transform.warp", "expected a scalar channel")),
+        fill.or_else(|| s.default_pixel().first().copied()),
         ctl,
     )
 }
@@ -671,16 +678,7 @@ pub fn check_channel_warp_geometry(doc: &Document, layer: Option<LayerId>, param
 
 fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let label = step_name(cmd, p)?;
-    let p = &crate::channel_transform::params(
-        s,
-        &if cmd == "layer.smartObjects.warp" && p.get("target").is_none() {
-            let mut p = p.clone();
-            p["target"] = json!("pixels");
-            p
-        } else {
-            p.clone()
-        },
-    )?;
+    // Session admission has resolved both Warp commands to the exact receiver.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let layer = p.get("layer").and_then(Value::as_u64).map(LayerId).or(st.active_layer);
     let isolated_bounds = if p["target"] == "pixels" { None } else { crate::channel_transform::source_bounds(&st.doc, layer, p)? };
@@ -725,11 +723,11 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                     for plane in &planes {
                         cancelled(ctl)?;
                         let selection = coverage.as_ref().or(doc.selection.as_ref());
-                        let moved = warp_scalar(&plane.surface, selection, frame, &w, interp, ctl)?;
+                        let moved = warp_scalar(&plane.surface, selection, frame, &w, interp, Some(plane.cut_fill), ctl)?;
                         plane.write(doc, layer, moved, ctl)?;
                     }
                     if let Some(sel) = coverage.as_ref().or(doc.selection.as_ref()) {
-                        doc.selection = Some(warp_scalar(sel, None, frame, &w, Interp::Bilinear, ctl)?).filter(|s| !s.content_bounds().is_empty());
+                        doc.selection = Some(warp_scalar(sel, None, frame, &w, Interp::Bilinear, None, ctl)?).filter(|s| !s.content_bounds().is_empty());
                     }
                     cancelled(ctl)
                 })
@@ -1039,7 +1037,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (source box; default = layer content/selection bounds; scalar targets use inline warp bounds when given, otherwise target/selection bounds, and preserve samples outside the box),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (explicit layer without target transforms the layer; explicit mask transforms alone regardless of linking)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
+    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (source box; default = layer content/selection bounds; scalar targets use inline warp bounds when given, otherwise target/selection bounds, and preserve samples outside the box),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (explicit layer without target transforms the layer; a linked mask follows the same targeting rules as Free Transform)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points. A line is refused within 1 % of a patch's width or height from the box edge or another line, and at the 64-line limit: a crosswise split then adds only the other one, and with none to add a split fails ("nothing to split or remove there")."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
     vec![
@@ -1049,7 +1047,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit", "Transform"],
             shortcut: None,
             params: P,
-            enabled: one_warp_target,
+            enabled: |s| one_warp_target(s, "edit.transform.warp", &Value::Null),
             journal: true,
             run: |s, p| apply(s, p, "edit.transform.warp"),
         },
@@ -1059,7 +1057,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: P,
-            enabled: active_smart,
+            enabled: |s| one_warp_target(s, "layer.smartObjects.warp", &Value::Null),
             journal: true,
             run: |s, p| apply(s, p, "layer.smartObjects.warp"),
         },

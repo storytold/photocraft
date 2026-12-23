@@ -137,6 +137,9 @@ pub struct OpenPreview {
     pub session: u64,
     // The native caches stay on the heap so opening a transform does not grow the app stack.
     pub(crate) channel: Option<Box<crate::channel_transform_preview::Preview>>,
+    /// Display only. A viewed linked mask moves with its layer and never
+    /// acquires an isolated target or changes the commit receiver.
+    pub(crate) linked_mask_view: Option<Box<crate::channel_transform_preview::Preview>>,
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
@@ -231,6 +234,7 @@ impl OpenPreview {
         Self {
             session,
             channel: None,
+            linked_mask_view: None,
             doc,
             textures,
             opacity: 1.0,
@@ -305,6 +309,11 @@ struct Several {
 /// session's file access policy whenever a preview needs to read a linked source.
 fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
     app.session.authorize.or_else(|| if app.automation_input { app.session.automation_gate.or(app.services.automation_authorize) } else { None })
+}
+
+/// Reuse the opening request's policy even after automation returns to the event loop.
+pub(crate) fn source_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
+    app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| preview_authorization(app))
 }
 
 impl Several {

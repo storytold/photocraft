@@ -224,6 +224,10 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         && app.session.active_index() == Some(idx)
         && pv.ready()
         && pv.doc.id == st.doc.id
+        // This document hides the layers normally drawn as a moving RGB
+        // picture. A linked mask replaces that picture, so its fallback
+        // must keep the original stack visible if the texture is unavailable.
+        && super::channel_transform_preview::linked_mask_layer(app, idx).is_none()
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {
         return (pv.doc.clone(), pv.key());

@@ -3,17 +3,24 @@ use super::{Arc, DocState, EngineError, LayerId, Result, Session, channel_cmds, 
 use crate::{TypeLayerRef, channel_transform};
 
 impl Session {
-    /// Replace the active document's active layer without creating a history step.
+    /// Selecting a layer is not a history step. As with `layer.select`, finish
+    /// a pending channel move on its original host before switching layers.
     pub fn select_layer(&mut self, id: LayerId) -> Result<()> {
         let before = self.active_layer_stamp();
         let target_locked = channel_transform::locked(self);
-        let st = self.active_mut().ok_or(EngineError::NoDocument)?;
+        let st = self.active().ok_or(EngineError::NoDocument)?;
         if target_locked && st.active_layer != Some(id) {
             return Err(EngineError::Other(channel_transform::LOCKED.into()));
         }
         if st.doc.layer(id).is_none() {
             return Err(EngineError::NoLayer(id));
         }
+        if st.active_layer != Some(id)
+            && crate::float_cmds::floating(st).is_some_and(|f| matches!(f.parts.as_ref(), crate::float_cmds::FloatingParts::Channel { .. }))
+        {
+            crate::float_cmds::drop_floating(self)?;
+        }
+        let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         st.set_active_layer(Some(id));
         *st.selection_mut() = vec![id];
         st.layer_anchor = Some(id);

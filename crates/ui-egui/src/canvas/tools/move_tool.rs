@@ -265,8 +265,13 @@ fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
     let st = app.session.active()?;
     if pixels {
         let sel = st.doc.selection.as_ref()?;
-        let b = photocraft_engine::float_cmds::floating(st)
-            .map_or_else(|| sel.content_bounds(), |f| f.parts.outline().unwrap_or(sel).content_bounds().translate(f.offset.0, f.offset.1));
+        let b = photocraft_engine::float_cmds::floating(st).map_or_else(
+            || sel.content_bounds(),
+            |f| {
+                let (outline, (dx, dy)) = f.outline_at_offset();
+                outline.unwrap_or(sel).content_bounds().translate(dx, dy)
+            },
+        );
         return (!b.is_empty()).then(|| rect4(b));
     }
     if let Some(target) = crate::move_ui::channel_target(app) {
@@ -428,6 +433,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         if !crate::move_ui::float_selected_for_drag(app, mods.alt) {
             return (ToolAction::Done, None);
         }
+        crate::move_ui::bind_floating_drag(app);
         crate::move_mods::begin(app, mods.alt);
         let mut run = Run::plain(Kind::Pixels, p);
         run.gesture = Some(gesture);
@@ -794,6 +800,10 @@ impl CanvasTool for MoveRun<'_> {
                 }
             }
             Kind::Layers | Kind::Pixels => {
+                if run.kind == Kind::Pixels && crate::move_ui::discard_stale_float_drag(app) {
+                    crate::move_mods::finish(app);
+                    return;
+                }
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 if !follow(&mut run, app, pointer, cx, false, pre_pick_snap) {
                     return;

@@ -32,8 +32,12 @@ box applies the same geometry to every selected native component, including part
 and feathered selections; the selection outline moves once and the edit has one Undo
 step. Other encoded samples and layer transparency remain unchanged. Starting Free
 Transform preserves all eyes and requires every selected component to be visible.
-An enabled raster mask on a visible layer can start in the ordinary composite without
-opening a separate mask view. Disabled masks require their gray or overlay view.
+An unlinked raster mask transforms independently. A targeted linked mask moves with its
+layer and linked vector mask unless a pixel selection limits the edit to the mask. Multiple
+selected layers keep their linked masks together. An isolated mask can start in the ordinary
+composite when enabled and visible, or in its own gray or overlay view.
+Warp on editable type changes the Warp Text style without baking it into linked masks.
+A pixel selection or an unlinked mask still allows a mask-only Warp.
 The complete target set stays locked until commit/cancel; every eye remains usable,
 including hiding and revealing the selected components. Eye changes survive commit,
 cancel and Undo. Eligible RGB previews cache one source and combine the selected
@@ -53,20 +57,25 @@ destination and one Undo restores both the samples and the outline. Colour-chann
 require a selection. Saved channels and Quick Mask can also move or copy their stored extent
 without a separate selection. A shown Smart Filter mask keeps Move aimed at the whole object.
 Crossing another document's tab does not turn a channel drag into a layer transfer.
+For automation, `select.float` moves or copies the current selection on the targeted channels.
+Repeated offsets use the same source. `select.drop` commits the accumulated move as one
+history step, and Undo before drop cancels it. `layer.translate` applies a move immediately.
+To copy samples in a saved channel or Quick Mask, use Alt/Option-drag or `select.float` with
+`copy: true`. Free Transform a Copy is disabled while those samples float because it would copy layer pixels.
 Show Transform Controls uses the same native channel frame as Free Transform, including
 on Background samples, and other selected layers do not enlarge that frame. Implicit engine
 Move commands honour viewed raster masks just as the UI does; explicit targets or an explicit
 layer retain their precedence.
 The engine and live Move preview share viewed-mask priority. The drag keeps its starting
 receiver and cancels if the document, selection, or edit target changes before release.
-Free Transform a Copy of a viewed raster mask retains that target and duplicates its full host,
-even with a pixel selection. Cancelling restores the original mask view and keeps current eyes.
+Free Transform a Copy of an isolated raster mask duplicates its full host, even with a
+pixel selection. Cancelling restores the original mask view and keeps current eyes.
 A pixel selection permits native-set movement within Background samples while preserving
 Background identity; pixel/all locks and whole-Background position locking still apply.
 Transform → Again uses the active native colour frame even if other layer rows are
 selected behind the Channels panel target, including an active Background.
 
-Content-Aware Scale, Puppet/Perspective Warp, floating selections, Free Transform
+Content-Aware Scale, Puppet/Perspective Warp, Free Transform
 a Copy, and Transform Again on a Copy remain unavailable for partial sets. Camera Raw
 requires the composite or one colour channel. HDR Toning requires the composite because it flattens
 the document. Filters that generate transparency cannot edit

@@ -481,7 +481,13 @@ impl DocState {
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need
     /// drawing again.
     pub(crate) fn bump_selection_revision(&mut self) {
+        // Selecting layers changes no source samples. A pending channel
+        // move still owns its original receiver, including during a job.
+        let channel = float_cmds::floating(self).is_some_and(|f| matches!(f.parts.as_ref(), float_cmds::FloatingParts::Channel { .. }));
         self.bump_revision(!self.is_dirty());
+        if channel && let Some(f) = &mut self.floating {
+            f.revision = self.revision;
+        }
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }

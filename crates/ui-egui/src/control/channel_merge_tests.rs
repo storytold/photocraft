@@ -12,6 +12,7 @@ fn filter_mask_target_switches_respect_the_channel_transform_lock() {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius":1})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
     app.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
     app.ui.mask_target = true;
     app.sync_mask_targets();

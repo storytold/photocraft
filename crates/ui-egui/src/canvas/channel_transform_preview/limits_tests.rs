@@ -57,7 +57,7 @@ fn reduced_mask_saved_channel_and_quick_mask_refuse_native_reach() {
         let mut samples = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
         samples.fill_rect(Rect::new(400, 400, 800, 800), &[0.5]);
         if target == "mask" {
-            doc.layers[0].mask = Some(LayerMask { surface: samples, ..LayerMask::reveal_all() });
+            doc.layers[0].mask = Some(LayerMask { surface: samples, linked: false, ..LayerMask::reveal_all() });
         } else if target == "quickMask" {
             doc.quick_mask = Some(AlphaChannel::new("Quick Mask", samples));
         } else {
@@ -114,12 +114,12 @@ fn sparse_selected_scalar_channel_transform_uses_a_bounded_native_display() {
             selection.fill_rect(Rect::new(8, 8, 24, 24), &[1.0]);
             doc.selection = Some(selection);
             // Assert the safe path before capture: a dense proxy here would try enormous rows.
-            assert_eq!(preview_scales(&doc, true).unwrap(), (1, 2));
+            assert_eq!(preview_scales(&doc, true, false).unwrap(), (1, 2));
             let mut hostile = doc.clone();
             hostile.size = Size::new(u32::MAX, 2);
-            assert!(preview_scales(&hostile, true).is_err());
+            assert!(preview_scales(&hostile, true, false).is_err());
             hostile.size = Size::new(300_000, 256);
-            assert!(preview_scales(&hostile, true).is_err(), "the renderer's minimum tile-height band must remain bounded");
+            assert!(preview_scales(&hostile, true, false).is_err(), "the renderer's minimum tile-height band must remain bounded");
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
             app.session.add_document(doc, None);
             if target == "mask" {

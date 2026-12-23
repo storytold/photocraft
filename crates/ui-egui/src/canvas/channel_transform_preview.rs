@@ -16,9 +16,34 @@ pub(crate) use geometry::Geometry;
 #[cfg(test)]
 pub(crate) use geometry::edit;
 
+struct LinkedSource {
+    revision: u64,
+    interpolation: photocraft_engine::prefs::Interpolation,
+    reduced: bool,
+    path: Option<String>,
+    authorize: Option<crate::services::AutomationAuthorizeFn>,
+}
+
+impl LinkedSource {
+    fn matches(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.interpolation == other.interpolation
+            && self.reduced == other.reduced
+            && self.path == other.path
+            && match (self.authorize, other.authorize) {
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 pub(crate) struct Preview {
     base: Arc<Document>,
     native: Arc<Document>,
+    // Whole-layer transforms allow live edits. Invalidate the captured proxy when
+    // the document, outline interpolation or reduced-preview preference changes.
+    linked_source: Option<LinkedSource>,
     affine_bounds: Option<(Value, photocraft_engine::channel_transform::AffinePreviewBounds)>,
     checked: Option<(Geometry, u64, Result<(), String>)>,
     layer: Option<LayerId>,
@@ -46,13 +71,18 @@ struct CpuTexture {
 impl Preview {
     /// Capture an immutable source at a scale suitable for interactive CPU resampling.
     pub(crate) fn new(doc: &Document, layer: Option<LayerId>, background: [f32; 4], reduced: bool) -> Result<Self, String> {
+        Self::capture(doc, layer, background, reduced, false)
+    }
+
+    fn capture(doc: &Document, layer: Option<LayerId>, background: [f32; 4], reduced: bool, native_geometry: bool) -> Result<Self, String> {
         let generation = photocraft_raster::spill::read_error_generation();
         // Effects and vector masks need document-space geometry, so retain full resolution there.
-        let (factor, display_factor) = preview_scales(doc, reduced)?;
+        let (factor, display_factor) = preview_scales(doc, reduced, native_geometry)?;
         let base = Arc::new(crate::proxy::proxy_document(doc, factor));
         photocraft_engine::channel_transform::check_capture(doc, generation).map_err(|e| e.to_string())?;
         Ok(Self {
             native: Arc::new(doc.clone()),
+            linked_source: None,
             affine_bounds: None,
             checked: None,
             shown: base.clone(),
@@ -140,9 +170,15 @@ impl Preview {
 
     /// Resample only when geometry changes; cache deterministic geometry failures as well.
     fn update(&mut self, t: &Geometry) -> Result<(), String> {
+        self.update_for(t, &[])
+    }
+
+    fn update_for(&mut self, t: &Geometry, layers: &[u64]) -> Result<(), String> {
         let k = f64::from(self.factor);
         let mut params = json!({"target": t.target, "rect": t.rect.map(|v| v / k), "interpolation": t.interpolation});
-        if let Some(layer) = self.layer {
+        if !layers.is_empty() {
+            params["layers"] = json!(layers);
+        } else if let Some(layer) = self.layer {
             params["layer"] = json!(layer.0);
         }
         let command = if let Some(warp) = &t.warp {
@@ -166,8 +202,13 @@ impl Preview {
             return self.failed.clone().map_or(Ok(()), Err);
         }
         let mut session = photocraft_engine::Session::new();
+        if let Some(source) = &self.linked_source {
+            // Warp reads the outline rule separately from the sampling parameter.
+            session.prefs.edit(|prefs| prefs.general.image_interpolation = source.interpolation);
+            session.authorize = source.authorize;
+        }
         session.tools.background = self.background;
-        session.add_document((*self.base).clone(), None);
+        session.add_document((*self.base).clone(), self.linked_source.as_ref().and_then(|source| source.path.clone()));
         if let Some(layer) = self.layer {
             session.select_layer(layer).map_err(|e| e.to_string())?;
         }
@@ -221,7 +262,7 @@ impl Preview {
 /// A dense proxy of a sparse surface can traverse an enormous empty bounding rectangle.
 /// Keep those sources sparse and resample only the selected native region; reduce their
 /// displayed image separately. Ordinary captures retain their existing proxy path.
-fn preview_scales(doc: &Document, reduced: bool) -> Result<(u32, u32), String> {
+fn preview_scales(doc: &Document, reduced: bool, native_geometry: bool) -> Result<(u32, u32), String> {
     let factor = if photocraft_compose::proxy::proxy_faithful(doc) { crate::proxy::preview_factor(doc, reduced) } else { 1 };
     let mut sparse = false;
     doc.for_each_surface(|surface| {
@@ -229,7 +270,7 @@ fn preview_scales(doc: &Document, reduced: bool) -> Result<(u32, u32), String> {
             sparse = true;
         }
     });
-    if !sparse {
+    if !sparse && (!native_geometry || factor == 1) {
         return Ok((factor, 1));
     }
     // Band compositing bounds row storage independently from the sparse source's extent.
@@ -309,25 +350,108 @@ pub(crate) fn release_gpu(app: &mut PhotocraftApp) {
     }
 }
 
-/// Current preview texture: the eyes affect rendering only, never the captured source or target.
-pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
-    // Ordinary layer transforms have no native capture. Keep their frames out of the
-    // display-profile lookup and Warp snapshot copy below.
-    if app.session.active_index() != Some(idx) || app.transform_preview.as_ref().is_none_or(|pv| pv.channel.is_none()) {
+/// The ordinary canvas can also show the active layer mask implicitly
+/// when Composite is targeted and every colour and alpha eye is off.
+fn mask_view(st: &photocraft_engine::DocState) -> Option<photocraft_engine::mask_view_cmds::LayerMaskView> {
+    use photocraft_engine::mask_view_cmds::{LayerMaskView, MaskViewMode};
+    st.channel_view.layer_mask.or_else(|| {
+        st.channel_view.fallback_layer_mask(&st.doc, st.active_layer)?;
+        Some(LayerMaskView { layer: st.active_layer?, mode: MaskViewMode::Gray, filter: false })
+    })
+}
+
+/// A linked mask view replaces the ordinary moving RGB overlay, including
+/// when a preview cannot be allocated and the static mask must stay visible.
+pub(super) fn linked_mask_layer(app: &PhotocraftApp, idx: usize) -> Option<LayerId> {
+    let st = app.session.documents().get(idx)?;
+    let transform = app.ui.transform.as_ref()?;
+    let view = mask_view(st)?;
+    let pv = app.transform_preview.as_ref()?;
+    if app.session.active_index() != Some(idx)
+        || st.doc.id != pv.doc.id
+        || pv.channel.is_some()
+        || view.filter
+        || view.layer.0 != transform.layer
+        || transform.target.is_some()
+        || transform.selection
+        || transform.path.is_some()
+        || transform.content_aware.is_some()
+        || crate::frame_tool::frame_transform(transform)
+        || !st.doc.layer(view.layer)?.mask.as_ref()?.linked
+    {
         return None;
     }
-    let (display, display_key) = crate::canvas::canvas_display(app, &app.session.documents().get(idx)?.doc, output);
-    let transform = app.ui.transform.as_ref()?;
-    let mut geometry = Geometry::of(transform);
-    geometry.warp = geometry.warp.or_else(|| crate::transform_tool::held_warp(transform, app.transform_preview.as_ref()?));
-    let t = &geometry;
-    let pv = app.transform_preview.as_mut()?;
-    let preview = pv.channel.as_mut()?;
+    Some(view.layer)
+}
+
+/// Capture a viewed linked mask lazily. Ordinary layer boxes without a mask
+/// view continue to use their existing canvas renderer.
+fn texture_geometry(app: &mut PhotocraftApp, idx: usize) -> Option<Geometry> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let pv = app.transform_preview.as_ref()?;
     let st = app.session.documents().get(idx)?;
+    let transform = app.ui.transform.as_ref()?;
     if st.doc.id != pv.doc.id {
         return None;
     }
-    let view = st.channel_view.clone();
+    // Ordinary transforms draw the moving texels directly. When a linked
+    // mask is shown in gray or as a tint, composite the moved layer and mask
+    // together instead of painting RGB over the original mask.
+    let linked = pv.channel.is_none();
+    if linked {
+        let layer = linked_mask_layer(app, idx)?;
+        let reduced = crate::proxy::reduced_previews(app);
+        let source = LinkedSource {
+            revision: st.revision,
+            interpolation: app.session.prefs().general.image_interpolation,
+            reduced,
+            path: st.path.clone(),
+            authorize: crate::transform_tool::source_authorization(app),
+        };
+        let background = app.session.tools.background;
+        if pv.linked_mask_view.as_ref().is_none_or(|p| p.linked_source.as_ref().is_none_or(|old| !old.matches(&source)) || p.background != background) {
+            // Proxy documents scale cached pixels but retain native shape, type and
+            // Smart Object coordinates. Transform those at source size and sample
+            // the display afterwards, including when a group contains such layers.
+            let native_geometry = std::iter::once(layer)
+                .chain(transform.layers.iter().copied().map(LayerId))
+                .any(|id| st.doc.layer(id).is_some_and(|l| !matches!(l.content, photocraft_doc::LayerContent::Raster(_))));
+            let mut preview = Preview::capture(&st.doc, Some(layer), background, reduced, native_geometry).ok()?;
+            // Only the proxy is composited. A small layer may sit on a much
+            // larger canvas than the native dense working-area limit.
+            photocraft_engine::channel_transform::validate_area(preview.base.bounds()).ok()?;
+            preview.linked_source = Some(source);
+            app.transform_preview.as_mut()?.linked_mask_view = Some(Box::new(preview));
+        }
+    }
+    let mut geometry = Geometry::of(transform);
+    geometry.warp = geometry.warp.or_else(|| crate::transform_tool::held_warp(transform, app.transform_preview.as_ref()?));
+    if linked {
+        if let Some(warp) = &geometry.warp {
+            geometry.rect = warp.bounds;
+        } else if transform.placed.is_some() {
+            (geometry.rect, geometry.quad) = transform.doc_map()?.geometry();
+        }
+    }
+    Some(geometry)
+}
+
+/// Current preview texture: the eyes affect rendering only, never the captured source or target.
+pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
+    let geometry = texture_geometry(app, idx)?;
+    let st = app.session.documents().get(idx)?;
+    let (display, display_key) = crate::canvas::canvas_display(app, &st.doc, output);
+    let transform = app.ui.transform.as_ref()?;
+    let pv = app.transform_preview.as_mut()?;
+    let linked = pv.channel.is_none();
+    let preview = pv.channel.as_mut().or(pv.linked_mask_view.as_mut())?;
+    let t = &geometry;
+    let mut view = st.channel_view.clone();
+    if linked {
+        view.layer_mask = mask_view(st);
+    }
     let look = crate::channel_view::Look::of(&app.session, st);
     let in_color = look.in_color;
     // Colour mixing is performed on the native layer, before any display conversion. Other
@@ -336,7 +460,9 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
         && view.shown_layer_mask(&preview.base).is_none()
         && (0..preview.base.channels.len()).all(|i| !view.alpha_shown(i))
         && (preview.base.quick_mask.is_none() || view.quick_mask_hidden);
-    let mut refused = preview.check_native(t).err();
+    // Only isolated channels have a scalar source budget. The ordinary
+    // layer command checks its own geometry and memory limits below.
+    let mut refused = if linked { None } else { preview.check_native(t).err() };
     if let Some(error) = &mut refused
         && let Some(last) = preview.gpu_geometry.take()
         && let Err(replay) = preview.update(&last)
@@ -379,6 +505,7 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
     // Reuse a failure already checked above; transient failures must not extract twice in a frame.
     let updated = match refused {
         Some(error) => Err(error),
+        None if linked => preview.update_for(t, &transform.layers),
         None => preview.update(t),
     };
     if let Err(error) = updated {
@@ -816,6 +943,7 @@ mod tests {
             match target.as_str() {
                 Some("mask") => {
                     a.run("layer.layerMask.revealAll", json!({})).unwrap();
+                    a.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
                 }
                 Some("quickMask") => {
                     a.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
@@ -1067,6 +1195,7 @@ mod tests {
             }
             if target == "mask" {
                 a.run("layer.layerMask.revealAll", json!({})).unwrap();
+                a.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
             }
             if target == "composite" {
                 a.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
@@ -1351,6 +1480,7 @@ mod tests {
         for commit in [false, true] {
             let mut a = app();
             a.run("layer.layerMask.revealAll", json!({})).unwrap();
+            a.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
             a.run("channel.target", json!({"channel":"composite"})).unwrap();
             a.session
                 .edit("Mask fixture", |doc, active| {
@@ -1409,12 +1539,298 @@ mod tests {
         assert_eq!(&shown, committed);
     }
 
+    fn committed_pixels(a: &PhotocraftApp) -> Vec<Color32> {
+        let st = a.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let committed = Preview::new(&st.doc, Some(layer), a.session.tools.background, false).unwrap();
+        let (display, _) = crate::canvas::canvas_display(a, &st.doc, None);
+        let image =
+            committed.image(&st.channel_view, crate::channel_view::Look::of(&a.session, st), display.as_deref(), &crate::channel_view::Screen::default());
+        image.pixels
+    }
+
+    fn open_linked_overlay(a: &mut PhotocraftApp, ctx: &egui::Context) {
+        a.run("layer.layerMask.revealAll", json!({})).unwrap();
+        a.run("channel.target", json!({"channel":"mask"})).unwrap();
+        a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+        crate::transform_tool::begin(a, ctx).unwrap();
+    }
+
+    #[test]
+    fn large_canvas_checks_the_reduced_linked_mask_preview_area() {
+        let mut session = Session::new();
+        let mut doc = Document::new("large canvas", Size::new(10_001, 10_000), ColorMode::Rgb, SampleType::U8);
+        let mut layer = photocraft_doc::Layer::raster("pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 140, 140), &[1., 0., 0., 1.]);
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(14, 14, 70, 70), &[0.]);
+        layer.mask = Some(mask);
+        let id = layer.id;
+        doc.layers.push(layer);
+        assert!(photocraft_engine::channel_transform::validate_area(doc.bounds()).is_err());
+        session.add_document(doc, None);
+        let mut a = PhotocraftApp::new(session, crate::Services::default());
+        a.sync_views();
+        a.session.prefs.edit(|p| p.performance.low_resolution_previews = true);
+        a.run("channel.target", json!({"channel":"mask"})).unwrap();
+        a.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+        let ctx = egui::Context::default();
+        crate::transform_tool::begin(&mut a, &ctx).unwrap();
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 70., y]));
+        let tex = texture(&mut a, &ctx, 0, None).unwrap();
+        let pixels = uploaded_preview_pixels(&ctx, tex).unwrap();
+        let preview = a.transform_preview.as_ref().unwrap().linked_mask_view.as_ref().unwrap();
+        assert_eq!(preview.factor, 7);
+        let row = 4 * preview.base.size.width as usize;
+        assert_eq!(pixels[row + 4], Color32::WHITE);
+        assert_eq!(pixels[row + 14], Color32::BLACK);
+        // At native size the same allocation is refused. The RGB picture must
+        // still stay out of the mask view when there is no replacement texture.
+        a.session.prefs.edit(|p| p.performance.low_resolution_previews = false);
+        assert!(texture(&mut a, &ctx, 0, None).is_none());
+        assert_eq!(linked_mask_layer(&a, 0), Some(id));
+        a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+        assert!(texture(&mut a, &ctx, 0, None).is_none());
+        assert_eq!(linked_mask_layer(&a, 0), Some(id));
+        let (shown, _) = crate::canvas::display_doc(&mut a, 0);
+        assert!(shown.layer(id).unwrap().visible);
+        assert_eq!(shown.layers, a.session.active().unwrap().doc.layers);
+    }
+
+    #[test]
+    fn implicit_grayscale_tracks_the_linked_mask_without_changing_the_eyes() {
+        let mut a = app();
+        a.run("layer.layerMask.revealAll", json!({})).unwrap();
+        a.session
+            .edit("paint mask", |doc, id| {
+                let mask = doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap();
+                mask.surface.fill_rect(Rect::new(4, 4, 8, 8), &[0.]);
+                Ok(())
+            })
+            .unwrap();
+        a.run("channel.target", json!({"channel":"composite"})).unwrap();
+        a.run("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
+        let st = a.session.active().unwrap();
+        let eyes = st.channel_view.clone();
+        assert!(eyes.layer_mask.is_none());
+        assert!(eyes.fallback_layer_mask(&st.doc, st.active_layer).is_some());
+        let ctx = egui::Context::default();
+        crate::transform_tool::begin(&mut a, &ctx).unwrap();
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 8., y]));
+        let tex = texture(&mut a, &ctx, 0, None).unwrap();
+        let pixels = uploaded_preview_pixels(&ctx, tex).unwrap();
+        assert_eq!(pixels[5 * 32 + 5], Color32::WHITE);
+        assert_eq!(pixels[5 * 32 + 13], Color32::BLACK);
+        assert_eq!(a.session.active().unwrap().channel_view, eyes);
+        crate::transform_tool::commit(&mut a);
+        let st = a.session.active().unwrap();
+        assert_eq!(st.channel_view, eyes);
+        let mask = eyes.fallback_layer_mask(&st.doc, st.active_layer).unwrap();
+        assert_eq!(mask.surface.sample_channel(13, 5, 0), 0.);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn linked_mask_overlay_respects_the_document_path_and_file_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let black = Document::with_background("source", Size::new(32, 24), ColorMode::Rgb, SampleType::F32, Color::BLACK);
+        std::fs::write(dir.path().join("source.pcraft"), photocraft_engine::smart_cmds::encode_source(&black).unwrap()).unwrap();
+        let mut a = app();
+        a.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        a.session.active_mut().unwrap().path = Some(dir.path().join("doc.pcraft").to_string_lossy().into_owned());
+        a.session
+            .edit("Link", |d, id| {
+                let photocraft_doc::LayerContent::Smart(sm) = &mut d.layer_mut(id.unwrap()).unwrap().content else { panic!() };
+                sm.source = photocraft_doc::SmartSource::Linked { path: "source.pcraft".into() };
+                Ok(())
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        open_linked_overlay(&mut a, &ctx);
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 2., y]));
+        let get = |a: &mut PhotocraftApp| {
+            let id = texture(a, &ctx, 0, None).unwrap();
+            uploaded_preview_pixels(&ctx, id).unwrap()
+        };
+        a.session.authorize =
+            Some(
+                |id, _| if id == "layer.smartObjects.updateModifiedContent" { Err(photocraft_engine::EngineError::Other("test gate".into())) } else { Ok(()) },
+            );
+        let denied = get(&mut a);
+        a.session.authorize = None;
+        let allowed = get(&mut a);
+        assert_ne!(denied[12 * 32 + 16], Color32::BLACK);
+        assert_eq!(allowed[12 * 32 + 16], Color32::BLACK);
+        crate::transform_tool::commit(&mut a);
+        assert!(!a.ui.status_error, "{}", a.ui.status);
+        assert_eq!(allowed, committed_pixels(&a));
+    }
+
+    #[test]
+    fn reduced_linked_mask_overlay_transforms_shapes_in_native_coordinates() {
+        let mut a = PhotocraftApp::new(Session::new(), crate::Services::default());
+        a.run("file.new", json!({"width":3000,"height":2000,"background":"transparent"})).unwrap();
+        a.run("shape.create", json!({"kind":"rect","rect":[2000,100,100,100],"fill":"#ff0000"})).unwrap();
+        a.sync_views();
+        let ctx = egui::Context::default();
+        open_linked_overlay(&mut a, &ctx);
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 100., y]));
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let pixels = uploaded_preview_pixels(&ctx, id).unwrap();
+        assert_eq!(pixels.len(), 1500 * 1000);
+        assert_eq!(pixels[65 * 1500 + 1070], Color32::RED);
+        assert_eq!(pixels[65 * 1500 + 1020], Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn linked_mask_overlay_reset_clears_the_warp_under_a_rotation() {
+        let mut a = PhotocraftApp::new(Session::new(), crate::Services::default());
+        a.run("file.new", json!({"width":64,"height":64})).unwrap();
+        a.run("layer.new.layer", json!({})).unwrap();
+        a.run("select.rect", json!({"x":16,"y":16,"width":32,"height":32})).unwrap();
+        a.run("edit.fill", json!({"color":"#c03020"})).unwrap();
+        a.run("select.deselect", json!({})).unwrap();
+        a.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        a.run("edit.transform.warp", json!({"style":"arc","bend":50,"rect":[16,16,48,48]})).unwrap();
+        a.run("edit.transform", json!({"rotate":30,"reference":[32,32]})).unwrap();
+        a.run("layer.layerMask.revealAll", json!({})).unwrap();
+        a.run("channel.target", json!({"channel":"mask"})).unwrap();
+        a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+        a.sync_views();
+        let ctx = egui::Context::default();
+        crate::transform_tool::begin_warp(&mut a, &ctx).unwrap();
+        crate::transform_tool::reset_warp(&mut a);
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let pixels = uploaded_preview_pixels(&ctx, id).unwrap();
+        crate::transform_tool::commit(&mut a);
+        assert!(!a.ui.status_error, "{}", a.ui.status);
+        assert_eq!(pixels, committed_pixels(&a));
+    }
+
+    #[test]
+    fn linked_mask_overlay_refreshes_after_a_live_opacity_edit() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        open_linked_overlay(&mut a, &ctx);
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 4., y]));
+        let initial = texture(&mut a, &ctx, 0, None).unwrap();
+        let old = uploaded_preview_pixels(&ctx, initial).unwrap();
+        let layer = a.session.active().unwrap().active_layer.unwrap();
+        a.run("layer.setProps", json!({"layer":layer.0, "opacity":0.25})).unwrap();
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let pixels = uploaded_preview_pixels(&ctx, id).unwrap();
+        assert_ne!(pixels, old);
+        crate::transform_tool::commit(&mut a);
+        assert!(!a.ui.status_error, "{}", a.ui.status);
+        assert_eq!(pixels, committed_pixels(&a));
+    }
+
+    #[test]
+    fn linked_mask_overlay_warp_uses_the_current_outline_preference() {
+        let mut session = Session::new();
+        let mut doc = Document::new("warp outline", Size::new(32, 24), ColorMode::Rgb, SampleType::U8);
+        let mut layer = photocraft_doc::Layer::raster("pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 24, 20), &[1., 0., 0., 1.]);
+        doc.layers.push(layer);
+        session.add_document(doc, None);
+        let mut a = PhotocraftApp::new(session, crate::Services::default());
+        a.sync_views();
+        let ctx = egui::Context::default();
+        open_linked_overlay(&mut a, &ctx);
+        crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
+        edit(&mut a, |t| {
+            let warp = t.warp.as_mut().unwrap();
+            let mut mesh = warp.to_mesh(1, 1);
+            mesh.points[1][1] += 6.;
+            *warp = photocraft_geom::warp::Warp::custom(mesh, warp.bounds);
+        });
+        let initial = texture(&mut a, &ctx, 0, None).unwrap();
+        let smooth = uploaded_preview_pixels(&ctx, initial).unwrap();
+        a.session.prefs.edit(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::Nearest);
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let hard = uploaded_preview_pixels(&ctx, id).unwrap();
+        assert_ne!(hard, smooth);
+        crate::transform_tool::commit(&mut a);
+        assert!(!a.ui.status_error, "{}", a.ui.status);
+        assert_eq!(hard, committed_pixels(&a));
+    }
+
+    #[test]
+    fn a_viewed_linked_mask_renders_the_moving_layer_and_mask_as_committed() {
+        for mode in ["gray", "overlay"] {
+            for warp in [false, true] {
+                let mut a = app();
+                a.run("layer.layerMask.revealAll", json!({})).unwrap();
+                a.session
+                    .edit("paint the mask", |doc, id| {
+                        let mask = doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap();
+                        mask.surface.fill_rect(Rect::new(6, 6, 12, 12), &[0.]);
+                        Ok(())
+                    })
+                    .unwrap();
+                a.run("channel.target", json!({"channel":"mask"})).unwrap();
+                a.run("view.layerMask", json!({"mode":mode})).unwrap();
+                let ctx = egui::Context::default();
+                let before = a.session.active().unwrap().doc.clone();
+                let layer = a.session.active().unwrap().active_layer.unwrap();
+                crate::transform_tool::begin(&mut a, &ctx).unwrap();
+                assert!(a.ui.transform.as_ref().unwrap().target.is_none());
+                let initial = texture(&mut a, &ctx, 0, None).unwrap();
+                let old = uploaded_preview_pixels(&ctx, initial).unwrap();
+                if warp {
+                    crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
+                    edit(&mut a, |t| {
+                        let warp = t.warp.as_mut().unwrap();
+                        let mut mesh = warp.to_mesh(1, 1);
+                        mesh.points[5][1] += 8.;
+                        *warp = photocraft_geom::warp::Warp::custom(mesh, warp.bounds);
+                    });
+                } else {
+                    edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 4., y]));
+                }
+                let id = texture(&mut a, &ctx, 0, None).unwrap();
+                let pixels = uploaded_preview_pixels(&ctx, id).unwrap();
+                assert_ne!(pixels, old, "{mode}, warp={warp}");
+                if mode == "gray" {
+                    assert!(pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b()));
+                }
+                assert_eq!(a.session.active().unwrap().doc, before);
+                assert!(a.session.active().unwrap().channel_transform.is_none());
+                crate::transform_tool::commit(&mut a);
+                assert!(!a.ui.status_error, "{}", a.ui.status);
+                let st = a.session.active().unwrap();
+                assert_ne!(st.doc.layer(layer).unwrap().mask, before.layer(layer).unwrap().mask);
+                assert_eq!(pixels, committed_pixels(&a), "{mode}, warp={warp}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_linked_mask_overlay_enters_whole_layer_warp_unless_a_selection_is_present() {
+        for selected in [false, true] {
+            let mut a = app();
+            a.run("layer.layerMask.revealAll", json!({})).unwrap();
+            a.run("channel.target", json!({"channel":"mask"})).unwrap();
+            a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+            if selected {
+                a.run("select.rect", json!({"x":4,"y":4,"width":12,"height":12})).unwrap();
+            }
+            let ctx = egui::Context::default();
+            crate::transform_tool::begin(&mut a, &ctx).unwrap();
+            crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
+            assert_eq!(a.ui.transform.as_ref().unwrap().target, selected.then(|| json!("mask")));
+            assert_eq!(a.session.active().unwrap().channel_transform.is_some(), selected);
+            crate::transform_tool::cancel(&mut a);
+        }
+    }
+
     #[test]
     fn targeted_mask_can_hide_reappear_and_warp_without_retargeting() {
         let mut a = app();
         a.session
             .edit("mask", |doc, active| {
                 let mut mask = LayerMask::reveal_all();
+                mask.linked = false;
                 mask.surface.fill_rect(Rect::new(4, 4, 16, 16), &[0.0]);
                 doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
                 Ok(())
@@ -1426,6 +1842,7 @@ mod tests {
         crate::transform_tool::begin(&mut a, &ctx).unwrap();
         crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
         let t = crate::channel_transform_preview::Geometry::of(a.ui.transform.as_ref().unwrap());
+        assert_eq!(t.target, Some(json!("mask")));
         a.run("view.layerMask", json!({"mode":"off"})).unwrap();
         a.sync_mask_targets();
         assert!(a.ui.mask_target);

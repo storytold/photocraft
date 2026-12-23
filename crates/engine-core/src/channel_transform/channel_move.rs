@@ -1,6 +1,6 @@
 //! Integer movement of stored channel samples. The canvas uses the same edit for its preview.
 
-use super::{bad, check_capture, planes, retry_capture, source_budget, validate_area};
+use super::{bad, check_capture, planes_in, retry_capture, source_budget, validate_area};
 use crate::channel_cmds::{Target, color_count, color_move_destination, move_color_channels_wrapping, read_target_surface, target_of};
 use crate::color_channels::{self, ColorChannels};
 use crate::layer_multi_cmds::{bounded_move_selection, wrap_surface, wrapped_delta, wrapped_selection};
@@ -11,7 +11,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum MoveTarget {
     Color(LayerId, ColorChannels),
     Mask(LayerId),
@@ -58,6 +58,24 @@ impl MoveTarget {
         }
         let params = self.params();
         read_target_surface(doc, self.layer(), &params).ok().map(photocraft_compose::bounds::content_bounds)
+    }
+
+    /// The region to read for a selected move, shared by immediate edits and
+    /// floats. Keep the resulting native extent within the transform budget
+    /// even though only the strip between source and destination is rewritten.
+    pub(crate) fn selected_region(self, doc: &Document, bounds: Rect, delta: (i32, i32), copy: bool) -> Result<Rect> {
+        let destination = color_move_destination(bounds, delta.0, delta.1)?;
+        let region = bounds.union(&destination);
+        // A float returned to its origin has no write region. Still validate
+        // the coverage itself, but do not expand the layer to an off-canvas copy.
+        if delta != (0, 0)
+            && let Self::Color(id, _) = self
+        {
+            let native = super::native_area(doc, Some(id))?;
+            // A cut fills the original coverage even if it is outside the layer.
+            validate_area(native.union(&if copy { destination } else { region }))?;
+        }
+        Ok(region)
     }
 
     pub fn lock_reason(self, doc: &Document) -> Option<&'static str> {
@@ -138,9 +156,12 @@ impl MoveTarget {
         if bounds.is_empty() {
             return Ok(());
         }
-        if wrap.is_none() {
-            color_move_destination(bounds, dx, dy)?;
-        }
+        let region = if wrap.is_none() {
+            Some(self.selected_region(doc, bounds, (dx, dy), copy)?)
+        } else {
+            // A wrapped offset may land on the opposite edge of the canvas.
+            None
+        };
         let selection = selected
             .is_some()
             .then(|| match wrap {
@@ -151,14 +172,14 @@ impl MoveTarget {
         // Wrapping moves in-canvas samples only, including the coverage that cuts them.
         let clipped = wrap.map(|tile| clip_coverage(&coverage, bounds.intersect(&tile))).transpose()?;
         let lifted = clipped.as_ref().unwrap_or(&coverage);
-        let planes = planes(doc, layer, &params, background)?.ok_or_else(|| bad("no channel to move"))?;
+        let planes = planes_in(doc, layer, &params, background, region, &Interrupt::NONE)?.ok_or_else(|| bad("no channel to move"))?;
         for plane in planes {
             let fill = (!copy).then(|| match self {
                 // The raster-mask Move cut has always used the current background swatch.
                 Self::Mask(_) => {
                     photocraft_raster::from_rgba(&plane.surface.format(), [background[0], background[1], background[2], 1.0]).first().copied().unwrap_or(0.0)
                 }
-                _ => plane.surface.default_pixel().first().copied().unwrap_or(0.0),
+                _ => plane.cut_fill,
             });
             let moved = transform_cmds::place_gray_selection(
                 &plane.surface,

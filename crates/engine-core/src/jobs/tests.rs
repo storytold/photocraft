@@ -1487,6 +1487,7 @@ fn scalar_warp_session(target: &Value) -> (Session, Value) {
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let eye = if target == "mask" {
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("layer.layerMask.linked", json!({"linked":false})).unwrap();
         json!("mask")
     } else if target == "quickMask" {
         s.execute("select.editInQuickMaskMode", json!({})).unwrap();
@@ -1575,7 +1576,7 @@ fn warp_alias_jobs_keep_scalar_targets_locked_and_channel_eyes_editable() {
 
 #[test]
 fn smart_object_warp_whole_object_jobs_do_not_acquire_an_isolated_target_lock() {
-    for target in [None, Some(json!("pixels")), Some(json!("filterMask"))] {
+    for target in [None, Some(json!(null)), Some(json!("pixels")), Some(json!("filterMask"))] {
         let mut s = session(48, 32);
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
@@ -1606,6 +1607,7 @@ fn raster_mask_alpha_and_quick_mask_warp_use_the_same_job_path() {
         let mut s = session(48, 32);
         if target == "mask" {
             s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("layer.layerMask.linked", json!({"linked":false})).unwrap();
         } else if target == "quickMask" {
             s.execute("select.editInQuickMaskMode", json!({})).unwrap();
         } else {

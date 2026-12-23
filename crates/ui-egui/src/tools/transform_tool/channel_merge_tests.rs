@@ -2,6 +2,29 @@
 use super::*;
 
 #[test]
+fn a_targeted_uniform_adjustment_mask_opens_on_its_linked_vector_path() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("path", |doc, active| {
+            let v = doc.layer_mut(active.unwrap()).unwrap().vector_mask.as_mut().unwrap();
+            v.path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10., 11.), (40., 11.), (40., 44.), (10., 44.)])]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    begin(&mut app, &egui::Context::default()).unwrap();
+    let t = app.ui.transform.as_ref().unwrap();
+    assert!(t.target.is_none() && t.path.is_none());
+    let r = t.session.rect();
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [10., 11., 40., 44.]);
+    cancel(&mut app);
+    assert_eq!(app.session.active().unwrap().doc, before);
+}
+
+#[test]
 fn colour_set_mask_view_is_preserved_by_transform_copy_and_cancel() {
     for selected in [false, true] {
         for linked in [false, true] {
@@ -26,7 +49,12 @@ fn colour_set_mask_view_is_preserved_by_transform_copy_and_cancel() {
                     let view = app.session.active().unwrap().channel_view.clone();
                     let history = app.session.active().unwrap().history.past_len();
                     begin_copy(&mut app, &egui::Context::default()).unwrap();
-                    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")), "{selected}/{linked}/{mode}: capture the original mask target");
+                    let isolated = selected || !linked;
+                    assert_eq!(
+                        app.ui.transform.as_ref().unwrap().target,
+                        isolated.then(|| json!("mask")),
+                        "{selected}/{linked}/{mode}: capture the original mask target"
+                    );
                     let copy = app.session.active().unwrap().active_layer.unwrap();
                     assert_ne!(copy, source);
                     assert_eq!(
@@ -44,7 +72,7 @@ fn colour_set_mask_view_is_preserved_by_transform_copy_and_cancel() {
                         commit(&mut app);
                         let st = app.session.active().unwrap();
                         assert!(st.doc.layer(source) == before.layer(source));
-                        assert_eq!(st.doc.layer(copy).unwrap().surface(), before.layer(source).unwrap().surface());
+                        assert_eq!(st.doc.layer(copy).unwrap().surface() == before.layer(source).unwrap().surface(), isolated);
                         assert_ne!(st.doc.layer(copy).unwrap().mask.as_ref().unwrap().surface, before.layer(source).unwrap().mask.as_ref().unwrap().surface);
                         assert_eq!(st.history.past_len(), history + 1);
                         assert_eq!(st.channel_view, expected_view);
@@ -297,8 +325,9 @@ fn free_transform_a_copy_from_a_linked_filter_mask_view_boxes_the_link_group() {
 }
 
 #[test]
-fn linked_mask_target_transforms_alone() {
+fn selected_linked_mask_target_transforms_alone() {
     let mut app = masked_app(true);
+    app.run("select.rect", json!({"x":0,"y":0,"width":16,"height":64})).unwrap();
     app.ui.mask_target = true;
     app.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
     let ctx = egui::Context::default();
@@ -387,5 +416,157 @@ fn channel_jobs_restore_the_guard_but_cancelled_jobs_close_the_box() {
             crate::transform_tool::cancel(&mut a);
             assert!(!photocraft_engine::channel_transform::locked(&a.session));
         }
+    }
+}
+
+#[test]
+fn transform_a_floated_saved_channel_without_an_active_layer() {
+    use photocraft_geom::{
+        Rect,
+        warp::{BezierMesh, Warp},
+    };
+    for warp in [false, true] {
+        let mut app = app_with_square(64, Rect::new(8, 8, 24, 24));
+        app.run("channel.new", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": 0})).unwrap();
+        app.session
+            .edit("saved patch", |doc, _| {
+                let surface = &mut doc.channels[0].surface;
+                *surface = photocraft_raster::Surface::new(surface.format());
+                surface.fill_rect(Rect::new(11, 11, 14, 14), &[1.0]);
+                Ok(())
+            })
+            .unwrap();
+        app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+        app.run("select.deselectLayers", json!({})).unwrap();
+        app.run("select.float", json!({"target":{"channel":0},"dx":1})).unwrap();
+        begin(&mut app, &egui::Context::default()).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, None);
+        assert_eq!(st.doc.channels[0].surface.sample_channel(12, 12, 0), 1.);
+        let history = st.history.past_len();
+        crate::channel_transform_preview::edit(&mut app, |t| {
+            if warp {
+                t.warp = Some(Warp::custom(BezierMesh::identity(t.rect, 1, 1).map_points(|p| [p[0] + 3.0, p[1]]), t.rect));
+            } else {
+                t.quad = t.quad.map(|[x, y]| [x + 3., y]);
+            }
+        });
+        commit(&mut app);
+        assert!(app.ui.transform.is_none(), "warp={warp}: {}", app.ui.status);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, None);
+        assert_eq!(st.history.past_len(), history + 1);
+        let surface = &st.doc.channels[0].surface;
+        assert_eq!(surface.sample_channel(12, 12, 0), 0.);
+        assert_eq!(surface.sample_channel(16, 12, 0), 1.);
+    }
+}
+
+#[test]
+fn copy_transform_rejects_a_pending_colour_set_before_lifting_composite_pixels() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+    app.run("select.float", json!({"target":{"colors":[0,2]},"dx":2})).unwrap();
+    let st = app.session.active().unwrap();
+    let before = st.doc.clone();
+    let history = st.history.past_len();
+    assert!(!crate::menus::is_enabled(&app, "edit.freeTransformCopy"));
+    assert!(begin_copy(&mut app, &egui::Context::default()).is_err());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), history);
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+    assert_eq!(photocraft_engine::float_cmds::floating(st).unwrap().offset, (2, 0));
+}
+
+#[test]
+fn copy_transform_of_one_floating_colour_keeps_the_captured_component() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+    app.run("select.float", json!({"target":{"colors":[0]},"dx":2})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "edit.freeTransformCopy"));
+    begin_copy(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!({"color":0})));
+    cancel(&mut app);
+}
+
+#[test]
+fn copy_of_a_floating_colour_keeps_priority_over_a_selected_work_path() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 20], [10, 20]]}]}})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+    app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+    let original = app.session.active().unwrap().doc.clone();
+    let host = app.session.active().unwrap().active_layer;
+    assert!(crate::vector_ui::free_transform_path(&app).is_some());
+    begin_copy(&mut app, &egui::Context::default()).unwrap();
+    let t = app.ui.transform.as_ref().unwrap();
+    assert!(t.path.is_none());
+    assert_eq!(t.target, Some(json!({"color":0})));
+    assert_ne!(app.session.active().unwrap().active_layer, host);
+    cancel(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.work_path, original.work_path);
+    assert_eq!(app.session.active().unwrap().active_layer, host);
+}
+
+#[test]
+fn a_mask_overlay_does_not_expand_a_floating_colour_copy_to_the_full_host() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 40, 40));
+    let host = app.session.active().unwrap().active_layer;
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("select.rect", json!({"x":8,"y":8,"width":12,"height":10})).unwrap();
+    app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+    app.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+    begin_copy(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!({"color":0})));
+    let st = app.session.active().unwrap();
+    assert_ne!(st.active_layer, host);
+    let copy = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(copy.mask.is_none());
+    assert_eq!(copy.surface().unwrap().content_bounds(), photocraft_geom::Rect::new(10, 8, 22, 18));
+    cancel(&mut app);
+    assert_eq!(app.session.active().unwrap().active_layer, host);
+}
+
+#[test]
+fn copy_transform_of_a_pending_document_channel_does_not_lift_unrelated_pixels() {
+    for quick in [false, true] {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let target = if quick {
+            app.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+            json!("quickMask")
+        } else {
+            app.run("channel.new", json!({})).unwrap();
+            app.run("channel.target", json!({"channel":0})).unwrap();
+            json!({"channel":0})
+        };
+        app.session
+            .edit("marks inside and outside the selection", |doc, _| {
+                let plane = if quick { &mut doc.quick_mask.as_mut().unwrap().surface } else { &mut doc.channels[0].surface };
+                *plane = photocraft_raster::Surface::new(plane.format());
+                for x in [12, 42] {
+                    plane.write_pixel(x, 12, &[1.]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+        app.run("select.float", json!({"target":target,"dx":2})).unwrap();
+        let st = app.session.active().unwrap();
+        let before = st.doc.clone();
+        let history = st.history.past_len();
+        assert!(!crate::menus::is_enabled(&app, "edit.freeTransformCopy"));
+        assert!(begin_copy(&mut app, &egui::Context::default()).is_err());
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), history);
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+        assert_eq!(photocraft_engine::float_cmds::floating(st).unwrap().offset, (2, 0));
+        app.run("select.drop", json!({})).unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        assert_eq!(doc.layers, before.layers);
+        let plane = if quick { &doc.quick_mask.as_ref().unwrap().surface } else { &doc.channels[0].surface };
+        assert_eq!(plane.sample_channel(14, 12, 0), 1.);
+        assert_eq!(plane.sample_channel(42, 12, 0), 1.);
     }
 }
