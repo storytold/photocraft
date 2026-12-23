@@ -315,6 +315,8 @@ pub(crate) fn double_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifier
         host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, held(mods), false);
     }
     settle(app);
+    // The first click's release and the second press share a frame, so the second release is told one frame later.
+    run_frame(app);
 }
 
 /// A key press and release with `mods` held. The app's key route runs first in the frame and reads the claims the tool
