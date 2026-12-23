@@ -1,5 +1,5 @@
 //! #28970: Toggle Guides, in Warp's right-click menu and in Edit › Transform, swaps the guide options' Show Guides mode
-//! between Always and the last other mode, and is greyed with no Warp open.
+//! between Always and the last other mode, and is greyed with no warp grid drawn.
 
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -81,6 +81,17 @@ fn edit_transform_greys_it_with_no_warp_open() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert!(!enabled(&app), "greyed in the box's own modes");
+}
+
+#[test]
+fn edit_transform_greys_it_over_a_cylinder_warp() {
+    let mut app = warping();
+    let cylinder = cylinder_start(rect_of(open(&app)));
+    set_warp(&mut app, cylinder);
+    assert!(!enabled(&app), "greyed: a cylinder has no grid");
+    let before = show(&app);
+    assert!(toggle(&mut app).is_err(), "refused, not a silent change of the saved mode");
+    assert_eq!(show(&app), before);
 }
 
 #[test]

@@ -338,9 +338,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Toggle Guides only changes how the open Warp grid is drawn, so no layer rule applies to it (#28970).
-    // Over type there is no grid, and the reference greys it there.
+    // With no grid drawn there is nothing to toggle: the reference greys it over type, and a cylinder has its own editor.
     if id == "edit.transform.toggleWarpGuides" {
-        return !app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some_and(|w| !w.on_type));
+        return !app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some_and(crate::state::SessionWarp::draws_grid));
     }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));

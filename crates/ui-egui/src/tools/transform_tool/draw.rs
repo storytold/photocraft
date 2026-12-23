@@ -633,7 +633,7 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
 /// (#12493): Warp is open and not committing, not a cylinder (its own editor) and not over type (no grid, #12499).
 pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return false };
-    pv.committing.is_none() && t.session.warp().is_some_and(|w| w.warp.style != WarpStyle::Cylinder && !w.on_type)
+    pv.committing.is_none() && t.session.warp().is_some_and(SessionWarp::draws_grid)
 }
 
 /// Warp's right-click menu, as the reference lists it in Warp (#12493): the session's menu (Free Transform / the box
