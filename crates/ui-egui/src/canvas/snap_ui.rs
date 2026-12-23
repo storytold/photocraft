@@ -180,7 +180,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
     o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
-    o.grid = st.grid && show.grid;
+    o.grid = st.grid && app.grid_visible(doc);
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
     o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !line_marquee(app);
@@ -297,8 +297,12 @@ fn build(
         t = t.pull_to_equal_gaps();
     }
     if options.layers {
+        // The Background's lines are the canvas edges and centre, which pull only with Snap To › Document Bounds
+        // (#27922). With Snap off nothing pulls and `with_document` adds no canvas lines, so there it still marks the
+        // coincidences.
+        let background = doc.background().filter(|_| options.on).map(|l| l.id);
         for (path, _, l) in doc.walk() {
-            if !l.visible || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
+            if !l.visible || background == Some(l.id) || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
@@ -567,6 +571,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
         .map(|c| DataColor::new(Color32::from_rgb(c[0], c[1], c[2])))
 }
 
+#[cfg(test)]
+#[path = "snap_background_target_tests.rs"]
+mod snap_background_target_tests;
 #[cfg(test)]
 #[path = "snap_centre_line_tests.rs"]
 mod snap_centre_line_tests;
