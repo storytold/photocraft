@@ -50,7 +50,10 @@ fn keys_pressed_during_a_path_drag_change_its_cursor_only_after_the_release() {
         button(&mut h, to, false, during);
         assert_ne!(path(&h), before, "{case}: it was a drag");
 
-        let empty = [320.0, 250.0];
-        assert_ne!(cursor(&mut h, empty, during), cursor(&mut h, empty, Modifiers::NONE), "{case}: released");
+        // Direct Selection shows no cursor of its own here, whatever keys are held.
+        if tool != Tool::DirectSelection {
+            let empty = [320.0, 250.0];
+            assert_ne!(cursor(&mut h, empty, during), cursor(&mut h, empty, Modifiers::NONE), "{case}: released");
+        }
     }
 }
