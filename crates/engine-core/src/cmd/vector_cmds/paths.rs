@@ -4,6 +4,11 @@ use super::{
     Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
     bad, json, parse_blend, sel, vector,
 };
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
+use photocraft_color::ColorMode;
+use photocraft_color::convert::CmykSpace;
+use photocraft_doc::ColorTable;
+use photocraft_raster::Surface;
 
 // ---------------------------------------------------------------------------
 // Document paths
@@ -674,6 +679,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
+    let keep_alpha = keeps_alpha(s, p, id, mode)?;
+    let source = edit_fill_source(s, src);
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -695,6 +702,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
+        let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
+        let table = doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty());
         let locks = doc.effective_locks(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
@@ -702,10 +711,62 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
+        if keep_alpha {
+            return photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                fill_keeping_alpha(surf, area, &cov, &source, (mode, opacity), table.as_ref())
+            });
+        }
         paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Whether `path.fill` keeps the alpha of layer `id` (Preserve Transparency, #29234). The Background has none to
+/// keep, so it fills as without the option. Otherwise the modes Edit › Fill refuses are refused here too.
+fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<bool> {
+    let asked = match p.get("preserveTransparency") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("path.fill", "`preserveTransparency` must be true or false"))?,
+    };
+    let Some(st) = s.active().filter(|st| asked && !st.doc.is_background(id)) else { return Ok(false) };
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    Ok(true)
+}
+
+/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked inks in CMYK.
+fn edit_fill_source(s: &Session, color: [f32; 4]) -> Source<'static> {
+    let rgba = crate::color_cmds::swatch_in_doc(s, color);
+    match s.tools.matching_cmyk([color[0], color[1], color[2]]) {
+        Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
+        _ => Source::Color(rgba),
+    }
+}
+
+/// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
+/// document (`table`) a pixel is filled or left, never mixed.
+fn fill_keeping_alpha(
+    surf: &mut Surface,
+    area: Rect,
+    coverage: &[f32],
+    source: &Source,
+    (mode, opacity): (BlendMode, f32),
+    table: Option<&ColorTable>,
+) -> Result<()> {
+    let threshold = table.is_some() && mode != BlendMode::Dissolve;
+    let opacity = match threshold {
+        true if opacity >= 0.5 => 1.0,
+        true => 0.0,
+        false => opacity,
+    };
+    let in_table = table.map(|table| (table, surf.clone()));
+    let blend = Blend { mode, opacity, keep_alpha: true, restore: false, threshold, mask_target: false };
+    blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
+    if let Some((table, before)) = in_table {
+        keep_in_color_table(table, &before, surf, area, true);
+    }
+    surf.prune();
+    Ok(())
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).

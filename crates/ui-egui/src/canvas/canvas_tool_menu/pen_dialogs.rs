@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::pen_pending;
 use crate::PhotocraftApp;
+use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, preserve_row};
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
@@ -82,9 +83,12 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
 
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
+    // Fill Path paints the layer's pixels whatever the Channels panel targets.
+    let forced = forced_preserve_transparency(app, &Value::Null);
     vec![
         plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
         number("opacity", "Opacity:", (0.0, 100.0), 100.0, 0),
+        preserve_row(forced).not_remembered(),
         number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
     ]
@@ -273,6 +277,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
                 "name": name,
                 "color": format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)),
                 "opacity": num("opacity", 100.0),
+                "preserveTransparency": f.bool(PRESERVE).unwrap_or(false),
                 "feather": round1(num("feather", 0.0)),
                 "antiAlias": f.bool("antiAlias").unwrap_or(true),
             })

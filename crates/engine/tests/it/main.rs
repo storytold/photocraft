@@ -89,6 +89,7 @@ mod explicit_layer_target;
 mod export_shape_strokes;
 mod fill_layer_inside_stroke;
 mod fill_lock_transparency;
+mod fill_path_preserve;
 mod fill_several_layers_selected;
 mod filter_locked;
 mod filter_rasterize;
