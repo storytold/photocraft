@@ -1,6 +1,7 @@
 //! #25599: the Color Balance checkbox is shared across documents and commands in a session.
 use photocraft_doc::{Adjustment, LayerContent, LayerId};
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::{Value, json};
 
 const NEW: &str = "layer.newAdjustmentLayer.colorBalance";
@@ -63,4 +64,33 @@ fn confirmed_destructive_operations_also_set_the_layer_default() {
     s.select_layer(pixel).unwrap();
     s.execute(IMAGE, json!({"preserveLuminosity":true, "midtones":[15, 0, 0]})).unwrap();
     assert!(create(&mut s, json!({})).1);
+}
+
+#[test]
+fn editing_a_color_balance_smart_filter_sets_the_layer_default() {
+    let (mut s, _) = document();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(IMAGE, json!({"preserveLuminosity":true, "midtones":[15, 0, 0]})).unwrap();
+    assert!(create(&mut s, json!({})).1);
+    let smart = s.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Smart(_))).unwrap().id;
+    s.execute("layer.smartFilter.setParams", json!({"layer":smart.0, "index":0, "params":{"preserveLuminosity":false}, "replace":true})).unwrap();
+    assert!(!create(&mut s, json!({})).1, "confirming a Smart Filter edit updates the shared choice");
+    s.execute("layer.smartFilter.setParams", json!({"layer":smart.0, "index":0, "params":{"midtones":[5, 0, 0]}})).unwrap();
+    assert!(!create(&mut s, json!({})).1, "an edit without the checkbox leaves the choice alone");
+}
+
+#[test]
+fn action_playback_keeps_the_checked_default_for_steps_without_the_checkbox() {
+    let (mut s, _) = document();
+    s.actions_mut().list.push(Action::new("Balance", vec![ActionStep::new(NEW, json!({}))])).unwrap();
+    let (first, _) = create(&mut s, json!({}));
+    s.execute(EDIT, json!({"layer":first.0, "preserveLuminosity":false})).unwrap();
+    assert!(!create(&mut s, json!({})).1);
+    let played = s.execute("actions.play", json!({"action": "Balance"})).unwrap();
+    assert_eq!(played["ran"], 1);
+    let played = s.active().unwrap().active_layer.unwrap();
+    let LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. }) = &s.active().unwrap().doc.layer(played).unwrap().content else {
+        panic!("expected the played step's Color Balance layer")
+    };
+    assert!(*preserve_luminosity, "playback does not depend on the session's checkbox choice");
 }

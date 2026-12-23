@@ -254,7 +254,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params) = {
+    let (displace, edited_params, color_balance_choice) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
@@ -270,7 +270,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
-        (f.command == DISPLACE, edited_params)
+        // Editing a Color Balance filter's checkbox sets the session choice, as adding the filter does.
+        let choice = (f.command == "image.adjustments.colorBalance").then(|| new.get("preserveLuminosity").and_then(Value::as_bool)).flatten();
+        (f.command == DISPLACE, edited_params, choice)
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -287,7 +289,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    edit_filters(s, p, "Edit Smart Filter", |sm| {
+    let result = edit_filters(s, p, "Edit Smart Filter", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
         if crate::commands::find(&f.command).is_none() {
@@ -327,7 +329,11 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
             gate(&f.command, &f.params)?;
         }
         Ok(())
-    })
+    })?;
+    if let Some(choice) = color_balance_choice {
+        s.edit_state.color_balance_preserve_luminosity = Some(choice);
+    }
+    Ok(result)
 }
 
 pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
