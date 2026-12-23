@@ -219,12 +219,13 @@ mod tests {
         let s = surface(ColorMode::Rgb, SampleType::F32, r);
         let src = Image::read(&s, r);
         let ctx = Ctx { bounds: r, mode: ColorMode::Rgb, alpha: true };
-        for distribution in [Distribution::Uniform, Distribution::Gaussian] {
+        // Channel Noise at 40 is as strong as Add Noise at half of it (Uniform) or a quarter (Gaussian).
+        for (distribution, amount) in [(Distribution::Uniform, 20.), (Distribution::Gaussian, 10.)] {
             for mono in [false, true] {
                 let mut p = p(vec![40., 40., 40., 0.]);
                 p.distribution = distribution;
                 p.monochromatic = mono;
-                let native = crate::noise::add(&src, r, &ctx, 40., distribution, mono, 71);
+                let native = crate::noise::add(&src, r, &ctx, amount, distribution, mono, 71);
                 let ours = apply_with(&s, &p, r, r, None, &Interrupt::NONE).unwrap().read_region(r);
                 for (a, b) in ours.iter().zip(native) {
                     assert!((a - b).abs() < 1e-7);
