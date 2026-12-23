@@ -1468,6 +1468,7 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
         .unwrap();
     app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     app.sync_views();
+    app.ui.mask_target = true;
     app.ui.tool = Tool::RectMarquee;
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = false;
@@ -1494,4 +1495,74 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     let st = app.session.active().unwrap();
     assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
+}
+
+/// A drag with a selection on every kind of layer without pixels of its own (#27066): a targeted mask gives up its
+/// selected part, and with the layer itself targeted the layer moves whole, its linked mask with it.
+#[test]
+fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for kind in ["adjustment", "fill", "type", "shape", "smart"] {
+        for mask_target in [true, false] {
+            for (tool, mods) in [(Tool::Move, egui::Modifiers::NONE), (Tool::RectMarquee, ctrl)] {
+                let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
+                let (mut app, id) = masked_layer_without_pixels(kind);
+                app.ui.mask_target = mask_target;
+                app.ui.tool = tool;
+                let steps = app.session.active().unwrap().history.past_len();
+                let mask =
+                    |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+                drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
+                assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
+                if mask_target {
+                    app.run("select.drop", json!({})).unwrap();
+                    let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+                    assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
+                }
+                assert_eq!(mask(&app, 45, 15), 0.0, "{what}: the selected patch moved");
+                assert!(mask(&app, 15, 15) > 0.5, "{what}: and left its place");
+                let (stays, lands) = (mask(&app, 15, 55), mask(&app, 45, 55));
+                assert_eq!((stays, lands), if mask_target { (0.0, 1.0) } else { (1.0, 0.0) }, "{what}: the patch outside the selection");
+                assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{what}: one step");
+                app.run("edit.undo", json!({})).unwrap();
+                assert_eq!((mask(&app, 15, 15), mask(&app, 45, 15), mask(&app, 15, 55)), (0.0, 1.0, 0.0), "{what}: one undo puts the mask back");
+            }
+        }
+    }
+}
+
+/// A 100 × 80 document whose active layer is of `kind`, with a linked white mask holding two black patches,
+/// (10..30)² and one 40 px below it, and the upper one selected.
+fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    let (command, params) = match kind {
+        "adjustment" => ("layer.newAdjustmentLayer.invert", json!({})),
+        "fill" => ("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})),
+        "type" => ("type.create", json!({"text": "Hi", "x": 10, "y": 60})),
+        "shape" => ("shape.create", json!({"kind": "rect", "rect": [5, 5, 60, 70], "fill": "#ff0000"})),
+        _ => ("layer.new.layer", json!({})),
+    };
+    app.session.execute(command, params).unwrap();
+    if kind == "smart" {
+        app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    }
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            mask.surface.fill_rect(Rect::new(10, 50, 30, 70), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    (app, id)
 }
