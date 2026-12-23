@@ -36,6 +36,9 @@ mod tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
 
+#[cfg(test)]
+mod toggle_colors_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -143,12 +146,10 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
-mod toggle_colors_tests;
-#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
-use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible, toggle_colors};
+use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
     GraySurface, IsolatedCurveChannel, channel_format, color_count, curve_channel_for_colors, filter_mask_curve_channel, isolated_curve_channel,
@@ -278,7 +279,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: r##"{} (shows every colour channel; hides them all when they are all shown together with an alpha channel or the Quick Mask, so only that stays; the active channel stays active; the key left of 1 with every tool but the Brush and the Pencil; view state, not an undo step)"##,
             enabled: can_toggle_colors,
-            run: toggle_colors,
+            run: manage::toggle_colors,
             journal: false,
         },
         spec!(
