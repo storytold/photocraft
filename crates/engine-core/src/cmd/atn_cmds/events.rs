@@ -1156,7 +1156,13 @@ pub(super) const EVENTS: &[Event] = &[
     // Selection.
     ev!("Invs", "inverse", "Inverse", "select.inverse", &[]),
     ev!("Fthr", "feather", "Feather", "select.modify.feather", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
-    ev!("Expn", "expand", "Expand", "select.modify.expand", &[F("By  ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Expn",
+        "expand",
+        "Expand",
+        "select.modify.expand",
+        &[F("By  ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!(
         "Cntc",
         "contract",
