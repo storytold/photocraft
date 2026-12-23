@@ -3,7 +3,7 @@
 //! it, and another tool changes nothing.
 
 use craft::behavior::geometry::CropBox;
-use craft::draw::ui::crop::{CropLength, CropRatio};
+use craft::draw::ui::crop::{CROP_RATIOS, CropLength, CropRatio};
 use craft::ui::runtime::env::UnitKind;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
@@ -107,6 +107,18 @@ fn only_a_pick_from_the_list_hands_the_keyboard_to_the_canvas() {
     click_at(&mut h, swap);
     assert_ne!(shown(&h).rect, before, "the button swapped the ratio");
     assert_ne!(focused(&h), Some(canvas), "the swap button leaves the keyboard in the bar");
+}
+
+#[test]
+fn swapping_a_square_ratio_does_not_start_a_crop() {
+    let mut h = harness();
+    h.state_mut().ui.tool_options.crop.ratio = CROP_RATIOS[1];
+    pick_tool(&mut h, "crop");
+    let swap = h.get_by_label("Swaps height and width").rect().center();
+    click_at(&mut h, swap);
+    assert!(!pending(h.state()), "the ratio is the one it was");
+    pick_tool(&mut h, "move");
+    assert_eq!(size(&h), (400, 300));
 }
 
 #[test]
