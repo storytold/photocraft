@@ -197,6 +197,27 @@ fn partial_locks_block_only_the_tools_that_paint_the_locked_pixels() {
 }
 
 #[test]
+fn a_live_gradient_is_blocked_on_a_lock_all_group_only() {
+    let mut h = pixel_layer();
+    h.state_mut().ui.tool_options.gradient_classic = false;
+    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
+    let normal = image_cursor(&mut h, Tool::Gradient);
+    assert_ne!(normal, BLOCKED, "a drag on a group adds a gradient layer");
+    h.state_mut().run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    assert_eq!(image_cursor(&mut h, Tool::Gradient), normal, "Lock Image Pixels");
+    h.state_mut().run("layer.lockLayers", json!({"pixels": false, "all": true})).unwrap();
+    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED, "Lock All");
+}
+
+#[test]
+fn a_classic_gradient_is_blocked_on_a_lock_all_layer() {
+    let mut h = pixel_layer();
+    h.state_mut().ui.tool_options.gradient_classic = true;
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED);
+}
+
+#[test]
 fn a_locked_group_blocks() {
     let mut h = pixel_layer();
     h.state_mut().run("layer.new.group", json!({})).unwrap();
