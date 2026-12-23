@@ -202,6 +202,9 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     }
     if let Some(p) = pattern {
         out.texture.pattern = p;
+    } else if !touches(&["texture", "patternId"]) {
+        // The patch's own pattern is not the library's any more, which `load_brush_tips` would put in its place.
+        out.texture.pattern_id = None;
     }
     if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
         let new_size = out.size;
@@ -2472,6 +2475,11 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
         && let Some(obj) = patch.as_object_mut()
     {
         obj.insert("tipName".into(), Value::Null);
+    }
+    // The same for the texture's library pattern: a new pattern clears its id in `merge_brush`, and an id that is
+    // gone has no key to diff.
+    if old.texture.pattern_id.is_some() && (!skip.2 || new.texture.pattern_id.is_none()) {
+        patch["texture"]["patternId"] = json!(new.texture.pattern_id);
     }
     patch
 }

@@ -129,10 +129,9 @@ fn minimum_depth_is_greyed_only_while_nothing_varies_the_depth() {
     assert!(!minimum_depth_greyed(&control), "with a control");
 }
 
-/// Whether the Texture page, drawn with `brush`, greys Minimum Depth.
-fn minimum_depth_greyed(brush: &BrushSettings) -> bool {
+/// The Texture page, drawn with `brush`, which it edits.
+fn texture_page(app: Box<PhotocraftApp>, brush: BrushSettings) -> Harness<'static, (Box<PhotocraftApp>, BrushSettings)> {
     let mut ready = false;
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(340.0, 1400.0)).build_ui_state(
         move |ui, (app, brush): &mut (Box<PhotocraftApp>, BrushSettings)| {
             if !ready {
@@ -142,9 +141,16 @@ fn minimum_depth_greyed(brush: &BrushSettings) -> bool {
             }
             crate::brush_sections::section_body(app, ui, brush, 3, Tool::Brush);
         },
-        (app, brush.clone()),
+        (app, brush),
     );
     h.run_steps(3);
+    h
+}
+
+/// Whether the Texture page, drawn with `brush`, greys Minimum Depth.
+fn minimum_depth_greyed(brush: &BrushSettings) -> bool {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let h = texture_page(app, brush.clone());
     let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Minimum Depth"));
     field.expect("the Minimum Depth field").accesskit_node().is_disabled()
 }
@@ -186,6 +192,138 @@ fn a_large_tile_that_names_no_library_pattern_is_left_out_only_while_the_texture
     assert_eq!(restored_settings(&app.session, &saved), Some(expected), "everything but the pattern comes back");
     b.texture.enabled = true;
     assert_eq!(remembered_settings(&b), None, "with the texture on the brush saved before stands");
+}
+
+#[test]
+fn a_pattern_a_script_gives_after_the_reset_is_not_replaced_by_the_librarys() {
+    let mut app = app(Tool::Brush);
+    let reset = reset(&mut app);
+    assert!(reset.texture.pattern_id.is_some());
+    let own = Pattern::default();
+    let patch = json!({"texture": {"enabled": true, "pattern": serde_json::to_value(&own).unwrap()}});
+    let stroke = photocraft_engine::brush_cmds::resolve_brush(&app.session, &json!({"brush": patch.clone()}), "paint.brush").unwrap();
+    app.run("tools.setBrush", json!({"brush": patch})).unwrap();
+    for brush in [&stroke, &*app.session.tools.brush] {
+        assert_eq!((&brush.texture.pattern, &brush.texture.pattern_id), (&own, &None));
+    }
+    // A change of another value keeps the library's.
+    app.run(
+        "tools.setBrush",
+        json!({"brush": {"texture": {"pattern": serde_json::to_value(&reset.texture.pattern).unwrap(), "patternId": reset.texture.pattern_id}}}),
+    )
+    .unwrap();
+    app.run("tools.setBrush", json!({"brush": {"texture": {"scale": 2.0}}})).unwrap();
+    assert_eq!(app.session.tools.brush.texture.pattern_id, reset.texture.pattern_id);
+}
+
+/// With Protect Texture a picked preset takes the brush's pattern, so also its id: with an id of its own the library's
+/// pattern would come back in its place.
+#[test]
+fn a_protected_texture_brings_its_pattern_and_id_to_a_picked_preset() {
+    let mut app = app(Tool::Brush);
+    let mut library = reset(&mut app);
+    library.texture.enabled = true;
+    let mut generated = BrushSettings::default();
+    generated.texture.enabled = true;
+    for (name, preset, current) in [("With a library pattern", &library, &generated), ("With a generated pattern", &generated, &library)] {
+        app.run("brush.presets.save", json!({"name": name, "brush": preset})).unwrap();
+        app.run("tools.setBrush", json!({"brush": current})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"protectTexture": true}})).unwrap();
+        app.run("tools.setBrush", json!({"preset": name})).unwrap();
+        let texture = &app.session.tools.brush.texture;
+        assert_eq!((&texture.pattern, &texture.pattern_id), (&current.texture.pattern, &current.texture.pattern_id), "{name}");
+    }
+}
+
+/// The command makes its tile in another way than the picker, so the library's must not stand in for it.
+#[test]
+fn a_texture_made_by_a_command_names_no_library_pattern() {
+    let mut app = app(Tool::Brush);
+    let id = reset(&mut app).texture.pattern_id.unwrap();
+    app.run("brush.texturePattern", json!({"pattern": id})).unwrap();
+    let brush = (*app.session.tools.brush).clone();
+    assert_eq!(brush.texture.pattern_id, None);
+    assert_eq!(restored_settings(&app.session, &remembered_settings(&brush).unwrap()), Some(brush));
+}
+
+#[test]
+fn a_tool_preset_with_its_own_pattern_converts_with_that_pattern() {
+    let mut app = app(Tool::Brush);
+    assert!(reset(&mut app).texture.pattern_id.is_some());
+    let own = Pattern::default();
+    let options = json!({"brush": {"texture": {"enabled": true, "pattern": own.clone()}}});
+    app.run("tool.presets.new", json!({"name": "Own pattern", "tool": "brush", "options": options})).unwrap();
+    app.run("tool.presets.convertAll", json!({})).unwrap();
+    let made = app.session.tools.presets.iter().find(|p| p.name == "Own pattern").unwrap();
+    assert_eq!((&made.brush.texture.pattern, &made.brush.texture.pattern_id), (&own, &None));
+}
+
+/// The panel sends what changed, and a changed pattern without an id counts as nobody's.
+#[test]
+fn an_edit_on_the_page_leaves_the_id_with_the_pattern_it_belongs_to() {
+    let mut app = app(Tool::Brush);
+    let library = reset(&mut app);
+    let with = |pattern: Pattern, id: Option<String>| {
+        let mut b = library.clone();
+        (b.texture.pattern, b.texture.pattern_id) = (pattern, id);
+        b
+    };
+    let other_pixels = Pattern::Tile(photocraft_engine::paint::GrayTile::from_fn(4, 4, |x, _| x as f32 / 3.0));
+    for (case, after) in [
+        ("the same library pattern with other pixels", with(other_pixels, library.texture.pattern_id.clone())),
+        ("a generated pattern", with(Pattern::default(), None)),
+        ("the same pixels, from no library pattern", with(library.texture.pattern.clone(), None)),
+    ] {
+        *app.session.tools.brush = library.clone();
+        crate::brush_panel::commit(&mut app, &library, &after);
+        assert_eq!(app.session.tools.brush.texture, after.texture, "{case}");
+    }
+}
+
+/// The library holds a saved pattern larger than 128 px as a preview.
+#[test]
+fn a_saved_pattern_picked_on_the_page_has_the_pixels_a_reset_gives_it() {
+    use photocraft_engine::preset_store::{MemBackend, open};
+    let backend = MemBackend::default();
+    let session = || {
+        let mut s = photocraft_engine::Session::new();
+        assert!(s.attach_preset_store(open(Box::new(backend.clone()))).is_empty());
+        s
+    };
+    let mut earlier = session();
+    earlier.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    earlier.execute("edit.definePattern", json!({"name": "Large"})).unwrap();
+    let app = PhotocraftApp::new(session(), crate::Services::default());
+    let at = app.session.patterns.items.iter().position(|p| p.name == "Large").unwrap();
+    assert!(app.session.patterns.items[at].width <= 128, "a preview");
+
+    let mut h = texture_page(app, BrushSettings::default());
+    let swatch = h.query_all_by_label("Patterns").find(|n| n.accesskit_node().role() != Role::Label).unwrap().rect().center();
+    click(&mut h, swatch);
+    let tile = h.query_all_by_label_contains("Large").map(|n| n.rect()).next().expect("the open picker shows the pattern").center();
+    click(&mut h, tile);
+    let picked = h.state().1.texture.clone();
+
+    let app = &mut h.state_mut().0;
+    let large = app.session.patterns.items.remove(at);
+    assert_eq!(picked.pattern_id.as_ref(), Some(&large.id));
+    app.session.patterns.items.insert(0, large);
+    crate::tool_memory::select(app, Tool::Brush);
+    crate::paint_mouse::sync_tool_brush(app);
+    let reset = reset(app).texture;
+    assert!(matches!(&reset.pattern, Pattern::Tile(tile) if tile.width == 256), "made of the full 300 px");
+    assert_eq!(picked.pattern, reset.pattern);
+}
+
+/// A click at `at`, then the frames that take it.
+fn click(h: &mut Harness<'_, (Box<PhotocraftApp>, BrushSettings)>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
 }
 
 #[test]

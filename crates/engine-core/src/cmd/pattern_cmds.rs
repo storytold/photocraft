@@ -72,6 +72,12 @@ pub fn brush_tile(p: &Pattern) -> photocraft_paint::tile::GrayTile {
     })
 }
 
+/// [`brush_tile`] of the library pattern `p` with its full pixels, or of the preview the library holds when the
+/// preset store can't give them.
+pub fn library_brush_tile(s: &Session, p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    brush_tile(full(s, p).as_ref().unwrap_or(p))
+}
+
 /// The library pattern `key` names (the panel's selection or the first for an empty key).
 fn library_pattern<'a>(s: &'a Session, key: &str) -> Option<&'a Pattern> {
     if key.is_empty() {
@@ -784,6 +790,8 @@ fn brush_texture(s: &mut Session, p: &Value) -> Result<Value> {
     let tile = photocraft_paint::GrayTile::from_f32(pat.width, pat.height, &lum);
     let t = &mut s.tools.brush.texture;
     t.pattern = photocraft_paint::Pattern::Tile(tile);
+    // Not the tile that `brush_tile` makes from the library: a remembered id would put that one in its place.
+    t.pattern_id = None;
     t.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     if let Some(sc) = p.get("scale").and_then(Value::as_f64) {
         t.scale = (sc as f32 / 100.0).clamp(0.01, 10.0);

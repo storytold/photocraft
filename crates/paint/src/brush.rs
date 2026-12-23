@@ -856,6 +856,7 @@ impl BrushSettings {
     pub fn with_protected_texture(mut self, current: &BrushSettings) -> Self {
         if current.protect_texture && current.texture.enabled && self.texture.enabled {
             self.texture.pattern = current.texture.pattern.clone();
+            self.texture.pattern_id = current.texture.pattern_id.clone();
             self.texture.scale = current.texture.scale;
             self.protect_texture = true;
         }

@@ -462,9 +462,9 @@ impl Pane<'_> {
     fn texture_pattern(&mut self, ui: &mut Ui, tx: &mut paint::Texture) {
         let selected = tx.pattern_id.clone().unwrap_or_default();
         if let Some(id) = pattern_picker(self.app, ui, &selected)
-            && let Some(tile) = self.app.session.patterns.items.iter().find(|p| p.id == id).map(photocraft_engine::pattern_cmds::brush_tile)
+            && let Some(picked) = self.app.session.patterns.items.iter().find(|p| p.id == id)
         {
-            tx.pattern = Pattern::Tile(tile);
+            tx.pattern = Pattern::Tile(photocraft_engine::pattern_cmds::library_brush_tile(&self.app.session, picked));
             tx.pattern_id = Some(id);
         }
     }
