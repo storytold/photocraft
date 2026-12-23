@@ -159,13 +159,17 @@ pub(crate) mod params {
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
+        ParamFamily::new(crate::panels::preset_panels::new_gradient_preset::owns, crate::panels::preset_panels::new_gradient_preset::run_ok),
         ParamFamily {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
-        ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid),
+        ParamFamily {
+            check: Some(crate::transform_tool::check_custom_grid),
+            ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
+        },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
         ParamFamily {
@@ -623,6 +627,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
+    warp_grid_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
@@ -1184,6 +1189,7 @@ pub mod tiff_options_ui;
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
+pub(crate) mod warp_grid_prompt;
 pub mod wide_angle_ui;
 #[cfg(test)]
 mod workspace_undo_keys_tests;

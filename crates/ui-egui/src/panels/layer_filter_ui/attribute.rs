@@ -12,11 +12,16 @@ use photocraft_raster::Surface;
 
 use crate::PhotocraftApp;
 
-/// Whether `l` is a pixel layer with no visible pixels; an empty group isn't listed. Stored pixels
+/// Whether `l` is a pixel layer with no visible pixels, or a type layer without a visible character
+/// (#27847; spaces and line breaks alone count as none). An empty group isn't listed. Stored pixels
 /// past the canvas count (they are the layer's, Reveal All brings them back); `canvas` only bounds
 /// the check for a layer whose default pixel is opaque (see [`has_visible_pixels`]).
 fn is_empty(l: &Layer, canvas: Option<Rect>) -> bool {
-    matches!(&l.content, LayerContent::Raster(s) if !has_visible_pixels(s, canvas))
+    match &l.content {
+        LayerContent::Raster(s) => !has_visible_pixels(s, canvas),
+        LayerContent::Text(t) => t.text.chars().all(char::is_whitespace),
+        _ => false,
+    }
 }
 
 /// Whether `s` has a pixel with alpha > 0. The Eraser only clears alpha, so an erased pixel keeps
@@ -76,7 +81,7 @@ fn covers(s: &Surface, canvas: Rect) -> bool {
     i64::try_from(stored).is_ok_and(|stored| stored == needed)
 }
 
-/// The empty pixel layers of `doc`.
+/// The empty pixel and type layers of `doc`.
 pub fn empty_layers_of(doc: &Document) -> HashSet<LayerId> {
     let canvas = Some(doc.bounds());
     doc.walk().into_iter().filter(|(_, _, l)| is_empty(l, canvas)).map(|(_, _, l)| l.id).collect()
