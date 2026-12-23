@@ -2,9 +2,7 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::{invert_region, target};
-use super::view::{
-    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
-};
+use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -95,8 +93,9 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.push(ch);
         Ok(doc.channels.len() - 1)
     })?;
-    // Photoshop targets and shows a new channel on its own; undo targets what was before.
-    keep_view_for_undo(s, before);
+    // The reference application targets and shows a new channel on its own; undo targets what was before,
+    // redo the new channel again.
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(i));
     target(s, ChannelTarget::Alpha(i));
     Ok(json!({ "channel": i }))
 }
