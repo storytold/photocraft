@@ -395,7 +395,13 @@ impl PhotocraftApp {
         // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
         // the clipboard keeps what it held. Committing first would put the transform in History
         // for a command the user did not ask to run.
+        //
+        // A shortcut stays silent, but a script, a control request or an MCP caller gets the
+        // same answer Copy CSS gets: nothing was copied, and it may not be told otherwise.
         if self.ui.transform.is_some() && transform_tool::reads_the_pixels(id) {
+            if self.automation_input || self.session.authorize.is_some() {
+                return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+            }
             return Ok(Value::Null);
         }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does

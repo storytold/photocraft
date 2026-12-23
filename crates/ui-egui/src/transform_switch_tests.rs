@@ -264,6 +264,21 @@ fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
     }
 }
 
+/// A script, control request or MCP caller is told nothing was copied, rather than getting a
+/// success reply: the same answer Copy CSS gives with a box open (#27059).
+#[test]
+fn an_automation_call_gets_the_transform_error_not_a_silent_success() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    h.state_mut().automation_input = true;
+    let r = h.state_mut().run("edit.copy", json!({}));
+    assert!(r.is_err(), "an automation copy with a box open is an error: {r:?}");
+    let message = r.unwrap_err();
+    assert!(message.contains("Commit or cancel the transform first"), "{message}");
+    assert!(h.state().session.clipboard.is_none(), "and nothing was copied");
+    h.state_mut().automation_input = false;
+}
+
 /// Once the box is committed, a copy holds the pixels as the box left them.
 #[test]
 fn a_copy_after_the_commit_holds_the_scaled_pixels() {
