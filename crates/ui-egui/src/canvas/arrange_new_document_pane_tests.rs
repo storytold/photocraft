@@ -37,7 +37,18 @@ fn panes(h: &H) -> Vec<(Vec<ViewKey>, Option<ViewKey>)> {
 
 #[test]
 fn a_new_document_opens_as_the_last_tab_of_the_active_pane() {
-    for pane in 0..3 {
+    struct Case {
+        pane: usize,
+        new_documents: usize,
+    }
+    let cases = [
+        Case { pane: 0, new_documents: 1 },
+        Case { pane: 1, new_documents: 1 },
+        Case { pane: 2, new_documents: 1 },
+        Case { pane: 1, new_documents: 2 },
+        Case { pane: 2, new_documents: 3 },
+    ];
+    for Case { pane, new_documents } in cases {
         let mut h = three_up();
         assert_eq!(panes(&h).len(), 3, "3-up shows three panes");
         let front = panes(&h)[pane].1.expect("the pane shows a document");
@@ -45,13 +56,15 @@ fn a_new_document_opens_as_the_last_tab_of_the_active_pane() {
         h.run_steps(2);
         let mut expected = panes(&h);
 
-        h.state_mut().run("file.new", json!({"width": 100, "height": 100, "name": "N"})).unwrap();
-        h.run_steps(4);
+        for i in 1..=new_documents {
+            h.state_mut().run("file.new", json!({"width": 100, "height": 100, "name": format!("N{i}")})).unwrap();
+            h.run_steps(4);
 
-        let new = ViewKey::first(h.state().session.active().expect("a document is active").doc.id);
-        assert_eq!(h.state().session.active().map(|st| st.doc.name.as_str()), Some("N"), "the new document is active");
-        expected[pane].0.push(new);
-        expected[pane].1 = Some(new);
-        assert_eq!(panes(&h), expected, "with pane {pane} active, only that pane gains the new document");
+            let new = ViewKey::first(h.state().session.active().expect("a document is active").doc.id);
+            assert_eq!(h.state().session.active().map(|st| st.doc.name.clone()), Some(format!("N{i}")), "the new document is active");
+            expected[pane].0.push(new);
+            expected[pane].1 = Some(new);
+            assert_eq!(panes(&h), expected, "with pane {pane} active, only that pane gains new document {i} of {new_documents}, as its last tab");
+        }
     }
 }
