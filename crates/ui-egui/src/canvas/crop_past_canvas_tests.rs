@@ -227,7 +227,7 @@ fn all_kept(app: &PhotocraftApp) -> Kept {
 }
 
 fn past(app: &PhotocraftApp) -> PastCanvas {
-    all_kept(app).remove(&CanvasHost::main(0).canvas_id()).expect("the canvas's entry")
+    all_kept(app).remove(&CanvasHost::main(0)).expect("the canvas's entry")
 }
 
 /// The area the kept pictures were composited on, and the first one's texture.
@@ -308,6 +308,19 @@ fn the_kept_pictures_go_once_nothing_draws_them() {
     app.ui.tool = Tool::Hand;
     crate::canvas::testing::frame(&mut app);
     assert!(all_kept(&app).is_empty(), "another tool");
+}
+
+/// A closed view of a document that stays open takes its pictures with it; the views left keep theirs.
+#[test]
+fn a_closed_views_pictures_go_while_its_document_stays() {
+    let mut app = dragged(document());
+    let closed = CanvasHost { view: 7, ..CanvasHost::main(0) };
+    let copy = past(&app);
+    app.ctx().data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(closed, copy));
+    let before = kept(&app);
+    crate::canvas::testing::frame(&mut app);
+    assert!(!all_kept(&app).contains_key(&closed));
+    assert_eq!(kept(&app), before);
 }
 
 /// A drag further past the largest canvas does not run the refused crop again.
@@ -392,6 +405,24 @@ fn effects_keep_their_size_in_a_ring_past_the_budget() {
     let alpha = |x: i32| photocraft_compose::render(&scratch.doc, DRect::from_xywh(x / 16, 120, 1, 1)).px[0][3];
     assert!(alpha(1900) > 0.9 && alpha(1568) > 0.9, "the layer and its stroke");
     assert!(alpha(1440) < 0.1, "nothing past the 64 px stroke");
+}
+
+/// The same for a plain document, which copies the reduced ring alone; a frame past the crop's limit is refused at any
+/// reduction.
+#[test]
+fn a_ring_past_the_budget_is_reduced_before_it_is_copied() {
+    let canvas = DRect::from_xywh(0, 0, 4000, 4000);
+    let mut doc = Document::new("large", Size::new(4000, 4000), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, 1920, 9600, 160), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let area = DRect::from_xywh(0, 0, 9600, 9600);
+    assert!(ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED);
+    let scratch = Scratch::new(&doc, area, canvas, look(16)).unwrap();
+    let alpha = |x: i32| photocraft_compose::render(&scratch.doc, DRect::from_xywh(x / 16, 125, 1, 1)).px[0][3];
+    assert_eq!([2000, 6000].map(alpha), [0.0, 1.0], "the ring's pixels, not the canvas's");
+    let refused = DRect::from_xywh(0, 0, 300_001, 9600);
+    assert!(Scratch::new(&doc, refused, canvas, look(128)).is_none());
 }
 
 /// The largest frame a crop takes stays within the texture side and the texel budget, however far the view is zoomed in.

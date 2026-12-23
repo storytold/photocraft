@@ -12,6 +12,7 @@ use egui::{ColorImage, Shape, TextureFilter, TextureHandle, TextureOptions, pos2
 use photocraft_doc::effects::FxPaint;
 use photocraft_doc::{Effect, Fill, Layer, LayerContent};
 use photocraft_engine::Session;
+use photocraft_engine::document_preset_cmds::MAX_DIMENSION;
 use photocraft_geom::Rect as DRect;
 use photocraft_raster::Surface;
 use serde_json::json;
@@ -19,6 +20,7 @@ use serde_json::json;
 use super::channel_view::Overlay;
 use super::display::{canvas_display, display_doc, display_image};
 use super::document_display::CanvasHost;
+use super::document_windows;
 use super::{Document, PhotocraftApp};
 
 #[cfg(test)]
@@ -30,11 +32,9 @@ const MAX_TEXELS: u64 = 16 << 20;
 /// The most document pixels composited at full size for a reduced picture. Past it the document is reduced before the
 /// crop, its effects with it.
 const MAX_COMPOSITED: u64 = 64 << 20;
-/// The largest canvas whose drag composites every frame anew where its paint follows the canvas ([`paints_by_canvas`]).
-const MAX_EXACT_DRAG: u64 = 16 << 20;
 
-/// The kept pictures of every canvas, by the canvas's id.
-type Kept = HashMap<egui::Id, PastCanvas>;
+/// The kept pictures of every canvas.
+type Kept = HashMap<CanvasHost, PastCanvas>;
 
 /// The ring's pictures, kept per canvas while the frame reaches past the document.
 #[derive(Clone)]
@@ -74,11 +74,22 @@ fn kept_id() -> egui::Id {
     egui::Id::unique("crop-past-canvas")
 }
 
-/// Drops the pictures no canvas draws any more: the Crop preview shows the active document as it is now, or none.
+/// Drops the pictures no canvas draws any more: the Crop preview shows the active document as it is now, in the views
+/// it has now, or nothing.
 pub(crate) fn drop_stale(app: &PhotocraftApp) {
-    let shown = app.session.active().filter(|_| crate::crop_ui::shows_beyond_canvas(app)).map(|st| Arc::downgrade(&st.doc));
+    let shown = app.session.active().filter(|_| crate::crop_ui::shows_beyond_canvas(app)).map(|st| (st.doc.id, Arc::downgrade(&st.doc)));
+    let views = shown.as_ref().map_or_else(Vec::new, |(doc, _)| document_windows::views_of(app, *doc));
+    let docked = document_windows::full_screen_shows_active(app);
+    let floating = &app.ui.document_windows.floating;
+    let drawn = |host: &CanvasHost| {
+        views.iter().any(|key| {
+            let window = floating.iter().find(|(group, _)| !docked && group.documents.contains(key)).map(|(group, _)| group.id);
+            key.view == host.view && window == host.window
+        })
+    };
     app.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<Kept>(kept_id()).retain(|_, past| shown.as_ref().is_some_and(|doc| past.snapshot.ptr_eq(doc)));
+        let kept = d.get_temp_mut_or_default::<Kept>(kept_id());
+        kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn(host));
     });
 }
 
@@ -94,11 +105,10 @@ pub(super) fn shapes(
 ) -> Vec<Shape> {
     // A canvas that is hidden or closed draws no more, so another one drops what it kept.
     drop_stale(app);
-    let id = host.canvas_id();
     let current = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc));
     let wanted = region.map(|r| DRect::new(r.x0, r.y0, r.x1, r.y1)).zip(current);
     let Some((region, committed)) = wanted.filter(|(region, doc)| !region.is_empty() && !doc.bounds().contains_rect(region)) else {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).remove(&id));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).remove(&host));
         return Vec::new();
     };
     let canvas = committed.bounds();
@@ -115,7 +125,7 @@ pub(super) fn shapes(
         draft: dragging && factor > 1,
     };
     // Room around a dragged frame would lay out paint that follows the canvas for the wrong canvas.
-    let roomed = dragging && (pixels(&canvas) > MAX_EXACT_DRAG || !paints_by_canvas(&doc.layers));
+    let roomed = dragging && !paints_by_canvas(&doc.layers);
     let snapshot = Arc::downgrade(&committed);
     let covers = |kept: &PastCanvas| {
         // A frame around a refused one is refused as well.
@@ -123,7 +133,7 @@ pub(super) fn shapes(
         refused || if roomed && !kept.bands.is_empty() { kept.area.contains_rect(&region) } else { kept.area == region }
     };
     let kept = ctx
-        .data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get(&id).cloned())
+        .data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get(&host).cloned())
         .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && covers(kept));
     let past = kept.unwrap_or_else(|| {
         let started = crate::gpu_canvas::now_ms();
@@ -141,7 +151,7 @@ pub(super) fn shapes(
         });
         app.perf.span("crop-past-canvas", crate::gpu_canvas::now_ms() - started);
         let past = PastCanvas { snapshot, look, area, bands };
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(id, past.clone()));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(host, past.clone()));
         past
     });
     past.bands.iter().filter_map(|band| band.shape(view, region, look.factor)).collect()
@@ -236,14 +246,21 @@ struct Scratch {
 impl Scratch {
     /// `doc` as Crop leaves it on the canvas `area`, for the ring around `canvas`. `None` when the command refuses it.
     fn new(doc: &Document, area: DRect, canvas: DRect, look: Look) -> Option<Self> {
+        // The command's own limit, which a reduced area would slip under.
+        if area.width().max(area.height()) > MAX_DIMENSION {
+            return None;
+        }
         let k = i32::try_from(look.factor).unwrap_or(i32::MAX).max(1);
-        let mut doc = doc.clone();
-        keep_ring(&mut doc, area, canvas, look.factor);
         if k > 1 && ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED {
+            // Reduced first: the ring alone is too much to copy at full size.
             let small = cells(area, k);
-            let doc = cropped(super::background_redraw::preview_document(&doc, look.factor), small, look.fill)?;
+            let mut doc = super::background_redraw::preview_document(doc, look.factor);
+            keep_ring(&mut doc, small, cells(canvas, k), 1);
+            let doc = cropped(doc, small, look.fill)?;
             return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
         }
+        let mut doc = doc.clone();
+        keep_ring(&mut doc, area, canvas, look.factor);
         let whole = cropped(doc, area, look.fill)?;
         let reduced = k > 1 && look.draft && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
         let doc = if reduced { Arc::new(photocraft_compose::proxy::proxy_document(&whole, look.factor)) } else { whole };
