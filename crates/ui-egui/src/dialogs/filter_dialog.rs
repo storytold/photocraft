@@ -105,6 +105,10 @@ fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
+        // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
+        // document pixels, so a proxy preview still divides them.
+        p.decimals(0)
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
