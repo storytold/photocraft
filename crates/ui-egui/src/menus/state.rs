@@ -152,7 +152,10 @@ fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
     let active = photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session);
     // No point or paragraph type layer is selected: greyed, keeping this document's last label.
     let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
-    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+    let (label, command) =
+        if to_paragraph { ("Convert to Paragraph Text", "type.convertToParagraphText") } else { ("Convert to Point Text", "type.convertToPointText") };
+    // The engine's own rule greys a locked type layer (#27912).
+    (label, active.is_some() && app.session.is_enabled(command))
 }
 
 /// The last point or paragraph type layer of each open document, as `converts_to_paragraph` read it.
