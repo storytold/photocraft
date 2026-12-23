@@ -110,10 +110,25 @@ fn script_and_smart_filter_preserve_angles_outside_dialog_range() {
     let mut h = harness(app);
     assert_eq!((val(&h, id, "channel1"), val(&h, id, "channel2")), (400.0, -400.0));
     let ctx = h.ctx.clone();
-    let _ = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm should succeed");
     h.run_steps(4);
     let photocraft_doc::LayerContent::Smart(sm) = &h.state().session.active().unwrap().doc.layer(layer).unwrap().content else {
         panic!("expected smart object")
     };
     assert_eq!((sm.smart_filters[0].params["channel1"].as_f64(), sm.smart_filters[0].params["channel2"].as_f64()), (Some(400.0), Some(-400.0)));
+}
+#[test]
+fn recorded_step_preserves_angle_outside_dialog_range() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let rec = json!({"maxRadius": 8, "channel1": 400, "channel2": -400, "channel3": 90, "channel4": 45});
+    let start = app.session.journal.len();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, CMD, &rec).unwrap();
+    let mut h = harness(app);
+    assert_eq!((val(&h, id, "channel1"), val(&h, id, "channel2")), (400.0, -400.0));
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm should succeed");
+    h.run_steps(4);
+    let sent = h.state().session.journal[start..].iter().find(|(cmd, _)| cmd == CMD).expect("command journaled");
+    assert_eq!((sent.1["channel1"].as_f64(), sent.1["channel2"].as_f64()), (Some(400.0), Some(-400.0)));
 }

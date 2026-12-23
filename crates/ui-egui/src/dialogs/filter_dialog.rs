@@ -48,7 +48,7 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
-const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
@@ -1486,6 +1486,25 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
     (x.is_some() || y.is_some()).then(|| [x.unwrap_or(0.5) * 100.0, y.unwrap_or(0.5) * 100.0])
 }
 
+/// Returns recorded Color Halftone screen angles (`channel1`–`channel4`) that fit the command's
+/// raw parameter range (`-10000..=10000`) when the narrowed dialog row refuses them (#27322).
+pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(String, FieldValue)> {
+    let mut values = values.into_iter().filter(|(key, _)| COLOR_HALFTONE_CHANNELS.contains(key)).peekable();
+    if values.peek().is_none() {
+        return Vec::new();
+    }
+    let Some(spec) = photocraft_engine::commands::find(COLOR_HALFTONE) else {
+        return Vec::new();
+    };
+    let raw = Param::parse_list(spec.params);
+    values
+        .filter_map(|(key, value)| {
+            let param = raw.iter().find(|p| p.key == key)?;
+            Some((param.key.clone(), field_for(param, value)?))
+        })
+        .collect()
+}
+
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
@@ -1507,12 +1526,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
-        for raw in Param::parse_list(spec.params).into_iter().filter(|p| COLOR_HALFTONE_CHANNELS.contains(&p.key.as_str())) {
-            if !opening.contains(&raw.key)
-                && let Some(field) = recorded.get(&raw.key).and_then(|value| field_for(&raw, value))
-            {
-                opening.set(raw.key, field);
-            }
+        for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
+            opening.set(key, field);
         }
     }
     if command == rows::RADIAL_BLUR

@@ -217,6 +217,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::filter_dialog::COLOR_HALFTONE {
+            // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
+            let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !angles.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in angles {
+                    form.set_field(key, field);
+                }
+            }
         }
     }
     // A saved center belongs to the action even when the current method hides its row.
