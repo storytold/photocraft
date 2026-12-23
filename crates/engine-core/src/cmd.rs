@@ -97,6 +97,8 @@ mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
+mod layer_duplicate_artboard_canvas_tests;
+#[cfg(test)]
 mod layer_duplicate_artboard_tests;
 #[cfg(test)]
 mod layer_duplicate_keeps_source_active_tests;
