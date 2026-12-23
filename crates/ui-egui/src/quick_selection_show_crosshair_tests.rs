@@ -29,4 +29,7 @@ fn quick_selection_shows_the_requested_crosshair_except_while_subtracting() {
             assert_eq!(marks(&mut h, Modifiers::NONE), (show, None), "releasing Alt restores the ring");
         }
     }
+    h.state_mut().run("prefs.set", json!({"values": {"cursors.showCrosshairInBrushTip": true}})).unwrap();
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    assert_eq!(marks(&mut h, Modifiers::ALT), (true, None), "with nothing selected Alt changes nothing");
 }

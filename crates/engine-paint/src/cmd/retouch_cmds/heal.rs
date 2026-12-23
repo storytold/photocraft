@@ -285,57 +285,107 @@ fn record_painted_indices(
     if r.is_empty() || n < 3 || before.format() != fmt || source.format() != fmt {
         return;
     }
-    let known = pre.color_indices.as_ref().and_then(|c| c.known(id, before, r));
-    let (old, new, from) = (before.read_region(r), after.read_region(r), source.read_region(r));
-    let from_indices = source_indices.to_interleaved(r);
-    let selected = pre.selection.as_ref().map(|s| {
-        let mut row = vec![0.0f32; r.width() as usize];
-        let mut all = Vec::new();
-        for y in r.y0..r.y1 {
-            s.sample_row_strided(y, r.x0, 1, 0, &mut row);
-            all.extend_from_slice(&row);
-        }
-        all
-    });
+    let known = pre.color_indices.as_ref().filter(|map| map.holds(id, before));
+    // A map may have entries beyond the content bounds, for example after import. Do not
+    // retain them if a later stroke expands the surface into those positions again.
+    let reusable = known.filter(|map| indices_within(&map.indices, r));
+    let (work, mut indices) = match reusable {
+        Some(map) => (r.intersect(&damage), map.indices.clone()),
+        None => (r, Surface::new(PixelFormat::GRAY8)),
+    };
     let rgb8 = |q: &[f32]| {
         let c = photocraft_raster::to_rgba(&fmt, q);
         [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
     };
-    let width = r.width() as usize;
     let mut cache = std::collections::HashMap::<[u8; 3], u8>::new();
-    let indices: Vec<u8> = old
-        .chunks_exact(n)
-        .zip(new.chunks_exact(n))
-        .zip(from.chunks_exact(n))
-        .enumerate()
-        .map(|(i, ((old, new), from))| {
-            let (x, y) = (r.x0 + (i % width) as i32, r.y0 + (i / width) as i32);
-            let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
-                let inside = x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1;
-                inside
-                    && cov
-                        .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
-                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= *least)
-            });
-            let in_damage = x >= damage.x0 && x < damage.x1 && y >= damage.y0 && y < damage.y1;
-            let color = rgb8(new);
-            if in_damage
-                && (covered || old != new)
-                && color == rgb8(from)
-                && let Some(&k) = from_indices.get(i)
+    let mut after_pixels = Vec::new();
+    let mut old_pixels = Vec::new();
+    let mut source_pixels = Vec::new();
+    let mut selected = Vec::new();
+    let mut recorded = Vec::new();
+    for tile in work.tiles() {
+        let rect = tile.rect().intersect(&work);
+        let changed = rect.intersect(&damage);
+        let width = rect.width() as usize;
+        let changed_width = changed.width() as usize;
+        let known_indices = known.map(|map| map.indices.to_interleaved(rect));
+        after.read_region_into(rect, &mut after_pixels);
+        let painted_indices = if changed.is_empty() {
+            Vec::new()
+        } else {
+            before.read_region_into(changed, &mut old_pixels);
+            source.read_region_into(changed, &mut source_pixels);
+            source_indices.to_interleaved(changed)
+        };
+        selected.resize(changed_width, 1.0);
+        recorded.clear();
+        for y in rect.y0..rect.y1 {
+            if let Some(selection) = &pre.selection
+                && y >= changed.y0
+                && y < changed.y1
             {
-                return k;
+                selection.sample_row_strided(y, changed.x0, 1, 0, &mut selected);
             }
-            if old == new
-                && let Some(&k) = known.as_ref().and_then(|v| v.get(i))
-            {
-                return k;
+            for x in rect.x0..rect.x1 {
+                let i = (y - rect.y0) as usize * width + (x - rect.x0) as usize;
+                let new = &after_pixels[i * n..(i + 1) * n];
+                let existing = known_indices.as_ref().map(|map| map[i]);
+                let color = rgb8(new);
+                let index = if changed.contains(x, y) {
+                    let col = (x - changed.x0) as usize;
+                    let j = (y - changed.y0) as usize * changed_width + col;
+                    let old = &old_pixels[j * n..(j + 1) * n];
+                    let from = &source_pixels[j * n..(j + 1) * n];
+                    let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
+                        bounds.contains(x, y)
+                            && cov
+                                .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
+                                .is_some_and(|c| c * opacity * selected[col] >= *least)
+                    });
+                    if (covered || old != new) && color == rgb8(from) {
+                        Some(painted_indices[j])
+                    } else if old == new {
+                        existing
+                    } else {
+                        None
+                    }
+                } else {
+                    existing
+                };
+                recorded.push(
+                    index.unwrap_or_else(|| {
+                        *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
+                    }),
+                );
             }
-            *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
-        })
-        .collect();
-    doc.color_indices = ColorIndices::new(id, after, r, &indices);
+        }
+        if indices.try_write_interleaved(rect, &recorded).is_err() {
+            doc.color_indices = None;
+            return;
+        }
+    }
+    doc.color_indices = Some(ColorIndices { layer: id, pixels: after.clone(), indices });
 }
+
+/// Whether every non-default index lies within the layer's current content bounds. Tiles fully
+/// inside `bounds` need no pixel inspection, including allocated all-zero tiles.
+fn indices_within(indices: &Surface, bounds: Rect) -> bool {
+    let default = indices.default_bytes();
+    if default != [0] {
+        return false;
+    }
+    indices.tiles().all(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        if bounds.contains_rect(&tile_rect) {
+            return true;
+        }
+        tile.content_bounds(default).is_none_or(|(x0, y0, x1, y1)| {
+            let occupied = Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).translate(tile_rect.x0, tile_rect.y0);
+            bounds.contains_rect(&occupied)
+        })
+    })
+}
+
 fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<HistorySource> {
     use crate::channel_cmds::{Target, target_of};
     use crate::history_source::{SourceRefusal, checked_source};

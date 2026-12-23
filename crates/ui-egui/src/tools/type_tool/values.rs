@@ -5,8 +5,6 @@
 //! A pass applies only the edit events of its own input (the controls report only those), so a second pass in one
 //! frame never applies an earlier pass's events again.
 
-use std::sync::PoisonError;
-
 use craft::behavior::{EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
@@ -246,7 +244,9 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
     let (chars, _, roman) = target_styles_and_roman(app);
     let missing = fonts_missing(app, &chars);
-    (shown_character_values(app, &chars, missing), roman)
+    let mut values = shown_character_values(app, &chars, missing);
+    show_layer_toggles(app, &chars, &mut values);
+    (values, roman)
 }
 
 /// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
@@ -270,10 +270,24 @@ pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);
     let mut v = shown_character_values(app, &chars, missing);
+    show_layer_toggles(app, &chars, &mut v);
     if v.style.is_none() && several_type_layers(app) {
         v.family = None;
     }
     v
+}
+
+/// Present the measured layer-selection toggles in the Character controls.
+fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut CharacterValues) {
+    if !several_type_layers(app) {
+        return;
+    }
+    values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
+    values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
+    values.underline = Some(chars.iter().any(|c| c.underline));
+    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
+        values.caps = Some(Caps::AllCaps);
+    }
 }
 
 /// Outside a text edit, more than one type layer of the active document is selected: the controls then describe all
@@ -283,18 +297,17 @@ fn several_type_layers(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
-/// [`shown_scale`] as the target would read with an open, changed Skew box over several layers applied: the
-/// length of the vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is
-/// skewed by 23.26 degrees read 65.31 pt, as in the reference application (#25390). A Skew corner on type slides its
-/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, outside the
-/// Skew mode (Scale, Rotate and Free Transform boxes were not measured), for a target the box does not move, for one
-/// layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp, a placed
-/// object, a selection, mask, channel or path).
+/// [`shown_scale`] as the target would read with an open, changed box over several layers applied: the length of the
+/// vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is skewed by 23.26
+/// degrees read 65.31 pt, as in the reference application (#25390). It follows the box however it changed, by a handle
+/// or by the options bar's fields, in every mode (#26497): two 40 pt layers in Free Transform read 46.19 pt with an H
+/// skew of 30 degrees typed in, 92.38 pt with W and H at 200% as well, and the same with a 30 degree angle and a V skew
+/// of 20 degrees added, as the reference application reads them. A Skew corner on type slides its whole edge, so a
+/// corner and an edge skew leave the same box and read alike. `None` with no such box, for a target the box does not
+/// move, for one layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp,
+/// distort, perspective, a placed object, a selection, mask, channel or path).
 fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
     let t = app.ui.transform.as_ref()?;
-    if t.session.current_mode() != craft::behavior::geometry::TransformMode::Skew {
-        return None;
-    }
     if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
         return None;
     }
@@ -306,9 +319,14 @@ fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
         return None;
     }
     let layer = text_layer(&app.session.active()?.doc, LayerId(id))?;
-    let (r, [a, b, _, d]) = (t.session.rect(), t.session.quad());
+    let (r, [a, b, opposite, d]) = (t.session.rect(), t.session.quad());
     let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
     if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // A distorted or perspective box has no single map of the layers: they read as today.
+    let slack = 1e-4 * w.max(h);
+    if (a.x + opposite.x - b.x - d.x).abs() > slack || (a.y + opposite.y - b.y - d.y).abs() > slack {
         return None;
     }
     // The box's map, from the corners at the top left, top right and bottom left: where it sends a unit step across
@@ -317,6 +335,12 @@ fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
     let [_, _, c, e, _, _] = layer.transform.m;
     let k = (across.0 * c + down.0 * e).hypot(across.1 * c + down.1 * e) as f32;
     (k.is_finite() && k > 1e-3).then_some(k)
+}
+
+/// [`shown_scale_in_box`], for the versions of the panels that show the size: a box changed by the options bar's fields
+/// or by a drag changes it without a command or a document edit (#26497).
+pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
+    shown_scale_in_box(app).map(f32::to_bits)
 }
 
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
@@ -361,13 +385,28 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 /// Every character style at the target is in a font the font database cannot supply: the family and style then show
 /// in square brackets, as the reference application marks a missing font. A selection that mixes missing and
 /// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
+///
+/// Read every frame, so it never waits for the shared text engine: while a background job sets type with it (the
+/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands.
 fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
+    }
     if target(app).is_none() {
         return false;
     }
     let Some(engine) = photocraft_text::try_shared() else { return false };
-    let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-    chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c))
+    let generation = photocraft_text::fonts::shared_generation();
+    let mut engine = match engine.try_lock() {
+        Ok(engine) => engine,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return LAST.with_borrow(|last| last.as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
+        }
+    };
+    let missing = chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c));
+    LAST.with_borrow_mut(|last| *last = Some((generation, chars.to_vec(), missing)));
+    missing
 }
 
 /// A missing font's family or style name as the type controls show it.
@@ -430,6 +469,11 @@ pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
     paras.iter().all(|p| kind(p) == first).then_some(first).flatten()
 }
 
+/// Use the Paragraph panel's bottommost alignment only for measured ordinary layer selections.
+pub(super) fn bar_paragraph_values(app: &PhotocraftApp) -> ParagraphValues {
+    if ordinary_layer_selection(app) { paragraph_panel_values(app) } else { paragraph_values(app) }
+}
+
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
 pub(crate) fn point_text(app: &PhotocraftApp) -> bool {
     let Some(p) = formatting_params(app) else { return false };
@@ -475,9 +519,34 @@ pub(crate) fn anti_alias_methods() -> Vec<TextAntiAlias> {
         .collect()
 }
 
-/// The target layer's anti-aliasing method, else the tool default.
+/// The measured layer-selection behavior applies to ordinary type, excluding paths and warps.
+fn ordinary_layer_selection(app: &PhotocraftApp) -> bool {
+    several_type_layers(app)
+        && super::defaults::formatting_targets(app).iter().all(|(t, _)| !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. }) && t.warp.is_none())
+}
+
+/// Caps of the bottommost selected type layer's first run, and whether selected layers mix caps
+/// across any effective character run. Text edits keep their existing run-based display and toggle behavior.
+pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
+    if !ordinary_layer_selection(app) {
+        return None;
+    }
+    let targets = super::defaults::formatting_targets(app);
+    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).map(|run| run.style.caps);
+    let first = caps.next()?;
+    let shown = match first {
+        photocraft_doc::text::Caps::Normal => Caps::Normal,
+        photocraft_doc::text::Caps::SmallCaps => Caps::SmallCaps,
+        photocraft_doc::text::Caps::AllCaps => Caps::AllCaps,
+    };
+    Some((shown, caps.any(|value| value != first)))
+}
+
+/// The bottommost selected type layer's anti-aliasing method for an ordinary multi-layer selection.
+/// Otherwise use the target text layer. Use the tool default when the relevant layer is unavailable.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
-    let name = match target_text(app) {
+    let bottom = if ordinary_layer_selection(app) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
+    let name = match bottom {
         Some(t) => photocraft_engine::type_extra_cmds::aa_name(t.antialias).to_string(),
         None => app.ui.tool_options.type_aa.clone(),
     };
@@ -744,7 +813,12 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
     let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
-    collect(&mut pending, &accepted, character_step);
+    let mixed_capped = layer_caps(app).is_some_and(|(caps, mixed)| caps == Caps::AllCaps && mixed);
+    collect(&mut pending, &accepted, |change| match change {
+        // The displayed All Caps button was on. A mixed selection still sets all caps.
+        CharacterChange::Caps(Caps::Normal) if mixed_capped => character_step(&CharacterChange::Caps(Caps::AllCaps)),
+        _ => character_step(change),
+    });
     run(app, pending);
     super::options_bar::finish_size_gestures(app, events);
 }

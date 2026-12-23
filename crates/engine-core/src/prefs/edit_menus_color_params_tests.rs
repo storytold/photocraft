@@ -54,7 +54,7 @@ fn menu_rows_still_take_a_colour() {
     let rows = [
         "file.new",
         // A catalog row with no command yet: listed, greyed, colourable.
-        "layer.newAdjustmentLayer.grain",
+        "layer.newAdjustmentLayer.clarityDehaze",
         "Edit > Paste Special",
         "panel:info/info.colorSamplers",
         // Rows the menus make from the user's files and workspaces.

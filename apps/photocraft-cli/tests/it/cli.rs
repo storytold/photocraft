@@ -90,6 +90,16 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
+/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+#[test]
+fn help_points_a_series_of_pictures_at_serve() {
+    for args in [&["run", "--help"][..], &["--help"]] {
+        let out = ok(bin().args(args)).stdout;
+        let last = out.trim_end().lines().last().unwrap();
+        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+    }
+}
+
 #[test]
 fn scratch_directory_is_a_local_headless_startup_option() {
     for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
@@ -1476,6 +1486,53 @@ fn commands_listing() {
     );
 }
 
+/// #27730: without arguments, an overview short enough to read whole; `--all` lists every command.
+#[test]
+fn commands_start_short_and_explain_ids_and_groups() {
+    let overview = ok(bin().arg("commands")).stdout;
+    assert!(overview.chars().count() < 8000, "{} characters:\n{overview}", overview.chars().count());
+    let list: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "--json"])).stdout).unwrap();
+    for c in &list {
+        let group = c["id"].as_str().unwrap().split('.').next().unwrap();
+        assert!(overview.lines().any(|l| l.starts_with(&format!("{group} ("))), "no line for {group}:\n{overview}");
+    }
+    // Every id the overview names exists.
+    for line in overview.lines().filter(|l| l.contains("): ")) {
+        for id in line.split_once("): ").unwrap().1.split(", ").filter(|id| *id != "…") {
+            assert!(list.iter().any(|c| c["id"] == id), "{id} is not a command");
+        }
+    }
+    for id in ["file.new", "layer.new.layer", "type.create", "select.rect"] {
+        assert!(overview.contains(id), "{id} missing:\n{overview}");
+    }
+
+    let all = ok(bin().args(["commands", "--all"])).stdout;
+    assert_eq!(all.lines().count(), list.len());
+
+    let group = ok(bin().args(["commands", "select"])).stdout;
+    assert_eq!(group.lines().count(), list.iter().filter(|c| c["id"].as_str().unwrap().starts_with("select.")).count(), "{group}");
+    assert!(group.lines().all(|l| l.starts_with("select.")), "{group}");
+
+    let both = ok(bin().args(["commands", "type.create", "type.info"])).stdout;
+    assert!(both.starts_with("type.create  ") && both.contains("\ntype.info  "), "{both}");
+    let entries: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "type.create", "type.info", "--json"])).stdout).unwrap();
+    assert_eq!(entries.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["type.create", "type.info"]);
+
+    for (args, needle) in [
+        (&["commands", "select.ellipse"][..], "`select.rect`"),
+        (&["commands", "type.create", "type.nope"][..], "unknown command `type.nope`"),
+        (&["commands", "nope"][..], "unknown command or group `nope`; `photocraft-cli commands`"),
+        (&["commands", "editundo"][..], "did you mean `edit.undo`?"),
+        (&["commands", "selct"][..], "did you mean `select`?"),
+    ] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+    }
+    assert_eq!(invoke(&["commands", "select", "--all"]).code, 2);
+}
+
 #[test]
 fn commands_describes_one_exact_command_id() {
     let id = "file.automate.mergeToHdrPro";
@@ -2118,15 +2175,45 @@ fn run_rejects_repeated_params_before_creating_the_document() {
     assert!(stdout.is_empty(), "{stdout}");
 }
 
+fn tiny_dng() -> Vec<u8> {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()
+}
+
+#[test]
+fn batch_discovers_supported_raw_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = root.join("in");
+    let nested = input.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let dng = tiny_dng();
+    std::fs::write(input.join("root.dng"), &dng).unwrap();
+    std::fs::write(nested.join("child.dng"), &dng).unwrap();
+    std::fs::write(input.join("unsupported.CR3"), b"").unwrap();
+    std::fs::write(root.join("actions.json"), b"[]").unwrap();
+
+    for (out, extra, expected) in [("flat", &[][..], &["root.png"][..]), ("recursive", &["--recursive"][..], &["child.png", "root.png"][..])] {
+        let result = ok(bin().current_dir(root).args(["batch", "--actions", "actions.json", "--in", "in", "--out", out, "--format", "png"]).args(extra));
+        let stdout = result.stdout;
+        let summary = format!("{} succeeded, 0 failed", expected.len());
+        assert!(stdout.lines().any(|line| line == summary), "{stdout}");
+        let output = root.join(out);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), expected.len());
+        for name in expected {
+            assert!(std::fs::read(output.join(name)).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "{out}/{name}");
+        }
+    }
+}
+
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
 /// `run`, `info` and the app do; it wrote 72.
 #[test]
 fn convert_opens_a_raw_at_the_raw_defaults_resolution() {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     let d = tmp("convert-raw");
-    let (w, h) = (24, 16);
     let (raw, psd) = (d.join("IMG_0001.dng"), d.join("IMG_0001.psd"));
-    std::fs::write(&raw, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    std::fs::write(&raw, tiny_dng()).unwrap();
     ok(bin().args(["convert"]).arg(&raw).arg(&psd));
     let doc = photocraft_io::import("IMG_0001.psd", &std::fs::read(&psd).unwrap()).unwrap().document;
     assert_eq!(doc.resolution_dpi, 300.0);

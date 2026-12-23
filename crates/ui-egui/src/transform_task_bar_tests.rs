@@ -185,6 +185,26 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
     }
 }
 
+/// The selection bar must not open a second stage with the transform bar's id on the closing click (#26590).
+#[test]
+fn closing_free_transform_hands_the_bar_back_to_the_selection() {
+    for label in ["Cancel", "Done"] {
+        let mut h = harness();
+        h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("Deselect").is_some());
+        let before = history(&h);
+        begin(&mut h);
+        h.run_steps(4);
+        assert!(h.query_by_label("Deselect").is_none());
+        click(&mut h, label);
+        assert!(h.state().ui.transform.is_none(), "{label}");
+        assert_eq!(history(&h), before, "{label} on an untouched box");
+        assert!(h.query_by_label("Deselect").is_some(), "{label} restores the selection bar");
+        assert!(matches!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::Selection { .. }));
+    }
+}
+
 /// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, from its start edge.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
