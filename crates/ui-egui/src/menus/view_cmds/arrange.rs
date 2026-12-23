@@ -329,10 +329,12 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
 /// order; the active document stays active. The cases the framework joins its ordinary way (a split the user made,
 /// several docked panes beside several floating windows, a window of several tabs, a document in two windows) keep
 /// the session's order, as before. With `keep_front_tab` (the tab menu's Consolidate All to Here) and one tab strip,
-/// the tab in front in the strip becomes active first, so floating documents join after the strip's own tabs.
+/// the tab in front in the strip becomes active first, so floating documents join after the strip's own tabs, back to front.
 fn consolidate_all_to_tabs(app: &mut PhotocraftApp, keep_front_tab: bool) {
     let active = app.session.active().map(|st| st.doc.id);
     let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
+    // Read before the front tab becomes active: the window of a floating active document is the front one.
+    let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
     if keep_front_tab
         && in_pane_order
         && app.ui.document_windows.docked.len() == 1
@@ -342,7 +344,6 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp, keep_front_tab: bool) {
     }
     if in_pane_order {
         strip_in_session_order(app);
-        let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
         app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
     }
     let space = space(app).consolidate_in_pane_order();
