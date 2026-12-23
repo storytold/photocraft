@@ -68,12 +68,20 @@ fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Re
 /// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
 /// so a bar that can no longer show does not report last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    if !wanted(app) {
-        return false;
-    }
+    wanted(app) && selection_on_canvas(app)
+}
+
+/// Whether the active document has a pixel selection with pixels on the canvas, which the bar hangs from.
+pub(crate) fn selection_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
+}
+
+/// Caches the active selection's bounds for [`selection_on_canvas`], which can only read the cache: a bar that asks it
+/// each frame calls this first, or a selection off the canvas is scanned every time.
+pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
+    let _ = anchor(app);
 }
 
 /// The selection's part on the canvas and whether that is the whole canvas, for the active document.
