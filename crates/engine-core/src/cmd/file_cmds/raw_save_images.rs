@@ -257,11 +257,11 @@ fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl F
 }
 
 /// Writes `bytes` to `path`, never over a file that is there: a taken name is retried as `name_1`, `name_2`…, the
-/// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the bytes, so a folder full
-/// of earlier saves costs a lookup per number, not a write; the no-replace write still claims the name atomically, and
-/// a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends the search before the next
-/// try. Returns the path written; its `Some` says the file is in place but its completion could not be confirmed (the
-/// folder could not be flushed).
+/// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the
+/// bytes, so a folder full of earlier saves costs a lookup per number, not a write; the no-replace write still claims
+/// the name atomically, and a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends
+/// the search before the next try. Returns the path written; its `Some` says the file is in place but its completion
+/// could not be confirmed (the folder could not be flushed).
 #[cfg(not(target_arch = "wasm32"))]
 fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(String, Option<String>)> {
     /// The last number tried for a taken name.

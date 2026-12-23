@@ -25,9 +25,14 @@ fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
 
 /// Three raws in the filmstrip, the first shown.
 fn three_raws() -> (Box<PhotocraftApp>, egui::Context) {
+    raws_named(&["one.dng", "two.dng", "three.dng"])
+}
+
+/// Raws with the given file names in the filmstrip, the first shown.
+fn raws_named(names: &[&str]) -> (Box<PhotocraftApp>, egui::Context) {
     let (mut app, dng) = raw_app();
     let ctx = app.ctx().clone();
-    for name in ["one.dng", "two.dng", "three.dng"] {
+    for name in names {
         app.open_bytes(name, &dng).unwrap();
     }
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
@@ -85,15 +90,27 @@ fn save_writes_the_selected_raws_with_their_own_settings_and_the_dialog_stays_op
 
 #[test]
 fn a_file_that_cant_be_written_is_reported_and_the_other_raws_are_still_written() {
-    let (mut app, ctx) = three_raws();
+    // Longer than any file system takes in one name.
+    let long = format!("{}.dng", "n".repeat(300));
+    let (mut app, ctx) = raws_named(&[&long, "two.dng"]);
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("one_007.png"), b"not ours").unwrap();
     ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
     save_options(&mut app, &ctx, into(dir.path()));
     ui(&mut app, &ctx, json!({"set": {"saveImagesSave": true}})).expect("Save saves");
-    assert_eq!(std::fs::read(dir.path().join("one_007.png")).unwrap(), b"not ours", "a file that is there is never replaced");
     assert!(dir.path().join("two_008.png").is_file(), "the other raw is written");
     assert!(app.ui.status.contains("Could not be saved: 1"), "the failure is in the summary: {}", app.ui.status);
+}
+
+#[test]
+fn a_taken_name_from_the_window_is_numbered_and_not_reported_as_a_failure() {
+    let (mut app, ctx) = three_raws();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("one_007.png"), b"not ours").unwrap();
+    save_options(&mut app, &ctx, into(dir.path()));
+    ui(&mut app, &ctx, json!({"set": {"saveImagesSave": true}})).expect("Save saves");
+    assert_eq!(std::fs::read(dir.path().join("one_007.png")).unwrap(), b"not ours", "a file that is there is never replaced");
+    assert!(dir.path().join("one_007_1.png").is_file(), "the save takes the next free name");
+    assert!(!app.ui.status.contains("Could not be saved"), "nothing failed: {}", app.ui.status);
 }
 
 #[test]
