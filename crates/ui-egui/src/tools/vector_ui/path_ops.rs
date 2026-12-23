@@ -1169,7 +1169,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     {
         // With no path targeted the release selects the shape under the press and copies its component there, so the
         // preview shows that copy already (CodeRabbit on #22587).
-        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        let path = crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
         return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
@@ -1227,7 +1227,7 @@ pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f
     }
     if let Some(id) = path_selection_pick(app, at, tol)
         && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
-        && crate::path_components::lands_on(&shape.path, at, tol)
+        && crate::path_components::lands_on(PathRef::Layer(id.0), &shape.path, at, tol)
     {
         app.ui.selected_path = None;
         select_picked_layer(app, id);

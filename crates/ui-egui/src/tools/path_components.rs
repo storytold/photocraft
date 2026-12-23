@@ -38,8 +38,8 @@ fn target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
 /// the saved path is no longer the target, so the press and drag act on the shape (#13270).
 /// A press on one of the saved path's components keeps it targeted.
 pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
-    if let Some((PathRef::Saved(_), path)) = target(app)
-        && component_at(&path, at, tol).is_none()
+    if let Some((r @ PathRef::Saved(_), path)) = target(app)
+        && component_at(r, &path, at, tol).is_none()
     {
         app.ui.selected_path = None;
     }
@@ -47,12 +47,12 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
 
 /// Whether a press at `at` lands on a component of the path Path Selection already selects in.
 pub(crate) fn on_target(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
-    target(app).is_some_and(|(_, path)| lands_on(&path, at, tol))
+    target(app).is_some_and(|(r, path)| lands_on(r, &path, at, tol))
 }
 
-/// Whether a press at `at` lands on a component of `path`; one in a component's hole does not.
-pub(crate) fn lands_on(path: &Path, at: [f64; 2], tol: f64) -> bool {
-    component_at(path, at, tol).is_some()
+/// Whether a press at `at` lands on a component of `path`, which `r` names; one in a component's hole does not.
+pub(crate) fn lands_on(r: PathRef, path: &Path, at: [f64; 2], tol: f64) -> bool {
+    component_at(r, path, at, tol).is_some()
 }
 
 /// The selected components: their path and the first subpath of each, in order. With Direct
@@ -154,8 +154,8 @@ pub(crate) fn run_move(app: &mut PhotocraftApp, r: PathRef, run: impl FnOnce(&mu
 }
 
 /// The component of `path` under `at`: on its outline within `tol`, else inside it. The frontmost
-/// (last) component wins.
-fn component_at(path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<usize>> {
+/// (last) component wins. A layer's path (`r`) fills its open subpaths as if closed, so their inside counts too.
+fn component_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<usize>> {
     let components = path.components();
     if let Some(hit) = photocraft_vector::edit::hit(path, Point::new(at[0], at[1]), tol, &[]) {
         let s = match hit {
@@ -172,7 +172,7 @@ fn component_at(path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<u
             .get(c.clone())
             .unwrap_or_default()
             .iter()
-            .filter(|s| s.closed)
+            .filter(|s| s.closed || matches!(r, PathRef::Layer(_)))
             .map(|s| crossings(&photocraft_vector::flatten::flatten_subpath(s, 0.25).pts, at))
             .fold((0, 0), |(n, w), (crossings, winding)| (n + crossings, w + winding));
         match path.fill_rule {
@@ -239,7 +239,7 @@ pub(crate) fn press_tolerance(app: &PhotocraftApp) -> f64 {
 pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let tol = press_tolerance(app);
     app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some())
-        || target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
+        || target(app).is_some_and(|(r, path)| component_at(r, &path, at, tol).is_some())
 }
 
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
@@ -252,7 +252,7 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool 
         return false;
     };
     let current = selected(app).filter(|(sr, ..)| *sr == r).map(|(.., heads)| heads).unwrap_or_default();
-    let Some(hit) = component_at(&path, at, tol) else {
+    let Some(hit) = component_at(r, &path, at, tol) else {
         if !shift {
             app.ui.direct_selection = DirectSelection::default();
         }
@@ -466,8 +466,8 @@ pub(crate) fn drags_as_paths(app: &PhotocraftApp, r: PathRef) -> bool {
 
 /// `path` after an ⌥-drag by `d` pressed at `at` with no component selected: the component under `at` within `tol` is
 /// copied, as the release copies it once it has selected that component (#13280). `None` off every component.
-pub(crate) fn duplicated_at(path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) -> Option<Path> {
-    let hit = component_at(path, at, tol)?;
+pub(crate) fn duplicated_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) -> Option<Path> {
+    let hit = component_at(r, path, at, tol)?;
     let anchors: Vec<[usize; 2]> = hit.flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k])).collect();
     let mut copied = path.clone();
     photocraft_vector::edit::duplicate_subpaths(&mut copied, &anchors, d).ok()?;

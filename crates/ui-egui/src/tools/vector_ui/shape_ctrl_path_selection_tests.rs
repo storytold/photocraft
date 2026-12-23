@@ -251,3 +251,15 @@ fn a_ctrl_drag_inside_joined_squares_follows_the_fill_rule() {
         }
     }
 }
+
+#[test]
+fn a_ctrl_drag_inside_an_open_filled_contour_moves_it() {
+    let mut app = app(Tool::Rectangle);
+    let id = two_squares(&mut app);
+    let open = json!({"subpaths": [{"closed": false, "knots": [[100, 100], [300, 100], [300, 300], [100, 300]]}]});
+    app.run("shape.edit", json!({"layer": id, "path": open})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    drag(&mut app, [200.0, 200.0], [230.0, 240.0], CTRL, CTRL);
+    assert_eq!(corners(&app, id), [[130.0, 140.0]]);
+}
