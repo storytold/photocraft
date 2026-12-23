@@ -893,7 +893,7 @@ fn region_levels_by_rule(
         let start = ((seed.0 - area.x0) as usize, (seed.1 - area.y0) as usize);
         [bx0, by0, bx1, by1] = span_fill(&mut marks, w, start, MAX_SPAN_SEEDS, |i| similar(i) && inside(i));
     } else {
-        let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
+        let scan = |(y, row): (usize, &mut [u8])| -> Option<[usize; 4]> {
             let mut span: Option<(usize, usize)> = None;
             for (x, m) in row.iter_mut().enumerate() {
                 if similar(y * w + x) {
@@ -901,19 +901,17 @@ fn region_levels_by_rule(
                     span = Some(span.map_or((x, x), |(a, _)| (a, x)));
                 }
             }
-            span
+            span.map(|(a, b)| [a, y, b, y])
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let spans: Vec<Option<(usize, usize)>> = {
+        let found = {
             use rayon::prelude::*;
-            marks.par_chunks_mut(w).enumerate().map(|(y, row)| scan(y, row)).collect()
+            marks.par_chunks_mut(w).enumerate().filter_map(scan).reduce_with(join_bounds)
         };
         #[cfg(target_arch = "wasm32")]
-        let spans: Vec<Option<(usize, usize)>> = marks.chunks_mut(w).enumerate().map(|(y, row)| scan(y, row)).collect();
-        for (y, sp) in spans.iter().enumerate() {
-            if let Some((a, b)) = sp {
-                (bx0, bx1, by0, by1) = (bx0.min(*a), bx1.max(*b), by0.min(y), by1.max(y));
-            }
+        let found = marks.chunks_mut(w).enumerate().filter_map(scan).reduce(join_bounds);
+        if let Some(bounds) = found {
+            [bx0, by0, bx1, by1] = bounds;
         }
     }
     if bx0 == usize::MAX {
@@ -1011,6 +1009,12 @@ pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Opt
         4 => wand_fill::<4>(px, seed, how),
         _ => wand_fill::<5>(px, seed, how),
     }
+}
+
+/// The bounds, as `[x0, y0, x1, y1]`, of two found regions. A global match joins its rows' as they are found:
+/// keeping one per row takes more memory than a one pixel wide picture itself.
+fn join_bounds(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 /// The most seeds a contiguous fill keeps waiting (16 MB). Rows of stripes between solid rows leave a seed for
@@ -1134,7 +1138,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let start = ((seed.0 - px.area.x0) as usize, (seed.1 - px.area.y0) as usize);
         [bx0, by0, bx1, by1] = span_fill(&mut marks, w, start, MAX_SPAN_SEEDS, |i| similar(i) && inside(i));
     } else {
-        let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
+        let scan = |(y, row): (usize, &mut [u8])| -> Option<[usize; 4]> {
             let mut span: Option<(usize, usize)> = None;
             for (x, m) in row.iter_mut().enumerate() {
                 if similar(y * w + x) {
@@ -1142,19 +1146,17 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
                     span = Some(span.map_or((x, x), |(a, _)| (a, x)));
                 }
             }
-            span
+            span.map(|(a, b)| [a, y, b, y])
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let spans: Vec<Option<(usize, usize)>> = {
+        let found = {
             use rayon::prelude::*;
-            marks.par_chunks_mut(w).enumerate().map(|(y, row)| scan(y, row)).collect()
+            marks.par_chunks_mut(w).enumerate().filter_map(scan).reduce_with(join_bounds)
         };
         #[cfg(target_arch = "wasm32")]
-        let spans: Vec<Option<(usize, usize)>> = marks.chunks_mut(w).enumerate().map(|(y, row)| scan(y, row)).collect();
-        for (y, sp) in spans.iter().enumerate() {
-            if let Some((a, b)) = sp {
-                (bx0, bx1, by0, by1) = (bx0.min(*a), bx1.max(*b), by0.min(y), by1.max(y));
-            }
+        let found = marks.chunks_mut(w).enumerate().filter_map(scan).reduce(join_bounds);
+        if let Some(bounds) = found {
+            [bx0, by0, bx1, by1] = bounds;
         }
     }
     if bx0 == usize::MAX {
