@@ -6,7 +6,7 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
 use super::begin::{Entry, selected_now};
-use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, VacatedPart, cancel, json};
 use crate::state::FreeTransform;
 
 /// The two halves of the same snapshot: display the document without the moving pixels only
@@ -27,6 +27,8 @@ pub(crate) struct Prepared {
     texture_rect: Option<photocraft_geom::Rect>,
     texture_frame: Option<craft::behavior::kurbo::Rect>,
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
+    /// [`super::OpenPreview::vacated`].
+    vacated: Option<VacatedPart>,
 }
 
 impl Prepared {
@@ -47,6 +49,7 @@ impl Prepared {
             texture_rect: None,
             texture_frame: None,
             source_authorize: None,
+            vacated: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl Prepared {
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
+        preview.vacated = self.vacated;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -246,7 +250,9 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 
 pub(super) enum LayerPreview {
     Frame,
-    Cached,
+    /// The layer's own pixels. On the Background, the colour its selected pixels leave behind
+    /// ([`photocraft_engine::transform_cmds::Vacated`]).
+    Cached(Option<photocraft_engine::transform_cmds::Vacated>),
     Unfiltered,
 }
 
@@ -260,6 +266,7 @@ pub(super) fn prepare_layer(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Prepared, String> {
     let frame_only = matches!(mode, LayerPreview::Frame);
+    let fill = if let LayerPreview::Cached(fill) = mode { fill } else { None };
     let layer = doc.layer(id).ok_or("no layer")?;
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (**doc).clone();
@@ -267,7 +274,11 @@ pub(super) fn prepare_layer(
     // Type, shapes and smart objects move whole, selection or not (#2630): only pixels are lifted.
     if let Some(sel) = doc.selection.clone().filter(|_| !photocraft_engine::transform_cmds::moves_whole(layer) && layer.surface().is_some()) {
         if let Some(surf) = pd.layer_mut(id).and_then(|l| l.surface_mut()) {
-            let (l, rest) = photocraft_engine::transform_cmds::split_selected(surf, &sel).map_err(|e| e.to_string())?;
+            let (l, rest) = match fill {
+                Some(fill) => fill.split(surf, &sel),
+                None => photocraft_engine::transform_cmds::split_selected(surf, &sel),
+            }
+            .map_err(|e| e.to_string())?;
             *surf = rest;
             lifted = Some(l);
         }
@@ -333,6 +344,7 @@ pub(super) fn prepare_layer(
         several: None,
         clip,
         texture_rect: (texture != b).then_some(texture),
+        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
     })
 }
 
@@ -403,6 +415,7 @@ pub(super) fn prepare_several(
         several: Some(several),
         clip: None,
         texture_rect: None,
+        vacated: None,
     })
 }
 
@@ -447,6 +460,7 @@ pub(super) fn prepare_lone(
         several: None,
         clip: None,
         texture_rect: None,
+        vacated: None,
     })
 }
 
