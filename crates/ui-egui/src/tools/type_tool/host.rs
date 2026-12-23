@@ -37,7 +37,7 @@ impl<'a> LayerHost<'a> {
         let Some(clip) = &self.app.ui.styled_text_clipboard else { return };
         let Some(clipboard) = self.app.services.type_clipboard.as_mut() else { return };
         let queued = ctx.output(|out| matches!(out.commands.last(), Some(egui::OutputCommand::CopyText(text)) if text == &clip.text));
-        if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
+        if queued && clipboard.copy(&clip.text) {
             ctx.output_mut(|out| out.commands.pop());
             // The shell no longer sees CopyText, so invalidate the Paste menu here.
             crate::menus::clipboard_text_may_be_newer(self.app);
