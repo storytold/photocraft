@@ -199,6 +199,33 @@ fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
 }
 
 #[test]
+fn a_length_keeps_its_size_through_a_lower_resolution() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("usPaper"));
+    set(&mut h, id, "unit", json!("centimetres"));
+    set(&mut h, id, "heightUnit", json!("centimetres"));
+    type_number(&mut h, "Width", "7");
+    type_number(&mut h, "Height", "7");
+    let typed = fields(&h, id)["size"].clone();
+    type_number(&mut h, "Resolution", "72");
+    assert_ne!(fields(&h, id)["size"], typed, "the pixels follow the resolution");
+    type_number(&mut h, "Resolution", "300");
+    assert_eq!(fields(&h, id)["size"], typed);
+}
+
+#[test]
+fn the_type_follows_an_artboard_flag_set_by_automation() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("web"));
+    set(&mut h, id, "artboard", json!(false));
+    assert_eq!(fields(&h, id)["documentType"], "custom");
+    set(&mut h, id, "artboard", json!(true));
+    assert_eq!(fields(&h, id)["documentType"], "artboard");
+}
+
+#[test]
 fn a_number_past_the_range_alerts_and_takes_the_closest() {
     let mut h = harness(true);
     let id = open(&mut h);

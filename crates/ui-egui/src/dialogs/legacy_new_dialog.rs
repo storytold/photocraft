@@ -429,8 +429,14 @@ impl Form {
     }
 
     /// Sets the resolution. A side in a physical unit keeps its length and a side in pixels its pixels, each side by its
-    /// own unit.
-    fn set_resolution(&mut self, value: f64) {
+    /// own unit. The lengths go in as the model's paper, so the pixels round once from them and not from the pixels of
+    /// the resolution before: going to 72 ppi and back gives the size there was.
+    fn set_resolution(&mut self, value: f64, points_per_inch: f64) {
+        let ppi = self.size.pixels_per_inch();
+        let inches = |shown: f64, unit: UnitKind, pixels: u32| unit.per_inch(points_per_inch).map_or(f64::from(pixels) / ppi, |per_inch| shown / per_inch);
+        let (height, pixels) = (self.height(), self.size.pixels());
+        let paper = [inches(self.size.width(), self.size.unit(), pixels.width), inches(height.height(), height.unit(), pixels.height)];
+        self.size = self.size.clone().paper(Some(paper));
         let mut by_height = self.height();
         by_height.set_resolution(value);
         self.size.set_resolution(value);
@@ -457,7 +463,8 @@ impl Form {
         self.options = std::mem::take(&mut self.options).fitted();
         let picked = self.kind != before.kind || self.preset != before.preset;
         let aspect = self.options.pixel_aspect != before.options.pixel_aspect;
-        if !picked && (aspect || !self.options.same_document(&before.options)) {
+        let artboard = self.options.artboard != before.options.artboard;
+        if !picked && (aspect || artboard || !self.options.same_document(&before.options)) {
             self.changed();
         }
     }
@@ -729,7 +736,7 @@ fn size_rows(ui: &mut egui::Ui, form: &mut Form, words: &NewDocumentWords, units
     }
     let (number, unit) = row(ui, "resolution", &words.resolution, &words.resolution_unit, &form.size, Side::Resolution);
     if let Some(number) = number {
-        form.set_resolution(number);
+        form.set_resolution(number, units.points_per_inch());
     }
     if let Some(unit) = unit {
         form.size.set_resolution_unit(unit);
