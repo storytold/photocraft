@@ -89,11 +89,15 @@ fn a_cylinder_follows_the_layers_scale_and_mirror() {
 fn a_cylinder_that_cannot_bend_the_type_is_refused() {
     let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
     let steps = s.active().unwrap().history.past_len();
-    // Too far out to draw: refused, not stored flat.
-    let far = [0.0, 1e12, 1e12, 0.0, 0.5, 0.5, 0.9];
-    assert!(s.execute("edit.transform.warp", json!({"style": "cylinder", "values": far})).is_err());
-    assert!(text(&s).warp.is_none());
-    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    let flat = text(&s).cache.clone().unwrap().content_bounds();
+    // Too far out, or too large to paint: refused, not stored flat or blank.
+    for size in [1e12, 1e5] {
+        let far = [0.0, size, size, 0.0, 0.5, 0.5, 0.9];
+        assert!(s.execute("edit.transform.warp", json!({"style": "cylinder", "values": far})).is_err());
+        assert!(text(&s).warp.is_none());
+        assert_eq!(text(&s).cache.clone().unwrap().content_bounds(), flat);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+    }
 }
 
 /// Warp Text can keep a layer's cylinder but not make one.
@@ -105,7 +109,16 @@ fn warp_text_keeps_a_cylinder_and_makes_none() {
     let values = over(doc_box(&s), 0.5);
     s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap();
     let before = text(&s).warp.clone();
+    let (id, steps) = (s.active().unwrap().active_layer.unwrap().0, s.active().unwrap().history.past_len());
     s.execute("type.warpText", json!({"style": "cylinder", "bend": 10})).unwrap();
+    assert_eq!(text(&s).warp, before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing changed");
+    // With another layer selected too, each keeps what it has.
+    let other = s.execute("type.create", json!({"x": 10, "y": 80, "text": "ARC", "size": 40})).unwrap()["layer"].clone();
+    s.execute("type.warpText", json!({"style": "arc", "bend": 20})).unwrap();
+    s.execute("type.warpText", json!({"layers": [id, other], "style": "cylinder"})).unwrap();
+    assert!(text(&s).warp.as_ref().is_some_and(|w| w.style == "warpArc"));
+    s.execute("layer.select", json!({"layer": id})).unwrap();
     assert_eq!(text(&s).warp, before);
     s.execute("type.warpText", json!({"style": "arc", "bend": 10})).unwrap();
     assert!(text(&s).warp.as_ref().is_some_and(|w| w.style == "warpArc" && w.values.is_empty()));

@@ -1227,7 +1227,16 @@ fn a_cylinder_round_trips_and_takes_clicks() {
     assert!(crate::psd::parse_tysh(&bytes).unwrap().warp.is_some_and(|w| w.get("warpValue").is_none()));
     assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, t.warp);
 
+    // Another style's seven values are not its own: it keeps its bend.
+    let arc = TextWarp { style: "warpArc".into(), value: 60.0, values: vec![1.0; 7], ..t.warp.clone().unwrap() };
+    let bytes = crate::psd::build_tysh(&TextLayer { warp: Some(arc.clone()), ..t.clone() }, 72.0, None).unwrap();
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, Some(TextWarp { values: vec![], ..arc }));
+
     let warp = crate::render::layout_warp(&layout, t.warp.as_ref()).unwrap();
+    // Ink above and below the text box (a baseline shift) keeps its height.
+    let x = (x0 + x1) / 2.0;
+    let ys = [y0 - 60.0, y0 - 30.0, y0, y1, y1 + 30.0].map(|y| warp.apply(x, y).1);
+    assert!(ys.windows(2).all(|w| w[1] - w[0] > 10.0), "{ys:?}");
     for f in [0.2, 0.5, 0.8] {
         let (x, y) = (x0 + f * (x1 - x0), (y0 + y1) / 2.0);
         let drawn = warp.apply(x, y);

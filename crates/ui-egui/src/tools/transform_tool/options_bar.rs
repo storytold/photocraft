@@ -49,7 +49,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
     settings.show_reference_point = reference_point;
-    let styles = style_entries();
+    let styles = style_entries(warps_path_type(app));
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
@@ -364,11 +364,19 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// Whether the open box moves type on a path.
+fn warps_path_type(app: &PhotocraftApp) -> bool {
+    let layer = app.ui.transform.as_ref().map(|t| photocraft_doc::LayerId(t.layer));
+    let layer = app.session.active().zip(layer).and_then(|(st, id)| st.doc.layer(id));
+    layer.is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Path { .. })))
+}
+
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
 /// [`warp_values`]). Over type, Custom is listed greyed (#12499) and Cylinder is offered as
-/// everywhere (#28577). A cylinder has no splits or grid (its handles are its own).
-pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
+/// everywhere (#28577), greyed for type on a path
+/// (`path_type`), which no cylinder bends. A cylinder has no splits or grid (its handles are its own).
+pub(super) fn style_entries(path_type: bool) -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     WarpStyle::all()
         .filter(|s| *s != WarpStyle::None)
@@ -376,7 +384,7 @@ pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
             WarpStyle::Custom => entry(s).greyed_over_type(true),
             _ => entry(s),
         })
-        .chain(std::iter::once(entry(WarpStyle::Cylinder).splits(false)))
+        .chain(std::iter::once(entry(WarpStyle::Cylinder).greyed_over_type(path_type).splits(false)))
         .collect()
 }
 

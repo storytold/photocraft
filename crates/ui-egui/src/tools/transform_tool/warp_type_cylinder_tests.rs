@@ -28,10 +28,10 @@ fn text(app: &PhotocraftApp) -> photocraft_doc::TextLayer {
     t.clone()
 }
 
-#[test]
-fn the_style_menu_over_type_lists_cylinder() {
+/// Whether the open Warp list offers Cylinder, for type on a path or not.
+fn cylinder_enabled(path_type: bool) -> bool {
     let app = warping_type();
-    let (entries, values) = (style_entries(), warp_values(session_warp(&app)));
+    let (entries, values) = (style_entries(path_type), warp_values(session_warp(&app)));
     // Tall enough for the open list, a share of the window, to show every style without scrolling.
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 2000.0)).build_ui(move |ui| {
         let _ = WarpFields::new(&entries, values.clone()).on_type().show(ui);
@@ -41,8 +41,37 @@ fn the_style_menu_over_type_lists_cylinder() {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Warp").click();
     h.run_steps(4);
     let cylinder = h.get_by_label("Cylinder");
-    assert!(!cylinder.accesskit_node().is_disabled(), "Cylinder can be picked");
+    let enabled = !cylinder.accesskit_node().is_disabled();
     assert!(h.get_by_label("Custom").accesskit_node().is_disabled(), "Custom stays greyed");
+    enabled
+}
+
+#[test]
+fn the_style_menu_over_type_lists_cylinder() {
+    assert!(cylinder_enabled(false), "Cylinder can be picked");
+    assert!(!cylinder_enabled(true), "but not for type on a path, which it can't bend");
+}
+
+/// A stored cylinder Warp can't show (from a PSD) keeps Warp closed: opened as another style, Enter would drop it.
+#[test]
+fn a_cylinder_warp_cannot_show_is_left_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 40, "y": 120, "text": "WARP", "size": 72})).unwrap();
+    let damaged = photocraft_doc::text::TextWarp { style: "warpCylinder".into(), horizontal: true, ..Default::default() };
+    let st = app.session.active_mut().unwrap();
+    let id = st.active_layer.unwrap();
+    let mut doc = (*st.doc).clone();
+    if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
+        t.warp = Some(damaged.clone());
+    }
+    *st.doc_mut() = std::sync::Arc::new(doc);
+    let ctx = app.ctx().clone();
+    let _ = crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({}));
+    assert!(app.ui.transform.as_ref().is_none_or(|t| t.session.warp().is_none()), "Warp does not open");
+    commit(&mut app);
+    assert_eq!(text(&app).warp, Some(damaged));
 }
 
 #[test]

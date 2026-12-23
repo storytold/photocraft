@@ -1483,7 +1483,9 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
         (Some(w), _) => Some(
             // A Cylinder has its seven values in place of the bend (measured, #28577).
             match w.values.as_slice() {
-                [] => Descriptor::new("warp").with("warpStyle", enumv("warpStyle", &w.style)).with("warpValue", D::Double(f64::from(w.value))),
+                values if values.is_empty() || !crate::warp::is_cylinder(w) => {
+                    Descriptor::new("warp").with("warpStyle", enumv("warpStyle", &w.style)).with("warpValue", D::Double(f64::from(w.value)))
+                }
                 values => Descriptor::new("warp")
                     .with("warpStyle", enumv("warpStyle", &w.style))
                     .with("warpValues", D::List(values.iter().copied().map(D::Double).collect())),

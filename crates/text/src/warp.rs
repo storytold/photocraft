@@ -98,6 +98,16 @@ fn cylinder(w: &TextWarp, bounds: [f64; 4]) -> Option<BoxWarp> {
     BoxWarp::cylinder(&w.values, bounds)
 }
 
+/// Where the Cylinder `c` puts the text-space point `(x, y)`. Its lines from the top edge to the bottom one are
+/// straight, so ink above or below the text box (a baseline shift, tall marks) goes on along them: the mesh
+/// alone would flatten it onto the edge. Past the sides it stays on the silhouettes.
+fn on_cylinder(c: &BoxWarp, x: f64, y: f64) -> (f64, f64) {
+    let [_, y0, _, y1] = c.bounds;
+    let (top, bottom) = (c.map(x, y0), c.map(x, y1));
+    let t = (y - y0) / (y1 - y0);
+    (top.0 + (bottom.0 - top.0) * t, top.1 + (bottom.1 - top.1) * t)
+}
+
 /// Whether `t` is drawn deformed (set on a path, or warped), so its glyphs leave its laid-out lines.
 pub fn deforms(t: &photocraft_doc::TextLayer) -> bool {
     Warp::on_path(&t.shape).is_some() || t.warp.as_ref().is_some_and(|w| Warp::new(w, [0.0, 0.0, 1.0, 1.0]).is_some())
@@ -561,7 +571,7 @@ impl Warp {
     pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
         match &self.0 {
             Kind::Style(s) => s.apply(x, y),
-            Kind::Cylinder(c) => c.map(x, y),
+            Kind::Cylinder(c) => on_cylinder(c, x, y),
             Kind::Path(p) => p.apply(x, y),
         }
     }
@@ -588,7 +598,7 @@ impl Warp {
     pub fn apply_on_line(&self, x: f64, y: f64, baseline: f64) -> (f64, f64) {
         match &self.0 {
             Kind::Style(s) => s.apply(x, y),
-            Kind::Cylinder(c) => c.map(x, y),
+            Kind::Cylinder(c) => on_cylinder(c, x, y),
             Kind::Path(p) => p.apply_on_line(x, y, baseline),
         }
     }
