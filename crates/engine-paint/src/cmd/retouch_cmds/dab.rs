@@ -1288,8 +1288,8 @@ impl LiveDab {
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// The position and pressure of `pts` are used, and - for a Dodge or Burn stroke with Airbrush
-    /// build-up on (#12682, #12665) or Smudge with Spacing off (#23527) - their times; no stroke
-    /// takes the tilt or rotation.
+    /// build-up on (#12682, #12665) or Smudge with Spacing off (#23527) - their times. Color
+    /// Replacement also takes the tilt, as its commit does; no other stroke does, and none the rotation.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1301,12 +1301,16 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
+        // Color Replacement's commit reads the tilt of its points, so its preview keeps it too.
+        let keeps_tilt = self.cmd == "paint.colorReplacement";
         // Keep each point's time only for commands that parse times (`self.timed`), so live
         // previews and commits agree for every `LiveDab` caller (#12682, #23527).
         let pts: Vec<_> = pts
             .iter()
             .map(|q| StrokePoint {
                 pressure_present: q.pressure_present,
+                tilt_x: if keeps_tilt { q.tilt_x } else { 0.0 },
+                tilt_y: if keeps_tilt { q.tilt_y } else { 0.0 },
                 time: if self.timed { q.time } else { 0.0 },
                 ..StrokePoint::new(q.x, q.y, q.pressure)
             })

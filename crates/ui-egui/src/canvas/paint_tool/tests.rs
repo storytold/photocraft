@@ -386,8 +386,7 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     app.run("file.new", json!({"width": 4097, "height": 90, "background": "transparent"})).unwrap();
     // Smoothing off: the default 10 % lag (measured, #11888) on wall-clock times would leave the
     // preview's tail anywhere short of the release, so the comparison below couldn't hold.
-    let tilt =
-        json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}}});
+    let tilt = json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}});
     app.run("tools.setBrush", json!({ "brush": tilt })).unwrap();
     app.ui.tool = Tool::Brush;
     let mut seen = composite_revision(&mut app, &ctx, 0, None);
@@ -404,8 +403,8 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     assert!(redrawn_since(&mut app, &ctx, seen).is_some(), "the commit redraws only the stroke");
     let doc = app.session.documents()[0].doc.clone();
     let (a, b) = (doc.layers[0].surface().unwrap(), shown.layers[0].surface().unwrap());
-    // 60° tilt shrinks the dab well below 30 px: the preview shows that size, as committed.
-    assert!(a.rgba(500, 45)[3] > 0.5 && a.rgba(500, 45 + 12)[3] == 0.0);
+    // A 60° tilt stretches the 30 px dab to 70 px in height: the preview shows all of it, as committed.
+    assert!(a.rgba(500, 45 - 30)[3] > 0.5 && a.rgba(500, 45 + 30)[3] > 0.5 && a.rgba(500, 45 + 38)[3] == 0.0);
     assert!((0..90).all(|y| (0..700).all(|x| a.rgba(x, y) == b.rgba(x, y))), "commit matches the preview");
 }
 
