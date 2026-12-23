@@ -805,7 +805,8 @@ pub(crate) fn begin_content_aware(
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let above = Above::new(&doc, id, max_side);
     above.hide_in(&mut pd.layers);
-    let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), super::preview::read_surface(surf, region, max_side));
+    let pixels = super::preview::read_surface(surf, region, max_side, photocraft_compose::cmyk_space(&doc).as_ref());
+    let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
         above: Some(above),

@@ -1498,6 +1498,8 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     assert_eq!(super::channel_target(&app), Some(super::MoveTarget::Mask(id)));
+    // A cut fills the vacated mask samples with the background swatch.
+    app.session.tools.background = [1.0; 4];
     let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
     let move_patch = |app: &mut PhotocraftApp, [x, y]: [f64; 2], [to_x, to_y]: [f64; 2], alt| {
         let st = app.session.active().unwrap();
