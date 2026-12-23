@@ -174,6 +174,7 @@ struct AliasedKey {
     /// The hardness that picks the measured rim (`BrushSettings::pencil_rim_hardness`).
     rim: f32,
     flip: [bool; 2],
+    square: bool,
     format: Option<photocraft_color::PixelFormat>,
 }
 
@@ -202,6 +203,7 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         // Erase to History has the hard rim whatever the tip's hardness, as its command paints.
         rim: if to_history { 1.0 } else { brush.hardness },
         flip: [brush.flip_x, brush.flip_y],
+        square: brush.square,
         format,
     };
     if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
