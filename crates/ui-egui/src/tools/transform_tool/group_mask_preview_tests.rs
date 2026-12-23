@@ -131,6 +131,24 @@ fn nested_groups_and_a_vector_mask_hide_a_styled_layer() {
     }
 }
 
+/// The effects of a masked group follow what its mask leaves of the moving layer: a stroke runs
+/// along the mask's edge, where the finished pixels clipped by the mask would have none.
+#[test]
+fn a_masked_groups_own_effects_follow_the_mask() {
+    for kind in KINDS {
+        for moved in [0.0, 40.0] {
+            let (mut app, id) = document(kind);
+            let around = group(&mut app, |g| g.mask = Some(hiding(Rect::new(if moved > 0.0 { 100 } else { 60 }, 0, 200, 160))));
+            app.session.execute("layer.select", json!({ "layer": around.0 })).unwrap();
+            app.run("layer.layerStyle.stroke", json!({"size": 12, "color": "#ff0000", "position": "outside"})).unwrap();
+            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+            open_box(&mut app);
+            move_box(&mut app, moved, 0.0);
+            compare(&mut app, 1.0, &format!("{kind}, moved by {moved}"));
+        }
+    }
+}
+
 /// A mask that is off hides nothing; switched on while the box is open, it hides again.
 #[test]
 fn a_disabled_mask_hides_nothing_until_it_is_switched_on() {

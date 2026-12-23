@@ -301,19 +301,12 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     }
     // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style or
     // in a clipping group.
-    // A warp held under a box mode moves with the box (#12493).
-    let held = super::held_warp(t, pv).map(|w| {
-        let b = w.bounds;
-        (SessionWarp::new(w, false).mesh, Rect::new(b[0], b[1], b[2], b[3]))
-    });
+    let held = held_map(t, pv);
     let source = composited(app).filter(|_| boxed && pv.styled.is_some() && held.is_none());
-    let (map, textures) = match t.session.warp() {
-        Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
-        // Warp's texels when it made them for an unlinked mask ([`begin::hold_warp`]): the box's leave it to the composite.
-        None if let Some((mesh, frame)) = &held => {
-            (PreviewMap::mesh(mesh, *frame), pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture))
-        }
-        None => {
+    let (map, textures) = match (t.session.warp(), held) {
+        (Some(w), _) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
+        (None, Some(held)) => held,
+        (None, None) => {
             let live = pv.content_aware.as_ref().filter(|_| source.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
@@ -335,6 +328,15 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
+/// The warp held under a box mode, which moves with the box (#12493), and the texels it is drawn with: Warp's when
+/// it made them for a mask that stays in place ([`super::begin::hold_warp`]), as the box's leave it to the composite.
+fn held_map<'a>(t: &FreeTransform, pv: &'a OpenPreview) -> Option<(PreviewMap, &'a PreviewTextures)> {
+    let w = super::held_warp(t, pv)?;
+    let b = w.bounds;
+    let map = PreviewMap::mesh(&SessionWarp::new(w, false).mesh, Rect::new(b[0], b[1], b[2], b[3]));
+    Some((map, pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture)))
+}
+
 /// The layers over the moving one, drawn over its pixels.
 fn show_above(pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) {
     if let Some(above) = &pv.above
@@ -349,8 +351,8 @@ fn show_above(pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) {
 /// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
 /// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
 /// recomposite, except for a layer in a clipping group (#6700) or in a masked group (#27058), which is composited
-/// at that scale as the canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
-/// frame is not part of the picture).
+/// at that scale as the canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a
+/// selection, a path or a frame is not part of the picture).
 pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
     let active = app.session.active().is_some_and(|st| st.doc.id == pv.doc.id);
@@ -381,10 +383,13 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
     // In a masked group, bare pixels would show what the group's mask hides.
     let masked = app.session.active().is_some_and(|st| crate::transform_fx::in_masked_group(&st.doc, LayerId(t.layer)));
-    let clip = if masked { composited(app) } else { ClipSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>) }.filter(|_| boxed);
-    let (map, textures) = match t.session.warp() {
-        Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
-        None => {
+    let held = held_map(t, pv);
+    let clip =
+        if masked { composited(app) } else { ClipSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>) }.filter(|_| boxed && held.is_none());
+    let (map, textures) = match (t.session.warp(), held) {
+        (Some(w), _) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
+        (None, Some(held)) => held,
+        (None, None) => {
             let live = pv.content_aware.as_ref().filter(|_| clip.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }

@@ -2935,6 +2935,9 @@ fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
     assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
     assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
     assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    let shapes = navigator_shapes(&app, &ctx, picture);
+    assert!(matches!(shapes.first(), Some(egui::Shape::Mesh(m)) if m.vertices.len() > 4), "the Navigator draws the held bend");
     enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "Warp mode goes on with the held warp");
     assert!(hidden(&app.transform_preview.as_ref().unwrap().textures), "on Warp's texels, with the mask");

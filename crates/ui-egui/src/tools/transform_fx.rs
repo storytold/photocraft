@@ -156,6 +156,12 @@ pub(crate) fn in_masked_group(doc: &Document, id: LayerId) -> bool {
     groups_around(doc, id).any(|g| g.mask.as_ref().is_some_and(|m| m.enabled) || g.vector_mask.as_ref().is_some_and(|v| v.enabled))
 }
 
+/// Whether layer `id` is in a masked group and a group around it has effects. Those are built from
+/// what the masks leave of the group's content, so the finished pixels can't be clipped instead.
+pub(crate) fn in_styled_masked_group(doc: &Document, id: LayerId) -> bool {
+    in_masked_group(doc, id) && groups_around(doc, id).any(effects::has_effects)
+}
+
 /// Whether a group around layer `id` has a mask, switched on or not: the box then composites the
 /// layer's pixels, so the mask can be switched while the box is open.
 pub(crate) fn in_group_with_mask(doc: &Document, id: LayerId) -> bool {

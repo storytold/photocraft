@@ -1,9 +1,10 @@
 //! Moving content previewed in its place in the layer stack (#17296).
 //!
 //! Most boxes draw the moving pixels as one texture over the document without them, which is what
-//! the commit shows as long as those pixels are drawn over whatever is under them. Two boxes need
+//! the commit shows as long as those pixels are drawn over whatever is under them. Three boxes need
 //! more. A Pass Through group whose children blend with (or adjust) the layers under the group is
-//! no single picture: flattened, it previews isolated. And Content-Aware Scale's result keeps the
+//! no single picture: flattened, it previews isolated. A layer in a masked group with effects
+//! (#27058) changes the shape those effects are built from. And Content-Aware Scale's result keeps the
 //! layer's blend mode, masks, style and the layers over it. For those the document itself is
 //! composited with the content moved, by the compositor that draws the canvas, and drawn over the
 //! canvas through the framework's styled preview, which keeps it until the box or the document
@@ -83,7 +84,8 @@ struct Stack {
 
 /// How the box changes its content.
 enum Change<'a> {
-    /// A Pass Through group moved whole from the box's rectangle to its quad.
+    /// A Pass Through group, or a layer in a masked group with effects, moved whole from the box's
+    /// rectangle to its quad.
     Group { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
     /// Content-Aware Scale's result (`textures`) written over `to`.
     Scaled { textures: &'a PreviewTextures, to: Rect },
@@ -136,7 +138,9 @@ impl<'a> InPlaceSource<'a> {
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
         } else {
-            if !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
+            // A held warp and the selected part of a layer are not moved by the box's map alone.
+            let in_styled_group = pv.moves_whole() && pv.held.is_none() && crate::transform_fx::in_styled_masked_group(&st.doc, id);
+            if !(blends_through(layer, st.doc.mode) || in_styled_group) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
                 return None;
             }
             let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
