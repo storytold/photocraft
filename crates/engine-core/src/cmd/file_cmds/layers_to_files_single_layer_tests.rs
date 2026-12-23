@@ -16,6 +16,8 @@ fn layers_to_files_refuses_a_background_only_document_without_writing() {
 
     let error = s.execute(COMMAND, json!({"dir": dir.path()})).unwrap_err();
     assert_eq!(error.to_string(), MESSAGE);
+    let preview_error = preview_layer_exports(&s.active().unwrap().doc, "doc", "png", true).unwrap_err();
+    assert_eq!(preview_error.to_string(), error.to_string());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -43,5 +45,7 @@ fn layers_to_files_still_exports_a_single_normal_layer_named_background() {
 
     let result = s.execute(COMMAND, json!({"dir": dir.path(), "prefix": "doc"})).unwrap();
     assert_eq!(result["files"].as_array().unwrap().len(), 1);
+    let preview = preview_layer_exports(&s.active().unwrap().doc, "doc", "png", true).unwrap();
+    assert_eq!(preview.files, ["doc_0000_Background.png"]);
     assert!(dir.path().join("doc_0000_Background.png").is_file());
 }

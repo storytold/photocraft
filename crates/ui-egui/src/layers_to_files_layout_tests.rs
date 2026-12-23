@@ -129,6 +129,45 @@ fn layers_to_files_preview_pages_and_recovers_from_an_overlong_prefix() {
 }
 
 #[test]
+fn layers_to_files_requires_a_fresh_preview_after_a_layer_rename() {
+    let mut h = harness();
+    let dialog = open(&mut h, EXPORT);
+    let ctx = h.ctx.clone();
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(dir.path())).unwrap();
+    assert!(painted_text_rect(&h, "_Top.png").is_some());
+    h.state_mut().run("layer.setProps", json!({"name": "Renamed"})).unwrap();
+    let error = crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap_err();
+    assert!(error.contains("Reopen Layers to Files"), "{error}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog).unwrap();
+    let reopened = open(&mut h, EXPORT);
+    assert!(painted_text_rect(&h, "_Renamed.png").is_some());
+    h.state_mut().framework.dialogs.set_json_field(&ctx, reopened, "dir", json!(dir.path())).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, reopened).unwrap();
+    assert!(dir.path().join("l2f-layout_0000_Renamed.png").is_file());
+}
+
+#[test]
+fn layers_to_files_does_not_redirect_an_accepted_run_to_another_document() {
+    let mut h = harness();
+    let dialog = open(&mut h, EXPORT);
+    let ctx = h.ctx.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let app = h.state_mut();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(dir.path())).unwrap();
+    // Accept the held Run, then switch documents before the host consumes the queued result.
+    assert!(!app.framework.dialogs.confirm_by_id(&ctx, dialog));
+    crate::dialogs::params::take(app, &ctx);
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, dialog));
+    app.run("file.new", json!({"width": 32, "height": 32, "name": "Other"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Other layer"})).unwrap();
+    crate::dialogs::params::take(app, &ctx);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn file_type_and_its_options_sit_in_a_framed_group_above_the_help_text() {
     let mut h = harness();
     let dialog = open(&mut h, EXPORT);

@@ -21,6 +21,13 @@ pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
     doc.layers.len() == 1 && doc.background().is_some()
 }
 
+fn check_layer_export_source(doc: &Document) -> Result<()> {
+    if layers_to_files_needs_more_layers(doc) {
+        return Err(EngineError::Other("Layers to Files needs a document with multiple layers.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
     // The destination (#13969), before the first write: empty asks for one (the files would land
@@ -94,9 +101,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     let icc = super::save::tiff_bool_param(p, "iccProfile", cmd)?;
     save.embed_icc = icc;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if layers_to_files_needs_more_layers(&d.doc) {
-        return Err(EngineError::Other("Layers to Files needs a document with multiple layers.".into()));
-    }
+    check_layer_export_source(&d.doc)?;
     let mut doc = d.doc.clone();
     if icc == Some(true) && doc.icc_profile.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         // Only the exported copy gains a tag; the open document remains untagged.
@@ -167,6 +172,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
 /// Preview names and omissions without rendering pixels, encoding or accessing the destination.
 pub fn preview_layer_exports(doc: &Document, prefix: &str, format: &str, visible_only: bool) -> Result<LayerExportReport> {
     let format = layer_export_format(format)?;
+    check_layer_export_source(doc)?;
     layer_export_plan(doc, prefix, &format, visible_only).map(|(_, report)| report)
 }
 
