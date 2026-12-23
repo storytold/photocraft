@@ -77,6 +77,42 @@ fn a_partial_switch_patch_uses_the_destination_stroke_and_rejection_changes_neit
 }
 
 #[test]
+fn picker_cancel_and_tool_less_stroke_patch_share_one_control_drain() {
+    let mut app = app();
+    select(&mut app, Tool::EllipseShape);
+    set(&mut app, json!({"shapeStroke": {"width": 4, "opacity": 1.0}}));
+    select(&mut app, Tool::Pen);
+    set(&mut app, json!({"shapeStroke": {"width": 6, "cap": "round", "opacity": 0.75}}));
+    select(&mut app, Tool::EllipseShape);
+    let opened = testing::control(&mut app, "ui.dialog.open", json!({"kind": "colorPicker", "target": "foreground"}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    testing::frame(&mut app);
+    testing::frame(&mut app);
+    assert_eq!(app.ui.tool, Tool::Eyedropper);
+    assert_eq!(app.ui.tool_options.stroke_width, 6.0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    let (cancel, cancelled) = crate::control::ControlRequest::new("ui.dialog.cancel", json!({"dialog": opened["result"]["dialog"]}));
+    let (patch, patched) = crate::control::ControlRequest::new("ui.set", json!({"shapeStroke": {"opacity": 0.5}}));
+    tx.send(cancel).unwrap();
+    tx.send(patch).unwrap();
+    let ctx = app.ctx().clone();
+    app.drain_control(&ctx);
+    assert_eq!(cancelled.try_recv().unwrap()["ok"], true);
+    assert_eq!(patched.try_recv().unwrap()["ok"], true);
+    assert_eq!(app.ui.tool, Tool::EllipseShape);
+    assert_eq!(app.ui.tool_options.stroke_width, 4.0);
+    assert_eq!(app.ui.tool_options.shape_stroke.opacity, 0.5);
+    app.sync_views();
+    assert_eq!(app.ui.tool_options.stroke_width, 4.0);
+    assert_eq!(app.ui.tool_options.shape_stroke.opacity, 0.5);
+    select(&mut app, Tool::Pen);
+    assert_eq!(app.ui.tool_options.stroke_width, 6.0);
+    assert_eq!(app.ui.tool_options.shape_stroke.cap, LineCap::Round);
+    assert_eq!(app.ui.tool_options.shape_stroke.opacity, 0.75);
+}
+
+#[test]
 fn explicit_default_no_color_survives_first_pair_selection_and_restart() {
     for paint_actor in [false, true] {
         let mut first = app();
