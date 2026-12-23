@@ -23,12 +23,88 @@ fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
     app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
 }
 
+/// The user applies the box (Enter, a double-click, the options bar, the Contextual Task Bar, a click that applies
+/// it): as [`commit`], but a box that would turn the one live shape it moves into a regular path asks first
+/// (#25350). What applies the box on its way to something else (another tool, layer or document, a save, a new
+/// layer) needs it settled at once and calls [`commit`]: not measured in the reference, so it does not ask.
+pub fn apply_box(app: &mut PhotocraftApp) {
+    if let Some((layer, session)) = distorted_live_shape(app)
+        && crate::dialogs::live_shape_prompt::ask_transform(app, layer, session)
+    {
+        return;
+    }
+    commit(app);
+}
+
+/// How far, in pixels, the corners may be off a parallelogram and still count as one for the live shape question.
+/// `edit.transform` keeps a shape live only for an exact one, however large the box: this leaves room for the float
+/// noise of turning a box, and any drag of a corner is far above it.
+const PARALLELOGRAM_NOISE: f64 = 1e-6;
+
+/// The layer and session id of an open box that distorts one live shape layer: its corners are no longer a
+/// parallelogram, which the shape's parameters can't describe. A move, scale, rotation or skew is not that, and Warp,
+/// a box over several layers, a mask, a path and a selection were not measured: they apply as before.
+fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
+    let t = app.ui.transform.as_ref()?;
+    if !t.layers.is_empty() || t.selection || t.path.is_some() || t.target.is_some() || t.content_aware.is_some() {
+        return None;
+    }
+    let warps = t.session.warp().is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
+    if warps || t.untouched() || committing(app).is_some() || transform_document(app) != app.active_doc_id().ok() {
+        return None;
+    }
+    let r = t.session.rect();
+    // The corners as the commit sends them.
+    let quad = t.session.quad().map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
+    let [a, b, c, d] = quad.map(|[x, y]| Point::new(x, y).to_vec2());
+    if (a + c - b - d).hypot() <= PARALLELOGRAM_NOISE {
+        return None;
+    }
+    // A box the engine can't map (three corners in line, a frame without an area) is refused by the commit: asking
+    // first would offer a Yes that can only fail.
+    photocraft_algo::transform::Homography::rect_to_quad([r.x0, r.y0, r.x1, r.y1], quad)?.inverse()?;
+    Some((t.layer, t.id))
+}
+
+/// The live shape question's answer for the box of `session`: Yes applies it, No ends it as Esc does. A box that ended
+/// or was applied meanwhile is left alone. `true` when the transform was applied, or is being applied.
+pub(crate) fn answer_live_shape(app: &mut PhotocraftApp, session: u64, yes: bool) -> bool {
+    if app.ui.transform.as_ref().is_none_or(|t| t.id != session) {
+        return false;
+    }
+    if !yes {
+        cancel(app);
+        return false;
+    }
+    // Another document became active since the last frame, where `commit` would drop the box.
+    let home = transform_document(app);
+    if home != app.active_doc_id().ok() {
+        return commit_in_home(app, home);
+    }
+    commit(app);
+    app.ui.transform.is_none() || committing(app).is_some()
+}
+
+/// Whether the open box has to wait for the prompt that is open: Free Transform Points on a layer's path may have
+/// to ask the live-shape question, which can't open over another one (a file just opened may ask its own). Left by
+/// a switch, the box waits for that answer instead of being refused and dropped (#16902).
+fn waits_for_prompt(app: &PhotocraftApp) -> bool {
+    let path = app.ui.transform.as_ref().and_then(|t| t.path.as_ref());
+    path.is_some_and(|p| crate::vector_ui::free_transform_point_anchors(p).is_some() && layer_path_target(p).is_some())
+        && crate::dialogs::alerts::prompt_open(app)
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
     }
     let document = app.transform_preview.as_ref().map(|pv| pv.doc.id);
     if document.is_some_and(|id| app.session.active().is_none_or(|st| st.doc.id != id)) {
+        if waits_for_prompt(app) {
+            app.ui.status = tl!("Answer the open question first.").into();
+            app.ui.status_error = true;
+            return;
+        }
         cancel(app);
         return;
     }
@@ -130,6 +206,19 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
+        // Free Transform Points on a live shape's path turns it into a regular path: the same
+        // question Direct Selection's drags ask first (#16902). Its Yes runs this transform; its No
+        // changes nothing. The box closes either way. Another question already open means this one
+        // can't be asked: the box stays, so the transform isn't dropped unasked.
+        if crate::vector_ui::free_transform_point_anchors(&p).is_some()
+            && let Some(layer) = layer_path_target(&p)
+            && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+        {
+            if asked.is_err() {
+                keep_open(app, t, preview, tl!("Answer the open question first.").into());
+            }
+            return;
+        }
         if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }
@@ -176,6 +265,49 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
     }
+}
+
+/// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
+/// Direct Selection's selected anchors, the preset turns only them, about the centre of the frame
+/// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
+/// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
+/// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
+pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    preset_for_command(id)?;
+    if app.ui.transform.is_some() || !crate::vector_ui::free_transform_points(app) {
+        return None;
+    }
+    let (mut p, path) = crate::vector_ui::free_transform_path(app)?;
+    let (x0, y0, x1, y1) = crate::vector_ui::free_transform_point_bounds(&p, &path)?;
+    let (sx, sy) = (x0 + x1, y0 + y1);
+    let (cx, cy) = (sx / 2.0, sy / 2.0);
+    // The engine's Rotate and Flip maps (`transform_preset`), about the anchors' frame.
+    let m: [f64; 6] = match id {
+        "edit.transform.rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
+        "edit.transform.rotate90Cw" => [0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx],
+        "edit.transform.rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy],
+        "edit.transform.flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
+        _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
+    };
+    p["matrix"] = json!(m);
+    if let Some(layer) = layer_path_target(&p)
+        && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+    {
+        // The question's id, as the other menu items that open a question reply; another open
+        // question means this one was not asked, and nothing moved.
+        return Some(asked.map(crate::menus::dialog_reply).map_err(|_| tl!("Answer the open question first.").to_owned()));
+    }
+    Some(app.run("path.transform", p))
+}
+
+/// The layer whose own path `path.transform`'s `params` name: a shape layer's path or a vector mask,
+/// not a Type Path. The live-shape question asks only about a live shape layer
+/// (`live_shape_prompt::ask_edit`).
+fn layer_path_target(params: &serde_json::Value) -> Option<u64> {
+    if params.get("name").and_then(serde_json::Value::as_str) != Some("layer") || params.get("typePath").is_some() {
+        return None;
+    }
+    params.get("layer").and_then(serde_json::Value::as_u64)
 }
 
 /// Whether an untouched box of `t` still adds a step when applied: Free Transform's box on one smart object, as the
@@ -229,7 +361,7 @@ pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
     let at = [at.x, at.y];
     let Some(t) = app.ui.transform.as_ref() else { return };
     if on_pasteboard(app, at) || on_other_layer(app, t, at) {
-        commit(app);
+        apply_box(app);
     }
 }
 
@@ -240,7 +372,7 @@ pub fn apply_far_press(app: &mut PhotocraftApp, at: Point) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
     if layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none()) {
-        commit(app);
+        apply_box(app);
     } else {
         apply_click(app, at);
     }
@@ -346,6 +478,11 @@ pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
 /// An interactive Save commits the visible box before reading pixels. An automation
 /// caller can commit explicitly before saving; its authorization covers one command.
 pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Result<Option<JobId>, String> {
+    // The live-shape question holds a transform the file would miss (#16902): Save waits for the answer.
+    let unanswered = |app: &PhotocraftApp| crate::dialogs::live_shape_prompt::open_question(app).map(|_| tl!("Answer the open question first.").to_owned());
+    if let Some(why) = unanswered(app) {
+        return Err(why);
+    }
     if transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
         return Ok(None);
     }
@@ -362,7 +499,8 @@ pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Re
     if app.ui.transform.is_some() {
         return Err(if app.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { app.ui.status.clone() });
     }
-    Ok(None)
+    // The commit asked the question instead of transforming.
+    unanswered(app).map_or(Ok(None), Err)
 }
 
 pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
@@ -454,11 +592,19 @@ fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPrev
 /// each pointer event, so a press with a tool chosen just before it (`ui.pointer`'s `tool`) goes to
 /// that tool.
 pub fn end_if_left(app: &mut PhotocraftApp) {
+    end_left_box(app);
+    crate::dialogs::live_shape_prompt::close_if_box_ended(app);
+}
+
+fn end_left_box(app: &mut PhotocraftApp) {
     let Some(t) = &app.ui.transform else { return };
     if committing(app).is_some() {
         return;
     }
     let Some(st) = app.session.active() else { return cancel(app) };
+    if waits_for_prompt(app) {
+        return;
+    }
 
     let layer = LayerId(t.layer);
     let made = t.made;
@@ -493,21 +639,26 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// Another document became active while the box was open (a tab, File › New or Open, a dropped
 /// file): the box applies in its own document, as switching tools does, so a placed file stays
 /// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
-/// A commit still running in the background ends the session when it lands (`on_job_event`).
-fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
-    let Some(t) = &app.ui.transform else { return };
+/// A commit still running in the background ends the session when it lands (`on_job_event`). `true` when the box was
+/// applied, or is being applied.
+fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) -> bool {
+    let Some(t) = &app.ui.transform else { return false };
     let current = app.session.active_index();
     let index = home.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id));
     let intact = index
         .and_then(|i| app.session.documents().get(i))
         .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
-    let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    let Some(index) = index.filter(|_| intact) else {
+        cancel(app);
+        return false;
+    };
     // The commit's view sync sees the box's document become active again. The user did not switch
     // to it, so what a switch resets (Crop's Fill, #10894) stays as the user's document had it.
     let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
     app.session.set_active(index);
     commit(app);
-    if app.ui.transform.is_some() && committing(app).is_none() {
+    let applied = app.ui.transform.is_none() || committing(app).is_some();
+    if !applied {
         cancel(app);
     }
     if let Some(current) = current {
@@ -515,6 +666,7 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
         app.ui.tool_options.crop.fill = fill;
         app.path_document = viewed;
     }
+    applied
 }
 
 /// Another tool picked, or (outside Transform Selection) another layer selected or the selected
@@ -847,6 +999,10 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "live_shape_question_tests.rs"]
+mod live_shape_question_tests;
 
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]

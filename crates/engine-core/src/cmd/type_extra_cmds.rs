@@ -57,51 +57,161 @@ fn has_text(s: &Session) -> std::result::Result<(), String> {
     active_text(s).map(|_| ())
 }
 
-fn has_point_text(s: &Session) -> std::result::Result<(), String> {
-    match active_text(s)?.shape {
-        TextShape::Point => Ok(()),
-        TextShape::Box { .. } => Err("the type layer is already paragraph text".into()),
-        TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
+/// Why a type layer of this shape cannot become paragraph text, if it cannot.
+fn paragraph_refusal(shape: &TextShape) -> Option<&'static str> {
+    match shape {
+        TextShape::Point => None,
+        TextShape::Box { .. } => Some("the type layer is already paragraph text"),
+        TextShape::Path { .. } | TextShape::Area { .. } => Some("release the type layer from its path first"),
     }
 }
 
-fn has_box_text(s: &Session) -> std::result::Result<(), String> {
-    match active_text(s)?.shape {
-        TextShape::Box { .. } => Ok(()),
-        TextShape::Point => Err("the type layer is already point text".into()),
-        TextShape::Path { .. } => Err("the type layer is path text".into()),
-        TextShape::Area { .. } => Err("the type layer is area type; release it from its path first".into()),
+/// Why a type layer of this shape cannot become point text, if it cannot.
+fn point_refusal(shape: &TextShape) -> Option<&'static str> {
+    match shape {
+        TextShape::Box { .. } => None,
+        TextShape::Point => Some("the type layer is already point text"),
+        TextShape::Path { .. } => Some("the type layer is path text"),
+        TextShape::Area { .. } => Some("the type layer is area type; release it from its path first"),
+    }
+}
+
+/// The type layers a convert command changes (#27881): the one `"layer"` names, else every selected
+/// type layer whose shape `refusal` lets through. Selected layers of other kinds are left alone.
+fn convert_targets(s: &Session, p: &Value, refusal: impl Fn(&TextShape) -> Option<&'static str>) -> std::result::Result<Vec<LayerId>, String> {
+    let d = s.active().ok_or("no document open")?;
+    let named = explicit_layer(s, p).map_err(|e| e.to_string())?;
+    if let Some(id) = named.filter(|id| d.doc.layer(*id).is_none()) {
+        return Err(format!("no such layer {}", id.0));
+    }
+    let ids = named.map_or_else(|| d.selected_layers().to_vec(), |id| vec![id]);
+    let mut why = if named.is_some() { "the named layer is not a type layer" } else { "no type layer is selected" };
+    let mut targets = Vec::new();
+    for id in ids {
+        let Some(LayerContent::Text(t)) = d.doc.layer(id).map(|l| &l.content) else { continue };
+        match refusal(&t.shape) {
+            None => targets.push(id),
+            Some(reason) => why = reason,
+        }
+    }
+    if targets.is_empty() { Err(why.into()) } else { Ok(targets) }
+}
+
+/// Create Work Path takes the outlines of one type layer: with several selected it is unavailable,
+/// as in the reference application (#27881).
+fn work_path_target(s: &Session, p: &Value) -> std::result::Result<LayerId, String> {
+    match convert_targets(s, p, |_| None)?.as_slice() {
+        [id] => Ok(*id),
+        _ => Err("select only one type layer".into()),
+    }
+}
+
+/// Whether Convert Point and Paragraph Text turns point text into paragraph text now (`Some(true)`)
+/// or paragraph text into point text (`Some(false)`). The active layer decides; when it is neither,
+/// the lowest selected layer that is. `None` with no such layer selected.
+pub fn converts_to_paragraph(s: &Session) -> Option<bool> {
+    toggles_to_paragraph(s, &Value::Null).ok()
+}
+
+fn toggles_to_paragraph(s: &Session, p: &Value) -> std::result::Result<bool, String> {
+    let ids = convert_targets(s, p, |shape| point_refusal(shape).and(paragraph_refusal(shape)))?;
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
+    match id.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) => Ok(t.shape == TextShape::Point),
+        _ => Err("no type layer is selected".into()),
+    }
+}
+
+/// The paragraph layers `type.convertToPointText`, or `type.togglePointParagraph` when it goes that
+/// way, turns into point text with these params.
+pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
+    if id == "type.togglePointParagraph" && toggles_to_paragraph(s, p) != Ok(false) {
+        return Vec::new();
+    }
+    convert_targets(s, p, point_refusal).unwrap_or_default()
+}
+
+/// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
+/// while it is one of several selected ones (#27881).
+pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    p.get("layer").filter(|l| !l.is_null())?;
+    match id {
+        "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
+        "type.convertToShape" | "type.rasterizeTypeLayer" => Some(convert_targets(s, p, |_| None).map(|_| ())),
+        "type.convertToParagraphText" => Some(convert_targets(s, p, paragraph_refusal).map(|_| ())),
+        "type.convertToPointText" => Some(convert_targets(s, p, point_refusal).map(|_| ())),
+        "type.togglePointParagraph" => Some(toggles_to_paragraph(s, p).map(|_| ())),
+        _ => None,
     }
 }
 
 // ---------- helpers ----------
+
+/// What decides whether a type layer's name follows an edit of its text.
+struct Naming {
+    typed: Option<String>,
+    /// The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
+    provisional: bool,
+    given: Option<String>,
+}
+
+impl Naming {
+    fn of(s: &Session, id: LayerId) -> Self {
+        Self {
+            typed: typed_name(s, id),
+            provisional: s.active().is_some_and(|d| d.provisional_names.contains(&id)),
+            given: s.active().and_then(|d| d.provisional_given.get(&id)).cloned(),
+        }
+    }
+}
+
+/// Edits one type layer inside a history step and re-renders it.
+fn edit_text<R>(doc: &mut Document, id: LayerId, naming: &Naming, f: impl FnOnce(&mut TextLayer, f32) -> Result<R>) -> Result<R> {
+    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+    let typed = naming.typed.as_deref();
+    let auto_named = !naming.provisional && (is_auto_named(l, typed) || is_restored_provisional(l, naming.given.as_deref(), typed));
+    let LayerContent::Text(t) = &mut l.content else {
+        return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
+    };
+    // Only a text change renames: a style or layout edit keeps a copy's "Title copy" (#9023).
+    let old_text = auto_named.then(|| t.text.clone());
+    let r = f(t, dpi)?;
+    refresh_at(dpi, format, t);
+    let name = old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text));
+    if let Some(n) = name {
+        l.name = n;
+    }
+    Ok(r)
+}
 
 /// Edits a type layer as one history step and re-renders it. `f` gets the document's resolution
 /// (dpi).
 pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut TextLayer, f32) -> Result<R>) -> Result<R> {
     let id = layer_param(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
-    let typed = typed_name(s, id);
-    // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
-    let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
-    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
-    s.edit(label, |doc, _| {
-        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
-        let LayerContent::Text(t) = &mut l.content else {
-            return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
-        };
-        // Only a text change renames: a style or layout edit keeps a copy's "Title copy" (#9023).
-        let old_text = auto_named.then(|| t.text.clone());
-        let r = f(t, dpi)?;
-        refresh_at(dpi, format, t);
-        let name = old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text));
-        if let Some(n) = name {
-            l.name = n;
-        }
-        Ok(r)
-    })
+    let naming = Naming::of(s, id);
+    s.edit(label, |doc, _| edit_text(doc, id, &naming, f))
+}
+
+/// [`with_text`] over several type layers as one history step: all of them change or none does.
+fn with_texts<R>(s: &mut Session, ids: &[LayerId], label: &str, f: impl Fn(&mut TextLayer, f32) -> Result<R>) -> Result<Vec<R>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    for id in ids {
+        check_text_unlocked(doc, *id)?;
+    }
+    let naming: Vec<Naming> = ids.iter().map(|id| Naming::of(s, *id)).collect();
+    s.edit(label, |doc, _| ids.iter().zip(&naming).map(|(id, naming)| edit_text(doc, *id, naming, &f)).collect())
+}
+
+/// The layer a convert result names first: the active one when it was converted, else the lowest.
+fn lead_index(s: &Session, ids: &[LayerId]) -> usize {
+    s.active().and_then(|d| d.active_layer).and_then(|active| ids.iter().position(|id| *id == active)).unwrap_or(0)
+}
+
+fn id_list(ids: &[LayerId]) -> Vec<u64> {
+    ids.iter().map(|id| id.0).collect()
 }
 
 fn layout(doc: &Document, t: &TextLayer) -> photocraft_text::TextLayout {
@@ -206,7 +316,8 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
 }
 
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
-    let r = with_text(s, p, "Convert to Paragraph Text", |t, dpi| {
+    let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| {
         let l = layout_at(dpi, t);
         let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
         let paragraphs = t.paragraph_runs();
@@ -274,11 +385,12 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
         t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
         Ok(json!([x, y, width, height]))
     })?;
-    Ok(json!({"box": r}))
+    Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 
 fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let r = with_text(s, p, "Convert to Point Text", |t, dpi| {
+    let ids = convert_targets(s, p, point_refusal).map_err(EngineError::Other)?;
+    let counts = with_texts(s, &ids, "Convert to Point Text", |t, dpi| {
         let TextShape::Box { x, y, width, height } = t.shape else { return Err(EngineError::Other("already point text".into())) };
         let l = layout_at(dpi, t);
         // Vertical type: columns run along the box height.
@@ -328,27 +440,13 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));
         Ok((breaks.len(), dropped))
     })?;
-    Ok(json!({"inserted": r.0, "dropped": r.1}))
-}
-
-fn has_point_or_box_text(s: &Session) -> std::result::Result<(), String> {
-    match active_text(s)?.shape {
-        TextShape::Point | TextShape::Box { .. } => Ok(()),
-        TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
-    }
+    let (inserted, dropped) = counts.iter().fold((0, 0), |(a, b), (inserted, dropped)| (a + inserted, b + dropped));
+    Ok(json!({"inserted": inserted, "dropped": dropped, "layers": id_list(&ids)}))
 }
 
 /// Point text to paragraph text and paragraph text to point text, so one key does both (#11645).
 fn toggle_point_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    match d.doc.layer(id).map(|l| &l.content) {
-        Some(LayerContent::Text(t)) if t.shape == TextShape::Point => to_paragraph(s, p),
-        Some(LayerContent::Text(t)) if matches!(t.shape, TextShape::Box { .. }) => to_point(s, p),
-        Some(LayerContent::Text(_)) => Err(EngineError::Other("release the type layer from its path first".into())),
-        None => Err(EngineError::NoLayer(id)),
-        Some(_) => Err(EngineError::Other("the layer is not a type layer".into())),
-    }
+    if toggles_to_paragraph(s, p).map_err(EngineError::Other)? { to_paragraph(s, p) } else { to_point(s, p) }
 }
 
 // ---------- outlines → paths ----------
@@ -429,7 +527,7 @@ pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
 }
 
 fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let id = work_path_target(s, p).map_err(EngineError::Other)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let Some(LayerContent::Text(t)) = d.doc.layer(id).map(|l| &l.content) else { return Err(EngineError::Other("not a type layer".into())) };
     let path = text_path(&d.doc, t);
@@ -441,21 +539,30 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"subpaths": n}))
 }
 
+fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    crate::type_cmds::rasterize_type_layers(s, &ids)?;
+    Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids)}))
+}
+
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let LayerContent::Text(t) = &l.content else { return Err(EngineError::Other("not a type layer".into())) };
-        let color = t.char_runs().first().map_or(t.color, |r| r.style.color);
-        let mut sh = ShapeLayer { path: text_path(&snapshot, t), fill: Some(Fill::Solid(color)), ..Default::default() };
-        crate::vector_cmds::refresh_shape(&snapshot, &mut sh);
-        let n = sh.path.subpaths.len();
-        l.content = LayerContent::Shape(sh);
-        l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        let mut n = 0;
+        for &id in &ids {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &l.content else { return Err(EngineError::Other("not a type layer".into())) };
+            let color = t.char_runs().first().map_or(t.color, |r| r.style.color);
+            let mut sh = ShapeLayer { path: text_path(&snapshot, t), fill: Some(Fill::Solid(color)), ..Default::default() };
+            crate::vector_cmds::refresh_shape(&snapshot, &mut sh);
+            n += sh.path.subpaths.len();
+            l.content = LayerContent::Shape(sh);
+            l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        }
         Ok(n)
     })?;
-    Ok(json!({"layer": id.0, "subpaths": n}))
+    Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids), "subpaths": n}))
 }
 
 // ---------- type on a path ----------
@@ -1698,6 +1805,7 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     const LP: &str = r##"{"layer":id?}"##;
+    const CP: &str = r##"{"layer":id?} (no layer: every selected type layer it applies to)"##;
     const FP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the setting applies to the whole layer)}"##;
     const NP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all)}"##;
     const OT: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative),"range":[startChar,endChar]? (single layer; default all)}"##;
@@ -1796,12 +1904,26 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             NumeralsStyle::TabularOldstyle
         )),
-        spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, has_text, create_work_path),
-        spec!("type.convertToShape", "Convert to Shape", &["Type"], LP, has_text, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, has_text, |s, p| s.execute("type.rasterize", p.clone())),
-        spec!("type.convertToParagraphText", "Convert to Paragraph Text", &["Type"], LP, has_point_text, to_paragraph),
-        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], LP, has_box_text, to_point),
-        spec!("type.togglePointParagraph", "Toggle Point/Paragraph Text", &[], LP, has_point_or_box_text, toggle_point_paragraph),
+        spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
+        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, has_format_target, convert_to_shape),
+        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, rasterize_type_layer),
+        spec!(
+            "type.convertToParagraphText",
+            "Convert to Paragraph Text",
+            &["Type"],
+            CP,
+            |s| convert_targets(s, &Value::Null, paragraph_refusal).map(|_| ()),
+            to_paragraph
+        ),
+        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| convert_targets(s, &Value::Null, point_refusal).map(|_| ()), to_point),
+        spec!(
+            "type.togglePointParagraph",
+            "Toggle Point/Paragraph Text",
+            &[],
+            CP,
+            |s| toggles_to_paragraph(s, &Value::Null).map(|_| ()),
+            toggle_point_paragraph
+        ),
         spec!(
             "type.warpText",
             "Warp Text…",
@@ -1876,6 +1998,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_selected_layers_tests.rs"]
+mod type_convert_selected_layers_tests;
 
 #[cfg(test)]
 #[path = "type_convert_point_wrap_tests.rs"]

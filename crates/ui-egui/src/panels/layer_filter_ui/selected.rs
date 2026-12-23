@@ -1,7 +1,7 @@
 //! #10882: the Layers panel filter's Selected type, and Select › Isolate Layers, which is that type, as in the
 //! reference application. Selected lists the layers selected when it was picked, each without the groups and
 //! artboards that hold them: a snapshot, so a click on one listed row or a layer added to the selection later doesn't
-//! change the list, and picking the type again takes a new one. With nothing selected nothing is listed ("No layers
+//! change the list; a layer made meanwhile joins it (#27799), and picking the type again takes a new one. With nothing selected nothing is listed ("No layers
 //! match the filter."). The set is the active document's `DocState::isolated_layers`, which `select.isolateLayers`
 //! takes and drops; Isolate Layers is the filter's Selected type with the switch on (#18186, [`isolating`]), the panel's
 //! filter and that set kept in step here ([`sync`] when the type or the switch changes, [`follow`] when the command

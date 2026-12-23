@@ -274,7 +274,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // even if the pointer and document revision have not changed (#25469).
                 app.ui.tool == Tool::Move && app.ui.transform.is_some(),
             );
-            version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
+            // A drag that carries a colour sampler moves its row without a document edit.
+            let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
+            version(app, (pointer, sample, crop, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
@@ -292,14 +294,21 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
-                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
-                crate::layer_props_ui::changed_type_box_key(app),
+                // Over several layers they follow the box, also while it is dragged (#19064).
+                app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
+                // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
+                // a pixel layer's or smart object's as it is dragged (#17888).
+                crate::layer_props_ui::changed_box_key(app),
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
             ),
         ),
-        // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
-        "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
+        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
+        // from the library's patterns.
+        "brushSettings" => {
+            let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
+            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+        }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
@@ -727,6 +736,9 @@ mod tests {
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.fill_opacity = 50.0), ["optionsBar"], "a tool option a key sets");
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
+        app.ui.tool = Tool::Eraser;
+        let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
+        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,

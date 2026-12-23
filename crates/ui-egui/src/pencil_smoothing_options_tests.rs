@@ -82,6 +82,35 @@ fn the_options_are_the_pencils_own() {
     assert_eq!(h.state().session.tools.brush.smoothing.pulled_string, !before, "the Pencil's back");
 }
 
+/// #13163: Pulled String Mode never catches up, so it greys the two catch-up options; they keep their values.
+#[test]
+fn pulled_string_mode_greys_the_catch_up_options() {
+    let mut h = bar();
+    let s = &mut h.state_mut().session.tools.brush.smoothing;
+    (s.enabled, s.amount, s.pulled_string, s.catch_up, s.catch_up_on_end) = (true, 0.5, false, true, true);
+    h.run_steps(2);
+    open_gear(&mut h);
+    // Opposite values: each box shows its own setting.
+    for (catch_up, on_end) in [(true, false), (false, true)] {
+        let s = &mut h.state_mut().session.tools.brush.smoothing;
+        (s.catch_up, s.catch_up_on_end) = (catch_up, on_end);
+        h.run_steps(2);
+        for pulled in [true, false] {
+            h.get_by_label("Pulled String Mode").click();
+            h.run_steps(3);
+            for (o, checked) in [("Stroke Catch-up", catch_up), ("Catch-up on Stroke End", on_end)] {
+                let toggled = if checked { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False };
+                let node = h.get_by_label(o).accesskit_node();
+                assert_eq!(node.is_disabled(), pulled, "{o} with pulled string {pulled}");
+                assert_eq!(node.toggled(), Some(toggled), "{o} keeps its check state ({checked}) with pulled string {pulled}");
+            }
+            assert!(!h.get_by_label("Adjust for Zoom").accesskit_node().is_disabled(), "Adjust for Zoom works in both");
+            let s = &h.state().session.tools.brush.smoothing;
+            assert_eq!((s.pulled_string, s.catch_up, s.catch_up_on_end), (pulled, catch_up, on_end), "the values are kept");
+        }
+    }
+}
+
 #[test]
 fn at_zero_smoothing_the_four_are_greyed() {
     let mut h = bar();

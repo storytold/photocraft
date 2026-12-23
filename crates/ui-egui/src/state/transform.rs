@@ -46,6 +46,9 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
+    /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
+    pub entered_from: Option<[Point; 4]>,
 }
 
 impl SessionWarp {
@@ -55,7 +58,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false }
+        Self { warp, mesh, on_type, stored: false, entered_from: None }
     }
 }
 
@@ -63,6 +66,13 @@ impl SessionWarp {
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
+        self
+    }
+
+    /// This warp as entered from (or edited since it was entered from) the changed box `quad`
+    /// ([`entered_from`](Self::entered_from)).
+    pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
+        self.entered_from = quad;
         self
     }
 }
@@ -209,6 +219,15 @@ impl FreeTransform {
         match (&self.placed, self.session.warp()) {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
+        }
+    }
+
+    /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered
+    /// from. `None` while the box is as it opened.
+    pub fn changed_quad(&self) -> Option<[Point; 4]> {
+        match self.session.warp() {
+            Some(warp) => warp.entered_from,
+            None => (!self.untouched()).then(|| self.session.quad()),
         }
     }
 

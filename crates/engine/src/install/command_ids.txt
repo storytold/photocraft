@@ -108,6 +108,7 @@ layer.newFilterLayer.other.maximum
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
@@ -692,6 +693,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetOnQuit
 prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface

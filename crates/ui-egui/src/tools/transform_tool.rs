@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -45,8 +46,8 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, points_preset, unsaved_transform};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
@@ -194,6 +195,8 @@ pub struct OpenPreview {
     resumed: Vec<(Warp, HeldWarp)>,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -243,6 +246,7 @@ impl OpenPreview {
             redo_holds: Vec::new(),
             resumed: Vec::new(),
             sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
     }
 
@@ -471,6 +475,9 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
     match app.session.prefs().general.image_interpolation {
         General::Nearest => Interpolation::NearestNeighbor,
         General::Bilinear => Interpolation::Bilinear,
+        General::BicubicSmoother => Interpolation::BicubicSmoother,
+        General::BicubicSharper => Interpolation::BicubicSharper,
+        General::BicubicAutomatic => Interpolation::BicubicAutomatic,
         _ => Interpolation::Bicubic,
     }
 }
@@ -564,12 +571,22 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
     TransformTool::new(&session.session, snapped)
 }
 
+/// Escape in the session: with a Split button armed on the warp grid it only ends that mode, else it cancels the
+/// session. A commit that runs keeps Escape for itself, and a warp with no grid has nothing to split (#27832).
+fn escape(app: &mut PhotocraftApp) {
+    if warp_grid_menu(app) && app.transform_preview.as_mut().and_then(|pv| pv.split.take()).is_some() {
+        app.ctx().request_repaint();
+        return;
+    }
+    cancel(app);
+}
+
 /// Applies what the tool's keys asked for: `(apply, discard)` from `TransformTool::take_keys`.
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
-        cancel(app);
+        escape(app);
     } else if apply && !app.properties_transform_holds_enter {
-        commit(app);
+        apply_box(app);
     }
 }
 
@@ -593,3 +610,6 @@ mod smart_object_mode_bar_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
+
+#[cfg(test)]
+mod warp_split_escape_tests;
