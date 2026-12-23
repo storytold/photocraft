@@ -130,14 +130,15 @@ fn a_reopened_document_does_not_get_the_closed_ones_answer() {
     assert!(eyedropper_finds_color(&mut app, [50.5, 50.5]), "the painted copy");
 }
 
-/// Paint beside a large box shares coverage cells with it; paint in the same cells but inside the box counts.
+/// Paint beside a large box shares coverage cells with it; paint in the same cells but inside the box counts, and so does
+/// a line of one pixel in the box.
 #[test]
 fn a_large_box_counts_only_the_paint_inside_it() {
-    let column = |x: i32, y1: i32| Rect::new(x, 0, x + 4, y1);
-    // The box is 1892..2212 both ways, the cells 8 pixels wide.
-    for (paint, finds) in [(column(2212, 4096), false), (column(2208, 4096), true), (column(1888, 4096), false), (column(1892, 4096), true)] {
+    let column = |x: i32, width: i32| Rect::new(x, 0, x + width, 4200);
+    // The box is 1892..2212 both ways, the cells 16 pixels wide.
+    for (paint, finds) in [(column(2212, 4), false), (column(2208, 4), true), (column(1888, 4), false), (column(1892, 4), true), (column(2003, 1), true)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.session.add_document(painted(4096, Some(paint)), None);
+        app.session.add_document(painted(4200, Some(paint)), None);
         app.sync_views();
         app.ui.views[0].zoom = 0.1;
         app.ui.tool_options.eyedropper.size = SampleSize::Avg31;
@@ -147,19 +148,17 @@ fn a_large_box_counts_only_the_paint_inside_it() {
     }
 }
 
-/// On a canvas that 512 cells don't divide evenly, a box over all of it weighs every pixel the same.
+/// The coverage cells cut off by the edge of the canvas weigh only what is left of them.
 #[test]
 fn an_uneven_canvas_weighs_its_pixels_evenly() {
-    let mut doc = painted(1000, Some(Rect::new(0, 0, 1, 1000)));
-    let layer = doc.walk()[0].2.id;
-    doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(Rect::new(2, 0, 3, 10), &[1.0, 0.0, 0.0, 1.0]);
+    let doc = painted(1000, Some(Rect::new(999, 0, 1000, 1000)));
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.add_document(doc, None);
     app.sync_views();
     app.ui.views[0].zoom = 0.05;
     app.ui.tool_options.eyedropper.size = SampleSize::Avg101;
-    let press = eyedropper_color(&mut app, [500.5, 500.5]).is_some();
-    assert_eq!(eyedropper_finds_color(&mut app, [500.5, 500.5]), press);
+    assert!(eyedropper_color(&mut app, [500.5, 500.5]).is_none(), "the press");
+    assert!(!eyedropper_finds_color(&mut app, [500.5, 500.5]), "the hover");
 }
 
 /// On one pixel of very faint paint an average rounds to nothing and a Point Sample does not, over the same box.

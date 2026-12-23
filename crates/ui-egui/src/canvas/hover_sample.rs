@@ -1,10 +1,10 @@
 //! Whether the Eyedropper would find a colour under a hovering pointer (#28276). The pointer asks on every move, so
 //! nothing here runs a command, and a large sample box is not composited for each pixel the pointer crosses.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use photocraft_compose::proxy;
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_engine::DocState;
 use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at, sample_rect_at, sampled_document};
 use photocraft_geom::Rect;
@@ -14,8 +14,11 @@ use super::PhotocraftApp;
 /// Sample boxes up to this many pixels are averaged exactly, as the press does.
 const EXACT_PIXELS: f64 = 65_536.0;
 
-/// The most cells along a side of a [`Coverage`] map.
-const COVERAGE_SIDE: u32 = 512;
+/// The side of a [`Coverage`] cell in document pixels.
+const CELL: u32 = 16;
+
+/// The side of the tiles [`Coverage`] is composited in, a whole number of cells.
+const TILE: u32 = 256;
 
 /// The open documents (a closed document's id and revision can come back with another file), document, revision, active
 /// layer and sampled layers an answer holds for.
@@ -27,12 +30,11 @@ pub(crate) struct HoverSample {
     /// The last Sample Size and box (which carries the pointer's pixel and the zoom), and the answer. A Point Sample and an
     /// average can share a box and still differ: only the average is rounded.
     last: Option<(u32, Rect, bool)>,
-    /// Built for the first large box that needs it.
-    coverage: Option<Coverage>,
+    coverage: Coverage,
 }
 
 /// Whether `sampling::eyedropper_color` finds a colour at document point `at`. A box over [`EXACT_PIXELS`], zoomed out, is
-/// read from a [`Coverage`] map instead of being composited again for each pixel the pointer crosses.
+/// read from the [`Coverage`] map, which composites each part of the document once however far the pointer moves.
 pub(super) fn eyedropper_finds_color(app: &mut PhotocraftApp, [x, y]: [f64; 2]) -> bool {
     let options = app.ui.tool_options.eyedropper;
     let zoom = f64::from(app.current_zoom());
@@ -40,7 +42,7 @@ pub(super) fn eyedropper_finds_color(app: &mut PhotocraftApp, [x, y]: [f64; 2]) 
     let (Some(st), Some(source)) = (app.session.active(), SampleLayers::parse(options.source.id())) else { return false };
     let size = options.size.pixels();
     let key = (app.session.documents_generation(), st.doc.id, st.revision, st.active_layer, source);
-    let mut kept = kept.filter(|kept| kept.key == key).unwrap_or(HoverSample { key, last: None, coverage: None });
+    let mut kept = kept.filter(|kept| kept.key == key).unwrap_or(HoverSample { key, last: None, coverage: Coverage::new(st.doc.bounds()) });
     let found = match (sample_rect_at(x, y, size, Some(zoom), st.doc.bounds()), kept.last) {
         (None, _) => false,
         (Some(rect), Some((last_size, last, found))) if (last_size, last) == (size, rect) => found,
@@ -49,10 +51,10 @@ pub(super) fn eyedropper_finds_color(app: &mut PhotocraftApp, [x, y]: [f64; 2]) 
             let found = if area(rect) <= EXACT_PIXELS {
                 alpha(zoom) > 0.0
             } else {
-                // Over paint the middle of the box settles it without a map: a sixteenth of its side, at most 256 pixels.
+                // Over paint the middle of the box settles it without the map: a sixteenth of its side, at most 256 pixels.
                 let near = (zoom * 16.0).max(f64::from(size + 1) / 256.0).min(1.0);
                 let middle = sample_rect_at(x, y, size, Some(near), st.doc.bounds()).map_or(0.0, area);
-                reaches_a_level(st, alpha(near) * middle / area(rect)) || kept.coverage.get_or_insert_with(|| Coverage::new(st, source)).finds(st, source, rect)
+                reaches_a_level(st, alpha(near) * middle / area(rect)) || kept.coverage.finds(st, source, rect)
             };
             kept.last = Some((size, rect, found));
             found
@@ -75,83 +77,91 @@ fn reaches_a_level(st: &DocState, alpha: f64) -> bool {
     }
 }
 
-/// The alpha of the sampled layers' composite over the canvas, averaged over square cells of whole pixels. A very large
-/// document is reduced from a proxy, as its thumbnails are, which can miss detail finer than half a cell.
+/// The mean alpha of the sampled layers' composite in square cells counted from the canvas' corner, composited tile by
+/// tile where a sample box needs them. The last cells of a row and column are cut off at the canvas.
 struct Coverage {
     canvas: Rect,
-    /// The side of a cell in document pixels; the last column and row are cut off at the canvas.
-    cell: u32,
-    columns: usize,
-    alpha: Vec<f32>,
+    /// By the tile's column and row; the cells row by row.
+    tiles: HashMap<(u32, u32), Vec<f32>>,
 }
 
 impl Coverage {
-    fn new(st: &DocState, source: SampleLayers) -> Self {
-        let canvas = st.doc.bounds();
-        let longest = canvas.width().max(canvas.height()).max(1);
-        let Some(doc) = sampled_document(&st.doc, st.active_layer, source) else { return Self { canvas, cell: longest, columns: 1, alpha: Vec::new() } };
-        let k = longest.div_ceil(COVERAGE_SIDE * 2);
-        let (map, cell) = if doc.size.area() > photocraft_compose::PROXY_THUMBNAIL_PIXELS && proxy::proxy_faithful(&doc) {
-            let small = proxy::proxy_document(&doc, k);
-            (photocraft_compose::render_reduced_by(&small, small.bounds(), 2), k * 2)
-        } else {
-            let cell = longest.div_ceil(COVERAGE_SIDE);
-            (photocraft_compose::render_reduced_by(&doc, canvas, cell), cell)
-        };
-        Self { canvas, cell, columns: map.rect.width() as usize, alpha: map.px.iter().map(|p| p[3]).collect() }
+    fn new(canvas: Rect) -> Self {
+        Self { canvas, tiles: HashMap::new() }
     }
 
     /// Whether the mean alpha over `rect`, a part of the canvas, reaches a level. The cells inside `rect` count as they
-    /// are. Of the cells its edge cuts, the map can't tell which part holds the paint: when that matters, the strip they
-    /// cover, less than a cell wide, is composited.
-    fn finds(&self, st: &DocState, source: SampleLayers, rect: Rect) -> bool {
-        let (columns, inner_columns) = self.cells((self.canvas.x0, self.canvas.x1), (rect.x0, rect.x1));
-        let (rows, inner_rows) = self.cells((self.canvas.y0, self.canvas.y1), (rect.y0, rect.y1));
+    /// are. Of the cells its edge cuts, the map can't tell which part holds the paint: when that matters, the strips they
+    /// cover, less than a cell wide, are composited.
+    fn finds(&mut self, st: &DocState, source: SampleLayers, rect: Rect) -> bool {
+        let Some(doc) = sampled_document(&st.doc, st.active_layer, source) else { return false };
+        let (x0, x1) = (self.canvas.x0.abs_diff(rect.x0), self.canvas.x0.abs_diff(rect.x1));
+        let (y0, y1) = (self.canvas.y0.abs_diff(rect.y0), self.canvas.y0.abs_diff(rect.y1));
+        let reaches = |alpha: f64| reaches_a_level(st, alpha / area(rect).max(1.0));
+        let columns = x0 / TILE..x1.div_ceil(TILE);
         let (mut inside, mut edge) = (0.0, 0.0);
-        for row in rows {
+        for row in y0 / TILE..y1.div_ceil(TILE) {
+            self.fill_row(&doc, columns.clone(), row);
             for column in columns.clone() {
-                let alpha = self.alpha.get(row * self.columns + column).copied().filter(|a| a.is_finite()).map_or(0.0, f64::from);
-                let cell = self.cell_rect(column, row);
-                if inner_columns.contains(&column) && inner_rows.contains(&row) {
-                    inside += alpha * area(cell);
-                } else {
-                    edge += (alpha * area(cell)).min(area(cell.intersect(&rect)));
+                let across = self.square(column * TILE, row * TILE, TILE).width().div_ceil(CELL).max(1);
+                for (i, alpha) in (0u32..).zip(self.tiles.get(&(column, row)).into_iter().flatten()) {
+                    let cell = self.square(column * TILE + i % across * CELL, row * TILE + i / across * CELL, CELL);
+                    let (paint, shared) = (f64::from(*alpha) * area(cell), area(cell.intersect(&rect)));
+                    if shared == area(cell) { inside += paint } else { edge += paint.min(shared) }
                 }
             }
+            // Most paint settles it within a row or two of tiles.
+            if reaches(inside) {
+                return true;
+            }
         }
-        let reaches = |alpha: f64| reaches_a_level(st, alpha / area(rect).max(1.0));
-        if reaches(inside) || !reaches(inside + edge) {
-            return reaches(inside);
+        if !reaches(inside + edge) {
+            return false;
         }
-        let Some(doc) = sampled_document(&st.doc, st.active_layer, source) else { return false };
-        let inner = if inner_columns.is_empty() || inner_rows.is_empty() {
-            Rect::new(rect.x0, rect.y0, rect.x0, rect.y0)
-        } else {
-            let (first, last) = (self.cell_rect(inner_columns.start, inner_rows.start), self.cell_rect(inner_columns.end - 1, inner_rows.end - 1));
-            Rect::new(first.x0, first.y0, last.x1, last.y1)
-        };
+        // The whole cells inside `rect`, and the strips around them.
+        let up = |v: u32| v.div_ceil(CELL) * CELL;
+        let down = |v: u32, end: u32| if v == end { v } else { v / CELL * CELL };
+        let corner = self.square(up(x0), up(y0), 0);
+        let end = self.square(down(x1, self.canvas.width()), down(y1, self.canvas.height()), 0);
+        let (left, top) = (corner.x0.min(rect.x1), corner.y0.min(rect.y1));
+        let (right, bottom) = (end.x0.max(left), end.y0.max(top));
         let strips = [
-            Rect::new(rect.x0, rect.y0, rect.x1, inner.y0),
-            Rect::new(rect.x0, inner.y1, rect.x1, rect.y1),
-            Rect::new(rect.x0, inner.y0, inner.x0, inner.y1),
-            Rect::new(inner.x1, inner.y0, rect.x1, inner.y1),
+            Rect::new(rect.x0, rect.y0, rect.x1, top),
+            Rect::new(rect.x0, bottom, rect.x1, rect.y1),
+            Rect::new(rect.x0, top, left, bottom),
+            Rect::new(right, top, rect.x1, bottom),
         ];
         let paint = |strip: &Rect| -> f64 { photocraft_compose::render(&doc, *strip).px.iter().map(|p| f64::from(p[3])).filter(|a| a.is_finite()).sum() };
         reaches(inside + strips.iter().filter(|strip| !strip.is_empty()).map(paint).sum::<f64>())
     }
 
-    /// The cells of an axis over `canvas` that meet `span`, and those that lie inside it.
-    fn cells(&self, canvas: (i32, i32), span: (i32, i32)) -> (Range<usize>, Range<usize>) {
-        let cell = self.cell.max(1);
-        let (start, end) = (canvas.0.abs_diff(span.0), canvas.0.abs_diff(span.1));
-        let touched = (start / cell) as usize..end.div_ceil(cell) as usize;
-        // The last cell ends with the canvas.
-        let inner_end = if span.1 == canvas.1 { end.div_ceil(cell) } else { end / cell };
-        (touched, start.div_ceil(cell) as usize..inner_end as usize)
+    /// Composites the tiles of `columns` in `row` that are not there yet, neighbours together.
+    fn fill_row(&mut self, doc: &Document, columns: Range<u32>, row: u32) {
+        let mut next = columns.start;
+        while next < columns.end {
+            let start = next;
+            while next < columns.end && !self.tiles.contains_key(&(next, row)) {
+                next += 1;
+            }
+            if start == next {
+                next += 1;
+                continue;
+            }
+            let (first, last) = (self.square(start * TILE, row * TILE, TILE), self.square((next - 1) * TILE, row * TILE, TILE));
+            let map = photocraft_compose::render_reduced_by(doc, Rect::new(first.x0, first.y0, last.x1, last.y1), CELL);
+            for line in map.px.chunks(map.rect.width().max(1) as usize) {
+                for (column, cells) in (start..).zip(line.chunks((TILE / CELL) as usize)) {
+                    let alpha = cells.iter().map(|p| if p[3].is_finite() { p[3] } else { 0.0 });
+                    self.tiles.entry((column, row)).or_default().extend(alpha);
+                }
+            }
+        }
     }
 
-    fn cell_rect(&self, column: usize, row: usize) -> Rect {
-        let at = |start: i32, i: usize| start.saturating_add(i32::try_from(i as u64 * u64::from(self.cell)).unwrap_or(i32::MAX));
-        Rect::new(at(self.canvas.x0, column), at(self.canvas.y0, row), at(self.canvas.x0, column + 1), at(self.canvas.y0, row + 1)).intersect(&self.canvas)
+    /// The square of `side` pixels at (`x`, `y`) from the canvas' corner, cut off at the canvas.
+    fn square(&self, x: u32, y: u32, side: u32) -> Rect {
+        let at = |start: i32, end: i32, offset: u32| start.saturating_add_unsigned(offset).min(end);
+        let (across, down) = (|x| at(self.canvas.x0, self.canvas.x1, x), |y| at(self.canvas.y0, self.canvas.y1, y));
+        Rect::new(across(x), down(y), across(x.saturating_add(side)), down(y.saturating_add(side)))
     }
 }
