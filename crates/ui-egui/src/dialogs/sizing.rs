@@ -49,7 +49,6 @@ pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'sta
         Interpolation::Bicubic => "bicubic",
         Interpolation::BicubicSmoother => "bicubicSmoother",
         Interpolation::BicubicSharper => "bicubicSharper",
-        Interpolation::PreserveDetails => "preserveDetails",
     }
 }
 
