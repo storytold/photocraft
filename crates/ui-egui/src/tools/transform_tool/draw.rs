@@ -387,7 +387,10 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
     // In a masked group, bare pixels would show what the group's mask hides.
     let masked = app.session.active().is_some_and(|st| crate::transform_fx::in_masked_group(&st.doc, LayerId(t.layer)));
-    let held = held_mesh(t, pv);
+    // The layers clipped to a moving base are drawn by the composite alone, which doesn't bend: a held
+    // warp on such a base is left out here, rather than those layers.
+    let carries = |c: &super::clip::ClipPreview| c.drawn().any(|id| app.session.active().is_some_and(|st| st.doc.layer(id).is_some_and(|l| l.visible)));
+    let held = held_mesh(t, pv).filter(|_| !pv.clip.as_ref().is_some_and(carries));
     let clip =
         if masked { composited(app) } else { ClipSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>) }.filter(|_| boxed && held.is_none());
     let (map, textures) = match (t.session.warp(), &held) {

@@ -213,6 +213,52 @@ fn a_mask_added_under_the_open_box_hides_the_layer() {
     }
 }
 
+/// A flattened layer's texels hold neither its opacity nor its fill, which the box lays on once: in the
+/// plain box, and in the composite a group mask turns on, also one given while the box is in Warp.
+#[test]
+fn a_half_opaque_layer_is_faded_once() {
+    for kind in ["shape", "smart object"] {
+        for (mask, warp) in [(false, false), (true, false), (true, true)] {
+            let (mut app, id) = document(kind);
+            edit(&mut app, |doc| {
+                let layer = doc.layer_mut(id).unwrap();
+                (layer.opacity, layer.fill_opacity) = (0.5, 0.8);
+            });
+            let around = group(&mut app, |_| {});
+            open_box(&mut app);
+            if warp {
+                let ctx = app.ctx().clone();
+                crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+            }
+            if mask {
+                edit(&mut app, |doc| doc.layer_mut(around).unwrap().mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+                follow_edits(&mut app);
+            }
+            if warp {
+                leave_warp(&mut app);
+            }
+            move_box(&mut app, 40.0, 10.0);
+            compare(&mut app, 1.0, &format!("{kind}, mask: {mask}, warp: {warp}"));
+        }
+    }
+}
+
+/// A style given to the layer while the box is open, before its group gets a mask, is drawn once.
+#[test]
+fn a_style_added_before_the_group_mask_is_drawn_once() {
+    for kind in KINDS {
+        let (mut app, _) = document(kind);
+        let around = group(&mut app, |_| {});
+        open_box(&mut app);
+        app.run("layer.layerStyle.stroke", json!({"size": 8, "color": "#ff0000", "position": "outside"})).unwrap();
+        follow_edits(&mut app);
+        edit(&mut app, |doc| doc.layer_mut(around).unwrap().mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+        follow_edits(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        compare(&mut app, 1.0, kind);
+    }
+}
+
 /// A group mask that reveals everything costs no composite.
 #[test]
 fn a_reveal_all_group_mask_leaves_the_plain_preview() {
