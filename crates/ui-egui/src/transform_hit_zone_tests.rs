@@ -153,6 +153,7 @@ fn open_box_on_a_zoomed_picture() -> Box<PhotocraftApp> {
         .unwrap();
     app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
+    crate::canvas::testing::window(&mut app, vec2(1400.0, 1000.0));
     app.ui.views[0].zoom = 5.0;
     app.ui.views[0].center = [200.0, 150.0];
     app.ui.views[0].clear_pending();
@@ -167,6 +168,8 @@ fn open_box_on_a_zoomed_picture() -> Box<PhotocraftApp> {
 fn drag_and_measure_pan(app: &mut PhotocraftApp, button: egui::PointerButton, at: [f64; 2], by: egui::Vec2) -> egui::Vec2 {
     use crate::canvas::testing;
     let from = testing::to_screen(app, at);
+    let canvas = testing::view(app).expect("the canvas shows the picture").rect;
+    assert!(canvas.shrink(20.0).contains(from), "the press at {at:?} lands on the canvas: {from:?} in {canvas:?}");
     let change = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
     for event in [
         egui::Event::PointerMoved(from),
