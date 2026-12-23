@@ -179,6 +179,48 @@ fn a_square_tips_box_starts_where_the_click_fills_below_100_percent() {
     }
 }
 
+/// A stylus eraser that borrows an odd tip erases the pixels its cursor outlines, though the Eraser's own size is even and
+/// would snap the click to another grid point.
+#[test]
+fn a_borrowed_stylus_tip_erases_the_pixels_it_outlines() {
+    let (zoom, own, borrowed) = (12.0, 10.0, 9.0);
+    for (square, x, y) in [(false, 100.3, 150.3), (false, 100.7, 150.7), (true, 100.3, 150.3), (true, 100.7, 150.7)] {
+        let mut h = canvas(Tool::Eraser, zoom, own);
+        let app = h.state_mut();
+        app.ui.tool_options.eraser_mode = "pencil".into();
+        app.session.tools.brush.square = square;
+        app.run("prefs.set", json!({"path": "tools.eraseWithBrushTipOnStylusEraser", "value": true})).unwrap();
+        let tip = photocraft_engine::BrushSettings { size: borrowed, hardness: 1.0, ..Default::default() };
+        app.ui.tool_brushes.retain(|(tool, _)| *tool != Tool::Brush);
+        app.ui.tool_brushes.push((Tool::Brush, tip));
+        app.ui.brush_tool = Tool::Eraser;
+        app.stylus.tool_before_eraser = Some(Tool::Brush);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ab5432"})).unwrap();
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, x, y, Modifiers::NONE);
+        let at = screen(&h, x, y);
+        let rings = outlines(&h, at, borrowed * zoom + 4.0);
+        assert!(!rings.is_empty(), "square {square}: the borrowed tip is outlined");
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let st = h.state().session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        let mut erased = 0;
+        for (px, py) in (90..=110).flat_map(|px| (140..=160).map(move |py| (px, py))) {
+            let gone = surface.rgba(px, py)[3] < 1.0;
+            erased += usize::from(gone);
+            let centre = screen(&h, px as f32 + 0.5, py as f32 + 0.5);
+            for ring in &rings {
+                assert_eq!(inside(ring, centre), gone, "square {square}, click at ({x}, {y}): pixel ({px}, {py})");
+            }
+        }
+        assert!(erased > 0, "the click erased");
+    }
+}
+
 /// The outline is stepped from exactly 100 % on; just below, where a pointer or pinch zoom can stop, it is the smooth
 /// disc.
 #[test]
