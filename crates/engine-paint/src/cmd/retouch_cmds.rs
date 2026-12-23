@@ -58,12 +58,10 @@ pub(crate) struct PointBounds {
     min_y: f64,
     max_x: f64,
     max_y: f64,
-    /// The furthest any point leans, in degrees: Tilt Scale stretches the tip by it.
-    tilt: f32,
 }
 
 impl PointBounds {
-    pub(crate) const EMPTY: Self = Self { min_x: f64::INFINITY, min_y: f64::INFINITY, max_x: f64::NEG_INFINITY, max_y: f64::NEG_INFINITY, tilt: 0.0 };
+    pub(crate) const EMPTY: Self = Self { min_x: f64::INFINITY, min_y: f64::INFINITY, max_x: f64::NEG_INFINITY, max_y: f64::NEG_INFINITY };
 
     pub(crate) fn add(&mut self, points: &[StrokePoint]) {
         for q in points {
@@ -71,7 +69,6 @@ impl PointBounds {
             self.min_y = self.min_y.min(q.y);
             self.max_x = self.max_x.max(q.x);
             self.max_y = self.max_y.max(q.y);
-            self.tilt = self.tilt.max(q.tilt_x.hypot(q.tilt_y));
         }
     }
 
@@ -80,16 +77,13 @@ impl PointBounds {
     pub(crate) fn reject_huge(&self, cmd: &str, b: &BrushSettings) -> Result<()> {
         // Dynamics place dabs beyond the input points, so half the tip is not the whole reach:
         // Scattering offsets a centre by up to its amount times the tip size, and a Dual Brush dab
-        // reaches its own radius further, and a leaning pen stretches the tip (Tilt Scale). Pad by what those can add so this estimate does not fall
+        // reaches its own radius further. Pad by what those can add so this estimate does not fall
         // short of what the renderer will cover. It is only the cheap early-out; the rendered extent
         // is admitted for real in `coverage` below.
         let size = f64::from(b.size.max(1.0));
         let scatter = if b.scattering.enabled { size * f64::from(b.scattering.scatter.jitter.max(0.0)) } else { 0.0 };
         let dual = if b.dual_brush.enabled { f64::from(b.dual_brush.size.max(0.0)) * 0.5 } else { 0.0 };
-        let posed = if b.pose.enabled { b.pose.tilt_x.hypot(b.pose.tilt_y) } else { 0.0 };
-        let leaning = StrokePoint { tilt_x: self.tilt.max(posed), ..StrokePoint::default() };
-        let stretch = f64::from(photocraft_paint::dynamics::tilt_height(b, &leaning));
-        let pad = (size * stretch).mul_add(0.5, 4.0) + scatter + dual;
+        let pad = size.mul_add(0.5, 4.0) + scatter + dual;
         if !self.min_x.is_finite() || !self.min_y.is_finite() || !self.max_x.is_finite() || !self.max_y.is_finite() {
             return Err(bad(cmd, "point coordinates must be finite"));
         }

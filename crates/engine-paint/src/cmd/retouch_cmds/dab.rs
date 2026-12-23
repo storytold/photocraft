@@ -1073,6 +1073,9 @@ pub struct LiveDab {
     /// #12682, #12665), so its points keep the time the canvas gave them.
     airbrush: bool,
     point_bounds: PointBounds,
+    /// The rendered extent so far and the plain generator it comes from, for Color Replacement: its
+    /// commit refuses a stroke by that extent (`reject_huge_extent`), so the preview does too.
+    extent: Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
     /// Keeps point timestamps (`timed_points`): Dodge Airbrush and Smudge with Spacing off.
     timed: bool,
 }
@@ -1210,6 +1213,7 @@ impl LiveDab {
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
             point_bounds: PointBounds::EMPTY,
+            extent: (cmd == "paint.colorReplacement").then(|| (photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0), Rect::EMPTY)),
             timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
@@ -1299,6 +1303,22 @@ impl LiveDab {
         Ok(damage)
     }
 
+    /// `extent` grown by `pts`, or the error the commit would give for the stroke ending there.
+    fn admit_extent(&self, pts: &[StrokePoint]) -> Result<Option<(photocraft_paint::dynamics::DabGenerator, Rect)>> {
+        let Some((generator, extent)) = &self.extent else { return Ok(None) };
+        let (mut generator, mut dabs, mut dual) = (generator.clone(), Vec::new(), Vec::new());
+        let grow = |r: Rect, dabs: &[photocraft_paint::Dab]| dabs.iter().fold(r, |r, d| r.union(&self.ctx.dab_rect(d, false)));
+        generator.push(pts, &mut dabs, &mut dual);
+        let extent = grow(*extent, &dabs);
+        dabs.clear();
+        generator.clone().finish(&mut dabs, &mut dual);
+        let whole = grow(extent, &dabs);
+        if u64::from(whole.width()).saturating_mul(u64::from(whole.height())) > super::MAX_STROKE_PIXELS {
+            return Err(bad(&self.cmd, format!("stroke too large (at most {} px)", super::MAX_STROKE_PIXELS)));
+        }
+        Ok(Some((generator, extent)))
+    }
+
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         // Color Replacement's commit reads the tilt of its points, so its preview keeps it too.
@@ -1320,6 +1340,7 @@ impl LiveDab {
             let mut grown = self.point_bounds;
             grown.add(&pts);
             grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+            self.extent = self.admit_extent(&pts)?;
             self.point_bounds = grown;
         }
         self.points.extend_from_slice(&pts);

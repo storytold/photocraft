@@ -29,12 +29,15 @@ fn a_stroke_too_large_once_stretched_is_refused_live_as_at_the_commit() {
     s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8, "mode": "rgb", "background": "#dc1e1e"})).unwrap();
     s.execute("tools.setBrush", json!({"size": 500, "hardness": 1.0, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}}))
         .unwrap();
-    for (tilt, fits) in [(0.0, true), (60.0, false)] {
+    // The stretch adds to the height only, so the middle stroke still fits.
+    for (end, tilt, fits) in [(8600.0, 0.0, true), (8150.0, 60.0, true), (8600.0, 60.0, false)] {
         let p = |points: Value| json!({"points": points, "color": [0.0, 0.0, 1.0, 1.0]});
-        let (from, to) = (json!([1000, 1000, 1.0, tilt, 0]), json!([8600, 8600, 1.0, tilt, 0]));
-        let mut live = crate::brush_cmds::live_color_replacement(&s, &p(json!([from.clone()]))).unwrap();
-        let next = StrokePoint { tilt_x: tilt as f32, ..StrokePoint::new(8600.0, 8600.0, 1.0) };
-        assert_eq!(live.push(&[next]).is_ok(), fits, "live, tilt {tilt}");
-        assert_eq!(s.execute("paint.colorReplacement", p(json!([from, to]))).is_ok(), fits, "commit, tilt {tilt}");
+        let mut live = crate::brush_cmds::live_color_replacement(&s, &p(json!([[1000, 1000, 1.0, tilt, 0]]))).unwrap();
+        let next = StrokePoint { tilt_x: tilt, ..StrokePoint::new(end, end, 1.0) };
+        assert_eq!(live.push(&[next]).is_ok(), fits, "live to {end}, tilt {tilt}");
+        // The commit's own check, without the dense working copy a fitting stroke this large needs.
+        let points = vec![StrokePoint { tilt_x: tilt, ..StrokePoint::new(1000.0, 1000.0, 1.0) }, next];
+        let stroke = Stroke { brush: s.tools.brush.clone(), points };
+        assert_eq!(reject_huge_extent("t", &stroke, 0, MAX_STROKE_PIXELS).is_ok(), fits, "commit to {end}, tilt {tilt}");
     }
 }

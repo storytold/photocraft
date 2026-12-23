@@ -1064,7 +1064,7 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
-pub fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
+fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
     if !sd.enabled || sd.size.control != Control::PenTilt {
         return 1.0;
