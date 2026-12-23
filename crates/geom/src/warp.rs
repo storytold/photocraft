@@ -1210,6 +1210,23 @@ impl BezierMesh {
         }
     }
 
+    /// Whether `index` is a handle of a split point on the grid's edge that points inward along its split line: the
+    /// point has no handle opposite to it.
+    fn is_edge_handle(&self, index: usize) -> bool {
+        let nx = self.nx();
+        if index >= self.points.len() {
+            return false;
+        }
+        let (i, j) = (index % nx, index / nx);
+        let anchor = |k: usize| (k + 1) / 3 * 3;
+        let at = match (i % 3, j % 3) {
+            (1 | 2, 0) => j * nx + anchor(i),
+            (0, 1 | 2) => anchor(j) * nx + i,
+            _ => return false,
+        };
+        self.handle_pair(index).is_none() && self.is_split_point(at)
+    }
+
     /// Moves handle `index` by `d` with the two points beside it across its line, so the lines that cross there stay
     /// smooth.
     fn shift_handle(&mut self, index: usize, d: [f64; 2]) {
@@ -1232,13 +1249,21 @@ impl BezierMesh {
 
     /// Drags a handle of a split point by `d`. At a smooth point the opposite handle turns by the same angle and keeps
     /// its length, so a straight line stays straight through the point; inside the grid the two handles of the crossing
-    /// line turn along as well. At a `corner` the others stay where they are. `None` for any other point, a malformed
-    /// mesh and a drag to non-finite coordinates.
+    /// line turn along as well. At a `corner` the others stay where they are. The inward handle of a split point on the
+    /// grid's edge has no opposite one: it moves with the two points beside it only. `None` for any other point, a
+    /// malformed mesh and a drag to non-finite coordinates.
     pub fn with_dragged_handle(&self, index: usize, d: [f64; 2], corner: bool) -> Option<BezierMesh> {
         if !self.is_valid() {
             return None;
         }
-        let (anchor, other) = self.handle_pair(index)?;
+        let Some((anchor, other)) = self.handle_pair(index) else {
+            if !self.is_edge_handle(index) {
+                return None;
+            }
+            let mut out = self.clone();
+            out.shift_handle(index, d);
+            return out.is_valid().then_some(out);
+        };
         let from = |k: usize| [self.points[k][0] - self.points[anchor][0], self.points[k][1] - self.points[anchor][1]];
         let old = from(index);
         let new = [old[0] + d[0], old[1] + d[1]];
@@ -1430,11 +1455,11 @@ impl Warp {
     }
 
     /// The custom mesh after a drag of handle `index` by `d` from `mesh`, a mesh of this warp's knots: unless their point
-    /// is a corner, the opposite handle turns with it, and inside the grid the crossing line's two handles too. `None`
-    /// where no line runs through the handle's point.
+    /// is a corner, the opposite handle turns with it, and inside the grid the crossing line's two handles too. The
+    /// inward handle of an edge split point has none to turn and moves with its neighbours. `None` for any other point.
     pub fn drag_handle(&self, mesh: &BezierMesh, index: usize, d: [f64; 2]) -> Option<BezierMesh> {
-        let (anchor, _) = mesh.handle_pair(index)?;
-        mesh.with_dragged_handle(index, d, self.is_corner(anchor))
+        let corner = mesh.handle_pair(index).is_some_and(|(anchor, _)| self.is_corner(anchor));
+        mesh.with_dragged_handle(index, d, corner)
     }
 
     /// A horizontal Cylinder warp over `bounds` from its seven `warpValues` (see
