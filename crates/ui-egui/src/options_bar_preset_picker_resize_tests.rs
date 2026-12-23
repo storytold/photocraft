@@ -35,6 +35,22 @@ fn picker(h: &H) -> Option<Rect> {
     h.query_all_by_role(Role::Dialog).find(|n| n.accesskit_node().label().as_deref() == Some(PICKER)).map(|n| n.rect())
 }
 
+/// The area of the layer the picker is shown on.
+fn layer(h: &H) -> Rect {
+    let popover = picker(h).expect("the picker is open");
+    h.ctx.layer_id_at(popover.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).expect("the picker's layer")
+}
+
+/// Checks that the picker's dialog fills its layer and that the layer lies inside the window.
+fn assert_fills_its_layer_in_the_window(h: &H) {
+    let (popover, area, window) = (picker(h).expect("the picker is open"), layer(h), h.ctx.content_rect());
+    assert!(
+        (popover.min - area.min).length() <= 1.0 && (popover.max - area.max).length() <= 1.0,
+        "the dialog fills its layer: dialog {popover:?}, layer {area:?}"
+    );
+    assert!(window.contains_rect(area), "the layer lies inside the window: {area:?} in {window:?}");
+}
+
 /// The picker's Current Tool Only check box.
 fn check_box(h: &H) -> Rect {
     let popover = picker(h).expect("the picker is open");
@@ -126,6 +142,23 @@ fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
     // The top left corner has no grip: a drag on it neither moves nor resizes the picker.
     drag(&mut h, after.left_top() + vec2(2.0, 2.0), vec2(-40.0, -40.0));
     assert_eq!(picker(&h), Some(after), "the top left corner does not resize the picker");
+}
+
+#[test]
+fn the_first_time_it_opens_the_picker_fills_its_default_size_under_the_icon() {
+    let mut h = harness(Tool::Gradient);
+    let icon = tool_icon(&h, Tool::Gradient);
+    click(&mut h, icon.center());
+    assert_fills_its_layer_in_the_window(&h);
+    let area = layer(&h);
+    assert!((area.left() - icon.left()).abs() <= 1.0, "its left edge is under the icon's: {icon:?} -> {area:?}");
+    // Every tool's presets are more than fit: they scroll, and the list and the picker keep their size.
+    let list_before = list(&h);
+    let check = check_box(&h).center();
+    click(&mut h, check);
+    let (list_after, area_after) = (list(&h), layer(&h));
+    assert!((list_after.height() - list_before.height()).abs() <= 1.0, "more presets make the list no taller: {list_before:?} -> {list_after:?}");
+    assert!((area_after.size() - area.size()).length() <= 1.0, "more presets make the picker no larger: {area:?} -> {area_after:?}");
 }
 
 #[test]
@@ -242,6 +275,9 @@ fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_th
     // if its bounds began at the icon's left edge.
     assert!(before.width() > 120.0, "the picker is not squeezed beside the icon: {before:?}");
     assert!((before.right() - icon.right()).abs() <= 1.0, "its right edge is under the icon's: {icon:?} -> {before:?}");
+    assert_fills_its_layer_in_the_window(&h);
+    let area = layer(&h);
+    assert!((area.right() - icon.right()).abs() <= 1.0, "its layer ends at the icon's right edge: {icon:?} -> {area:?}");
     drag(&mut h, before.left_bottom() + vec2(2.0, -2.0), vec2(-100.0, 80.0));
     let after = picker(&h).expect("the picker stays open after the drag");
     assert!(after.width() > before.width() + 50.0 && after.height() > before.height() + 40.0, "the left grip grows it: {before:?} -> {after:?}");
@@ -249,4 +285,13 @@ fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_th
         (after.right() - before.right()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
         "its top right stays under the icon: {before:?} -> {after:?}"
     );
+    assert_fills_its_layer_in_the_window(&h);
+
+    // The size the user left it at is used the next time, hung from the icon's right edge again.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "Escape closes it");
+    click(&mut h, icon.center());
+    let reopened = picker(&h).expect("the picker opens again");
+    assert!((reopened.min - after.min).length() <= 1.0 && (reopened.max - after.max).length() <= 1.0, "it reopens as it was left: {after:?} -> {reopened:?}");
 }

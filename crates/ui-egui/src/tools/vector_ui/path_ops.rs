@@ -625,7 +625,7 @@ fn near_outline(path: &Path, at: [f64; 2], tol: f64) -> bool {
 
 /// How far a Path Selection drag from `start` to `end` moves its path: whole pixels. `None` for
 /// a click (under half a pixel of travel), which picks a shape layer instead.
-fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
+pub(super) fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
     snapped_offset(start, end, [0.0; 2])
 }
 
@@ -857,7 +857,7 @@ pub(crate) enum PathSelectionEvent {
 /// A Path Selection drag in progress.
 #[derive(Clone, Debug)]
 pub(crate) struct PathSelectionDrag {
-    /// The selected tool at the press: Path Selection, or the pen or anchor tool ⌘⌥ turned into it.
+    /// The selected tool at the press: Path Selection, or the shape, pen or anchor tool that lent it (#25464, #25463).
     pub tool: Tool,
     /// The press, in document points.
     pub start: [f64; 2],
@@ -897,12 +897,6 @@ impl PathSelectionTool {
         self.drag.as_ref()
     }
 
-    /// Drops a drag that began while another tool than `tool` was selected. A tool key during the drag gives the rest of
-    /// the gesture to the new tool, so this one never sees its release.
-    pub(super) fn end_for_other_tool(&mut self, tool: Tool) {
-        self.drag.take_if(|drag| drag.tool != tool);
-    }
-
     /// Records what the press targeted. The Vector family's `drain` calls it after a `Press` event,
     /// as capturing the owner needs the app.
     // PLAN: tools-w33's `drain` calls `owned_by(VectorOwner::capture(app))` after the Press work
@@ -918,6 +912,12 @@ impl PathSelectionTool {
         if let Some(d) = &mut self.drag {
             d.on_selected = yes;
         }
+    }
+
+    /// Drops a drag that began while another tool than `tool` was selected. A tool picked during the drag gets the rest
+    /// of the gesture, so this one never sees its release; left behind, it would take over the next drag.
+    pub(super) fn end_for_other_tool(&mut self, tool: Tool) {
+        self.drag.take_if(|drag| drag.tool != tool);
     }
 
     /// The pass's events, in order.
@@ -1158,7 +1158,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     {
         // With no path targeted the release selects the shape under the press and copies its component there, so the
         // preview shows that copy already (CodeRabbit on #22587).
-        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        let path = crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
         return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
@@ -1207,34 +1207,21 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
 }
 
-/// Whether a temporary Path Selection press (a pen or anchor tool's ⌘⌥, #25463) at `at` has something to move. Off
-/// every component of the targeted path it selects the shape layer it picks there now, not at the release, so the press
-/// selects that shape's component and the drag moves it alone. A press the pick takes off every component of the shape
-/// (in the hole of a component), or a locked shape, lands on nothing and changes no target.
-pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
-    if crate::path_components::over_target_component(app, at, tol) {
-        return true;
+/// The shape under a press of the Path Selection another tool lends becomes the one the press acts on, unless the press
+/// is on a component of the path already targeted: its layer is selected now, so the drag previews and moves the pressed
+/// component alone whichever layer was active (#25464). A locked shape has nothing to move, so it changes no target.
+pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
+    if crate::path_components::on_target(app, at, tol) {
+        return;
     }
-    let Some(id) = path_selection_pick(app, at, tol) else { return false };
-    let on_component = app
-        .session
-        .active()
-        .and_then(|st| st.doc.layer(id))
-        .is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if crate::path_components::component_at(&shape.path, at, tol).is_some()));
-    if !on_component || !crate::direct_select::writable(app, &PathRef::Layer(id.0)) {
-        return false;
-    }
-    select_picked_layer(app, id);
-    // A path selected in the Paths panel would stay the target, so it gives way to the shape (#13270).
-    if matches!(target_path_ref(app), Some((PathRef::Work | PathRef::Saved(_), _))) {
+    if let Some(id) = path_selection_pick(app, at, tol)
+        && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
+        && crate::path_components::lands_on(PathRef::Layer(id.0), &shape.path, at, tol)
+        && crate::direct_select::writable(app, &PathRef::Layer(id.0))
+    {
         app.ui.selected_path = None;
+        select_picked_layer(app, id);
     }
-    matches!(target_path_ref(app), Some((PathRef::Layer(target), _)) if target == id.0)
-}
-
-/// Whether a drag moves the path whose component a temporary press selected, not another one in its place.
-pub(super) fn drag_moves_pressed(app: &PhotocraftApp) -> bool {
-    crate::path_components::drag_moves_selected(app, target_path_ref(app).map(|(target, _)| target))
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
@@ -1253,9 +1240,9 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
 pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
-        // A temporary press already selected the layer it landed on, and a component of the targeted path comes before a
-        // shape layer there (`temporary_press_lands`).
-        if app.ui.direct_selection.temporary {
+        // A lent press on a component already selected its layer, and a component of the targeted path comes before a
+        // shape there (`target_pressed_shape`).
+        if app.ui.direct_selection.lent {
             return;
         }
         match path_selection_pick(app, start, tol) {

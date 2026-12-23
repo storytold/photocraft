@@ -58,7 +58,7 @@ fn selected_outline_uses_the_pixels_immediately_outside_the_layer_at_one_and_two
 }
 
 #[test]
-fn selected_outline_requires_primary_canvas_upright_actual_size_and_one_non_background_layer() {
+fn selected_outline_requires_primary_canvas_upright_actual_size_and_a_non_background_layer() {
     let mut app = document();
     assert!(current(&mut app, Some([675.0, 460.0]), true, false).is_none());
     let space = space(1.0);
@@ -71,11 +71,31 @@ fn selected_outline_requires_primary_canvas_upright_actual_size_and_one_non_back
     assert!(selected_outline_bounds(&app, turned, id, at).is_none());
     let zoomed = CanvasSpace::new(CanvasView::new(space.view.rect, space.view.center, 2.0), 1.0);
     assert!(selected_outline_bounds(&app, zoomed, id, at).is_none());
-    app.run("layer.select", json!({"name": "A", "mode": "add"})).unwrap();
-    assert!(selected_outline_bounds(&app, space, id, at).is_none());
     let background = app.session.active().unwrap().doc.walk().first().unwrap().2.id;
     app.run("layer.select", json!({"layer": background.0})).unwrap();
+    assert!(current(&mut app, Some([675.0, 460.0]), true, false).is_none());
     assert!(selected_outline_bounds(&app, space, id, at).is_none());
+}
+
+/// Several selected layers get one outline, around the box the distances run from (#28932).
+#[test]
+fn several_selected_layers_are_outlined_by_their_common_box() {
+    let mut app = document();
+    app.run("layer.new.layer", json!({"name": "C"})).unwrap();
+    app.run("select.rect", json!({"x": 500, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"name": "B", "mode": "add"})).unwrap();
+    let space = space(1.0);
+    let id = CanvasHost::primary(&app, 0).canvas_id();
+    let common = Rect::new(500.0, 100.0, 750.0, 520.0);
+    let expected = Some(egui::Rect::from_min_max(pos2(500.0, 100.0), pos2(750.0, 520.0)));
+    // Over the layer that is not selected, over empty canvas and over a selected layer.
+    for (hover, measures) in [(Point::new(375.0, 270.0), true), (Point::new(200.0, 700.0), true), (B.center(), false)] {
+        let measured = current(&mut app, Some([hover.x, hover.y]), true, false);
+        assert_eq!(measured.map(|(from, _)| from), measures.then_some(common), "at {hover:?}");
+        assert_eq!(selected_outline_bounds(&app, space, id, space.view.to_screen(hover)), expected, "at {hover:?}");
+    }
 }
 
 fn collect_guide_rules(shape: &Shape, out: &mut Vec<([Pos2; 2], Stroke)>) {

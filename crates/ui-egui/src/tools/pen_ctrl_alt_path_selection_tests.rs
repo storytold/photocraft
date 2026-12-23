@@ -174,11 +174,11 @@ fn ctrl_alt_drag_on_an_inactive_shape_moves_the_pressed_component_alone() {
     }
 }
 
-/// An inactive shape layer of `subpaths`, with the path `target` ("work" or a saved path) away from it selected in the
+/// An inactive shape layer of `path`, with the path `target` ("work" or a saved path) away from it selected in the
 /// Paths panel, and that path.
-fn shape_off_the_target(tool: Tool, target: &str, subpaths: serde_json::Value) -> (Box<PhotocraftApp>, u64, Option<Path>) {
+fn shape_off_the_target(tool: Tool, target: &str, path: serde_json::Value) -> (Box<PhotocraftApp>, u64, Option<Path>) {
     let mut app = no_path(tool);
-    let pressed = app.run("shape.create", json!({"kind": "path", "path": {"subpaths": subpaths}, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
+    let pressed = app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     let away = json!({"subpaths": [{"closed": true, "knots": [[600, 100], [700, 100], [700, 200]]}]});
     app.run("path.set", json!({"name": target, "path": away})).unwrap();
@@ -196,7 +196,7 @@ fn panel_path(app: &PhotocraftApp, name: &str) -> Option<Path> {
 fn ctrl_alt_drag_on_a_shape_off_the_selected_path_moves_the_shape() {
     for tool in TOOLS {
         for target in ["work", SAVED] {
-            let squares = json!([{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]);
+            let squares = json!({"subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]});
             let (mut app, pressed, before) = shape_off_the_target(tool, target, squares);
             drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
             assert_eq!(moves_of(&shape(&app, pressed)), first_moved([30.0, 40.0]), "{tool:?}, {target}: the pressed component alone moved");
@@ -210,7 +210,7 @@ fn ctrl_alt_drag_in_the_hole_of_a_shape_changes_nothing() {
     let hole = [[130.0, 130.0], [170.0, 130.0], [170.0, 170.0], [130.0, 170.0]];
     for tool in TOOLS {
         for target in ["work", SAVED] {
-            let ring = json!([{"closed": true, "knots": FIRST}, {"closed": true, "op": "join", "knots": hole}]);
+            let ring = json!({"fillRule": "evenodd", "subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "op": "join", "knots": hole}]});
             let (mut app, pressed, before) = shape_off_the_target(tool, target, ring);
             let ring = shape(&app, pressed);
             assert_eq!(ring.components().len(), 1, "the hole belongs to the square's component");
@@ -224,9 +224,10 @@ fn ctrl_alt_drag_in_the_hole_of_a_shape_changes_nothing() {
 
 #[test]
 fn ctrl_alt_drag_on_a_locked_shape_keeps_the_selected_path() {
-    for tool in TOOLS {
+    // The shape tools lend Path Selection through the same press.
+    for tool in TOOLS.into_iter().chain([Tool::Rectangle]) {
         for target in ["work", SAVED] {
-            let (mut app, pressed, _) = shape_off_the_target(tool, target, json!([{"closed": true, "knots": FIRST}]));
+            let (mut app, pressed, _) = shape_off_the_target(tool, target, json!({"subpaths": [{"closed": true, "knots": FIRST}]}));
             let active = active_layer(&app);
             app.run("layer.select", json!({"layer": pressed})).unwrap();
             app.run("layer.lockLayers", json!({"all": true})).unwrap();
@@ -246,7 +247,8 @@ fn active_layer(app: &PhotocraftApp) -> u64 {
 
 #[test]
 fn a_ctrl_alt_click_on_the_selected_path_keeps_the_layer() {
-    for tool in TOOLS {
+    // The shape tools lend Path Selection through the same press.
+    for tool in TOOLS.into_iter().chain([Tool::Rectangle]) {
         let mut app = setup(tool);
         app.run("shape.create", json!({"kind": "rect", "rect": [50, 50, 300, 200], "fill": "#2050c0"})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();

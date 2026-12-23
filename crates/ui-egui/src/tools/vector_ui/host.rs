@@ -37,9 +37,6 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
-    /// The last temporary Path Selection press (⌘⌥ with a pen or anchor tool) was off every component a drag can move:
-    /// its drag moves nothing, where Path Selection's own would move the whole path.
-    pressed_off_components: bool,
 }
 
 impl Default for VectorTools {
@@ -50,19 +47,18 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
-            pressed_off_components: false,
         }
     }
 }
 
 impl VectorTools {
-    /// Whether a pen or anchor tool stands as Path Selection in this pass: ⌘⌥ held
-    /// ([`crate::direct_select::temporary_path_selection`]), read at the press and kept until the button comes up,
-    /// whatever keys change meanwhile. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
-    /// drawing was not measured).
-    pub(crate) fn path_selection_held(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    /// Whether the selected shape, pen or anchor tool lends Path Selection in this pass
+    /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
+    /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
+    /// drawing was not measured, #25463).
+    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
         let tool = app.ui.tool;
-        if tool == Tool::PathSelection {
+        if !crate::direct_select::lender(tool) {
             return false;
         }
         if self.path_selection.drag().is_some_and(|drag| drag.tool == tool) {
@@ -74,11 +70,13 @@ impl VectorTools {
             (None, _) if !frame.buttons.is_empty() || frame.release.is_some() => return false,
             _ => frame.mods,
         };
-        crate::direct_select::temporary_path_selection(tool, mods)
-            && app.ui.direct_selection.editing.is_none()
-            && app.ui.pen.as_ref().is_none_or(|pen| pen.draft.knots.is_empty())
-            && !self.freeform.draft.is_open()
-            && self.freeform.closed.is_none()
+        let drawing = || {
+            app.ui.direct_selection.editing.is_some()
+                || app.ui.pen.as_ref().is_some_and(|pen| !pen.draft.knots.is_empty())
+                || self.freeform.draft.is_open()
+                || self.freeform.closed.is_some()
+        };
+        crate::direct_select::lends_path_selection(tool, mods) && (super::shapes::is_shape_tool(tool) || !drawing())
     }
 }
 
@@ -168,7 +166,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     scope.with_app(|app| state.path_selection.end_for_other_tool(app.ui.tool));
     // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
     let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
-    let which = scope.with_app(|app| if !others_gesture && state.path_selection_held(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
+    let which = scope.with_app(|app| if !others_gesture && state.path_selection_lent(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
@@ -426,33 +424,40 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 let tol = crate::path_components::press_tolerance(app);
                 // Any shape counts here, whatever Select: says: the press leaves the saved path alone. Which shape
                 // the press selects is `path_selection_finish_snapped`'s (#13272).
-                let temporary = app.ui.tool != Tool::PathSelection;
-                if !temporary && app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
+                let lent = crate::direct_select::lender(app.ui.tool);
+                if lent {
+                    super::path_ops::target_pressed_shape(app, at, tol);
+                } else if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
-                let lands = !temporary || super::path_ops::temporary_press_lands(app, at, tol);
                 let on_selected = crate::path_components::press(app, at, shift);
-                app.ui.direct_selection.temporary = temporary;
-                state.pressed_off_components = !lands || (temporary && !super::path_ops::drag_moves_pressed(app));
+                // The release would move another path than the pressed one (a Type Path's component): it moves nothing.
+                if lent && app.ui.direct_selection.target != super::path_ops::target_path(app).map(|(target, _)| target) {
+                    crate::path_components::deselect_components(app);
+                }
                 state.path_selection.pressed_on_selected(on_selected);
-                // Without an owner the drag shows no move.
-                if !state.pressed_off_components
+                // A lent press off every component has nothing to drag, so it gets no owner and previews nothing.
+                if (!lent || app.ui.direct_selection.lent)
                     && let Some(owner) = VectorOwner::capture(app)
                 {
                     state.path_selection.owned_by(owner);
                 }
             }
             PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
-                if !state.pressed_off_components && owner.is_none_or(|o| o.valid(app)) {
+                // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
+                let nothing_pressed =
+                    crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
+                if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
                 }
             }
         }
     }
     state.path_selection.end_for_other_tool(app.ui.tool);
-    // The drag ended or was cancelled: the pen or anchor tool shows no component selection, and its ⌘ (Direct
-    // Selection) moves the anchor pressed, not the component it was in (#25463).
-    if app.ui.direct_selection.temporary && state.path_selection.drag().is_none() {
+    // The Path Selection another tool lent ends with its press, released or cancelled: that tool has no component
+    // selection of its own (#25464), and a pen's ⌘ (Direct Selection) moves the anchor pressed, not the component it was
+    // in (#25463).
+    if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
         crate::path_components::deselect_components(app);
     }
 }
