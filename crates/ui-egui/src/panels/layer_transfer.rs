@@ -268,6 +268,11 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         // Asked before the Move drag ends below, which forgets it.
         let whole = app.move_mods.takes_selection();
         let Some(previous) = layer_drag(app).map(|d| d.floating_before) else { return false };
+        // An ⌥-drag's copy of layers that can't be taken back (another edit came after it, or a background job holds
+        // the history): the drag stays a move in its own document.
+        if crate::move_mods::copy_is_stuck(app) {
+            return false;
+        }
         // An Option-drag of an existing float first drops it and floats a copy. Take that
         // compound start back before restoring the captured float, so document, history and
         // floating revision remain one consistent source state.

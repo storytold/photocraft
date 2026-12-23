@@ -768,6 +768,8 @@ impl CanvasTool for MoveRun<'_> {
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 follow(&mut run, app, pointer, cx, false, pre_pick_snap);
+                // Asked before the move is recorded, after `follow` made any ⌥ copy still to come.
+                let copy_on_top = crate::move_mods::copy_on_top(app);
                 let (dx, dy) = run.offset;
                 if run.kind == Kind::Layers {
                     if run.moved {
@@ -789,7 +791,7 @@ impl CanvasTool for MoveRun<'_> {
                     // began: the drag's preview is spent.
                     app.move_preview = None;
                 }
-                crate::move_mods::finish(app);
+                crate::move_mods::finish(app, copy_on_top);
             }
         });
     }

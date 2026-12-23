@@ -284,6 +284,37 @@ fn an_edit_during_an_option_drag_of_a_float_is_not_taken_back_by_a_tab_hover() {
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
 }
 
+/// The same for an ⌥-drag of the whole layer, also one pressed outside a selection (#27053): the copy is under the
+/// edit, so it can't be taken back alone.
+#[test]
+fn an_edit_during_an_option_drag_of_a_layer_is_not_taken_back_by_a_tab_hover() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    h.event(egui::Event::PointerMoved(grab));
+    h.event(egui::Event::PointerButton { pos: grab, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(grab + vec2(0.0, 10.0 * k as f32)));
+        h.run_steps(1);
+    }
+    assert!(crate::move_mods::duplicated(h.state()), "the drag made its copy");
+    h.state_mut().run("layer.setProps", json!({"layer": paint.0, "opacity": 0.3})).unwrap();
+    h.run_steps(1);
+    let over_tab = tab(&h, "dest-doc");
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(over_tab + vec2(0.0, k as f32)));
+        h.run_steps(1);
+    }
+    let opacity = h.state().session.documents()[0].doc.layer(paint).unwrap().opacity;
+    assert!((opacity - 0.3).abs() < 1e-6, "the hover took the opacity edit back");
+    release_at(&mut h, over_tab);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
+}
+
 #[test]
 fn a_tab_hover_that_cannot_take_the_option_drag_back_keeps_the_move_going() {
     use std::sync::Arc;
