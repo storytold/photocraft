@@ -62,10 +62,10 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>
 /// The path the component selection is on, when it may be acted on: the checks `selected` makes
 /// before it works out the components.
 fn selection_target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
-    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
+    let sel = &app.ui.direct_selection;
+    if !sel.lent && !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }
-    let sel = &app.ui.direct_selection;
     if !crate::direct_select::still_valid(app, sel) {
         return None;
     }
@@ -251,6 +251,7 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool 
         (false, false) => vec![hit.start],
     };
     select(app, r, &path, &heads);
+    app.ui.direct_selection.lent = crate::vector_ui::is_shape_tool(app.ui.tool);
     was_selected
 }
 

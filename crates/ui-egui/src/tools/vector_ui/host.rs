@@ -11,7 +11,7 @@ use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::Draw;
 use serde_json::json;
 
@@ -66,10 +66,26 @@ enum Which {
     PathSelection,
 }
 
+/// Whether the pass runs Path Selection in place of the selected shape tool (#25464). The modifiers of the press decide
+/// it for the whole gesture; between presses the ones held now do.
+fn path_selection_lent(app: &PhotocraftApp, state: &VectorTools, host: CanvasHost) -> bool {
+    if !super::shapes::is_shape_tool(app.ui.tool) {
+        return false;
+    }
+    if ToolHost::in_gesture(app.ctx(), host.canvas_id()) {
+        return state.path_selection.drag().is_some();
+    }
+    let frame = craft::ui::runtime::pointer::frame(app.ctx());
+    crate::direct_select::lends_path_selection(app.ui.tool, frame.press_mods.unwrap_or(frame.mods))
+}
+
 /// Configures the tool the app has selected from the app's options and returns which one it is.
-fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
+fn configure(app: &PhotocraftApp, state: &mut VectorTools, host: CanvasHost) -> Which {
     let tool = app.ui.tool;
     let o = &app.ui.tool_options;
+    if path_selection_lent(app, state, host) {
+        return Which::PathSelection;
+    }
     if super::shapes::is_shape_tool(tool) {
         let (sides, ratio) = match tool {
             Tool::Triangle => (3, 1.0),
@@ -134,7 +150,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
 
 /// The Vector family's tool for one pass: the selected tool, configured from the app.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, host: CanvasHost) -> FamilyTool<'a> {
-    let which = scope.with_app(|app| configure(app, state));
+    let which = scope.with_app(|app| configure(app, state, host));
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
@@ -407,6 +423,11 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 }
             }
         }
+    }
+    // The Path Selection a shape tool lent ends with its press, released or cancelled: the shape tool has no component
+    // selection of its own (#25464).
+    if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
+        crate::path_components::deselect_components(app);
     }
 }
 
