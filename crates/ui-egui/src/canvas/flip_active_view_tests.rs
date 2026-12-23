@@ -43,10 +43,11 @@ fn mirrored(h: &App, key: ViewKey) -> bool {
     ToolHost::shown_space(h.state().ctx(), host.canvas_id()).expect("the canvas has drawn").view.flip_x
 }
 
-/// View › Flip Horizontal's check mark, from the app menu as it is shown.
-fn checked(h: &App) -> bool {
-    let rows = crate::menus::menu_rows(h.state());
-    crate::menus::row(&rows, FLIP).and_then(|row| row.kind.checked()).expect("a check item")
+/// View › Flip Horizontal's check mark, from the menu model the app shows.
+fn checked(h: &mut App) -> bool {
+    let ctx = h.ctx.clone();
+    let rows = crate::menus::model(h.state_mut(), &ctx).rows();
+    crate::menus::row(rows, FLIP).and_then(|row| row.kind.checked()).expect("a check item")
 }
 
 #[test]
@@ -56,20 +57,20 @@ fn flip_horizontal_mirrors_only_the_active_one_of_two_views() {
     invoke(&mut h, "window.arrange.twoUpVertical");
     let active = active_key(h.state()).unwrap();
     let other = views_of(h.state(), active.doc).into_iter().find(|key| *key != active).expect("a second view");
-    assert!(!mirrored(&h, active) && !mirrored(&h, other) && !checked(&h));
+    assert!(!mirrored(&h, active) && !mirrored(&h, other) && !checked(&mut h));
 
     invoke(&mut h, FLIP);
     assert!(mirrored(&h, active) && !mirrored(&h, other), "only the active view is mirrored");
-    assert!(checked(&h));
+    assert!(checked(&mut h));
 
     activate(&mut h, other);
     assert!(mirrored(&h, active) && !mirrored(&h, other), "each view keeps its own when the other is activated");
-    assert!(!checked(&h), "the entry is unchecked in the view that is not mirrored");
+    assert!(!checked(&mut h), "the entry is unchecked in the view that is not mirrored");
 
     activate(&mut h, active);
-    assert!(checked(&h));
+    assert!(checked(&mut h));
     invoke(&mut h, FLIP);
-    assert!(!mirrored(&h, active) && !mirrored(&h, other) && !checked(&h), "a second flip turns the view back");
+    assert!(!mirrored(&h, active) && !mirrored(&h, other) && !checked(&mut h), "a second flip turns the view back");
 }
 
 /// The same in a floating window, and for two documents: the flip stays with the view it was chosen in.
@@ -85,13 +86,13 @@ fn a_flip_stays_with_its_view_in_a_floating_window_and_with_its_document() {
     assert!(mirrored(&h, second) && !mirrored(&h, first), "only the floating window's document is mirrored");
     invoke(&mut h, "window.arrange.newWindowForDocument");
     let new = active_key(h.state()).unwrap();
-    assert!(new != second && !mirrored(&h, new) && !checked(&h), "a new window starts unmirrored");
+    assert!(new != second && !mirrored(&h, new) && !checked(&mut h), "a new window starts unmirrored");
     assert!(view_of(h.state(), second).expect("the view it came from is open").flip_horizontal, "the view it came from stays mirrored");
     activate(&mut h, first);
-    assert!(!checked(&h));
+    assert!(!checked(&mut h));
     invoke(&mut h, "window.arrange.consolidateAllToTabs");
     activate(&mut h, second);
-    assert!(mirrored(&h, second) && checked(&h), "the flip moved to the tab with its view");
+    assert!(mirrored(&h, second) && checked(&mut h), "the flip moved to the tab with its view");
 }
 
 /// `ui.window.open` records its window through a command of its own. Nothing draws that record yet (#28877), so this
@@ -101,6 +102,6 @@ fn a_window_recorded_by_automation_is_unmirrored() {
     let mut h = app_with_document();
     invoke(&mut h, FLIP);
     invoke(&mut h, "window.newWindowForDocument");
-    let window = h.state().ui.windows.last().expect("the window is recorded");
-    assert!(!window.view.flip_horizontal && checked(&h), "the new window is unmirrored, the view it came from still is");
+    let flipped = h.state().ui.windows.last().expect("the window is recorded").view.flip_horizontal;
+    assert!(!flipped && checked(&mut h), "the new window is unmirrored, the view it came from still is");
 }
