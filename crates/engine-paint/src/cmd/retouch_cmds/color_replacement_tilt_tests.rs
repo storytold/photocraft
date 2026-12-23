@@ -37,7 +37,7 @@ fn a_stroke_too_large_once_stretched_is_refused_live_as_at_the_commit() {
         assert_eq!(live.push(&[next]).is_ok(), fits, "live to {end}, tilt {tilt}");
         // The commit's own check, without the dense working copy a fitting stroke this large needs.
         let points = vec![StrokePoint { tilt_x: tilt, ..StrokePoint::new(1000.0, 1000.0, 1.0) }, next];
-        let stroke = Stroke { brush: s.tools.brush.clone(), points };
+        let stroke = Stroke { brush: BrushSettings::clone(&s.tools.brush), points };
         assert_eq!(reject_huge_extent("t", &stroke, 0, MAX_STROKE_PIXELS).is_ok(), fits, "commit to {end}, tilt {tilt}");
     }
 }
