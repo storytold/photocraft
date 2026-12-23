@@ -513,7 +513,7 @@ fn a_press_on_the_sampled_fallback_layer_windows_title_bar_keeps_the_next_key_in
 fn a_held_modifier_alone_does_not_promote_a_sampled_fallback_layer_window() {
     let mut desktop = Desktop::fallback();
     desktop.sample_b_inside_main();
-    desktop.h.input_mut().modifiers = Modifiers::SHIFT;
+    desktop.inside_main(Event::ModifiersChanged(Modifiers::SHIFT));
     desktop.steps(3);
     assert_eq!(desktop.h.state().session.active_index(), Some(0), "no key was pressed");
 }
