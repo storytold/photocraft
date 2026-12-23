@@ -620,8 +620,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
-        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
-        let mut pal = quantize::build_palette(&px, kind, room, forced).map_err(|e| bad(CMD, e))?;
+        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
@@ -634,8 +633,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        // Uniform with fewer than 8 colours has no cube and keeps its order (not measured).
-        if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && room >= 8) {
+        // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
+        if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
             // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
             // before the match would change pixels (#27172).
             let opaque = transparent.unwrap_or(pal.len());

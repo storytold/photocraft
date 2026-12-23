@@ -60,27 +60,44 @@ fn uniform_with_fewer_colours_than_a_cube_keeps_its_forced_black_and_white() {
     assert_eq!(table(json!({"palette": "uniform", "colors": 2})), [[0, 0, 0], [255, 255, 255]]);
 }
 
+/// Converts an image that is white on its left half and clear on its right with `params`, and gives the opaque colours of
+/// its table and the entries that a white and a clear pixel point to. The transparent entry must be the last one.
+fn half_clear(params: Value) -> (Vec<[u8; 3]>, [u8; 2]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    s.edit("half white", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 8), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    let r = convert(&mut s, params);
+    let doc = &s.active().unwrap().doc;
+    let table = doc.color_table.as_ref().unwrap();
+    let opaque = table.colors.len() - 1;
+    assert_eq!(r, json!({"colors": opaque + 1, "transparentIndex": opaque}));
+    assert_eq!(table.transparent.map(usize::from), Some(opaque));
+    let layer = &doc.layers[0];
+    let known = doc.color_indices.as_ref().unwrap().known(layer.id, layer.surface().unwrap(), doc.bounds()).unwrap();
+    (table.colors[..opaque].to_vec(), [known[0], known[7]])
+}
+
 #[test]
 fn the_transparent_entry_follows_the_colours() {
-    // One of Uniform's 64 colours is the transparent entry, so the cube that fits the others has 27.
-    for (params, opaque) in [(json!({"palette": "web", "dither": "none"}), 216), (json!({"palette": "uniform", "colors": 64, "dither": "none"}), 27)] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
-        s.edit("half white", |doc, active| {
-            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 8), &[1.0; 4]);
-            Ok(())
-        })
-        .unwrap();
-        let r = convert(&mut s, params);
-        assert_eq!(r, json!({"colors": opaque + 1, "transparentIndex": opaque}));
-        let doc = &s.active().unwrap().doc;
-        let table = doc.color_table.as_ref().unwrap();
-        assert!(descends(&table.colors[..usize::from(opaque)]), "{opaque} colours");
-        assert_eq!(table.transparent, Some(opaque));
-        let layer = &doc.layers[0];
-        let known = doc.color_indices.as_ref().unwrap().known(layer.id, layer.surface().unwrap(), doc.bounds()).unwrap();
-        assert_eq!(known[..8], [0, 0, 0, 0, opaque, opaque, opaque, opaque], "white, then clear");
+    let (colors, entries) = half_clear(json!({"palette": "web", "dither": "none"}));
+    assert_eq!(colors.len(), 216);
+    assert!(descends(&colors));
+    assert_eq!(entries, [0, 216], "white, then clear");
+}
+
+/// Not measured, so it stays as it was: the forced colours come first, and they count, as the transparent entry does.
+#[test]
+fn uniform_keeps_its_table_on_an_image_with_clear_pixels() {
+    for (colors, forced, side) in [(64, "blackWhite", 3), (66, "blackWhite", 3), (67, "blackWhite", 4), (65, "none", 4)] {
+        let (table, entries) = half_clear(json!({"palette": "uniform", "colors": colors, "forced": forced, "dither": "none"}));
+        assert_eq!(table, former_order(forced, quantize::uniform_palette(side * side * side)), "{colors} colours, forced {forced}");
+        let white = table.iter().position(|c| *c == [255; 3]).unwrap();
+        assert_eq!(entries.map(usize::from), [white, table.len()], "{colors} colours, forced {forced}: white, then clear");
     }
 }
 
