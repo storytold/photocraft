@@ -1042,7 +1042,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("edit.fade", json!({"opacity":50,"mode":"Multiply"})),
         ("layer.new.frameFromLayers", json!({"layer": "Photo", "name": "Frame 1"})),
         ("layer.linkLayers", json!({})),
-        ("layer.new.artboard", json!({"rect": [10, 20, 100, 50], "name": "Hero"})),
+        ("layer.new.artboard", json!({"rect": [10, 20, 100, 50], "name": "Hero", "nestLayers": true})),
         ("layer.new.artboardFromLayers", json!({"name": "Cards"})),
         ("layer.smartObjects.stackMode.range", json!({})),
         ("layer.smartObjects.stackMode.entropy", json!({})),

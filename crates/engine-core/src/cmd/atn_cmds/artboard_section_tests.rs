@@ -94,15 +94,15 @@ fn recorded_steps_load_and_save_back_unchanged() {
     let mut no_ids = from_layers("Cards");
     no_ids.items.retain(|(k, _)| !k.is("layerSectionStart") && !k.is("layerSectionEnd"));
     let cases = [
-        (new_board("Hero", [20.0, 10.0, 70.0, 110.0]), NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero"})),
-        (reordered, NEW, json!({"rect": [300, -20, 640, 400], "name": "Wide"})),
+        (new_board("Hero", [20.0, 10.0, 70.0, 110.0]), NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero", "nestLayers": true})),
+        (reordered, NEW, json!({"rect": [300, -20, 640, 400], "name": "Wide", "nestLayers": true})),
         (
             replaced(new_board("", [0.0, 0.0, 80.0, 100.0]), "artboardRect", board_rect("Rctn", [0.0, 0.0, 80.0, 100.0])),
             NEW,
-            json!({"rect": [0, 0, 100, 80], "name": ""}),
+            json!({"rect": [0, 0, 100, 80], "name": "", "nestLayers": true}),
         ),
         // Edges in the 32-bit range, a width past it.
-        (new_board("Span", [0.0, -2e9, 10.0, 2e9]), NEW, json!({"rect": [-2_000_000_000_i64, 0, 4_000_000_000_i64, 10], "name": "Span"})),
+        (new_board("Span", [0.0, -2e9, 10.0, 2e9]), NEW, json!({"rect": [-2_000_000_000_i64, 0, 4_000_000_000_i64, 10], "name": "Span", "nestLayers": true})),
         // The canonical form but for an edge of -0.0, which only the bytes tell apart from 0.0.
         (
             {
@@ -111,7 +111,7 @@ fn recorded_steps_load_and_save_back_unchanged() {
                 d
             },
             NEW,
-            json!({"rect": [10, 0, 100, 70], "name": "Zero"}),
+            json!({"rect": [10, 0, 100, 70], "name": "Zero", "nestLayers": true}),
         ),
         (from_layers("Cards"), FROM_LAYERS, json!({"name": "Cards"})),
         (no_ids, FROM_LAYERS, json!({"name": "Cards"})),
@@ -140,6 +140,20 @@ fn a_loaded_artboard_step_plays_and_undoes() {
     assert_eq!(saved(&mut s)[0].descriptor.as_ref().map(Descriptor::to_bytes), Some(d.to_bytes()));
     s.execute("history.undo", json!({})).unwrap();
     assert_eq!(boards(&s), vec![]);
+}
+
+/// A step recorded from the New Artboard dialog nests the layers under the board, and still does
+/// after Save Actions and Load Actions (#25788): the saved event stands for the dialog's OK.
+#[test]
+fn a_dialog_step_still_nests_after_save_and_load() {
+    let item = export_item(NEW, &json!({"rect": [0, 0, 200, 100], "name": "Hero", "nestLayers": true}), "S").unwrap();
+    let (mut s, _) = load(vec![item]);
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    s.execute("actions.play", json!({"action": "A"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.background().is_none(), "the Background went into the board");
+    let (id, ..) = doc.artboards()[0];
+    assert_eq!(doc.layer(id).and_then(|board| board.children()).map(<[_]>::len), Some(1));
 }
 
 /// A loaded Artboard from Layers step puts the selected layer into a board around its pixels, as
@@ -212,6 +226,8 @@ fn native_steps_save_the_measured_keys() {
             json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false}),
             no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0])),
         ),
+        // What the New Artboard dialog's OK records (#25788).
+        (NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero", "nestLayers": true}), no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0]))),
         (NEW, json!({"rect": [10.0, 20, 100, 50], "name": ""}), unnamed.clone()),
         (NEW, json!({"rect": [10, 20, 100, 50]}), unnamed),
         (FROM_LAYERS, json!({"name": "Cards"}), no_ids(from_layers("Cards"))),
@@ -319,13 +335,13 @@ fn changed_or_damaged_steps_save_their_settings() {
     assert_eq!(exported(NEW, &board), Some(small.clone()));
     assert_eq!(exported(FROM_LAYERS, &cards), Some(unnamed));
     let playback_params = |p: &Value| crate::actions_cmds::playback_params(&s, NEW, p).unwrap();
-    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10]}));
+    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10], "nestLayers": true}));
     board["name"] = json!("Edited");
-    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10], "name": "Edited"}));
+    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10], "name": "Edited", "nestLayers": true}));
     board["name"] = json!("Hero");
     board[SOURCE] = json!("not base64!");
     assert_eq!(exported(NEW, &board), Some(small));
-    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10], "name": "Hero"}));
+    assert_eq!(playback_params(&board), json!({"rect": [0, 0, 10, 10], "name": "Hero", "nestLayers": true}));
 }
 
 /// A recording too large to keep whole stays a kept step, and a stored recording past that size

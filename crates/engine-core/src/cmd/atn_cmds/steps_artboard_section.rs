@@ -127,7 +127,9 @@ pub(super) fn from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     let (id, mut p) = match settings.section {
-        Section::Board(r) => (NEW, json!({"rect": r})),
+        // The event is the one Layer › New › Artboard records, and that command's OK nests the
+        // layers the board meets (#25788), so a loaded step plays as that OK.
+        Section::Board(r) => (NEW, json!({"rect": r, "nestLayers": true})),
         Section::FromLayers => (FROM_LAYERS, json!({})),
     };
     if let Some(name) = &settings.name {
@@ -174,11 +176,12 @@ fn native_rect(p: &Value) -> Option<[i64; 4]> {
 /// set what the step doesn't record: a preset, a background other than the default white, a
 /// colour, the Background taken into the first board, or (Artboard from Layers) a size of its
 /// own. Those refuse export rather than play differently. `exactFit` (the Artboard tool's canvas
-/// growth, not measured in the reference) is not recorded.
+/// growth, not measured in the reference) is not recorded, and neither is `nestLayers`: the event
+/// is the one the New Artboard dialog records, so a loaded step plays with it (#25788).
 fn native(id: &str, p: &Value) -> Option<Settings> {
     let m = p.as_object()?;
     let allowed: &[&str] = if id == NEW {
-        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "exactFit", SOURCE]
+        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "nestLayers", "exactFit", SOURCE]
     } else {
         &["name", "width", "height", "background", SOURCE]
     };
