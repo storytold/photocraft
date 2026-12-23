@@ -602,17 +602,17 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
     // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
-    // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
-    // A drag of low-flow dabs was not measured and keeps today's blended restore.
+    // "History Brush", >= 50 % copies full source pixels. Flow is ignored, on a click as on a
+    // drag (#27100).
     let doc_mode = s.active().map(|st| st.doc.mode);
-    let threshold = threshold_eligible(s, p, mode) && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    let threshold = threshold_eligible(s, p, mode);
     // The live preview of a Threshold stroke paints through `restore_threshold` too (#20096), but
     // the stroke renders itself here rather than taking the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
-    // The stroke a Threshold restore paints: a hard aliased disc, full Flow for a click. Its dab
+    // The stroke a Threshold restore paints: a hard aliased disc at full Flow. Its dab
     // spacing can differ from the brush's, so the source region below comes from it too.
-    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush, stroke.points.len() == 1), points: stroke.points.clone() });
+    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
@@ -675,8 +675,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether a History Brush stroke with params `p` in the active document paints as Threshold
-/// (#17837) when it is a single click or at Flow 100 %: a pixel stroke, not Erase to History or
-/// Dissolve, in an Indexed Color or Bitmap document.
+/// (#17837), at any Flow (#27100): a pixel stroke, not Erase to History or Dissolve, in an
+/// Indexed Color or Bitmap document.
 pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> bool {
     !flag(p, "eraseToHistory", false)
         && super::targets_pixels(p)
@@ -684,15 +684,13 @@ pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> boo
         && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
 }
 
-/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip, and
-/// full Flow for a single click.
-pub(super) fn threshold_brush(brush: &BrushSettings, click: bool) -> BrushSettings {
+/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip at
+/// full Flow, so overlapping dabs never leave part of the source's weight (#27100).
+pub(super) fn threshold_brush(brush: &BrushSettings) -> BrushSettings {
     let mut b = brush.clone();
     b.aliased = true;
     b.hardness = 1.0;
-    if click {
-        b.flow = 1.0;
-    }
+    b.flow = 1.0;
     b
 }
 
