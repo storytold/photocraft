@@ -1,6 +1,7 @@
 //! #27761: Edit › Keyboard Shortcuts lists the default colours and switch colours commands under Tools.
 
 use craft::behavior::IconId;
+use craft::keymap::Binding;
 use craft::ui::primitives::has_icon;
 
 use super::{TOOL_AREA, category_of, toolbar_rank};
@@ -13,11 +14,13 @@ fn the_two_colour_commands_are_tools_rows_with_icons_default_first() {
     let rows = crate::shortcut_dispatch::command_rows(&app);
     let row = |id: &str| rows.iter().find(|row| row.command.id == id).unwrap_or_else(|| panic!("{id} is a row"));
     let (default, swap) = (row("tools.defaultColors"), row("tools.swapColors"));
-    for def in [default, swap] {
-        assert_eq!(category_of(def), TOOL_AREA, "{}", def.command.id);
-        let icon = def.icon.clone().unwrap_or_else(|| panic!("{} has an icon", def.command.id));
-        assert!(has_icon(&IconId::from(icon)), "{}", def.command.id);
-        assert!(!def.defaults.is_empty(), "{} keeps its key", def.command.id);
+    for (def, icon_name, key) in [(default, "fg-bg-colors", "D"), (swap, "colors-swap", "X")] {
+        let id = &def.command.id;
+        assert_eq!(category_of(def), TOOL_AREA, "{id}");
+        assert_eq!(def.icon.as_deref(), Some(icon_name), "{id} has its toolbar button's icon");
+        assert!(has_icon(&IconId::from(std::borrow::Cow::Borrowed(icon_name))), "{id}: {icon_name} is registered");
+        let key = Binding::parse(key).unwrap_or_else(|_| panic!("{key} is a key"));
+        assert_eq!(def.defaults.first(), Some(&key), "{id} keeps its default key");
     }
     let (first, second) = (toolbar_rank(default), toolbar_rank(swap));
     assert!(first.is_some() && first < second, "default colours come first");
