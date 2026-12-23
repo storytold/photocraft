@@ -39,7 +39,7 @@ struct Key {
     start: Option<[f64; 4]>,
     /// Whether a moved box snaps to equal spacing too (#19831).
     equal_gaps: bool,
-    /// Whether the user slices' edges are targets (see [`snaps_to_slices`]).
+    /// Whether the slices' edges are targets (see [`snaps_to_slices`]).
     slices: bool,
     /// Whether the artboards are the only layer targets (see [`boards_only`]).
     boards_only: bool,
@@ -211,13 +211,21 @@ fn boards_only(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::PerspectiveCrop && !moves_as_move_tool(app)
 }
 
-/// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a
-/// user slice exists. The automatic whole-image slice alone does not pull.
-fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect) {
+/// The edges of the user slices and the layer-based slices (#27955) as shown, cut to the canvas, and the canvas edges
+/// (the automatic slices' outer edges) once such a slice exists. The automatic whole-image slice alone does not pull.
+/// `moving` are the layers the drag moves: a slice that follows one of them moves along, so it does not count at all.
+fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect, moving: &[LayerId]) {
     let mut any = false;
-    for slice in doc.slices.list.iter().filter(|s| s.origin == photocraft_doc::slices::SliceOrigin::User && !s.rect.is_empty()) {
+    for slice in &doc.slices.list {
+        let r = slice.rect.intersect(&doc.bounds());
+        if slice.origin == photocraft_doc::slices::SliceOrigin::Auto || r.is_empty() {
+            continue;
+        }
+        // A group's slice follows the layers inside the group.
+        if slice.layer.is_some_and(|l| crate::move_ui::with_descendants(doc, &[l]).iter().any(|l| moving.contains(l))) {
+            continue;
+        }
         any = true;
-        let r = slice.rect;
         for (along, position) in [(Axis::Y, r.x0), (Axis::Y, r.x1), (Axis::X, r.y0), (Axis::X, r.y1)] {
             targets.add(SnapTarget::new(along, position as f64, SnapKind::Guide));
         }
@@ -262,7 +270,7 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
-/// What `build` does besides the document's own targets: equal-spacing pulls, the user slices' edges, and leaving
+/// What `build` does besides the document's own targets: equal-spacing pulls, the slices' edges, and leaving
 /// out layers locked with Lock All.
 #[derive(Clone, Copy)]
 struct BuildFlags {
@@ -326,7 +334,7 @@ fn build(
         }
     }
     if options.on && slices {
-        add_slice_targets(&mut t, doc, bounds);
+        add_slice_targets(&mut t, doc, bounds, exclude);
     }
     if options.selection
         && let Some(sel) = &doc.selection
@@ -590,3 +598,7 @@ mod snap_type_baseline_tests;
 #[cfg(test)]
 #[path = "../single_line_marquee_snap_tests.rs"]
 mod single_line_marquee_snap_tests;
+
+#[cfg(test)]
+#[path = "snap_layer_slice_target_tests.rs"]
+mod snap_layer_slice_target_tests;
