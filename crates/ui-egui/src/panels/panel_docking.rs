@@ -818,7 +818,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let ctx = ui.ctx().clone();
     let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
-    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels;
+    // The Color Picker of a style ends with its panel, so a press in the picker must not close the flyout it belongs to.
+    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && app.ui.type_panels.color_target.is_none();
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
         app.ui.flyout = None;

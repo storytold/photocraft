@@ -3,11 +3,14 @@
 
 use craft::behavior::dock::{Action, DockPlacement};
 use egui::accesskit::Role;
+use egui::{Event, Modifiers, PointerButton, vec2};
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::panels::panel_docking::{self, is_front, is_shown, probe::group_of};
+use crate::panels::type_panels_ui::color_picker::{self, Kind};
 
 const PAIR: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
@@ -190,4 +193,45 @@ fn the_column_gains_two_icons_and_the_panel_opens_on_the_canvas_side() {
     assert!(brushes.bottom() <= paragraph.top() && paragraph.bottom() <= character.top(), "{brushes:?} {paragraph:?} {character:?}");
     let panel = h.get_by_role_and_label(Role::TabPanel, "Character Styles").rect();
     assert!(panel.right() <= character.left(), "{panel:?} is on the canvas side of {character:?}");
+}
+
+fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, pos: egui::Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style doesn't: the
+/// picker is bound to its panel and would end with it.
+#[test]
+fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for (kind, panel, command) in [(Kind::Character, "characterStyles", "type.characterStyle"), (Kind::Paragraph, "paragraphStyles", "type.paragraphStyle")] {
+        let mut app = app();
+        app.run("prefs.set", json!({"path": "workspace.autoCollapseIconPanels", "value": true})).unwrap();
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        let style = app.run(&format!("{command}.new"), json!({"fromSelection": false, "attrs": {"color": "#ff0000"}})).unwrap()["id"].as_u64().unwrap();
+        color_picker::open(&mut app, kind, u32::try_from(style).unwrap()).unwrap();
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Color Picker (Text Color)").rect();
+
+        // Another colour in the picker's field, then OK.
+        click(&mut h, dialog.min + vec2(100.0, 150.0));
+        assert!(is_front(h.state(), panel) && h.state().dialog_open(), "{panel} stays open under the picker");
+        let styles = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.text_styles.clone();
+        let before = styles(&h);
+        let ok = h.get_by_role_and_label(Role::Button, "OK").rect().center();
+        click(&mut h, ok);
+        assert!(!h.state().dialog_open());
+        assert_ne!(styles(&h), before, "{panel}: OK gives the style its new colour");
+
+        assert!(is_front(h.state(), panel));
+        let canvas = crate::canvas::testing::view(h.state()).expect("the canvas shows a view").rect.center();
+        click(&mut h, canvas);
+        assert!(!is_front(h.state(), panel), "without the picker a press beside {panel} closes it again");
+    }
 }
