@@ -97,7 +97,9 @@ fn a_sample_on_the_border_line_takes_the_line() {
 fn a_sample_on_a_dot_of_the_canvas_pattern_takes_the_dot() {
     for with in [With::Picker, With::Tool] {
         let taken = [true, false].map(|dots| {
-            let mut app = app(with, json!({"interface.canvasBorder": "none", "interface.showCanvasDots": dots}));
+            // A theme with a pattern.
+            let theme = json!({"interface.appearanceMode": "dark", "interface.darkTheme": "studio", "interface.canvasBorder": "none", "interface.showCanvasDots": dots});
+            let mut app = app(with, theme);
             let at = dot(&app);
             sample(&mut app, with, at)
         });

@@ -179,6 +179,8 @@ fn sample_at(app: &mut PhotocraftApp, x: f64, y: f64) {
 #[test]
 fn the_top_picker_samples_the_image() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    // No shadow over the pasteboard: a sample in it takes the darker colour drawn there.
+    app.run("prefs.set", json!({"values": {"interface.canvasBorder": "none"}})).unwrap();
     app.run("file.new", json!({"width": 40, "height": 20, "background": "transparent"})).unwrap();
     app.run("shape.create", json!({"kind": "rect", "rect": [0, 0, 20, 20], "fill": "#ff0000"})).unwrap();
     app.run("shape.create", json!({"kind": "rect", "rect": [20, 0, 10, 20], "fill": "#00ff00"})).unwrap();
