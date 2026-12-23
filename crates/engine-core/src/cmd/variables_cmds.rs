@@ -219,7 +219,11 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
     for r in rows {
         let name = r.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "a data set needs `name`"))?;
         let mut values = Vec::new();
-        for v in r.get("values").and_then(Value::as_array).into_iter().flatten() {
+        let given = match r.get("values") {
+            None | Some(Value::Null) => &[][..],
+            Some(given) => given.as_array().ok_or_else(|| bad(cmd, "`values` of a data set must be an array"))?,
+        };
+        for v in given {
             let variable = v.get("variable").and_then(Value::as_str).ok_or_else(|| bad(cmd, "a value needs `variable`"))?;
             let value = parse_value(v).ok_or_else(|| bad(cmd, "a value needs `kind` and `value`"))?;
             values.push(DataValue { variable: variable.to_string(), value });

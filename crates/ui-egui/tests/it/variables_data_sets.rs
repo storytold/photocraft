@@ -186,11 +186,16 @@ fn apply_stores_the_defaults_shown_for_a_sparse_data_set() {
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
     let params = json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}], "dataSets": [{"name": "Sparse", "values": []}]});
     h.state_mut().run("image.variables.define", params).unwrap();
+    // The page shows Visible, so Apply has to show the hidden layer again.
+    h.state_mut().run("layer.setProps", json!({"layer": layer, "visible": false})).unwrap();
     open(&mut h, "image.variables.dataSets");
     let steps = history(&h).len();
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(h.state().session.active().unwrap().doc.variables.data_sets[0].values.len(), 1);
+    let doc = &h.state().session.active().unwrap().doc;
+    let stored: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), &v.value)).collect();
+    assert_eq!(stored, [("show", &photocraft_doc::variables::Value::Visibility(true))]);
+    assert!(doc.layers[0].visible, "the default shown is the one applied");
     assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
     h.get_by_label("Apply").click();
     h.run_steps(3);

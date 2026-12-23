@@ -56,3 +56,17 @@ fn a_refused_data_set_leaves_the_variables_and_history_alone() {
     assert_eq!(st.doc, before);
     assert_eq!(st.history.past_len(), steps);
 }
+
+#[test]
+fn values_that_are_no_list_are_refused_and_keep_the_data_sets() {
+    let (mut s, _) = document();
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Kept"}]})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let sets = json!([{"name": "Set", "values": "invalid"}]);
+    for (id, params) in [("image.variables.define", json!({"defs": [], "dataSets": sets})), ("image.variables.dataSets", json!({"dataSets": sets}))] {
+        let error = s.execute(id, params).unwrap_err().to_string();
+        assert!(error.contains("`values`"), "{id}: {error}");
+        let st = s.active().unwrap();
+        assert_eq!((st.doc.variables.data_sets[0].name.as_str(), st.history.past_len()), ("Kept", steps), "{id}");
+    }
+}
