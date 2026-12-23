@@ -19,7 +19,7 @@ fn window(files: &Arc<craft::settings::testing::MemoryFiles>) -> H {
     prefs_harness(files, "interface", vec2(1400.0, 1000.0), |app| {
         app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-        app.run("layer.new", json!({"name": "Upper"})).unwrap();
+        app.run("layer.new.layer", json!({"name": "Upper"})).unwrap();
     })
 }
 
@@ -57,6 +57,14 @@ fn assert_selected(h: &H, color: Color32) {
     }
 }
 
+/// Picks Blue in the dropdown, by its label and its entry.
+fn pick_blue(h: &mut H) {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Highlight Color").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Blue").click();
+    h.run_steps(4);
+}
+
 fn highlight(h: &H) -> HighlightColor {
     h.state().session.prefs().interface.highlight_color
 }
@@ -67,11 +75,7 @@ fn blue_shows_at_once_in_the_panel_and_the_window_cancel_reverts_and_ok_keeps_it
     let mut h = window(&files);
     assert_selected(&h, GREY);
 
-    // The dropdown, by its label and its entries.
-    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Highlight Color").click();
-    h.run_steps(3);
-    h.get_by_label("Blue").click();
-    h.run_steps(4);
+    pick_blue(&mut h);
     assert_selected(&h, BLUE);
     assert_eq!(highlight(&h), HighlightColor::Default, "a preview saves nothing");
     let id = dialog_id("photocraft.preferences");
@@ -81,7 +85,7 @@ fn blue_shows_at_once_in_the_panel_and_the_window_cancel_reverts_and_ok_keeps_it
 
     open_preferences(h.state_mut(), "interface");
     h.run_steps(4);
-    assert!(set_draft(h.state_mut(), "interface.highlightColor", PrefValue::Text("blue".into())));
+    pick_blue(&mut h);
     crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     h.run_steps(3);
     assert!(row_is(&h, "Upper", BLUE), "OK keeps it");
@@ -112,6 +116,6 @@ fn the_row_comes_right_after_the_themes() {
     let h = window(&files);
     let (texts, _) = painted(&h);
     let top = |name: &str| texts.iter().find(|(text, _)| text.trim_end_matches(':') == name).map(|(_, at)| at.top());
-    let (Some(theme), Some(row), Some(canvas)) = (top("Pro Light Gray"), top("Highlight Color"), top("Canvas Color")) else { panic!("{texts:?}") };
+    let (Some(theme), Some(row), Some(canvas)) = (top("Pro Light Gray"), top("Highlight Color"), top("Canvas color")) else { panic!("{texts:?}") };
     assert!(theme < row && row < canvas, "{theme} {row} {canvas}");
 }
