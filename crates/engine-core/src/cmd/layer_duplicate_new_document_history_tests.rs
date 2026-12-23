@@ -80,3 +80,38 @@ fn duplicate_to_a_new_document_undoes_a_group_without_a_first_snapshot() {
     check_duplicate_history(&mut s, &source);
     assert!(s.active().unwrap().snapshots().is_empty());
 }
+
+/// The new document holds content that was never saved: closing it asks, for a layer, several layers, a group
+/// and the Background, and the source's own save state stays as it was.
+#[test]
+fn duplicate_to_a_new_document_starts_unsaved_and_asks_on_close() {
+    for case in ["layer", "layers", "group", "background"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+        let background = s.active().unwrap().doc.layers[0].id.0;
+        let layer = s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap()["layer"].clone();
+        match case {
+            "layers" => drop(s.execute("layer.select", json!({"layer": background, "mode": "add"})).unwrap()),
+            "group" => drop(s.execute("layer.groupLayers", json!({"name": "Folder", "layer": layer})).unwrap()),
+            "background" => drop(s.execute("layer.select", json!({"layer": background})).unwrap()),
+            _ => {}
+        }
+        // A saved source: only the copy has something to lose.
+        let st = s.active_mut().unwrap();
+        st.saved_revision = st.revision;
+
+        s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
+        assert_eq!(s.active_index(), Some(1), "{case}");
+        assert!(s.active().unwrap().is_dirty(), "{case}: the copy was never saved");
+        assert!(!s.documents()[0].is_dirty(), "{case}: the source is untouched");
+        let err = s.execute("file.close", json!({"save": "ask"})).unwrap_err();
+        assert!(err.to_string().contains("unsaved changes"), "{case}: {err}");
+        assert_eq!(s.documents().len(), 2, "{case}: refusing keeps it open");
+
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.redo", json!({})).unwrap();
+        assert!(s.active().unwrap().is_dirty(), "{case}: undo and redo do not save it");
+        s.execute("file.close", json!({"save": "discard"})).unwrap();
+        assert_eq!(s.documents().len(), 1, "{case}");
+    }
+}
