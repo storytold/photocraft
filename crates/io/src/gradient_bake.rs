@@ -223,14 +223,36 @@ pub fn bake_interpolation(src: &photocraft_doc::effects::GradientInterpolation) 
 /// The opacity stops of a kept Photoshop gradient baked as [`bake_interpolation`] bakes its
 /// colours; `None` when it records no opacity stops of its own.
 pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
+    let (stops, mids) = opacity_segments(src)?;
+    let smooth = interpolation_smoothness(src);
+    Some(bake_opacity(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic)))
+}
+
+/// [`bake_interpolation_opacity`] for a fill layer (#27126): Smooth with its midpoints halfway fades along the Gradient
+/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Layer effects and other midpoints
+/// were not measured and keep the shared curve.
+pub fn bake_fill_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
+    let (stops, mids) = opacity_segments(src)?;
+    if fades_smoothly(interpolation_method(src), &mids) { Some(bake_smooth_opacity(stops, &mids)) } else { bake_interpolation_opacity(src) }
+}
+
+/// Whether a fill layer with `method` and these opacity midpoints fades along [`bake_smooth_opacity`]'s curve.
+fn fades_smoothly(method: Option<Method>, mids: &[f32]) -> bool {
+    method == Some(Method::Smooth) && mids.iter().all(|m| (m - 0.5).abs() < 1e-3)
+}
+
+/// Opacity stops in location order and the midpoint of each segment between them.
+type OpacitySegments = (Vec<(f32, f32)>, Vec<f32>);
+
+/// `src`'s own opacity stops.
+fn opacity_segments(src: &photocraft_doc::effects::GradientInterpolation) -> Option<OpacitySegments> {
     if src.opacity_stops.is_empty() {
         return None;
     }
     let mut stops: Vec<(f32, f32)> = src.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mids = segment_mids(&src.opacity_midpoints, stops.len());
-    let smooth = interpolation_smoothness(src);
-    Some(bake_opacity(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic)))
+    Some((stops, mids))
 }
 
 /// Whether `stops` (and `opacity`) are still `src` baked: a writer saves Photoshop's own gradient
@@ -238,11 +260,13 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 /// Opacity stops that are all 100 % count as none; a gradient without opacity stops of its own
 /// is opaque, so translucent render opacity no longer matches it (a writer would save that
 /// opacity under the kept method, and the next read would bake it differently).
+/// The opacity may follow a fill layer's curve ([`bake_fill_opacity`]) or the shared one, which layer effects and fill
+/// layers saved before #27126 hold.
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && same_stops(&bake_interpolation(src), stops)
-        && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
+        && (opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
         && colour_alpha_round_trips(src)
 }
 
@@ -425,6 +449,19 @@ impl PreparedInterpolation {
             self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
         }
     }
+
+    /// [`bake_smooth_opacity`] of the stops and midpoints the last [`Self::bake_opacity_into`] sorted.
+    fn bake_smooth_opacity_again(&mut self) {
+        self.opacity_output.clear();
+        if constant_opacity(&self.opacities) {
+            self.opacity_output.extend(self.opacities.iter().map(|(t, o)| (*t, clamp_opacity(*o))));
+            return;
+        }
+        self.points.clear();
+        self.points.extend(self.opacities.iter().map(|(t, o)| (*t, [smooth_lightness(clamp_opacity(*o)); 3])));
+        self.opacity_output.extend((0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&self.points, &self.mids, smooth_opacity, k)));
+        self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+    }
 }
 
 fn interpolation_smoothness(source: &photocraft_doc::effects::GradientInterpolation) -> f32 {
@@ -477,7 +514,13 @@ pub fn try_prepare_interpolation(
         opacity_matches(None, opacity)
     } else {
         prepared.bake_opacity_into(source.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))), &source.opacity_midpoints, smooth, method);
-        opacity_matches(Some(&prepared.opacity_output), opacity)
+        opacity_matches(Some(&prepared.opacity_output), opacity) || {
+            // A fill layer's own curve, as in `interpolation_matches`.
+            fades_smoothly(Some(method), &prepared.mids) && {
+                prepared.bake_smooth_opacity_again();
+                opacity_matches(Some(&prepared.opacity_output), opacity)
+            }
+        }
     };
     if !opacity_equal {
         return Ok(prepared);
@@ -632,8 +675,8 @@ const OPACITY_RESPONSE: f32 = 0.65;
 
 /// Dense linear opacity stops reproducing Photoshop's interpolation of a gradient's transparency
 /// (Smoothness, opacity midpoints and the method, see [`OPACITY_RESPONSE`]). Returns the input
-/// unchanged when it already interpolates linearly. Smooth keeps Classic's opacity curve here: it
-/// was measured only in the Gradient tool at 100 % Smoothness ([`bake_smooth_opacity`]).
+/// unchanged when it already interpolates linearly. Smooth keeps Classic's opacity curve here: its own
+/// was measured only in the Gradient tool ([`bake_smooth_opacity`]) and in fill layers ([`bake_fill_opacity`]).
 pub fn bake_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, f32)> {
     // Stripes' transparency is not measured: it keeps Classic's curve, as Smooth does here.
     let method = if matches!(method, Method::Smooth | Method::Stripes) { Method::Classic } else { method };
@@ -716,10 +759,18 @@ const SMOOTH_OPACITY_GAMMA: f32 = 2.2;
 /// Smooth's transparency ramp: each opacity stop is a grey whose Oklab lightness is
 /// `(opacity^2.2)^(1/3)`, which the colours' measured Smooth easing ([`SMOOTH_EASE`]) crosses
 /// segment by segment, and the linear value `y = L^3` comes out as opacity `y^(1/2.2)`. Measured
-/// in the Gradient tool at 100 % Smoothness with 50 % midpoints, the only case that uses it.
+/// in the Gradient tool and in gradient fill layers at 100 % Smoothness with 50 % midpoints.
 /// Constant opacity comes back as it is, clamped to 0..=1.
 pub fn bake_smooth_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f32, f32)> {
-    bake_smooth_opacity_with(stops, midpoints, |o| o.powf(SMOOTH_OPACITY_GAMMA).cbrt(), |l| l.powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA))
+    bake_smooth_opacity_with(stops, midpoints, smooth_lightness, smooth_opacity)
+}
+
+fn smooth_lightness(opacity: f32) -> f32 {
+    opacity.powf(SMOOTH_OPACITY_GAMMA).cbrt()
+}
+
+fn smooth_opacity(lightness: f32) -> f32 {
+    lightness.powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA)
 }
 
 /// Smooth's opacity response for the Gradient tool on an 8- or 16-bit layer mask. The same
@@ -735,23 +786,31 @@ fn bake_smooth_opacity_with(
     to_lightness: impl Fn(f32) -> f32,
     from_lightness: impl Fn(f32) -> f32,
 ) -> Vec<(f32, f32)> {
-    let clamp = |o: f32| if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
-    if stops.len() < 2 || stops.windows(2).all(|w| w[0].1 == w[1].1) {
-        return stops.into_iter().map(|(t, o)| (t, clamp(o))).collect();
+    if constant_opacity(&stops) {
+        return stops.into_iter().map(|(t, o)| (t, clamp_opacity(o))).collect();
     }
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [to_lightness(clamp(*o)); 3])).collect();
-    const N: usize = 96;
-    let mut baked: Vec<(f32, f32)> = (0..=N)
-        .map(|k| {
-            let t = k as f32 / N as f32;
-            let l = eval(&pts, midpoints, 0.0, t, Method::Smooth)[0];
-            (t, if l.is_finite() { from_lightness(l.clamp(0.0, 1.0)) } else { 1.0 })
-        })
-        .collect();
+    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [to_lightness(clamp_opacity(*o)); 3])).collect();
+    let mut baked: Vec<(f32, f32)> = (0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&pts, midpoints, &from_lightness, k)).collect();
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     baked
+}
+
+const SMOOTH_SAMPLES: usize = 96;
+
+fn clamp_opacity(o: f32) -> f32 {
+    if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+fn constant_opacity(stops: &[(f32, f32)]) -> bool {
+    stops.len() < 2 || stops.windows(2).all(|w| w[0].1 == w[1].1)
+}
+
+fn smooth_opacity_sample(points: &[(f32, [f32; 3])], mids: &[f32], from_lightness: impl Fn(f32) -> f32, k: usize) -> (f32, f32) {
+    let t = k as f32 / SMOOTH_SAMPLES as f32;
+    let l = eval(points, mids, 0.0, t, Method::Smooth)[0];
+    (t, if l.is_finite() { from_lightness(l.clamp(0.0, 1.0)) } else { 1.0 })
 }
 
 #[cfg(test)]

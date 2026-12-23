@@ -88,7 +88,7 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
     src.midpoints = if midpoints.iter().all(|m| (m - 0.5).abs() < 1e-6) { Vec::new() } else { std::mem::take(midpoints) };
     midpoints.clear();
     *stops = gradient_bake::bake_interpolation(src);
-    if let Some(baked) = gradient_bake::bake_interpolation_opacity(src) {
+    if let Some(baked) = gradient_bake::bake_fill_opacity(src) {
         *opacity_stops = baked;
     }
     edited

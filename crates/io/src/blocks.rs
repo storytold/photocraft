@@ -529,7 +529,17 @@ fn raw_opacity_stops(grad: &Descriptor) -> (Vec<(f32, f32)>, Vec<f32>) {
 pub fn parse_fill(key: &[u8; 4], data: &[u8]) -> Option<Fill> {
     // Block data may carry trailing padding after the descriptor.
     let d = parse_prefix_versioned(data)?;
-    fill_from_desc(key, &d)
+    let mut fill = fill_from_desc(key, &d)?;
+    // Only a fill layer's own block, also when a vector mask makes the importer read that layer as a
+    // shape. The fills and strokes shapes store themselves (`vscg`, `vstk`) share the descriptor, and
+    // their Smooth transparency is not measured (#27126).
+    if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut fill
+        && !opacity_stops.is_empty()
+        && let Some(baked) = crate::gradient_bake::bake_fill_opacity(src)
+    {
+        *opacity_stops = baked;
+    }
+    Some(fill)
 }
 
 /// A fill from its descriptor (`SoCo`/`GdFl`/`PtFl` layout; also the `solidColorLayer`,

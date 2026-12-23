@@ -457,8 +457,8 @@ pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
-/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
-/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+/// baked. Smoothness stays 0: neither Smooth's colour curve nor its opacity curve in a fill layer
+/// depends on it (#27126), and another method picked later starts without smoothing.
 fn with_default_method(f: Fill) -> Fill {
     let mut edited = f.clone();
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
@@ -1105,6 +1105,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_smooth_transparency_tests.rs"]
+mod gradient_fill_smooth_transparency_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_history_names_tests.rs"]

@@ -1,0 +1,333 @@
+//! #27126: a gradient fill layer that fades out with the Smooth method follows the measured opacity curve, the
+//! Gradient tool's, and still counts as the few stops the user gave it. Layer effects keep their own ramp.
+
+use photocraft_color::Color;
+use photocraft_doc::effects::{Effect, FxCommon, Gradient, GradientInterpolation};
+use photocraft_doc::{BlendMode, Document, Fill, LayerContent};
+use photocraft_io::gradient_bake::{bake_interpolation, bake_interpolation_opacity, bake_smooth_opacity, interpolation_matches, try_prepare_interpolation};
+use serde_json::json;
+
+use super::{CREATE, GET, LayerId, SET};
+use crate::Session;
+
+/// Where the black to transparent ramp from x 50 to x 350 was read, and what it showed there over white.
+const MEASURED: [(usize, f32); 7] = [(75, 22.0), (100, 49.0), (150, 105.0), (200, 156.0), (250, 200.0), (300, 237.0), (325, 249.0)];
+/// The same places on a straight ramp.
+const STRAIGHT: [(usize, f32); 7] = [(75, 21.0), (100, 42.0), (150, 85.0), (200, 128.0), (250, 170.0), (300, 213.0), (325, 234.0)];
+
+fn white(depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "depth": depth, "background": "white"})).unwrap();
+    s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
+    s.tools.background = [1.0, 1.0, 1.0, 1.0];
+    s
+}
+
+/// Black to transparent dragged over a white 400 x 300 document.
+fn faded(depth: u32) -> (Session, LayerId) {
+    let mut s = white(depth);
+    let r = s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
+    (s, LayerId(r["layer"].as_u64().unwrap()))
+}
+
+fn doc(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+fn fill(doc: &Document, id: LayerId) -> &Fill {
+    match &doc.layer(id).unwrap().content {
+        LayerContent::Fill(f) => f,
+        other => panic!("not a fill layer: {other:?}"),
+    }
+}
+
+fn gradient_layer(doc: &Document) -> LayerId {
+    doc.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))).expect("a gradient fill layer").id
+}
+
+fn rgb_at(doc: &Document, x: usize, y: usize) -> [f32; 3] {
+    let px = photocraft_compose::flatten(doc).px[y * doc.size.width as usize + x];
+    [px[0] * 255.0, px[1] * 255.0, px[2] * 255.0]
+}
+
+fn assert_red(doc: &Document, wanted: &[(usize, f32)], within: f32, what: &str) {
+    let flat = photocraft_compose::flatten(doc);
+    for (x, want) in wanted {
+        let got = flat.px[150 * doc.size.width as usize + x][0] * 255.0;
+        assert!((got - want).abs() <= within, "{what}: red at x {x} is {got}, want {want}");
+    }
+}
+
+/// `f` as the only change of the fill layer `id`.
+fn with_fill(s: &Session, id: LayerId, f: Fill) -> Document {
+    let mut d = doc(s).clone();
+    d.layer_mut(id).unwrap().content = LayerContent::Fill(f);
+    d
+}
+
+fn record(method: &str, smoothness: f32, opacity: &[(f32, f32)], mids: &[f32]) -> GradientInterpolation {
+    let mut src = GradientInterpolation::new(method, smoothness, vec![(0.0, Color::BLACK), (1.0, Color::BLACK)]);
+    src.opacity_stops = opacity.to_vec();
+    src.opacity_midpoints = mids.to_vec();
+    src
+}
+
+/// The opacity stops a fill layer holding `src` renders after it was written to a PSD and read back.
+fn read_as_a_fill_layer(src: &GradientInterpolation) -> (Vec<(f32, f32)>, GradientInterpolation) {
+    let (s, id) = faded(8);
+    let mut f = fill(doc(&s), id).clone();
+    let Fill::Gradient { stops, opacity_stops, interpolation, .. } = &mut f else { panic!("not a gradient fill") };
+    *stops = bake_interpolation(src);
+    *opacity_stops = bake_interpolation_opacity(src).unwrap_or_default();
+    *interpolation = Some(Box::new(src.clone()));
+    let (key, data) = photocraft_io::blocks::write_fill(&f);
+    match photocraft_io::blocks::parse_fill(&key, &data) {
+        Some(Fill::Gradient { opacity_stops, interpolation: Some(back), .. }) => (opacity_stops, *back),
+        other => panic!("the gradient lost its record: {other:?}"),
+    }
+}
+
+const FADE: [(f32, f32); 2] = [(0.0, 1.0), (1.0, 0.0)];
+
+#[test]
+fn a_drawn_fade_follows_the_measured_curve_at_every_integer_depth() {
+    for depth in [8, 16] {
+        let (s, _) = faded(depth);
+        assert_red(doc(&s), &MEASURED, 2.0, &format!("{depth}-bit"));
+    }
+}
+
+#[test]
+fn the_new_fill_layer_command_fades_as_measured_with_the_smooth_method() {
+    let mut s = white(8);
+    s.tools.foreground = [1.0, 128.0 / 255.0, 0.0, 1.0];
+    s.execute("layer.newFillLayer.gradient", json!({"method": "smooth"})).unwrap();
+    let got = rgb_at(doc(&s), 200, 150);
+    for (g, want) in got.iter().zip([255.0, 206.0, 156.0]) {
+        assert!((g - want).abs() <= 2.0, "the middle of the document is {got:?}");
+    }
+}
+
+#[test]
+fn a_smooth_fade_read_from_a_psd_block_follows_the_same_curve() {
+    let (opacity, back) = read_as_a_fill_layer(&record("smooth", 100.0, &FADE, &[]));
+    assert_eq!((back.smoothness, back.opacity_stops.as_slice()), (100.0, &FADE[..]), "the record holds the file's own stops");
+    let (s, id) = faded(8);
+    let mut f = fill(doc(&s), id).clone();
+    let Fill::Gradient { opacity_stops, interpolation, .. } = &mut f else { panic!("not a gradient fill") };
+    (*opacity_stops, *interpolation) = (opacity, Some(Box::new(back)));
+    assert_red(&with_fill(&s, id, f), &MEASURED, 2.0, "read from a PSD");
+}
+
+#[test]
+fn the_layer_still_shows_its_own_two_opacity_stops() {
+    let (mut s, id) = faded(8);
+    for _ in 0..2 {
+        let v = s.execute(GET, json!({"layer": id.0})).unwrap();
+        assert_eq!(v["method"], "smooth", "{v}");
+        let stops: Vec<(f64, f64)> = v["transparency"].as_array().unwrap().iter().map(|s| (s[0].as_f64().unwrap(), s[1].as_f64().unwrap())).collect();
+        assert_eq!(stops, [(0.0, 100.0), (1.0, 0.0)], "{v}");
+        // An edit of the geometry leaves both the stops and the curve alone.
+        s.execute(SET, json!({"layer": id.0, "reverse": true})).unwrap();
+        s.execute(SET, json!({"layer": id.0, "reverse": false})).unwrap();
+        assert_red(doc(&s), &MEASURED, 2.0, "after an edit");
+    }
+}
+
+#[test]
+fn undo_and_redo_keep_the_curve() {
+    let (mut s, id) = faded(8);
+    let before = fill(doc(&s), id).clone();
+    s.execute(SET, json!({"layer": id.0, "transparency": [[0, 50], [1, 0]]})).unwrap();
+    assert_ne!(fill(doc(&s), id), &before);
+    assert!(s.undo());
+    assert_eq!(fill(doc(&s), id), &before);
+    assert!(s.redo());
+    assert!(s.undo());
+    assert_red(doc(&s), &MEASURED, 2.0, "after undo, redo and undo");
+}
+
+#[test]
+fn saving_and_reopening_keeps_method_stops_and_pixels() {
+    for (mode, smoothness) in [("rgb", 0), ("rgb", 100), ("gray", 100), ("cmyk", 0)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 300, "mode": mode, "background": "white"})).unwrap();
+        s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
+        s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
+        s.execute(SET, json!({"smoothness": smoothness})).unwrap();
+        let original = doc(&s);
+        let native = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(original, &Default::default()).unwrap()).unwrap();
+        let psd = photocraft_io::export(original, "fade.psd", &Default::default()).unwrap();
+        let psd = photocraft_io::import("fade.psd", &psd.bytes).unwrap().document;
+        for (what, back) in [("pcraft", &native), ("psd", &psd)] {
+            let what = format!("{mode}, Smoothness {smoothness}, {what}");
+            let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = fill(back, gradient_layer(back)) else { panic!("{what}: no record") };
+            assert_eq!((src.method.as_str(), src.smoothness), ("smooth", smoothness as f32), "{what}");
+            assert_eq!(src.opacity_stops, FADE, "{what}");
+            let Fill::Gradient { opacity_stops: rendered, .. } = fill(original, gradient_layer(original)) else { panic!("not a gradient fill") };
+            assert_eq!(opacity_stops, rendered, "{what}: the baked ramp comes back sample for sample");
+            // Without the pixels a PSD brings along, so the layer is drawn from its stops.
+            let mut drawn = back.clone();
+            drawn.layer_mut(gradient_layer(back)).unwrap().fill_cache = None;
+            for x in [75, 150, 200, 300] {
+                let (a, b) = (rgb_at(&drawn, x, 150), rgb_at(original, x, 150));
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0), "{what}: x {x} is {a:?}, was {b:?}");
+            }
+        }
+    }
+}
+
+/// A layer saved before the curve existed holds the straight ramp in its file; opening it must not redraw it.
+#[test]
+fn a_layer_saved_with_the_straight_ramp_keeps_it_until_its_gradient_is_edited() {
+    let (s, id) = faded(8);
+    let mut old = fill(doc(&s), id).clone();
+    let Fill::Gradient { opacity_stops, interpolation: Some(src), stops, .. } = &mut old else { panic!("not a gradient fill") };
+    *opacity_stops = bake_interpolation_opacity(src).unwrap();
+    assert!(interpolation_matches(src, stops, opacity_stops), "a save must still find the record it belongs to");
+    let saved = with_fill(&s, id, old.clone());
+    let back = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(&saved, &Default::default()).unwrap()).unwrap();
+    assert_eq!(fill(&back, id), &old);
+    assert_red(&back, &STRAIGHT, 1.0, "as it was saved");
+    let mut s = crate::session();
+    s.add_document(back, None);
+    s.execute(SET, json!({"layer": id.0, "reverse": true})).unwrap();
+    s.execute(SET, json!({"layer": id.0, "reverse": false})).unwrap();
+    assert_red(doc(&s), &STRAIGHT, 1.0, "a change of the geometry");
+    s.execute(SET, json!({"layer": id.0, "transparency": [[0, 100], [0.5, 60], [1, 0]]})).unwrap();
+    s.execute(SET, json!({"layer": id.0, "transparency": [[0, 100], [1, 0]]})).unwrap();
+    assert_red(doc(&s), &MEASURED, 2.0, "a change of the gradient");
+}
+
+#[test]
+fn other_opacities_and_more_stops_use_the_gradient_tools_curve() {
+    let three = [(0.0, 1.0), (0.4, 0.2), (1.0, 0.7)];
+    let partial = [(0.1, 0.8), (0.9, 0.3)];
+    for stops in [&three[..], &partial[..], &FADE[..]] {
+        for smoothness in [0.0, 40.0, 100.0] {
+            let (baked, _) = read_as_a_fill_layer(&record("smooth", smoothness, stops, &[]));
+            let tool = bake_smooth_opacity(stops.to_vec(), &vec![0.5; stops.len() - 1]);
+            assert_eq!(baked.len(), tool.len(), "{stops:?}, Smoothness {smoothness}");
+            // A PSD holds locations in 1/4096 steps.
+            assert!(baked.iter().zip(&tool).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 2e-3), "{stops:?}, Smoothness {smoothness}");
+        }
+    }
+}
+
+#[test]
+fn opacity_midpoints_off_the_middle_and_the_other_methods_keep_their_ramp() {
+    let smooth_mids = record("smooth", 100.0, &FADE, &[0.25]);
+    let mut cases = vec![smooth_mids];
+    for method in ["classic", "perceptual", "linear"] {
+        for smoothness in [50.0, 100.0] {
+            cases.push(record(method, smoothness, &FADE, &[]));
+        }
+    }
+    for src in cases {
+        let (baked, back) = read_as_a_fill_layer(&src);
+        assert_eq!(back.method, src.method);
+        assert_eq!(Some(baked), bake_interpolation_opacity(&back), "{} at {} %, midpoints {:?}", src.method, src.smoothness, src.opacity_midpoints);
+    }
+    // In numbers: Classic and Stripes without Smoothness fade in a straight line. A PSD has no Stripes.
+    for method in ["classic", "stripes"] {
+        let (mut s, id) = faded(8);
+        s.execute(SET, json!({"layer": id.0, "method": method, "smoothness": 0})).unwrap();
+        assert_red(doc(&s), &STRAIGHT, 1.0, method);
+    }
+}
+
+#[test]
+fn a_smooth_gradient_without_opacity_stops_stays_opaque() {
+    let mut s = white(8);
+    s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    let Fill::Gradient { opacity_stops, .. } = fill(doc(&s), gradient_layer(doc(&s))) else { panic!("not a gradient fill") };
+    assert!(opacity_stops.is_empty(), "{opacity_stops:?}");
+}
+
+/// A PSD holds a fill layer with a vector mask as the fill's block beside the path, which opens as a shape. The fade
+/// stays; the fill a shape stores itself keeps the shared ramp.
+#[test]
+fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
+    let (s, id) = faded(8);
+    let gradient = fill(doc(&s), id);
+    let opacity = |f: Option<&Fill>| match f {
+        Some(Fill::Gradient { opacity_stops, interpolation: Some(src), .. }) => (opacity_stops.clone(), bake_interpolation_opacity(src).unwrap()),
+        other => panic!("no recorded gradient: {other:?}"),
+    };
+    let (curve, straight) = opacity(Some(gradient));
+    assert_ne!(curve, straight);
+    let mut masked = doc(&s).clone();
+    let path = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(20.0, 20.0), (380.0, 20.0), (380.0, 280.0), (20.0, 280.0)])]);
+    masked.layer_mut(id).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(path));
+    let psd = photocraft_io::export(&masked, "masked.psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("masked.psd", &psd.bytes).unwrap().document;
+    let shape = back.layers.iter().find_map(|l| if let LayerContent::Shape(shape) = &l.content { Some(shape) } else { None });
+    assert_eq!(opacity(shape.expect("opens as a shape").fill.as_ref()).0, curve);
+    let own = photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(gradient));
+    assert_eq!(opacity(own.as_ref()).0, straight);
+}
+
+#[test]
+fn a_gradient_overlay_keeps_its_ramp_through_a_psd() {
+    for smoothness in [0.0, 100.0] {
+        let src = record("smooth", smoothness, &FADE, &[]);
+        let mut s = white(8);
+        s.edit("overlay", |doc, _| {
+            let gradient =
+                Gradient { stops: bake_interpolation(&src), opacity_stops: bake_interpolation_opacity(&src).unwrap(), angle: 0.0, ..Gradient::default() };
+            let mut layer = photocraft_doc::Layer::raster("overlay", doc.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
+            layer.effects.items =
+                vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: Some(src.clone()) }];
+            doc.layers.push(layer);
+            Ok(())
+        })
+        .unwrap();
+        let psd = photocraft_io::export(doc(&s), "overlay.psd", &Default::default()).unwrap();
+        let back = photocraft_io::import("overlay.psd", &psd.bytes).unwrap().document;
+        let effect = back.layers.iter().flat_map(|l| &l.effects.items).next().expect("the overlay comes back");
+        let Effect::GradientOverlay { gradient, interpolation: Some(kept), .. } = effect else { panic!("no record: {effect:?}") };
+        assert_eq!((kept.method.as_str(), kept.smoothness), ("smooth", smoothness));
+        assert_eq!(Some(&gradient.opacity_stops), bake_interpolation_opacity(&src).as_ref());
+        if smoothness == 0.0 {
+            assert_eq!(gradient.opacity_stops, FADE, "a straight ramp, as before");
+            assert_red(&back, &[(100, 64.0), (200, 128.0), (300, 192.0)], 1.0, "the overlay's pixels");
+        }
+    }
+}
+
+/// The colour mode conversion compares a layer with its record through a second, allocation-free bake.
+#[test]
+fn both_ways_of_matching_a_record_accept_the_curve_and_nothing_else() {
+    for smoothness in [0.0, 100.0] {
+        for (stops, mids) in [(&FADE[..], &[][..]), (&[(0.0, 1.0), (0.5, 0.25), (1.0, 0.75)][..], &[0.5, 0.5][..]), (&[(0.0, 0.5), (1.0, 0.5)][..], &[][..])] {
+            let src = record("smooth", smoothness, stops, mids);
+            let colours = bake_interpolation(&src);
+            let curve = bake_smooth_opacity(stops.to_vec(), &vec![0.5; stops.len() - 1]);
+            let shared = bake_interpolation_opacity(&src).unwrap();
+            let mut other = curve.clone();
+            other[0].1 = 0.9;
+            for (opacity, matches) in [(&curve, true), (&shared, true), (&other, false)] {
+                assert_eq!(interpolation_matches(&src, &colours, opacity), matches, "{stops:?}, Smoothness {smoothness}");
+                let prepared = try_prepare_interpolation(&src, &colours, opacity, usize::MAX).unwrap();
+                assert_eq!(prepared.matches(), matches, "prepared: {stops:?}, Smoothness {smoothness}");
+            }
+        }
+    }
+    // A midpoint off the middle has no measured curve, so the Smooth one doesn't belong to such a record.
+    let src = record("smooth", 100.0, &FADE, &[0.25]);
+    let curve = bake_smooth_opacity(FADE.to_vec(), &[0.25]);
+    assert!(!interpolation_matches(&src, &bake_interpolation(&src), &curve));
+    assert!(!try_prepare_interpolation(&src, &bake_interpolation(&src), &curve, usize::MAX).unwrap().matches());
+}
+
+#[test]
+fn converting_the_document_mode_keeps_the_record_and_the_fade() {
+    let (mut s, id) = faded(8);
+    let Fill::Gradient { opacity_stops: before, .. } = fill(doc(&s), id).clone() else { panic!("not a gradient fill") };
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    let Fill::Gradient { opacity_stops, stops, interpolation: Some(src), .. } = fill(doc(&s), id) else { panic!("the record is gone") };
+    assert_eq!(opacity_stops, &before);
+    assert!(interpolation_matches(src, stops, opacity_stops), "a save would drop the record");
+    assert_eq!(s.execute(GET, json!({"layer": id.0})).unwrap()["method"], "smooth");
+}
