@@ -298,6 +298,16 @@ impl Session {
             let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
             return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
         }
+        // Group Layers naming an existing layer is judged on that layer, as the call runs it (the layer
+        // temporarily active), so an enablement query (no temporary activation) agrees with it: naming
+        // another layer groups it while only the Background is selected (#27147).
+        if spec.id == "layer.groupLayers"
+            && params.get("layer").is_some_and(|l| !l.is_null())
+            && let Ok(Some(target)) = commands::explicit_layer(self, params)
+            && self.active().is_some_and(|d| d.doc.layer(target).is_some())
+        {
+            return crate::layer_multi_cmds::can_group_named_layer(self, target);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
