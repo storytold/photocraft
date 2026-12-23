@@ -37,6 +37,34 @@ pub(super) fn brightness_contrast(brightness: f32, contrast: f32, legacy: bool) 
     vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
 }
 
+/// The Light layer's blocks: those of [`brightness_contrast`] with `brightnessMode` set to Light and
+/// the other settings in the descriptor. `settings`: Contrast, Highlights, Shadows, Whites, Blacks.
+/// The `brit` record holds Contrast alone, for a reader that knows no `CgEd`.
+pub(super) fn light(exposure: f32, settings: [f32; 5]) -> Vec<([u8; 4], Vec<u8>)> {
+    let [contrast, highlights, shadows, whites, blacks] = settings;
+    let mut v = Vec::new();
+    push_i16(&mut v, 0.0);
+    push_i16(&mut v, contrast);
+    put16(&mut v, 127);
+    v.push(0);
+    let whole = |v: f32| Value::Integer(v.round() as i32);
+    let d = Descriptor::new("null")
+        .with("Vrsn", Value::Integer(1))
+        .with("brightnessExposure", Value::Double(f64::from(exposure)))
+        .with("Brgh", Value::Integer(0))
+        .with("Cntr", whole(contrast))
+        .with("brightnessWhites", whole(whites))
+        .with("brightnessBlacks", whole(blacks))
+        .with("brightnessHighlights", whole(highlights))
+        .with("brightnessShadows", whole(shadows))
+        .with("means", Value::Integer(127))
+        .with("Lab ", Value::Boolean(false))
+        .with("brightnessMode", Value::Enumerated { type_id: Id::new("brightnessModeType"), value: Id::new("brightnessModeLight") })
+        .with("useLegacy", Value::Boolean(false))
+        .with("Auto", Value::Boolean(false));
+    vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
+}
+
 /// Hue/Saturation payload: the colorize and master values, then the six hue ranges. `hsl` is
 /// the active set, `inactive` the other one (`None`: at its defaults).
 pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6], inactive: Option<[f32; 3]>) -> Vec<u8> {

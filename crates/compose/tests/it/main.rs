@@ -14,6 +14,7 @@ mod darker_lighter_levels;
 mod hdr_pass_through;
 mod hostile;
 mod interrupt_surface;
+mod light_tiles;
 mod sampled_reduction;
 mod shape_split_cache;
 mod shape_split_source_budget;
