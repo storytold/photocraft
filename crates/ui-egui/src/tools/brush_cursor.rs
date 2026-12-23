@@ -40,7 +40,7 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only the mixed-parity nominal cursor can change registration; keep its eligibility in the
+/// Only tips with an odd axis can change registration. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
@@ -53,7 +53,7 @@ struct SampledCursorKey {
 }
 
 impl TipKey {
-    fn of(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Self {
+    fn of(app: &PhotocraftApp, b: &BrushSettings) -> Self {
         Self {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
@@ -63,8 +63,8 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: b.tip.bitmap().filter(|t| t.is_valid() && t.width % 2 != t.height % 2).map(|t| SampledCursorKey {
-                format,
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+                format: paint_format(app),
                 native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
@@ -105,16 +105,14 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
         return;
     }
     let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
-    let mixed = brush.tip.bitmap().is_some_and(|t| t.width % 2 != t.height % 2);
-    let format = if mixed { paint_format(app) } else { None };
-    let key = TipKey::of(brush, format);
+    let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
     if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
         if let Some((_, tip)) = &mut app.brush_tip {
             tip.diameter = size;
         }
     } else {
-        let tip = build(brush, format);
+        let tip = build(brush, key.sampled.as_ref().and_then(|sampled| sampled.format));
         app.brush_tip = Some((key, tip));
     }
 }
@@ -153,14 +151,28 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
         }
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
-    // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
-    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail. Normal is not clamped: a tip
-    // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
+    // The reference application's rings for a round tip of radius r, fitted to its outer widths at 100 % zoom, which
+    // include about 3 px of stroke (#16831, #25362, #25431). Each ring has a soft and a hard end with the hardness mixing
+    // them; at a soft end the larger of two lines counts, the first for small tips and the second for large ones:
+    // - Normal, a little inside the nominal edge: soft 40 px -> 31, 100 -> 78, 2000 -> 1565; hard 40 px -> 41, 1000 -> 999,
+    //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
+    // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
+    //   may cut through the dab's faint outer tail.
+    // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
+    // (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = radius * (0.68 + 0.30 * hardness);
-    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
+    let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
+    if !is_plain(brush) {
+        // A shaped or angled tip with nothing to trace keeps the placeholder ring it had before #25431, which only
+        // measured plain round tips.
+        let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
+        let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+        return BrushTip::new(size, BrushTipOutline::round(normal, full));
+    }
+    let normal = mix((0.68 * radius).max(0.7825 * radius - 1.5), radius * (0.98 + 0.018 * large));
+    let full = mix((1.5 * radius).max(1.65 * radius - 2.0), radius).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 
@@ -507,3 +519,11 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_ring_large_tests.rs"]
+mod brush_cursor_soft_ring_large_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_ring_size_tests.rs"]
+mod brush_cursor_soft_ring_size_tests;

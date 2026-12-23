@@ -30,6 +30,7 @@ mod navigate;
 mod paragraphs;
 mod shaping;
 mod style;
+mod type_box;
 mod vertical;
 
 #[cfg(test)]

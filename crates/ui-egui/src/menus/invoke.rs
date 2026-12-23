@@ -9,7 +9,7 @@ use photocraft_engine::{EngineError, Result as EngineResult};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value, json};
 
 /// The reply of a command that opened a dialog: the id in the form `ui.dialog.open` and `ui.inspect` use.
-fn dialog_reply(id: DialogId) -> Value {
+pub(crate) fn dialog_reply(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
 }
 
@@ -746,7 +746,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
         // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
@@ -930,7 +930,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
             let kind = &ls["layer.layerStyle.".len()..];
-            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
@@ -1222,6 +1222,12 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902).
+    if params.as_object().is_none_or(|object| object.is_empty())
+        && let Some(r) = crate::transform_tool::points_preset(app, id)
+    {
+        return Some(r);
+    }
     match id {
         // The canvas's view commands (zoom, fits, 100%, 200%, Print Size, the rotate rows): asked of the active
         // document's canvas, which runs them in its next pass as it runs their chords.
@@ -1457,6 +1463,8 @@ fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Res
     let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
     app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
     ctx.request_repaint();
+    // The row's id keeps the catalogue's titles; the rows carry the shown ones.
+    let path = super::items::shown_path(app, path);
     let items: Vec<Value> = super::menu_rows(app)
         .into_iter()
         .filter(|row| row.path.starts_with(&path))

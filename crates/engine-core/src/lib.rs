@@ -170,7 +170,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -295,7 +295,8 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
-    /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
+    /// Type › Save Default Type Styles: the character and paragraph style Type › Load Default Type Styles
+    /// applies. New type layers don't read it.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
@@ -343,6 +344,10 @@ pub struct Session {
     /// carries the language it was made for: Batch hands it to its background worker thread, where
     /// the app's per-thread current language would be English.
     pub package_folder_name: Option<PackageFolderName>,
+    /// The layers the app's Layers panel lists while its filter is on, set for one `select.allLayers`, which takes
+    /// only these (#27747). It is no param, so the recorded step stays `{}` and follows the filter it is played under.
+    /// `None` without a panel or a filter: every layer.
+    pub listed_layers: Option<std::collections::HashSet<LayerId>>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).

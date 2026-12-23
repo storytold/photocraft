@@ -70,7 +70,7 @@ pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, saves_in_place, template_name, untitled_name,
+    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -162,6 +162,17 @@ impl crate::DocState {
         self.source_filename = None;
         self.saved_revision = self.revision;
         renamed
+    }
+
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
+        if restored.name != self.doc.name {
+            Arc::make_mut(restored).name.clone_from(&self.doc.name);
+        }
+        let source_images = self.doc.file_encoding.source_images;
+        if restored.file_encoding.source_images != source_images {
+            Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
     }
 }
 
@@ -486,7 +497,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup Tables…",
             &["File", "Export"],
             None,
-            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted)"##,
+            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted; Grain layers are left out and named in `warnings`)"##,
             has_doc,
             color_lookup_tables
         ),
@@ -530,7 +541,7 @@ mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_wrong_format_tests.rs"]

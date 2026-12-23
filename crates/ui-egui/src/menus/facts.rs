@@ -137,6 +137,8 @@ struct UiRuleFacts<'a> {
     services: (bool, bool, bool),
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
     clipboard_kinds: (bool, bool),
+    /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
+    type_edit_paste: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -178,6 +180,8 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
@@ -221,6 +225,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_points: crate::vector_ui::free_transform_points(app),
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
                 show_all: app.menu_show_all.full.as_deref(),
@@ -305,6 +310,7 @@ impl<'a> RuleFacts<'a> {
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
+                type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,

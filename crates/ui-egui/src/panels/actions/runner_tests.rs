@@ -2215,7 +2215,7 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     app.ui.tool = Tool::Brush;
     app.ui.brush_tool = Tool::Brush;
     app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
-    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
     app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
     add_action(

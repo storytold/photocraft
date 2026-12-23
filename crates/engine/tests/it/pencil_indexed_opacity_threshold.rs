@@ -171,10 +171,10 @@ fn bitmap_darken_and_lighten_stay_black_and_white() {
 }
 
 #[test]
-fn a_feathered_selection_paints_the_same_at_fifty_as_at_one_hundred_percent() {
-    // The switch decides on the Pencil's opacity, not on the selection's coverage: inside a
-    // partly selected area the 50 % dab is the 100 % dab, and below 50 % still paints nothing.
-    let in_feather = |percent: i32| {
+fn a_partly_selected_area_thresholds_opacity_times_selection() {
+    // Inside a 75 % selection, coverage * opacity * selection is >= 0.5 at 100 % and 75 % opacity
+    // (both paint the full black dab) and < 0.5 at 50 % opacity (paints nothing).
+    let in_selection = |percent: i32| {
         let mut s = indexed_doc();
         let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
         doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[0.75]));
@@ -182,10 +182,57 @@ fn a_feathered_selection_paints_the_same_at_fifty_as_at_one_hundred_percent() {
         click_at(&mut s, percent);
         pixels(&s)
     };
-    let full = in_feather(100);
-    assert!(full.iter().any(|&p| p != WHITE), "100 % paints inside a 75 % selection");
-    assert_eq!(in_feather(50), full, "50 % paints the same as 100 % inside a 75 % selection");
-    assert!(in_feather(49).iter().all(|&p| p == WHITE), "49 % paints nothing inside a 75 % selection");
+    let mut unmasked = indexed_doc();
+    unmasked.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    click_at(&mut unmasked, 100);
+    let full = pixels(&unmasked);
+
+    assert_eq!(in_selection(100), full, "100 % inside a 75 % selection paints full black");
+    assert_eq!(in_selection(75), full, "75 % inside a 75 % selection paints full black");
+    assert!(in_selection(50).iter().all(|&p| p == WHITE), "50 % inside a 75 % selection paints nothing");
+}
+
+/// #25530: in an Indexed Color document with white, black and red (220,30,30), a black Pencil
+/// stroke over a 50 % or feathered selection never blends partially selected pixels into red:
+/// pixels with coverage * opacity * selection >= 0.5 take full black, and pixels below stay white.
+#[test]
+fn indexed_pencil_in_fifty_percent_and_feathered_selection_never_blends_to_red() {
+    let at_fifty_percent_selection = |percent: i32| {
+        let mut s = indexed_doc();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[0.5]));
+        s.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        click_at(&mut s, percent);
+        pixels(&s)
+    };
+
+    // 50 % in GRAY8 is 128/255 (~0.502): 100 % opacity passes (>= 0.5) and paints full black;
+    // 75 % and 50 % opacity fall below 0.5 and paint nothing. None of them paint red.
+    let at_100 = at_fifty_percent_selection(100);
+    assert!(at_100.contains(&BLACK), "100 % opacity in a 50 % selection paints full black");
+    assert!(!at_100.contains(&RED), "100 % opacity in a 50 % selection must not blend to red");
+    for op in [50, 75] {
+        let px = at_fifty_percent_selection(op);
+        assert!(px.iter().all(|&p| p == WHITE), "opacity {op} % in a 50 % selection paints nothing (never red)");
+    }
+
+    // Feathered selection ramp from 0 to 1 across the dab: passing pixels turn solid black,
+    // failing pixels stay white, and no pixel blends into red along the feathered edge.
+    let mut s = indexed_doc();
+    let mut feather = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
+    for y in 0..64 {
+        for x in 0..64 {
+            let level = (x as f32 / 40.0).clamp(0.0, 1.0);
+            feather.write_pixel(x, y, &[level]);
+        }
+    }
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(feather);
+    s.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    click_at(&mut s, 100);
+    let px = pixels(&s);
+    assert!(!px.contains(&RED), "feathered selection edge must not paint a red band");
+    assert_eq!(rgb8(&s, 18, 20), WHITE, "below-50 % side of the feathered dab stays white");
+    assert_eq!(rgb8(&s, 22, 20), BLACK, "above-50 % side of the feathered dab paints full black");
 }
 
 /// The switch decides only whether a pixel is painted: which colour it gets is as for any other

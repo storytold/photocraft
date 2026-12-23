@@ -852,7 +852,8 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
 /// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind but RAW Develop
-/// has an encoding; the result is empty for RAW Develop (#1755: no measured PSD layout yet) and
+/// (#1755), Clarity and Dehaze (#22746) and Grain (#1748) has an encoding: no measured PSD layout of
+/// those yet, so the export warns that the layer's settings are not written. The result is also empty
 /// for an [`Adjustment::Unsupported`] with a malformed key.
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
@@ -905,8 +906,14 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
                 return vec![([k[0], k[1], k[2], k[3]], raw.to_vec())];
             }
         }
+        // No reference file shows this layer's block yet (#22746): writing a guessed layout could
+        // make the reference application refuse the file.
+        Adjustment::ClarityDehaze { .. } => {}
+        // No PSD layout for Grain is confirmed by a corpus sample yet (#1748).
+        Adjustment::Grain { .. } => {}
     }
-    // Only RAW Develop and an `Unsupported` block whose key is not four bytes have no encoding.
+    // Only RAW Develop, Clarity and Dehaze, Grain, and an `Unsupported` block whose key is not four
+    // bytes have no encoding.
     Vec::new()
 }
 
