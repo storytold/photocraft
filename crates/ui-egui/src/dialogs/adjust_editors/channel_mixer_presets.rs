@@ -33,11 +33,11 @@ fn dialog_id() -> egui::Id {
 }
 
 pub(crate) fn clear_dialog_status(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<Preset>(dialog_id()));
+    ctx.data_mut(|data| data.remove::<ChannelMixer>(dialog_id()));
 }
 
 pub(crate) fn clear_properties_status(ui: &egui::Ui) {
-    ui.data_mut(|data| data.remove::<Preset>(ui.make_persistent_id(MANUAL_PRESET)));
+    ui.data_mut(|data| data.remove::<ChannelMixer>(ui.make_persistent_id(MANUAL_PRESET)));
 }
 
 fn matching(value: &ChannelMixer, mixes: &[(&str, [f64; 4])]) -> Preset {
@@ -57,8 +57,13 @@ pub(super) fn show(ui: &mut egui::Ui, value: &mut ChannelMixer, context: AdjustC
     let mixes = mixes();
     let mut preset = matching(value, &mixes);
     // A manual edit can end on the same coefficients as a named preset.
-    if ui.data(|data| data.get_temp(id)) == Some(preset) {
-        preset = Preset::Custom;
+    // Forget that choice as soon as history or a command supplies a different mix.
+    if let Some(manual) = ui.data(|data| data.get_temp::<ChannelMixer>(id)) {
+        if manual == *value {
+            preset = Preset::Custom;
+        } else {
+            ui.data_mut(|data| data.remove::<ChannelMixer>(id));
+        }
     }
     let mut entries = vec![Entry::new(Preset::Default, tl!("Default")), Entry::separator()];
     entries.extend(mixes.map(|(label, row)| Entry::new(Preset::Monochrome(row), label)));
@@ -79,9 +84,9 @@ pub(super) fn show(ui: &mut egui::Ui, value: &mut ChannelMixer, context: AdjustC
         }
         ui.data_mut(|data| {
             if picked == Preset::Custom {
-                data.insert_temp(id, matching(value, &mixes));
+                data.insert_temp(id, *value);
             } else {
-                data.remove::<Preset>(id);
+                data.remove::<ChannelMixer>(id);
             }
         });
         if *value != before {
@@ -93,7 +98,7 @@ pub(super) fn show(ui: &mut egui::Ui, value: &mut ChannelMixer, context: AdjustC
     if let Some(EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }) = out.events.ended()
         && *before != Mixed::Same(*after)
     {
-        ui.data_mut(|data| data.insert_temp(id, matching(after, &mixes)));
+        ui.data_mut(|data| data.insert_temp(id, *after));
     }
     edits.extend(out.events);
     edits

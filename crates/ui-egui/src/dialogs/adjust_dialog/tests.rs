@@ -582,14 +582,18 @@ fn channel_mixer_preset_dialog_previews_and_resets() {
     h.run_steps(4);
     assert_eq!(shown(&h).as_deref(), Some("Custom"));
     assert_eq!(field(h.state_mut(), id, "monochrome"), json!(true));
+    let gray = field(h.state_mut(), id, "gray");
 
     h.get_by_role_and_label(Role::CheckBox, "Monochrome").click();
     h.run_steps(4);
-    assert_eq!(params(h.state_mut(), id), initial, "the manual toggle returns to the same coefficients");
+    let rgb = params(h.state_mut(), id);
+    assert_eq!(rgb["monochrome"], false);
+    for output in ["red", "green", "blue"] {
+        assert_eq!(rgb[output], gray, "leaving Monochrome keeps the preview gray");
+    }
     assert_eq!(shown(&h).as_deref(), Some("Custom"));
-    // The dialog enables Reset when its values differ from the opening values. At the opening
-    // values, choosing Default clears the manual selection.
     choose(&mut h, "Default");
+    assert_eq!(params(h.state_mut(), id), initial, "Default restores the opening coefficients");
     assert_eq!(shown(&h).as_deref(), Some("Default"));
 
     let presets = [
