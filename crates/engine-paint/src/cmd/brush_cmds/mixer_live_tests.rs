@@ -277,6 +277,8 @@ fn mixer_prepared_commit_uses_displayed_pixels_and_rejects_stale_documents() {
 fn mixer_load_commands_preserve_floating_selection_and_history() {
     let mut s = fixture(PixelFormat::RGBA8);
     s.execute("select.all", json!({})).unwrap();
+    // Only a layer with pixels floats (#27188).
+    s.execute("edit.fill", json!({"color":"#0000ff"})).unwrap();
     s.execute("select.float", json!({"dx":8,"dy":0,"copy":true})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
