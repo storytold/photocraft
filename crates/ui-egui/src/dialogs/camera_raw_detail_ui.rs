@@ -409,10 +409,11 @@ impl DetailPreview {
     #[cfg(test)]
     pub(crate) fn wait_started(&mut self) -> PixelRect {
         for _ in 0..6000 {
-            self.refresh();
+            // Before the refresh, which would collect a develop that is done already.
             if let Some(rect) = self.developing() {
                 return rect;
             }
+            self.refresh();
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("no refinement started: ready {}, error {:?}", self.ready, self.error);
