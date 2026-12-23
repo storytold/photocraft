@@ -78,10 +78,14 @@ fn a_greyed_layer_command_leaves_the_box_and_the_document_alone() {
     let denied = request(&mut h, "ui.menu.invoke", json!({"id": DUPLICATE}));
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(denied["error"], crate::transform_tool::COMMIT_FIRST);
-    // Layer › New › Layer Via Copy and Layer › Group Layers by their keys.
-    for key in [Key::J, Key::G] {
-        tap(&mut h, key, Modifiers::COMMAND);
-        assert!(h.state().ui.status_error, "{key:?} says why it did nothing");
+    // Layer › New › Layer Via Copy and Layer › Group Layers by their keys, and the Merge rows' Alt variants, Stamp Down
+    // and Stamp Visible.
+    let alt = Modifiers::COMMAND | Modifiers::ALT;
+    for (key, modifiers) in [(Key::J, Modifiers::COMMAND), (Key::G, Modifiers::COMMAND), (Key::E, alt), (Key::E, alt | Modifiers::SHIFT)] {
+        h.state_mut().ui.status_error = false;
+        tap(&mut h, key, modifiers);
+        assert!(h.state().ui.status_error, "{key:?} with {modifiers:?} says why it did nothing");
+        assert_eq!(steps(&h), before, "{key:?} with {modifiers:?} adds no step");
     }
     assert!(h.state().ui.transform.is_some(), "the box stays open");
     assert!(!h.state().dialog_open(), "no dialog opens over the box");

@@ -814,14 +814,16 @@ const SHARE: &str = "file.export.share";
 pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
 
 /// Whether an open transform box greys `id`: the whole Layer menu, as in the reference application, because its
-/// commands would act on the layers from before the box (#27896).
+/// commands would act on the layers from before the box (#27896). The Merge rows' Alt variants, Stamp Visible and Stamp
+/// Down, have no row of their own and go with them.
 pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
     static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
         // Where `menus::base_rows` takes the menu's rows from: the catalogue, the shell's and the engine's commands.
         let catalog = crate::menu_catalog::CATALOG.iter().map(|&(path, _, _, id)| (path, id));
         let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
         let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
-        catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id).collect()
+        let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
     });
     app.ui.transform.is_some() && LAYER_MENU.contains(id)
 }
