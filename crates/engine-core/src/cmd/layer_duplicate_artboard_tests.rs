@@ -351,3 +351,25 @@ fn a_masked_fill_is_centred_on_the_destination_board_and_keeps_the_source_active
     assert_eq!(mask.x0 - rect.x0, rect.x1 - mask.x1);
     assert_eq!(mask.y0 - rect.y0, rect.y1 - mask.y1);
 }
+
+/// A hidden layer in a group has no say in where the group lands, but it moves with it: a board that would push it past
+/// the coordinates a layer can have refuses the copy.
+#[test]
+fn a_hidden_layer_past_the_coordinate_limit_refuses_its_groups_copy() {
+    let (mut s, [top, edge, _]) = session();
+    s.set_active(0);
+    paint(&mut s, edge, Rect::from_xywh(380, 40, 20, 20));
+    s.execute("layer.select", json!({"layers": [top.0, edge.0]})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("hide", |doc, _| {
+        doc.layer_mut(edge).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.visible = false;
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0], "artboard": "Far"})).is_err());
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+}

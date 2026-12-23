@@ -15,16 +15,17 @@
 // PLAN: the `craft::draw::ui::{artboard, add_beside}`, `craft::keymap::CommandRef` and
 // `craft::ui::runtime::commands::CommandState` facade paths are assumed from the other `craft::` paths in this crate.
 
-use craft::behavior::kurbo::{Rect as DocRect, Size};
+use craft::behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
 use craft::behavior::{Cursor, CursorIcon, EditEvent, GesturePhase, PaintedCursor, PointerGlyph};
 use craft::draw::ui::add_beside::{AddBesideHandles, AddSide};
 use craft::draw::ui::artboard::{ArtboardBackground as Shown, ArtboardCommand, ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardRules, ArtboardTool};
 use craft::keymap::CommandRef;
 use craft::theme::Srgba;
-use craft::ui::canvas::ToolHostResponse;
-use craft::ui::contract::Show as _;
+use craft::ui::canvas::{ReadoutCorner, ShowReadouts, ToolHostResponse};
+use craft::ui::contract::{Show as _, ghost};
 
 use craft::ui::runtime::commands::CommandState;
+use craft::ui::runtime::env::{Env, Label};
 use photocraft_doc::{ArtboardBackground, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -243,11 +244,13 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
         overlay = overlay.smart_guide_color(color);
     }
     if let Some(cursor) = move_labels {
-        let events = overlay.labels_only(cursor).show_at(ui, rect).events;
-        take_label_press(app, &boards, events);
+        let shown = overlay.labels_only(cursor).show_at(ui, rect);
+        show_move_distance(ui, &shown.events, shown.dragging);
+        take_label_press(app, &boards, shown.events);
         return;
     }
     let overlay = overlay.show_at(ui, rect);
+    show_move_distance(ui, &overlay.events, overlay.dragging);
     app.canvas_tools.artboard.overlay_snapped(overlay.snapped);
     let added = boards.selected.first().filter(|_| !overlay.dragging).and_then(|&i| boards.items.get(i)).and_then(|item| {
         let shown = AddBesideHandles::new(tl!("Add artboard"), item.rect.abs()).show_at(ui, rect);
@@ -260,6 +263,34 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
         app.canvas_tools.artboard.add_beside(side, copy);
     }
     apply(app, overlay.events);
+}
+
+/// While a board is dragged, the distance it has moved beside the pointer, as the Move tool shows it: the snapped offset,
+/// so 0 px when the board snaps back (#25458). Show Transformation Values hides or places it like every value readout.
+///
+/// The overlay reports the offset only when it changes, so the canvas keeps the last one for the passes in between.
+fn show_move_distance(ui: &egui::Ui, events: &[ArtboardEvent], dragging: bool) {
+    let key = ui.scope_id().with("artboard-move-distance");
+    if !dragging {
+        ui.data_mut(|data| data.remove::<DocVec>(key));
+        return;
+    }
+    let reported = events.iter().rev().find_map(|event| match event {
+        ArtboardEvent::Move { event: EditEvent::Update { value, .. }, .. } => Some(*value),
+        _ => None,
+    });
+    if let Some(by) = reported {
+        ui.data_mut(|data| data.insert_temp(key, by));
+    }
+    // A resize drags without a move: no distance.
+    let Some(by) = reported.or_else(|| ui.data(|data| data.get_temp::<DocVec>(key))) else { return };
+    let Some(at) = craft::ui::runtime::pointer::frame(ui.ctx()).pos else { return };
+    let root = Env::of_root(ui.ctx());
+    if !root.view().get::<ShowReadouts>().0 {
+        return;
+    }
+    let rows = crate::canvas::cam_preview::drag_readout([by.x.round() as i32, by.y.round() as i32]).map(|(arrow, value)| (Label::from(arrow), value));
+    ghost::readout_at(ui.ctx(), &Env::of(ui).view(), at, &rows, root.view().get::<ReadoutCorner>());
 }
 
 /// The cursor the boards' name labels show while the Move tool takes presses on them, or `None` while it does not: with
@@ -495,6 +526,9 @@ mod artboard_label_alt_copy_tests;
 #[cfg(test)]
 #[path = "artboard_label_drag_history_tests.rs"]
 mod artboard_label_drag_history_tests;
+#[cfg(test)]
+#[path = "artboard_move_readout_tests.rs"]
+mod artboard_move_readout_tests;
 #[cfg(test)]
 #[path = "artboard_press_inside_tests.rs"]
 mod artboard_press_inside_tests;
