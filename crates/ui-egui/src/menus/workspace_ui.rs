@@ -529,7 +529,12 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
 
 /// Window › Workspace's reset entry: the English label with the active workspace's name (#27190).
 pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
-    set.find(&set.current).map(|w| format!("Reset {}", w.name))
+    reset_name(set).map(|name| format!("Reset {name}"))
+}
+
+/// The active workspace's name, which Window › Workspace's reset entry names.
+pub(crate) fn reset_name(set: &WorkspaceSet<String>) -> Option<&str> {
+    set.find(&set.current).map(|w| w.name.as_str())
 }
 
 /// The state of each workspace command, for the command source.

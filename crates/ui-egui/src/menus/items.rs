@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::facts::MenuFacts;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
-use super::state::{checked, is_enabled, reveal_label, translated_menu_label};
+use super::state::{checked, is_enabled, reveal_label, translated_menu_label, translated_reset_label};
 use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 
 /// Is `id` implemented by the engine or the shell (a live menu item)? Shared by the menus and
@@ -716,6 +716,11 @@ fn build(app: &PhotocraftApp) -> Built {
         // The existing command's localized name describes the whole submenu, not its Custom row.
         let shown = if row.command.id == crate::analysis::SET_SCALE {
             crate::i18n::tr(lang, &row.label).to_string()
+        } else if row.command.id == "workspace.reset"
+            && let Some(name) = crate::workspace_ui::reset_name(&app.workspaces.set)
+        {
+            // The name comes from the workspace, not from the label: a workspace called "Workspace" reads like the command.
+            translated_reset_label(lang, name)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };

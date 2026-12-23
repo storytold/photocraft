@@ -568,6 +568,13 @@ pub(crate) fn reveal_label() -> &'static str {
     }
 }
 
+/// Window › Workspace's reset entry for the workspace `name`: the switcher's text around the name, not the command id's
+/// Reset Workspace (#27190). The name is passed apart from the label, so a workspace called "Workspace" is told from the
+/// generic command label.
+pub(super) fn translated_reset_label(lang: crate::i18n::Lang, name: &str) -> String {
+    crate::i18n::tr(lang, "Reset {}").replacen("{}", name, 1)
+}
+
 /// Translate the fixed command label and substitute the currently configured export format.
 /// Reuse the existing translated PNG sentence, so dynamic formats work in every UI language.
 pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &str) -> String {
@@ -588,13 +595,6 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         && let Some(name) = label.strip_prefix("New Window for ")
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
-    }
-    // The switcher's text around the workspace's name, not the command id's Reset Workspace (#27190).
-    if id == "workspace.reset"
-        && label != "Reset Workspace"
-        && let Some(name) = label.strip_prefix("Reset ")
-    {
-        return crate::i18n::tr(lang, "Reset {}").replacen("{}", name, 1);
     }
     // Its own text, not the command id's Free Transform (#19685).
     if id == "edit.freeTransform" && label == "Free Transform Path" {

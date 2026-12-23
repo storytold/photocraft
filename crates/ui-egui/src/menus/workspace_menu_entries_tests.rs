@@ -89,7 +89,15 @@ fn the_command_lists_keep_the_plain_reset_name() {
 #[test]
 fn the_reset_entry_is_translated_around_the_name() {
     let fr = crate::i18n::fixture_lang("fr", "@id\tworkspace.reset\tRéinitialiser l'espace de travail\n\tReset {}\tRéinitialiser {}\n");
-    assert_eq!(translated_menu_label(fr, "workspace.reset", "Reset Painting"), "Réinitialiser Painting");
+    assert_eq!(state::translated_reset_label(fr, "Painting"), "Réinitialiser Painting");
+    assert_eq!(state::translated_reset_label(crate::i18n::Lang::EN, "Painting"), "Reset Painting");
+    // The generic command label keeps the command's own translation.
     assert_eq!(translated_menu_label(fr, "workspace.reset", "Reset Workspace"), "Réinitialiser l'espace de travail");
-    assert_eq!(translated_menu_label(crate::i18n::Lang::EN, "workspace.reset", "Reset Painting"), "Reset Painting");
+}
+
+/// A saved workspace called "Workspace" is a name like any other, not the generic command label.
+#[test]
+fn a_workspace_named_workspace_is_translated_around_its_name() {
+    let fr = crate::i18n::fixture_lang("fr", "@id\tworkspace.reset\tRéinitialiser l'espace de travail\n\tReset {}\tRéinitialiser {}\n");
+    assert_eq!(state::translated_reset_label(fr, "Workspace"), "Réinitialiser Workspace");
 }
