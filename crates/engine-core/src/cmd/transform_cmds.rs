@@ -1595,6 +1595,10 @@ mod transform_interpolation_tests;
 mod transform_float_bilinear_tests;
 
 #[cfg(test)]
+#[path = "transform_cmds/transform_scale_edges_tests.rs"]
+mod transform_scale_edges_tests;
+
+#[cfg(test)]
 #[path = "transform_point_type_frame_tests.rs"]
 mod transform_point_type_frame_tests;
 

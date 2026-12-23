@@ -948,13 +948,20 @@ fn warp(
             }
         }
     }
-    // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
-    // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
-    // enlargements (not measured), pure
-    // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
-    // Perspective Crop's own samplers on their existing paths.
-    let hard_scale_edges = fmt.sample == photocraft_color::SampleType::U8
-        && canvas.is_none()
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
+    // moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
+    // A move written as a quad has a scale a rounding error off 1: only on whole pixels is it drawn
+    // like a scale, which leaves no ghost of that error. A fractional one keeps its soft edges.
+    let on_pixels = given.iter().all(|c| (c.0 - c.0.round()).abs() < 1e-6 && (c.1 - c.1.round()).abs() < 1e-6);
+    // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
+    // than soft fractional edge coverage, measured for reductions and enlargements at every depth
+    // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A deep box
+    // too thin to round to a pixel (not measured) keeps its faint pixels rather than vanishing.
+    let hard_scale_edges = canvas.is_none()
         && crop_method.is_none()
         && !crop_bilinear
         && crop_keys.is_none()
@@ -969,14 +976,9 @@ fn warp(
         && h.0[8].is_finite()
         && sx > 0.0
         && sy > 0.0
-        && sx <= 1.0
-        && sy <= 1.0
-        && (sx != 1.0 || sy != 1.0);
-    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
-    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
-    // moves its own rectangle's edges.
-    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
-        .map(|(x, y)| h.apply(x as f64, y as f64));
+        && (sx != 1.0 || sy != 1.0)
+        && (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels)
+        && (fmt.sample == photocraft_color::SampleType::U8 || rounded_bounds(&given).is_some_and(|b| !b.is_empty()));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -1019,7 +1021,7 @@ fn warp(
         let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
-            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
+            // A flipped reduction has hard edges too, so its colour must reach them (#25183).
             let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
                 crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
             };
@@ -1066,8 +1068,8 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
-    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // A box moved with a scale a rounding error above 1 antialiases only destination cells that
+    // intersect it. Evaluating the zero-coverage boundary in inverse coordinates can
     // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
     let exact_scale_support = !hard_scale_edges
         && clip.is_none()
