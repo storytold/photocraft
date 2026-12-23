@@ -75,14 +75,3 @@ fn the_refusal_is_translated_in_the_status_bar() {
     assert_eq!(error, hidden);
     assert_eq!(app.ui.status, "Le calque cible est masqué");
 }
-
-/// Last Filter would run on a new layer here, but no prompt offers to rasterize the hidden type layer for it.
-#[test]
-fn last_filter_on_a_hidden_type_layer_asks_nothing() {
-    let mut app = app();
-    app.run("filter.render.pictureFrame", json!({"frame": 13, "newLayer": true})).unwrap();
-    app.run("type.create", json!({"text": "Hi", "x": 5, "y": 20})).unwrap();
-    assert!(crate::dialogs::rasterize_prompt::filter_needs(&app, "filter.lastFilter").is_some(), "a shown one asks");
-    app.run("layer.setProps", json!({"visible": false})).unwrap();
-    assert!(crate::dialogs::rasterize_prompt::filter_needs(&app, "filter.lastFilter").is_none());
-}

@@ -352,16 +352,3 @@ fn a_render_filter_runs_over_a_hidden_layer_without_pixels() {
     assert_eq!(made["newLayer"], json!(true));
     assert_ne!(made["layer"].as_u64(), text);
 }
-
-/// Review on #29146: Last Filter is greyed on a hidden layer by the filter it repeats.
-#[test]
-fn last_filter_on_a_hidden_layer_follows_the_filter_it_repeats() {
-    for new_layer in [false, true] {
-        let (mut s, id) = session();
-        s.execute("filter.render.pictureFrame", json!({"frame": 13, "newLayer": new_layer})).unwrap();
-        s.execute("layer.select", json!({"layer": id})).unwrap();
-        s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-        assert_eq!(s.is_enabled("filter.lastFilter"), new_layer);
-        assert_eq!(s.execute("filter.lastFilter", json!({})).is_ok(), new_layer);
-    }
-}

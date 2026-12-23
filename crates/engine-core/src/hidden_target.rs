@@ -196,10 +196,6 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    // Last Filter is judged as the filter it repeats, which is what runs.
-    if let Some((filter, params)) = crate::filters::repeat_last_filter(s, id, params) {
-        return refusal(s, &filter, &params);
-    }
     let edit = is_edit(id, params);
     if !edit && !GATED.contains(&id) {
         return None;
