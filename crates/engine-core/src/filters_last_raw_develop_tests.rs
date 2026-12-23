@@ -51,3 +51,14 @@ fn a_repeated_raw_develop_is_refused_where_the_filter_is() {
     assert!(!s.is_enabled("filter.lastFilter"));
     assert!(s.execute("filter.lastFilter", json!({})).is_err());
 }
+
+/// In a mode RAW Develop refuses, a Type layer is told about the mode, not offered rasterizing.
+#[test]
+fn the_mode_is_reported_before_a_type_layer_is_offered_rasterizing() {
+    let mut s = session();
+    s.execute("filter.cameraRaw", json!({"exposure": 0.5})).unwrap();
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    s.execute("type.create", json!({"x": 2, "y": 12, "text": "I", "size": 12})).unwrap();
+    let why = s.disabled_reason("filter.lastFilter").expect("disabled in CMYK");
+    assert!(why.contains("RGB or Grayscale"), "{why}");
+}

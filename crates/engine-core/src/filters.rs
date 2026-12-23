@@ -729,10 +729,13 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                // RAW Develop refuses more document modes than the other filters do. The mode comes first:
+                // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
+                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                    crate::lens_cmds::raw_mode(s)?;
+                }
                 has_filterable_layer(s)?;
-                let (id, _) = last_filter(s).ok_or("no filter applied yet")?;
-                // RAW Develop refuses more document modes than the other filters do.
-                if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) }
+                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
