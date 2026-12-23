@@ -294,8 +294,9 @@ pub(crate) enum RedoView {
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
     ExitQuickMask,
-    /// Another colour mode, from one with `before` colour channels: [`ChannelView::change_mode`].
-    ChangeMode { before: usize },
+    /// Another colour mode, from one with `before` colour channels to one with `after`:
+    /// [`ChannelView::change_mode`].
+    ChangeMode { before: usize, after: usize },
     /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
     /// that view back.
     Whole(Box<ChannelView>),
@@ -326,7 +327,7 @@ impl RedoView {
                     v.all_inks = every_ink;
                 }
             }
-            Self::ChangeMode { before } => v.change_mode(before, color_count(doc)),
+            Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
     }
@@ -354,10 +355,7 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView
             return;
         }
         if let Some((.., kept)) = st.undo_channel_views.iter_mut().find(|(_, kept_to, ..)| *kept_to == to) {
-            // Redo reaches the last mode at once, so the first mode change covers one after it.
-            if !matches!((kept.last(), &redo), (Some(RedoView::ChangeMode { .. }), Some(RedoView::ChangeMode { .. }))) {
-                kept.extend(redo);
-            }
+            kept.extend(redo);
             return;
         }
         let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
@@ -390,14 +388,4 @@ pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
     for change in redo {
         change.apply(&mut st.channel_view, &doc);
     }
-}
-
-/// Whether a step since `earlier`, a history this document's goes on from, changed the colour mode,
-/// also when a later one changed it back.
-pub(crate) fn mode_changed_since(st: &DocState, earlier: &photocraft_ops::History) -> bool {
-    st.undo_channel_views.iter().any(|(_, to, _, redo)| {
-        redo.iter().any(|change| matches!(change, RedoView::ChangeMode { .. } | RedoView::Whole(_)))
-            && st.history.row_of(*to).is_some()
-            && earlier.row_of(*to).is_none()
-    })
 }

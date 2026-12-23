@@ -153,3 +153,41 @@ fn redo_of_a_mode_change_folded_into_another_step_targets_the_composite() {
     assert!(s.redo());
     assert_whole_composite(&s, "redo");
 }
+
+/// The history limit drops the conversions' own states while the action still plays: its one state goes back to Red all
+/// the same.
+#[test]
+fn undo_of_an_action_past_the_history_limit_returns_to_the_first_view() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = session();
+    let mut steps: Vec<_> = ["image.mode.cmyk", "image.mode.rgb"].iter().map(|id| ActionStep::new(*id, json!({}))).collect();
+    steps.extend((1..5).map(|x| ActionStep::new("select.rect", json!({"x": x, "y": 0, "width": 9, "height": 9}))));
+    s.actions_mut().list.push(Action::new("Round trip", steps)).unwrap();
+    target(&mut s, "red");
+    let before = view(&s);
+    s.active_mut().unwrap().history.max_states = 2;
+    s.execute("actions.play", json!({"action": "Round trip"})).unwrap();
+    assert_ne!(view(&s), before);
+    assert!(s.undo());
+    assert_eq!(view(&s), before);
+}
+
+/// Folded conversions with different channel counts and a deleted channel between them: redo keeps the alpha channel
+/// alone on the canvas.
+#[test]
+fn redo_of_folded_mode_changes_keeps_an_alpha_channel_shown_alone() {
+    let mut s = session();
+    s.execute("channel.new", json!({})).unwrap();
+    target(&mut s, "Alpha 1");
+    let fold = [("image.mode.cmyk", json!({"coalesce": "all"})), ("channel.delete", json!({"channel": "Alpha 2", "coalesce": "all"}))];
+    for (command, params) in fold.into_iter().chain([("image.mode.rgb", json!({"coalesce": "all"}))]) {
+        s.execute(command, params).unwrap();
+    }
+    let after = view(&s);
+    assert_eq!((after.target, after.visible_colors(3)), (ChannelTarget::Alpha(0), 0));
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.channels.len(), 2, "one state");
+    assert!(s.redo());
+    let again = view(&s);
+    assert_eq!((again.target, again.visible_colors(3), again.alpha_shown(0)), (ChannelTarget::Alpha(0), 0, true));
+}

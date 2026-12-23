@@ -51,6 +51,9 @@ pub(crate) struct ActionHistory {
     /// own (Symmetry Off), which the action's one state then stands for even when the document
     /// stays as it was.
     symmetry_steps: Vec<DocId>,
+    /// The documents whose colour mode a step of the action changed, also when a later one changed
+    /// it back.
+    mode_steps: Vec<DocId>,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -61,7 +64,7 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new() });
+        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
     }
 }
 
@@ -73,6 +76,16 @@ pub(crate) fn note_symmetry_step(s: &mut Session) {
         && !group.symmetry_steps.contains(&id)
     {
         group.symmetry_steps.push(id);
+    }
+}
+
+/// A step of the playing action changed the active document's colour mode.
+pub(crate) fn note_mode_step(s: &mut Session) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    if let Some(group) = &mut s.action_history
+        && !group.mode_steps.contains(&id)
+    {
+        group.mode_steps.push(id);
     }
 }
 
@@ -153,7 +166,6 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             st.history.end_visibility_capture();
             continue;
         }
-        let mode_changed = st.doc.mode != before.doc.mode || crate::channel_cmds::mode_changed_since(st, &before.saved.history);
         let mut history = before.saved.history.clone();
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
@@ -211,7 +223,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
         // So are the channel views its steps kept: when one changed the colour mode, the one state goes
         // back to the view from before the action and forward to the one the action left (#29067).
-        if mode_changed
+        if group.mode_steps.contains(&before.id)
             && from != st.history.row_id(st.history.past_len())
             && let Some(from) = from
         {
@@ -513,7 +525,8 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new() });
+            s.action_history =
+                Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());

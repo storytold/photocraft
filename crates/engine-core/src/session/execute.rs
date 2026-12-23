@@ -527,13 +527,14 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
+        let mode_changed = view_before_mode.is_some();
         // Multichannel's channels are document channels, whose indices its own commands follow.
         let multichannel = [before.mode, st.doc.mode].contains(&photocraft_color::ColorMode::Multichannel);
         if record
             && !multichannel
             && let (Some(view), Some(from)) = (view_before_mode, from)
         {
-            let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before) };
+            let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
             channel_cmds::keep_step_view(st, from, view, Some(redo));
         }
         st.note_moved_samplers(&samplers_before);
@@ -546,6 +547,9 @@ impl Session {
         st.last_damage = damage;
         st.record_damage();
         self.samplers_removed += samplers_removed;
+        if mode_changed {
+            crate::action_history::note_mode_step(self);
+        }
         // An `Arc` clone (history keeps the same document); dropped when the command ends.
         #[cfg(any(test, debug_assertions))]
         {
