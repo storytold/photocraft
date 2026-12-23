@@ -379,7 +379,7 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
     h.run_steps(2);
     // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
-    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], None));
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }
