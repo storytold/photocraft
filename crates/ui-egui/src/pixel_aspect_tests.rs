@@ -83,7 +83,7 @@ fn a_ratio_keeps_the_top_left_corner_on_the_screen() {
     for (zoom, rotation, flip) in [(1.0, 0.0, false), (10.0, 0.0, false), (1.0, 0.0, true), (1.0, 90.0, false)] {
         let mut h = harness();
         let app = h.state_mut();
-        (app.ui.views[0].zoom, app.ui.views[0].rotation, app.ui.view.flip_horizontal) = (zoom, rotation, flip);
+        (app.ui.views[0].zoom, app.ui.views[0].rotation, app.ui.views[0].flip_horizontal) = (zoom, rotation, flip);
         h.run_steps(3);
         let (first, center) = (corner(&h), active_view(h.state()).unwrap().center);
         for (id, params) in [
