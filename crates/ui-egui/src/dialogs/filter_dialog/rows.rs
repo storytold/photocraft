@@ -10,7 +10,6 @@
 //! `source`; the family's `command_params` (dialogs-w24) maps them back and leaves the private ones out.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::ColorSpace;
@@ -482,7 +481,7 @@ fn de_interlace(params: &mut [Param]) {
 // --- Match Color -----------------------------------------------------------------------------------------------
 
 /// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
-/// the document `source` names, so it follows the menu.
+/// the document `source` names, so it follows the menu, and its choices follow the open documents ([`source_layers`]).
 fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
     if !params.iter().any(|p| p.key == "source") {
@@ -502,23 +501,16 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *param = match_color_selection_checkbox(key, Label::from(label));
         }
     }
-    let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
-        documents
-            .iter()
-            .map(|st| st.doc.walk().into_iter().rev().map(|(_, _, layer)| (i64::try_from(layer.id.0).unwrap_or(-1), layer.name.clone())).collect())
-            .collect(),
-    );
     let label = Label::from(tl!("Source Layer"));
     let name = label.clone();
     params.retain(|p| p.key != "sourceLayer");
     let count = documents.len();
     params.push(
         Param::custom("sourceLayer", label, move |ui, fields, _| {
-            let source = fields.text("source").map(str::to_owned);
-            let listed = source.as_deref().and_then(|s| s.parse::<usize>().ok()).and_then(|i| layers.get(i));
-            let shown = layer_ref(fields).filter(|id| listed.is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
+            let listed = source_layers(fields);
+            let shown = layer_ref(fields).filter(|id| listed.as_ref().is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
             let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged")))];
-            entries.extend(listed.into_iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+            entries.extend(listed.iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
             let out = Select::new(name.clone(), Bind::given(shown), &entries).enabled(listed.is_some()).show(ui);
             match out.value().copied() {
                 Some(-1) => drop(fields.remove("sourceLayer")),
@@ -529,6 +521,23 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+}
+
+/// The ids and names of the layers of the document `source` names now, from the lists `refresh_match_color_sources`
+/// keeps in the fields. `None` without a source and for one that closed.
+pub(super) fn source_layers(fields: &DialogFields) -> Option<Vec<(i64, String)>> {
+    let Some(FieldValue::Json(documents)) = fields.get("__sourceLayers") else { return None };
+    let layers = documents.get(fields.text("source")?.parse::<usize>().ok()?)?.as_array()?;
+    Some(layers.iter().filter_map(|layer| Some((layer.get("id")?.as_i64()?, layer.get("name")?.as_str()?.to_owned()))).collect())
+}
+
+/// Enables Match Color's Source Layer row for the documents open now, not those open when the dialog opened.
+pub(super) fn refresh_source_layer(params: &mut [Param], fields: &DialogFields) {
+    if let (Some(FieldValue::Json(Value::Array(documents))), Some(layer)) = (fields.get("__sourceLayers"), row(params, "sourceLayer")) {
+        // A closed source has no list.
+        let open = documents.iter().enumerate().filter(|(_, layers)| layers.is_array()).map(|(i, _)| FieldValue::Text(i.to_string())).collect();
+        layer.enabled_when = vec![("source".to_owned(), open)];
+    }
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
