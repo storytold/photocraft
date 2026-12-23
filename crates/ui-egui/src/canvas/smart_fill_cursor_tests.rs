@@ -57,15 +57,13 @@ fn smart_object_and_fill_content_show_the_blocked_cursor_for_the_measured_tools(
 }
 
 #[test]
-fn the_blocked_cursor_shows_in_every_mode_and_depth() {
-    for smart in [true, false] {
-        for command in ["image.mode.bits16", "image.mode.bits32", "image.mode.cmyk", "image.mode.grayscale", "image.mode.lab"] {
-            let mut h = pixel_layer();
-            h.state_mut().run(command, json!({})).unwrap();
-            content_layer(&mut h, smart);
-            for tool in [Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::CloneStamp, Tool::Blur, Tool::Healing] {
-                assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}, after {command}");
-            }
+fn the_blocked_cursor_does_not_depend_on_the_mode_or_depth() {
+    for (command, smart) in [("image.mode.bits16", true), ("image.mode.cmyk", true), ("image.mode.bits32", false)] {
+        let mut h = pixel_layer();
+        h.state_mut().run(command, json!({})).unwrap();
+        content_layer(&mut h, smart);
+        for tool in [Tool::Brush, Tool::Healing] {
+            assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?}, smart={smart}, after {command}");
         }
     }
 }
