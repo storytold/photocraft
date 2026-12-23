@@ -134,14 +134,38 @@ fn controls_come_in_order_and_modify_selection_lists_its_entries() {
     assert!(h.state().dialog_open(), "Feather Selection opens its dialog");
 }
 
+/// #29039: the icon opens the Adjustments panel, whatever its state, and changes nothing in the document.
 #[test]
-fn new_adjustment_layer_lists_the_layer_menus_entries() {
+fn new_adjustment_layer_brings_the_adjustments_panel_to_the_front() {
     let mut h = harness();
+    let is_front = |h: &AppHarness| crate::panel_docking::is_front(h.state(), "adjustments");
+    let show_panel = |h: &mut AppHarness, id: &str, show: bool| {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, id, json!({"show": show})).unwrap();
+        h.run_steps(4);
+    };
+    let document = |h: &AppHarness| {
+        let st = h.state().session.active().unwrap();
+        (st.history.past_len(), st.doc.layers.len(), st.active_layer, st.doc.selection.is_some())
+    };
+    let before = document(&h);
+
+    show_panel(&mut h, "window.panel.properties", true);
+    assert!(!is_front(&h), "Properties covers Adjustments");
     click(&mut h, "New adjustment layer");
-    // #17622 (later, measured) moves Selective Color… into the colour group, ahead of Invert….
-    let entries = ["Brightness/Contrast…", "Levels…", "Curves…", "Selective Color…", "Invert…"];
-    let ys: Vec<f32> = entries.iter().map(|label| top(&h, label)).collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom in the Layer menu's order {entries:?}: {ys:?}");
+    assert!(is_front(&h), "from behind another tab");
+    assert!(h.query_by_label("Levels…").is_none(), "no menu opens");
+
+    click(&mut h, "New adjustment layer");
+    assert!(is_front(&h), "a panel in front stays");
+
+    show_panel(&mut h, "window.panel.adjustments", false);
+    assert!(!is_front(&h), "the panel is closed");
+    click(&mut h, "New adjustment layer");
+    assert!(is_front(&h), "a closed panel reopens");
+
+    assert_eq!(document(&h), before, "no layer, no history step, the same selection");
+    bar_rect(&mut h);
 }
 
 #[test]
