@@ -20,7 +20,7 @@ use craft::behavior::CanvasView;
 use craft::behavior::GesturePhase;
 use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::{Point, Size, Vec2};
-use craft::ui::canvas::{ToolHost, ToolHostResponse, ViewZoom};
+use craft::ui::canvas::{CanvasSpace, ToolHost, ToolHostResponse, ViewZoom};
 use egui::{Rect, vec2};
 
 use super::document_windows::{full_screen_shows_active, host_of, keep_sizes_for_this_zoom, view_mut, view_of};
@@ -54,17 +54,52 @@ pub(crate) struct Before {
     others: Vec<(ViewKey, f32)>,
 }
 
+/// The zoom a step of the Zoom tool starts from, as the tool picks it. A view command runs in the canvas before the tool,
+/// so the view the app still holds from before the pass can lack a zoom the step already starts from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepOrigin {
+    pressed_at: f64,
+    eased: bool,
+}
+
+impl StepOrigin {
+    /// The origin of a press that began in the pass showing `space`.
+    pub(crate) fn press(space: &CanvasSpace) -> Self {
+        Self { pressed_at: space.target().zoom, eased: false }
+    }
+
+    /// Notes a pass of the press, its first and last included, and returns the zoom a step released in it starts from.
+    /// A `click` starts from the zoom its press found, or from the canvas's target once a zoom eased during the press; a
+    /// rectangle drag from the zoom shown.
+    pub(crate) fn pass(&mut self, space: &CanvasSpace, click: bool) -> f64 {
+        self.eased |= space.easing();
+        match (click, self.eased) {
+            (false, _) => space.view.zoom,
+            (true, true) => space.target().zoom,
+            (true, false) => self.pressed_at,
+        }
+    }
+}
+
 /// Zooms every other view as `response` says the press zoomed `source`, which still has its view from before this
-/// pass. `before` keeps the zooms a running scrub started from. Zooms nothing unless `zoom_all`: the Zoom tool's Zoom All
-/// Windows option is on, or the press chose it with Shift.
-pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, source: Source, response: &ToolHostResponse, zoom_all: bool) {
+/// pass. `before` keeps the zooms a running scrub started from, `zoomed_from` is where a step started ([`StepOrigin`]).
+/// Zooms nothing unless `zoom_all`: the Zoom tool's Zoom All Windows option is on, or the press chose it with Shift.
+pub(crate) fn follow(
+    app: &mut PhotocraftApp,
+    before: &mut Option<Before>,
+    source: Source,
+    response: &ToolHostResponse,
+    zoomed_from: Option<f64>,
+    zoom_all: bool,
+) {
     end_cancelled(app, before, response);
     if response.gesture == Some(GesturePhase::Begin) {
         *before = None;
     }
     if let Some(zoom) = response.zoom.filter(|_| zoom_all) {
         keep_sizes_for_this_zoom(app);
-        let next = response.view.map(|view| view.zoom * f64::from(app.ctx().pixels_per_point()));
+        let device = |zoom: f64| zoom * f64::from(app.ctx().pixels_per_point());
+        let (next, from) = (response.view.map(|view| device(view.zoom)), zoomed_from.map(device));
         match zoom {
             ViewZoom::Scrub => {
                 // The first report comes with the zoom still unchanged.
@@ -76,7 +111,8 @@ pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, sourc
                 }
             }
             ViewZoom::Step { .. } => {
-                if let (Some(before), Some(next)) = (zooms(app, source), next) {
+                if let (Some(mut before), Some(next)) = (zooms(app, source), next) {
+                    before.source = from.map_or(before.source, |from| from as f32);
                     scale(app, &before, next, app.session.prefs().general.animated_zoom);
                 }
             }
