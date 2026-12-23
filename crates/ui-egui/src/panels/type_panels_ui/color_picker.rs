@@ -32,7 +32,7 @@ impl Kind {
     }
 
     /// The panel that shows the style's list and Style Options.
-    fn panel(self) -> &'static str {
+    pub(crate) fn panel(self) -> &'static str {
         if self.paragraph() { "paragraphStyles" } else { "characterStyles" }
     }
 }
@@ -43,7 +43,7 @@ impl Kind {
 pub(crate) struct Target {
     document: DocId,
     revision: u64,
-    kind: Kind,
+    pub(crate) kind: Kind,
     id: u32,
     color: Srgba,
     domain: PickerDomain,
