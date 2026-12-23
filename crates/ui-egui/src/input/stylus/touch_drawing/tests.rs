@@ -22,6 +22,8 @@ const NO_SENSOR: Option<f32> = Some(0.5);
 #[derive(Default)]
 struct Winit {
     owner: Option<u64>,
+    /// Whether it has a pointer position; without one it makes no button events.
+    placed: bool,
 }
 
 fn button(pos: Pos2, pressed: bool) -> Event {
@@ -35,15 +37,23 @@ impl Winit {
             match phase {
                 TouchPhase::Start => {
                     self.owner = Some(id);
+                    self.placed = true;
                     events.extend([Event::PointerMoved(pos), button(pos, true)]);
                 }
-                TouchPhase::Move => events.push(Event::PointerMoved(pos)),
+                TouchPhase::Move => {
+                    self.placed = true;
+                    events.push(Event::PointerMoved(pos));
+                }
                 TouchPhase::End => {
                     self.owner = None;
-                    events.extend([button(pos, false), Event::PointerGone]);
+                    if std::mem::take(&mut self.placed) {
+                        events.push(button(pos, false));
+                    }
+                    events.push(Event::PointerGone);
                 }
                 TouchPhase::Cancel => {
                     self.owner = None;
+                    self.placed = false;
                     events.push(Event::PointerGone);
                 }
             }
@@ -406,7 +416,17 @@ fn without_known_ids_a_forceless_contact_is_a_finger() {
 /// A pen whose pointer events are made here, because egui-winit still follows the palm, leaves no button held.
 #[test]
 fn a_pen_over_a_resting_hand_always_releases_its_press() {
-    for (cancelled, switched_off, hand_first) in [(true, false, false), (false, true, false), (true, true, false), (true, false, true), (false, false, true)] {
+    let cases = [
+        (true, false, None),
+        (false, true, None),
+        (true, true, None),
+        (true, false, Some(true)),
+        (false, false, Some(true)),
+        (true, false, Some(false)),
+        (false, false, Some(false)),
+    ];
+    // `hand_first`: the hand lifts before the pen, which then still moves or not.
+    for (cancelled, switched_off, hand_first) in cases {
         let mut s = Screen::new(true);
         let at = s.center();
         let held = |s: &Screen| s.app.ctx.input(|input| input.pointer.primary_down());
@@ -417,13 +437,16 @@ fn a_pen_over_a_resting_hand_always_releases_its_press() {
         if switched_off {
             s.app.state_mut().run("prefs.set", json!({"path": "tools.disableTouchDrawing", "value": false})).unwrap();
         }
-        if hand_first {
+        if let Some(moves) = hand_first {
             s.touch(FINGER, TouchPhase::End, at + vec2(120.0, 90.0), None);
+            if moves {
+                s.touch(PEN, TouchPhase::Move, at + vec2(40.0, 0.0), Some(0.5));
+            }
             assert!(held(&s), "the hand's lift is not the pen's");
         }
         s.touch(PEN, if cancelled { TouchPhase::Cancel } else { TouchPhase::End }, at + vec2(30.0, 0.0), None);
         s.app.run_steps(3);
-        assert!(!held(&s), "cancelled {cancelled}, switched off {switched_off}, hand lifted first {hand_first}");
+        assert!(!held(&s), "cancelled {cancelled}, switched off {switched_off}, hand lifted first {hand_first:?}");
     }
 }
 

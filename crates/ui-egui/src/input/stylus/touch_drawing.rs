@@ -57,7 +57,7 @@ enum Follows {
     Nothing,
     /// The press of a contact.
     Press(TouchId, Maker),
-    /// A dropped finger's pointer events at `pos`.
+    /// A dropped finger's pointer events at `pos`, or a pen's that [`TouchDrawing::pen_pointer`] made already.
     Dropped {
         pos: Pos2,
     },
@@ -165,9 +165,11 @@ impl TouchDrawing {
                 self.pen_pointer(TouchPhase::Start, id, pos, force, modifiers, &mut out);
             } else if self.driven == Some(id) && !owns {
                 self.pen_pointer(phase, id, pos, force, modifiers, &mut out);
-            } else if self.driven == Some(id) && phase == TouchPhase::Cancel {
-                // The finger lifted first, so egui-winit follows the pen, but it cancels a contact without a release.
-                out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
+            } else if self.driven == Some(id) && ends {
+                // The finger lifted first, so egui-winit ends the pen, but without a release when it is cancelled or did
+                // not move since. The end made here takes the place of its own.
+                self.pen_pointer(phase, id, pos, force, modifiers, &mut out);
+                follows = Follows::Dropped { pos };
             }
             if ends {
                 self.driven = self.driven.filter(|driven| *driven != id);
