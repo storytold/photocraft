@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, ShapeLayer};
+use photocraft_doc::{BlendMode, Document, Layer, LayerContent, LayerId, ShapeLayer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -52,12 +52,16 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
         bases: HashMap::new(),
     };
     for (path, _, l) in rows.iter().rev() {
+        // The layer and every enclosing group must be visible.
+        if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
+            continue;
+        }
         // An artboard clips its layers to the board (#1531): pixels past its edge aren't shown,
         // so they can't be picked. The board itself is hit anywhere on it, below its layers
         // (the walk lists them first), so the right-click list names it; Auto-Select stops there
         // and picks nothing (`pick_target`, #18150).
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard());
-        if !l.visible || board.is_some_and(|a| !a.rect.contains(x, y)) {
+        if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
         }
         let own = match &l.content {
@@ -136,16 +140,13 @@ impl Spot<'_> {
         }
     }
 
-    /// Whether what the layer at `path` draws here shows: the groups around it are visible and
-    /// their masks let it through, and where it (or a group around it) is clipped, the base has
-    /// pixels (#27052). The layer's own pixels and masks are the caller's to check.
+    /// Whether what the layer at `path` draws here shows: the masks of the groups around it let it
+    /// through, and where it (or a group around it) is clipped, the base has pixels (#27052). The
+    /// layer's own pixels and masks, and that it and its groups are visible, are the caller's to check.
     fn reached(&mut self, path: &[usize]) -> bool {
         let doc = self.doc;
         let Some((&k, parent)) = path.split_last() else { return true };
         let Some(l) = doc.layer_at(path) else { return false };
-        if !l.visible {
-            return false;
-        }
         let siblings = if parent.is_empty() {
             &doc.layers[..]
         } else {
@@ -190,11 +191,25 @@ impl Spot<'_> {
             // Rendered as the compositor does, masks included: a gradient fades out, a group is what its
             // layers draw, and a frame's stroke lies over its mask.
             LayerContent::Fill(_) | LayerContent::Group(_) => {
-                let mut base = Cow::Borrowed(base);
-                if !base.advanced.transparency_shapes {
-                    base.to_mut().advanced.transparency_shapes = true;
+                let plain = Layer {
+                    opacity: 1.0,
+                    fill_opacity: 1.0,
+                    blend: BlendMode::Normal,
+                    clipped: false,
+                    effects: Default::default(),
+                    excluded_channels: 0,
+                    blend_if: Default::default(),
+                    advanced: Default::default(),
+                    ..base.clone()
+                };
+                let at = Rect::from_xywh(self.x, self.y, 1, 1);
+                // A fill renders on past the canvas's bounds. That shows on a board there; without
+                // boards a fill covers only the canvas, as for its own hit.
+                if self.off_canvas {
+                    photocraft_compose::layer_shape(self.doc, &plain, at).first().is_some_and(|a| *a > 0.0)
+                } else {
+                    photocraft_compose::render_layer_in(self.doc, &plain, at).px.first().is_some_and(|p| p[3] > 0.0)
                 }
-                photocraft_compose::layer_shape(self.doc, &base, Rect::from_xywh(self.x, self.y, 1, 1)).first().is_some_and(|a| *a > 0.0)
             }
             _ => self.content_alpha(base) > 0.0 && self.mask(base) > 0.0,
         };

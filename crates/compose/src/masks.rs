@@ -284,9 +284,11 @@ pub fn feathered_value_at(layer: &Layer, canvas: Rect, x: i32, y: i32) -> f32 {
     if let Some(s) = cached {
         return s.sample_channel(x, y, 0);
     }
+    // Stored like the whole mask, so what rounds to no coverage there is none here either.
+    let stored = |v: f32| Surface::with_default(FORMAT, &[v]).sample_channel(0, 0, 0);
     let plan = mask_plan(layer, canvas);
     if !plan.area.contains(x, y) {
-        return plan.outside;
+        return stored(plan.outside);
     }
     let reach = photocraft_vector::feather::reach(plan.sv).max(photocraft_vector::feather::reach(plan.sp));
     let reach = i32::try_from(reach).unwrap_or(i32::MAX);
@@ -301,10 +303,7 @@ pub fn feathered_value_at(layer: &Layer, canvas: Rect, x: i32, y: i32) -> f32 {
     }
     let values = mask_values(plan.compiled.as_ref(), plan.pixel, around, plan.sv, plan.sp);
     let at = (y - around.y0) as usize * around.width() as usize + (x - around.x0) as usize;
-    // Stored like the whole mask, so a blur's rounding residue is no coverage here either.
-    let mut one = Surface::with_default(FORMAT, &[0.0]);
-    one.write_region(Rect::from_xywh(0, 0, 1, 1), &[values.get(at).copied().unwrap_or(plan.outside)]);
-    one.sample_channel(0, 0, 0)
+    stored(values.get(at).copied().unwrap_or(plan.outside))
 }
 
 fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {

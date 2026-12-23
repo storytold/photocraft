@@ -469,4 +469,8 @@ fn a_point_of_a_feathered_mask_is_sampled_without_building_the_mask() {
         }
         assert!(cache().lock().unwrap().get(key(&layer, canvas)).is_none(), "the hit test cached the whole mask");
     }
+    // Outside the mask's area too: a density just short of full rounds to no coverage at all.
+    let mut layer = Layer::raster("nearly hidden", PixelFormat::RGBA8);
+    layer.mask = Some(LayerMask { density: 0.999_999, feather: 6.0, ..LayerMask::hide_all() });
+    assert_eq!(feathered_value_at(&layer, canvas, 5, 5), build_mask(&layer, canvas).sample_channel(5, 5, 0));
 }

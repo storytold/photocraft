@@ -173,3 +173,21 @@ fn a_type_base_counts_between_its_letters() {
     assert_eq!(pick(&mut s, x, y), clip);
     assert_eq!(pick(&mut s, b.x1 + 10, y), under);
 }
+
+/// A board may lie beside the canvas's bounds, and its fill layers draw there too.
+#[test]
+fn a_fill_is_a_clipping_base_on_a_board_beside_the_canvas_bounds() {
+    let (mut s, _, _, clip) = clipped();
+    change(&mut s, |doc| {
+        let mut photo = doc.remove(clip).unwrap();
+        photo.surface_mut().unwrap().fill_rect(Rect::new(60, 0, 100, 40), &[1.0; 4]);
+        let blue = photocraft_doc::Fill::Solid(photocraft_color::Color::rgba(0.0, 0.0, 1.0, 1.0));
+        let mut board = Layer::group("Board", vec![Layer::new("Fill", LayerContent::Fill(blue)), photo]);
+        if let LayerContent::Group(g) = &mut board.content {
+            g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(60, 0, 100, 40)));
+        }
+        doc.layers.push(board);
+    });
+    assert!(!s.active().unwrap().doc.bounds().contains(80, 20));
+    assert_eq!(pick(&mut s, 80, 20), clip);
+}
