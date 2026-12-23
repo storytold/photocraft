@@ -784,7 +784,8 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
         edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
         let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
         let live = values::to_params(&edited, &vcx, true);
-        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, id).unwrap();
+        let opening = h.state().session.active().unwrap().opening;
+        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
         let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
         assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
         p["layer"] = json!(id.0);

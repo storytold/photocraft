@@ -48,3 +48,16 @@ fn an_empty_typed_name_falls_back_to_untitled() {
     s.execute("layer.duplicate", json!({"document": "new", "documentName": ""})).unwrap();
     assert_eq!(doc_name(&s, 1), "Untitled-1");
 }
+
+/// #28113: the Background stays the Background and keeps its name, whatever `name` a step carries; a layer takes it.
+#[test]
+fn a_layer_name_is_ignored_for_a_background_only() {
+    let mut s = source("oracle");
+    s.execute("layer.duplicate", json!({"document": "new", "name": "Foo"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.background().map(|l| l.name.as_str()), Some("Background"));
+    s.set_active(0);
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    s.execute("layer.duplicate", json!({"document": "new", "name": "Foo"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers[0].name, "Foo");
+}
