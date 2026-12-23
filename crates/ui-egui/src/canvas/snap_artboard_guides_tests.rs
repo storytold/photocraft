@@ -96,7 +96,7 @@ fn a_marquee_corner_meets_a_boards_guide_only_on_the_board() {
     }
 }
 
-/// The cached targets must notice both; the preference does not touch the document at all.
+/// Neither step moves the document revision here, so the cached targets must notice them by themselves.
 #[test]
 fn another_active_board_or_the_preference_changes_the_targets() {
     let (mut app, _, b) = app();
@@ -105,7 +105,7 @@ fn another_active_board_or_the_preference_changes_the_targets() {
     assert!(pulls_at(&app, 350.0) && pulls_at(&app, 700.0), "both");
     show_inactive(&mut app, false);
     assert!(pulls_at(&app, 350.0) && !pulls_at(&app, 700.0), "A's guide alone again");
-    app.run("layer.select", json!({"layer": b.0})).unwrap();
+    app.session.active_mut().unwrap().set_active_layer(Some(b));
     assert!(!pulls_at(&app, 350.0) && pulls_at(&app, 700.0), "B's guide alone");
 }
 
