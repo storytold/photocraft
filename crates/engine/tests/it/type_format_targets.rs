@@ -176,7 +176,7 @@ fn shown_type_metrics_convert_per_target_coalesce_and_fail_atomically() {
 }
 
 #[test]
-fn direct_type_formatting_menu_routes_batch_without_enabling_structural_commands() {
+fn direct_type_formatting_menu_routes_batch_beside_a_pixel_layer() {
     let (mut s, ids, raster) = fixture();
     s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
     let defaults = text(&s, ids[4]);
@@ -189,7 +189,8 @@ fn direct_type_formatting_menu_routes_batch_without_enabling_structural_commands
         ("type.loadDefaultTypeStyles", json!({})),
     ] {
         assert!(s.is_enabled(command), "{command} supports selected Type peers");
-        assert!(!s.is_enabled("type.convertToShape"));
+        // Judged on the selection too, not on the active pixel layer (#27881).
+        assert!(s.is_enabled("type.convertToShape"));
         let before: Vec<_> = ids.iter().map(|id| text(&s, *id)).collect();
         let steps = s.active().unwrap().history.entries().len();
         s.execute(command, params).unwrap();
