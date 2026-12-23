@@ -1284,6 +1284,8 @@ mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
+mod notice_auto_hide_tests;
+#[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]
 mod transform_reference_checkbox_tests;

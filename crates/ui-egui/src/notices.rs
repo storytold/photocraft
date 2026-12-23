@@ -2,7 +2,7 @@
 //! work (import/export warnings such as "adjustment flattened", files that couldn't be opened).
 //! Notices are posted outside any pass (engine results, file loads), where no `egui::Context`
 //! exists, so [`UiState::notices`](crate::UiState) is an outbox of the notices posted since the last
-//! [`show`]; `show` hands them to the window's toast queue, which owns the cards, their timers and
+//! frame; [`show`] hands them to the window's toast queue, which owns the cards, their timers and
 //! the hover pause. [`Live`] remembers which queued toast belongs to which notice.
 
 pub use craft::theme::variant::Tone;
@@ -60,6 +60,8 @@ pub fn post(app: &mut PhotocraftApp, title: impl Into<String>, lines: Vec<String
 pub(crate) struct Live {
     posted: Vec<(u64, String, ToastId)>,
     removals: Vec<ToastId>,
+    /// The frame of the last [`show`], and the ids it left waiting in the outbox.
+    seen: (u64, Vec<u64>),
 }
 
 /// Drop notice `id`, whether it still waits in the outbox or is already a toast.
@@ -204,11 +206,30 @@ pub fn io_result_warnings(app: &mut PhotocraftApp, result: &serde_json::Value, w
     io_warnings(app, what, &warnings);
 }
 
-/// Hand the outbox to the window's toast queue and collect how the queued notices ended. Auto-hide
-/// (Interface › Notification) is the queue's timeout; the queue holds a card while the pointer rests
-/// on it. A second pass in the same frame finds the outbox empty and the ends already reported, so
-/// it posts and writes nothing. A measuring run of the shell's body does none of it: the queue skips
-/// a post there, so the notice would leave the outbox without reaching the window; the real run posts it.
+/// The part of its delay a notice may lose to the frame before its card.
+const LONGEST_GAP: f64 = 0.25;
+
+/// Take the notices ready to become cards; the others wait for the next frame. The queue counts the time since the
+/// previous frame against a new card, so one waits out the frame whose command posted it and any long gap (#12589).
+fn take_due(app: &mut PhotocraftApp, ctx: &egui::Context, longest_gap: f64) -> Vec<Notice> {
+    let frame = ctx.cumulative_frame_nr();
+    let (seen_in, seen) = std::mem::take(&mut app.notices_live.seen);
+    let settled = seen_in != frame && craft::ui::runtime::frame::pass_elapsed(ctx) <= longest_gap;
+    let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut app.ui.notices).into_iter().partition(|notice| settled && seen.contains(&notice.id));
+    app.notices_live.seen = (frame, waiting.iter().map(|notice| notice.id).collect());
+    if !waiting.is_empty() {
+        ctx.request_repaint();
+    }
+    app.ui.notices = waiting;
+    due
+}
+
+/// Hand the outbox to the window's toast queue, at least a frame after each notice was posted, and collect
+/// how the queued notices ended. Auto-hide (Interface › Notification) is the queue's timeout; the
+/// queue holds a card while the pointer rests on it. A second pass in the same frame finds no
+/// notice due and the ends already reported, so it posts and writes nothing. A measuring run of the
+/// shell's body does none of it: the queue skips a post there, so the notice would leave the outbox
+/// without reaching the window; the real run posts it.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     if craft::ui::runtime::measure::active(&ctx) {
@@ -221,7 +242,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // `NoticeCenter::timeout` takes seconds and cannot switch off; with auto-hide off every notice is posted sticky.
     let center = NoticeCenter::new().timeout(seconds);
     let silenced: Vec<String> = app.session.prefs().dialogs.iter().filter(|(_, value)| value.as_bool() == Some(true)).map(|(key, _)| key.clone()).collect();
-    for notice in std::mem::take(&mut app.ui.notices) {
+    for notice in take_due(app, &ctx, f64::from(seconds) * LONGEST_GAP) {
         let mut posted =
             PostedNotice::new(notice.text(&notice.title)).lines(notice.lines.iter().map(|line| notice.text(line)).collect::<Vec<_>>()).tone(notice.tone);
         if let Some(key) = &notice.dismiss_pref {
