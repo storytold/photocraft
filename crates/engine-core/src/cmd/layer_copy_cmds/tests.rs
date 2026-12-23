@@ -211,7 +211,7 @@ fn a_moved_copy_shows_what_the_source_shows() {
             let (a, b) = (from.surface().unwrap().content_bounds(), to.surface().unwrap().content_bounds());
             assert_ne!((a.x0, a.y0), (b.x0, b.y0), "{label}: the copy moved");
             // Its surroundings too, so that nothing more shows either.
-            let shown = |i: usize, r: Rect| photocraft_compose::render(doc(&s, i), Rect::new(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)).px;
+            let shown = |i: usize, r: Rect| photocraft_compose::render(doc(&s, i), Rect::new(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)).into_px();
             let source = shown(0, a);
             assert!(source.iter().any(|p| p != &source[0]), "{label}: part of the square shows");
             assert_eq!(source, shown(1, b), "{label}: the copy shows the same part");
