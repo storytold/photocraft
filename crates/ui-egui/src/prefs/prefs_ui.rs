@@ -24,6 +24,11 @@ pub struct Runtime {
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,
     log_len: usize,
+    /// The open documents as the History Log last saw them, for its opened lines (#25931).
+    log_docs: Vec<photocraft_doc::DocId>,
+    /// Saves written with their History Log saved line that have not finished: the document, the
+    /// path and the line (#25931).
+    log_saving: Vec<(photocraft_doc::DocId, String, String)>,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
@@ -96,6 +101,7 @@ pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
+pub(crate) use save::{history_log_for_save, history_log_saved};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;
 pub(crate) use startup::{on_recovery_event, remember_rulers};

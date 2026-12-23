@@ -48,7 +48,7 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_history, file_info_preview, read_file_info, starting_xmp, with_history, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
@@ -173,6 +173,49 @@ impl crate::DocState {
         if restored.file_encoding.source_images != source_images {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
         }
+        // The History Log writes the XMP History text outside history too (#25931): a step back
+        // keeps the lines logged since, and a selection step undone leaves a clean document clean.
+        if restored.metadata.xmp != self.doc.metadata.xmp {
+            let logged = file_history(self.doc.metadata.xmp.as_deref());
+            if !logged.is_empty()
+                && logged != file_history(restored.metadata.xmp.as_deref())
+                && let Some(xmp) = with_history(restored.metadata.xmp.as_deref(), &logged)
+            {
+                Arc::make_mut(restored).metadata.xmp = Some(xmp.into());
+            }
+        }
+    }
+
+    /// Appends `lines` (each ending in LF) to the History text in the document's XMP, for the
+    /// History Log (#25931). Not an edit: no History state, and the saved state is unchanged. A
+    /// snapshot that showed the document still does, so the next save adds no second snapshot of
+    /// an unchanged document. `false` when the stored packet cannot take the text
+    /// ([`with_history`]); it is left as it is.
+    pub fn append_logged_history(&mut self, lines: &str) -> bool {
+        if lines.is_empty() {
+            return true;
+        }
+        let Some(xmp) = self.logged_history_with(lines) else { return false };
+        let before = Arc::as_ptr(&self.doc);
+        Arc::make_mut(self.doc_mut()).metadata.xmp = Some(xmp.into());
+        if Arc::as_ptr(&self.doc) != before && self.snapshots().iter().any(|snap| Arc::as_ptr(&snap.doc) == before) {
+            let doc = self.doc.clone();
+            for snap in self.snapshots_mut().iter_mut().filter(|snap| Arc::as_ptr(&snap.doc) == before) {
+                snap.doc = doc.clone();
+            }
+        }
+        true
+    }
+
+    /// The document's XMP packet with `lines` appended to its History text, as
+    /// [`Self::append_logged_history`] writes it. `None` when the packet cannot take the text.
+    pub fn logged_history_with(&self, lines: &str) -> Option<String> {
+        let mut history = file_history(self.doc.metadata.xmp.as_deref());
+        if !history.is_empty() && !history.ends_with('\n') {
+            history.push('\n');
+        }
+        history.push_str(lines);
+        with_history(self.doc.metadata.xmp.as_deref(), &history)
     }
 }
 
