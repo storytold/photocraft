@@ -80,6 +80,10 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
     let name = active_path_name(app)
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
+    // Without values of its own this is the shortcut: feather 0, and the remembered values stay.
+    if !p.contains_key("feather") && !p.contains_key("antiAlias") {
+        p.entry("remember").or_insert(json!(false));
+    }
     p.insert("name".into(), json!(name));
     if active_path_is_saved(app) {
         p.insert("saved".into(), json!(true));
