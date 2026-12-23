@@ -175,6 +175,30 @@ fn match_color_from_another_document() {
     assert!(changed(now, rgba(&s, 10, 10)) < 2.0 / 255.0);
 }
 
+/// #25759: the measured Color Intensity keeps a one-colour layer's colour (the layer's average
+/// tint is that colour); a selection or a 16-bit document keeps the plain Lab multiply, which
+/// greys it.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_with_a_selection_or_16_bits() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |depth: u64, select: bool| {
+        let mut s = session(depth, "rgb");
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        if select {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"intensity": 50})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(8, false);
+    assert!((measured - before).abs() < 2.0 / 255.0, "{before} -> {measured}");
+    for (depth, select) in [(8, true), (16, false)] {
+        let (before, after) = run(depth, select);
+        assert!(after < before * 0.75, "depth {depth}, selection {select}: {before} -> {after}");
+    }
+}
+
 #[test]
 fn hdr_toning_rejects_unknown_keys_before_flattening() {
     let mut s = session(16, "rgb");
