@@ -1,6 +1,7 @@
 //! Closing the last document releases what rendering documents left in the shared caches: effect
 //! maps, combined masks, smart filter stages and shape strokes. The caches are per process, so
 //! these tests take turns with the others here.
+use crate::released;
 use photocraft_engine::{Session, smart_cmds};
 use serde_json::json;
 
@@ -27,12 +28,6 @@ fn document(s: &mut Session) {
 
 fn draw(s: &Session) {
     photocraft_compose::flatten_to_surface(&s.active().unwrap().doc, photocraft_color::PixelFormat::RGBA8, None);
-}
-
-fn released() {
-    while photocraft_engine_core::Session::documents_being_released() > 0 {
-        std::thread::yield_now();
-    }
 }
 
 #[test]
