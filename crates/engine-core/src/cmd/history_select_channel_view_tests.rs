@@ -110,3 +110,22 @@ fn a_jump_that_only_changes_the_eyes_redraws_the_canvas() {
     let st = s.active().unwrap();
     assert!(st.last_damage.is_none_or(|damage| damage == st.doc.bounds()), "{:?}", st.last_damage);
 }
+
+/// A state passed on the way holds no layer mask: the target the mask had is dropped there, as repeated Undo does, and
+/// stays dropped when a state with a mask is reached again.
+#[test]
+fn jumping_over_a_state_without_the_layer_mask_drops_the_mask_target() {
+    let mut s = session();
+    run(&mut s, &[("layer.duplicate", json!({})), ("layer.layerMask.revealAll", json!({}))]);
+    run(&mut s, &[("layer.layerMask.delete", json!({})), ("layer.layerMask.revealAll", json!({}))]);
+    run(&mut s, &[("channel.target", json!({"channel": "mask"})), ("channel.new", json!({}))]);
+    let steps = 3;
+    let past = s.active().unwrap().history.past_len();
+    let start = s.active().unwrap().clone();
+    (0..steps).for_each(|_| assert!(s.undo()));
+    let back = shown(&s);
+    *s.active_mut().unwrap() = start;
+    select(&mut s, past - steps);
+    assert_eq!(shown(&s), back);
+    assert_eq!(back.0, ChannelTarget::Composite);
+}

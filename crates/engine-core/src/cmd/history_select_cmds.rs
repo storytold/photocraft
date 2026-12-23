@@ -52,7 +52,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // current once: one revision, one damage rect for the canvas.
     let start = st.doc.clone();
     let mut doc = start.clone();
-    let mut layers = None;
+    let mut stepped = false;
     let eyes = eyes_of(st);
     let mut at = past;
     while at != target {
@@ -65,6 +65,9 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         let left = st.history.row_id(st.history.past_len());
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
+        // Save As changes file identity outside history, as Edit › Undo keeps it. Before the state passed is made
+        // current, which would take the identity to keep from the document it replaces.
+        st.keep_file_identity(&mut d);
         if keep_visibility {
             if !undoing {
                 changed = st.history.current_visibility().to_vec();
@@ -72,7 +75,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
             crate::carry_visibility(&doc, &mut d, &changed);
         }
         doc = d;
-        layers = Some(l);
+        stepped = true;
         // Each step passed takes its Color Sampler edit back or makes it again, as Undo / Redo do.
         if let Some(change) = left_samplers {
             st.color_samplers = change.before().to_vec();
@@ -81,32 +84,27 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
-        // And the channel view, as Undo / Redo do. `restore_target` checks it below, once, against the reached document:
-        // a passed one has other channels, and the check would drop their indices.
+        // The layers and the channel view of each state passed, as Undo / Redo do: the document passed is current while
+        // they are set, so the view is checked against it, and a target a passed state can't hold (a layer mask the
+        // layer lacks there) is dropped on the way, as repeated Undo / Redo would.
+        *st.doc_mut() = doc.clone();
         if undoing {
-            channel_cmds::take_view_back(st, left);
+            crate::restore_target(st, l);
+            channel_cmds::restore_view_after_undo(st, left);
         } else {
-            channel_cmds::make_view_change_again(st, left, &doc);
+            channel_cmds::restore_view_after_redo(st, left);
+            crate::restore_target(st, l);
         }
         at = if target < at { at - 1 } else { at + 1 };
     }
-    let Some(layers) = layers else {
+    if !stepped {
         return Err(EngineError::Other("the history can't step right now".into()));
-    };
-    // Save As changes file identity outside history, as Edit › Undo keeps it.
-    st.keep_file_identity(&mut doc);
+    }
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
     let view_only = std::sync::Arc::ptr_eq(&start, &doc);
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
-    let icon = st.channel_view.adjustment_icon;
-    crate::restore_target(st, layers);
-    // Undo makes the layer active before it brings the view back, so a view from before another layer became active
-    // still has that layer's icon targeted.
-    if target < past && icon.is_some() && icon == st.active_layer {
-        st.channel_view.adjustment_icon = icon;
-    }
     // Other eyes change the picture anywhere, also between two states with the same pixels.
     let damage = if eyes_of(st) == eyes { damage } else { None };
     st.finish_history_move(view_only, keep_clean, damage);
