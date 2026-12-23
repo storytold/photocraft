@@ -30,6 +30,8 @@ fn app() -> Box<PhotocraftApp> {
     app.ui.views[0].zoom = 1.0;
     app.ui.views[0].center = [400.0, 300.0];
     app.ui.views[0].clear_pending();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::EllipseShape;
     drag(&mut app, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(active(&app).0, "Ellipse 1");
