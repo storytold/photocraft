@@ -386,6 +386,7 @@ fn the_more_menu_resets_inverts_and_loads_the_mask() {
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Load Selection")));
     h.run_steps(3);
     assert!(!shows_mask_bar(&h), "with a selection the mask bar gives way");
+    assert!(h.query_by_label("Modify selection").is_some(), "the selection bar takes its place");
 }
 
 #[test]
