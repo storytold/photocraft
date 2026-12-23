@@ -38,7 +38,7 @@ pub fn stroked_path_rect(doc: &Document, l: &photocraft_doc::Layer) -> Option<[f
     if !stroked || shape.path.inverted || l.frame.is_some() {
         return None;
     }
-    photocraft_compose::shape_path_frame(shape, doc.bounds()).and_then(to_rect)
+    photocraft_compose::shape_path_frame(shape, doc.pixel_format(), doc.bounds()).and_then(to_rect)
 }
 
 /// Unrounded glyph bounds and the first baseline origin of upright horizontal point type.
