@@ -26,8 +26,8 @@ fn with_groups() -> Session {
 #[test]
 fn other_tools_presets_follow_renames_and_deletes() {
     let mut s = with_groups();
-    let refs = |s: &Session| s.tools.tool_presets.iter().map(|(t, n)| format!("{t}:{n}")).collect::<Vec<_>>();
-    s.tools.tool_presets = [("Eraser", "A1"), ("Pencil", "A2"), ("Smudge", "B1"), ("Blur", "B2")].map(|(t, n)| (t.into(), n.into())).to_vec();
+    let refs = |s: &Session| s.tools.tool_presets.iter().map(|(t, n, _)| format!("{t}:{n}")).collect::<Vec<_>>();
+    s.tools.tool_presets = [("Eraser", "A1"), ("Pencil", "A2"), ("Smudge", "B1"), ("Blur", "B2")].map(|(t, n)| (t.into(), n.into(), 0)).to_vec();
     s.execute("brush.presets.rename", json!({"name": "a1", "newName": "Eraser tip"})).unwrap();
     s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "brushes", "name": "A2", "newName": "Pencil tip"})).unwrap();
     assert_eq!(refs(&s), ["Eraser:Eraser tip", "Pencil:Pencil tip", "Smudge:B1", "Blur:B2"]);

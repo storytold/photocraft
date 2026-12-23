@@ -6,7 +6,7 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
 use super::begin::{Entry, selected_now};
-use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, VacatedPart, cancel, json};
 use crate::state::FreeTransform;
 
 /// The two halves of the same snapshot: display the document without the moving pixels only
@@ -27,6 +27,8 @@ pub(crate) struct Prepared {
     texture_rect: Option<photocraft_geom::Rect>,
     texture_frame: Option<craft::behavior::kurbo::Rect>,
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
+    /// [`super::OpenPreview::vacated`].
+    vacated: Option<VacatedPart>,
 }
 
 impl Prepared {
@@ -47,6 +49,7 @@ impl Prepared {
             texture_rect: None,
             texture_frame: None,
             source_authorize: None,
+            vacated: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl Prepared {
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
+        preview.vacated = self.vacated;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -246,7 +250,9 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 
 pub(super) enum LayerPreview {
     Frame,
-    Cached,
+    /// The layer's own pixels. On the Background, the colour its selected pixels leave behind
+    /// ([`photocraft_engine::transform_cmds::Vacated`]).
+    Cached(Option<photocraft_engine::transform_cmds::Vacated>),
     Unfiltered,
 }
 
@@ -260,6 +266,7 @@ pub(super) fn prepare_layer(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Prepared, String> {
     let frame_only = matches!(mode, LayerPreview::Frame);
+    let fill = if let LayerPreview::Cached(fill) = mode { fill } else { None };
     let layer = doc.layer(id).ok_or("no layer")?;
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (**doc).clone();
@@ -267,7 +274,11 @@ pub(super) fn prepare_layer(
     // Type, shapes and smart objects move whole, selection or not (#2630): only pixels are lifted.
     if let Some(sel) = doc.selection.clone().filter(|_| !photocraft_engine::transform_cmds::moves_whole(layer) && layer.surface().is_some()) {
         if let Some(surf) = pd.layer_mut(id).and_then(|l| l.surface_mut()) {
-            let (l, rest) = photocraft_engine::transform_cmds::split_selected(surf, &sel).map_err(|e| e.to_string())?;
+            let (l, rest) = match fill {
+                Some(fill) => fill.split(surf, &sel),
+                None => photocraft_engine::transform_cmds::split_selected(surf, &sel),
+            }
+            .map_err(|e| e.to_string())?;
             *surf = rest;
             lifted = Some(l);
         }
@@ -333,6 +344,7 @@ pub(super) fn prepare_layer(
         several: None,
         clip,
         texture_rect: (texture != b).then_some(texture),
+        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
     })
 }
 
@@ -403,6 +415,7 @@ pub(super) fn prepare_several(
         several: Some(several),
         clip: None,
         texture_rect: None,
+        vacated: None,
     })
 }
 
@@ -447,6 +460,7 @@ pub(super) fn prepare_lone(
         several: None,
         clip: None,
         texture_rect: None,
+        vacated: None,
     })
 }
 
@@ -480,7 +494,7 @@ impl Reduction {
 }
 
 /// `out` in rows of `len` texels, each with its row index, in parallel on native targets.
-fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &mut [T]) + Sync) {
+pub(super) fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &mut [T]) + Sync) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
@@ -1125,14 +1139,14 @@ fn in_place(l: &mut photocraft_doc::Layer, pixels: photocraft_raster::Surface) {
 }
 
 /// `doc` over `r` (document pixels) as `size` work texels: at full size, or reduced to them.
-fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32; 2], scale: f64) -> Option<photocraft_compose::Buffer> {
+pub(super) fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32; 2], scale: f64) -> Option<photocraft_compose::Buffer> {
     let buf = if scale >= 1.0 { photocraft_compose::render(doc, r) } else { photocraft_compose::render_reduced_rect(doc, r, size[0], size[1]) };
     (buf.px.len() == size[0] as usize * size[1] as usize).then_some(buf)
 }
 
 /// What, drawn over `under` with Normal blending, gives `full` (straight alpha, pixel by pixel):
 /// nothing where `full` adds nothing, `full` itself where `under` is opaque.
-fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
+pub(super) fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
     for (f, u) in full.px.iter_mut().zip(&under.px) {
         let (af, au) = (f[3], u[3]);
         if au >= 1.0 {
@@ -1214,7 +1228,7 @@ impl AbovePlan {
     }
 }
 
-fn hide_ids(ids: &[LayerId], layers: &mut [photocraft_doc::Layer]) {
+pub(super) fn hide_ids(ids: &[LayerId], layers: &mut [photocraft_doc::Layer]) {
     for l in layers.iter_mut() {
         if ids.contains(&l.id) {
             l.visible = false;
@@ -1331,7 +1345,7 @@ pub(super) fn composite_image(doc: &Document, rect: photocraft_geom::Rect, max_s
 /// the moving pixels on its own: a Normal layer that isn't an adjustment, or a Normal or Pass
 /// Through group of such layers (hidden layers count, they draw nothing). Adjustment layers and
 /// the other blend modes depend on what is under them.
-fn plain(l: &photocraft_doc::Layer) -> bool {
+pub(super) fn plain(l: &photocraft_doc::Layer) -> bool {
     use photocraft_color::BlendMode;
     !l.visible
         || match &l.content {
@@ -1484,6 +1498,10 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
 pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }
+
+#[cfg(test)]
+#[path = "in_place_preview_tests.rs"]
+mod in_place_preview_tests;
 
 #[cfg(test)]
 #[path = "several_preview_stack_order_tests.rs"]

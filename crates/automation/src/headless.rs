@@ -200,7 +200,12 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 
@@ -521,6 +526,12 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
+        // Copy or not, another document that was read from the file just replaced no longer is
+        // that file: opening it reads what was written.
+        let written = self.saved_source_of(target_text);
+        if let Some(written) = &written {
+            self.sources.retain(|id, other| *id == doc.id.0 || other != written);
+        }
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -535,11 +546,9 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                // The write target names it, not the read roots (a write-only root has none), and
-                // a document that was read from the file just replaced no longer is that file.
+                // The write target names it, not the read roots (a write-only root has none).
                 this.sources.remove(&doc.id.0);
-                if let Some(source) = this.saved_source_of(target_text) {
-                    this.sources.retain(|_, other| *other != source);
+                if let Some(source) = written {
                     this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).

@@ -23,6 +23,13 @@ impl PhotocraftApp {
     }
 
     fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A command waits for the open live-shape question, which applies only to the document
+        // as it was asked.
+        if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Other(why));
+        }
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
@@ -284,9 +291,20 @@ impl PhotocraftApp {
             self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
         }
         let language = self.session.prefs().interface.language.clone();
+        // All Layers takes the layers the Layers panel lists, however it runs (#27747).
+        let all_layers = id == "select.allLayers";
+        if all_layers {
+            // An action step before this one may have made another document active without a sync in between.
+            crate::layer_filter_ui::per_document::follow_document(self);
+            self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
+        }
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if all_layers {
+            // A refused command did not take them; the next one is not limited by them.
+            self.session.listed_layers = None;
+        }
         if r.is_ok()
             && let Some((tip, name, occurrence)) = previous_tip
         {
@@ -334,6 +352,9 @@ impl PhotocraftApp {
 
     /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
     fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        if crate::paint_mouse::is_mixer_toggle(id) {
+            return crate::paint_mouse::run_mixer_toggle(self, id, params);
+        }
         let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
@@ -376,7 +397,14 @@ impl PhotocraftApp {
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
+            let asked = crate::dialogs::live_shape_prompt::open_question(self);
             transform_tool::commit(self);
+            // The commit asked the live-shape question (Free Transform Points on a live shape): the
+            // command waits for the answer, which applies the transform only to the document as
+            // it was asked.
+            if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(self).is_some() {
+                return Err(EngineError::Other(tl!("Answer the open question first.").into()));
+            }
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
                 // committing document, one at a time: a script, a control request or an action step
@@ -538,19 +566,13 @@ impl PhotocraftApp {
             self.perf.stage.command(id, self.perf.command_ms);
         }
         match &r {
-            Ok(_) => {
+            Ok(reply) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                let removed = self.session.take_samplers_removed();
-                if removed > 0 && !self.ui.status_error {
-                    // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
-                    // Sampler points that fell outside the new canvas (#1046).
-                    self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
-                    self.ui.status_error = false;
-                }
+                self.tell_side_results(id, reply);
             }
             Err(error) => {
                 let e = error.to_string();
@@ -598,6 +620,21 @@ impl PhotocraftApp {
             self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells in the status bar what a successful command did that the canvas does not show.
+    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+        let removed = self.session.take_samplers_removed();
+        if removed > 0 && !self.ui.status_error {
+            // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
+            // Sampler points that fell outside the new canvas (#1046).
+            self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
+            self.ui.status_error = false;
+        }
+        if id == "type.loadDefaultTypeStyles" {
+            self.ui.status = loaded_type_styles_status(reply);
+            self.ui.status_error = false;
         }
     }
 
@@ -677,8 +714,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {
@@ -795,6 +833,16 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
+        let over_extras = on && !self.ui.view.extras;
+        self.ui.document_show.grid_over_extras = over_extras;
+        self.ui.document_show.defaults.grid_over_extras = over_extras;
+    }
+
+    /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
+    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
@@ -963,6 +1011,26 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.hideSelection",
     "layer.layerMask.fromTransparency",
 ];
+
+/// The status line of Load Default Type Styles (#27923), which changes nothing on the canvas: what it added, or
+/// why it added nothing.
+fn loaded_type_styles_status(reply: &Value) -> String {
+    match reply["reason"].as_str() {
+        Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
+        Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
+        None => {}
+    }
+    let lang = crate::i18n::current();
+    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
+    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    if kept > 0 {
+        status.push_str(". ");
+        status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
+    }
+    status
+}
 
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
 /// leaves out the engine's wrapper), and any other error as the engine gave it.

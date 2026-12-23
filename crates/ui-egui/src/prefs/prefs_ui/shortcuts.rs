@@ -506,6 +506,8 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
+    // Any toolbar tools may share a letter, as the runtime cycles them (#21295).
+    crate::shortcut_dispatch::share_tool_keys(&mut rows);
     // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
     // same workspace's keys (#25170).
     rows.extend(keymap_defs::taskspace_defs());
