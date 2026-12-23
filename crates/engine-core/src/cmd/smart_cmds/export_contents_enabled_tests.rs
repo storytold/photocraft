@@ -128,6 +128,19 @@ fn a_named_embedded_smart_object_exports_whatever_is_selected() {
     }
 }
 
+#[test]
+fn a_layer_that_names_nothing_is_refused_not_judged_on_the_selection() {
+    let (mut s, dir) = session();
+    let id = embedded(&mut s);
+    assert!(s.is_enabled(EXPORT));
+    for named in [json!({"layer": 999_999}), json!({"layer": "No such layer"})] {
+        assert!(!s.is_enabled_with(EXPORT, &named), "{named}");
+        assert!(s.disabled_reason_with(EXPORT, &named).is_some_and(|why| !why.is_empty()), "{named}");
+        refused(&mut s, &dir, named, "");
+    }
+    assert!(s.is_enabled_with(EXPORT, &json!({"layer": id.0})));
+}
+
 /// The document of a session with one embedded smart object, saved as PSD and opened again.
 fn reopened_psd() -> Document {
     let (mut s, _) = session();

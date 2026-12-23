@@ -1111,6 +1111,25 @@ fn export_contents_suggests_the_contents_file_name() {
 }
 
 #[test]
+fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked.pcraft");
+    // An unknown layer is refused on the desktop path as the engine refuses it.
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(files.open(), 0, "no picker for an unknown layer");
+    app.run("layer.smartObjects.convertToLinked", json!({"layer": a, "path": linked.to_str().unwrap()})).unwrap();
+    for params in [json!({}), json!({"layer": a})] {
+        let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", params.clone()).unwrap_err();
+        assert!(err.contains("linked"), "{params}: {err}");
+        assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
     let (mut app, files, _, ids) = smart_app();
     let ctx = egui::Context::default();

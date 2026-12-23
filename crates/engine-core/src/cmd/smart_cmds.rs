@@ -461,13 +461,20 @@ pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Opti
     crate::commands::explicit_layer(s, p).ok().flatten()?;
     Some(contents::replace_targets(s, p).map_err(|e| e.to_string()).and_then(|ids| none_locked(s, &ids)))
 }
-/// Export Contents naming its layer exports that smart object whatever else is selected (#27007).
+/// Export Contents naming its layer exports that smart object whatever else is selected (#27007). A `layer` that
+/// names no layer is refused with its reason, as the run does, instead of judging the selection.
 pub(crate) fn explicit_export_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     if id != "layer.smartObjects.exportContents" {
         return None;
     }
-    let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
-    s.active()?.doc.layer(layer)?;
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if s.active()?.doc.layer(layer).is_none() {
+        return Some(Err(format!("no layer with id {}", layer.0)));
+    }
     Some(exportable(s, layer))
 }
 fn not_smart(s: &Session) -> std::result::Result<(), String> {

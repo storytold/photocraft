@@ -2729,7 +2729,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.smartObjects.exportContents" => Some(export_contents(app)),
+        "layer.smartObjects.exportContents" => Some(export_contents(app, params)),
         "layer.smartObjects.relinkToFile" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
@@ -2910,10 +2910,15 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
-/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default.
-fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
+/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. It asks the
+/// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
+/// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
+fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if let Some(why) = app.session.disabled_reason_with("layer.smartObjects.exportContents", params) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
-    let layer = st.active_layer.ok_or("no layer selected")?;
+    let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
     // The contents as they were when asked, like Save a Copy.
     let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
     app.pick_save(&name.clone(), move |app, path| {
