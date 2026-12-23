@@ -166,6 +166,45 @@ fn redefining_another_style_from_the_text_goes_through_the_same_two_states() {
     assert_eq!(first_run(&s, layer).style_sheet, Some(style as u32));
 }
 
+/// One run can span paragraphs whose styles differ. The style takes what the text of the first one adds to it, and
+/// whatever the text of the others adds besides stays on them.
+#[test]
+fn a_run_over_paragraphs_of_different_styles_keeps_the_overrides_the_style_did_not_take() {
+    let (mut s, layer, _) = session();
+    s.execute("type.edit", json!({"layer": layer, "text": "One\nTwo"})).unwrap();
+    let big = s.execute("type.paragraphStyle.new", json!({"attrs": {"size": 30}, "fromSelection": false})).unwrap()["id"].clone();
+    s.execute("type.paragraphStyle.apply", json!({"id": big, "layer": layer, "range": [4, 7]})).unwrap();
+    let named = s.execute("type.characterStyle.new", json!({"attrs": {}, "fromSelection": false})).unwrap()["id"].clone();
+    s.execute("type.characterStyle.apply", json!({"id": named, "layer": layer})).unwrap();
+    s.execute("type.setStyle", json!({"layer": layer, "size": 12, "italic": true})).unwrap();
+    let looks = |s: &Session| text(s, layer).char_runs().iter().map(|r| (r.style.size_pt, r.style.italic)).collect::<Vec<_>>();
+    assert_eq!(looks(&s), [(12.0, true)], "one run over both paragraphs");
+    let before = text(&s, layer);
+    assert_eq!(names(&mut s, "type.characterStyle.redefine", json!({})), ["Clear Character Overrides", "Modify named Character Style"]);
+    assert_eq!(text(&s, layer), before, "the text looks as before");
+    assert!(s.undo());
+    assert_eq!(looks(&s), [(12.0, false), (30.0, false)], "the first state shows the text without its overrides");
+}
+
+/// Without anything to take, Redefine was not measured: it stays the one state it was.
+#[test]
+fn redefine_from_text_without_overrides_stays_one_state() {
+    let (mut s, layer, style) = session();
+    s.execute("type.characterStyle.apply", json!({"id": style, "layer": layer})).unwrap();
+    assert_eq!(names(&mut s, "type.characterStyle.redefine", json!({})), ["Redefine Character Style"]);
+}
+
+/// The reply counts the layers whose text is another one now. The sampled text keeps its look, the style takes it over.
+#[test]
+fn redefine_counts_the_layers_whose_text_changes() {
+    let (mut s, layer, style) = overridden();
+    let other = add_type(&mut s, "Second");
+    s.execute("type.characterStyle.apply", json!({"id": style, "layer": other})).unwrap();
+    let reply = s.execute("type.characterStyle.redefine", json!({"layer": layer})).unwrap();
+    assert!(first_run(&s, other).italic);
+    assert_eq!(reply["layers"], 1);
+}
+
 /// The second step has nothing to change here; the layer still went from one style to the other.
 #[test]
 fn redefining_a_style_that_already_looks_like_the_text_counts_the_layer() {

@@ -735,6 +735,8 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         None if paragraph => para.style_sheet.unwrap_or(0),
         None => run.style_sheet.ok_or_else(|| bad(cmd, "the selected text has no character style"))?,
     };
+    // Redefine was measured outside a text edit, on text with something the style lacks (#27592).
+    let mut two_states = !paragraph && s.coalesce_request.is_none();
     if paragraph {
         let char_keys: HashSet<String> = run.style_sheet.and_then(|c| st.char_style(c)).map(|d| d.attrs.keys().cloned().collect()).unwrap_or_default();
         let c_over: StyleAttrs = st.char_overrides(&run, Some(id).filter(|i| *i != 0), FAMILY).into_iter().filter(|(k, _)| !char_keys.contains(k)).collect();
@@ -744,20 +746,31 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
+        let in_style = run.style_sheet == Some(id);
         let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
+        two_states &= !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.attrs.extend(over);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
-    // Two states, as in the reference application: the text lets go of its overrides, then the style takes them
-    // (#27592). In a text edit, which wasn't measured, it stays one.
-    if !paragraph && s.coalesce_request.is_none() {
+    // Two states, as in the reference application: the text lets go of its overrides, then the style takes them.
+    // Anything else stays the one state it was.
+    if two_states {
         let old = styles(s)?;
-        let cleared = commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { set_char: Some(Some(id)), clear_char: true, ..Op::default() })?;
-        return match commit(s, MODIFY_CHARACTER_STYLE, st, &[], Op::default()) {
-            // The second step changes no text when the style already had its look.
-            Ok(n) => Ok(json!({ "id": id, "layers": n.max(cleared), "current": current(s, p) })),
+        let written = s.active().and_then(|st| text_of(&st.doc, layer)).cloned();
+        let take = Op { set_char: Some(Some(id)), ..Op::default() };
+        commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { clear_char: true, ..take })?;
+        let modified = s.edit(MODIFY_CHARACTER_STYLE, |doc, _| {
+            // From the text as it was before the first state: a run over paragraphs of different styles can have more
+            // overrides than the style took, and those stay.
+            if let (Some(LayerContent::Text(t)), Some(written)) = (doc.layer_mut(layer).map(|l| &mut l.content), written) {
+                *t = written;
+            }
+            Ok(apply_styles(doc, &st, &target, take))
+        });
+        return match modified {
+            Ok(n) => Ok(json!({ "id": id, "layers": n, "current": current(s, p) })),
             Err(error) => {
                 s.rollback();
                 Err(error)
