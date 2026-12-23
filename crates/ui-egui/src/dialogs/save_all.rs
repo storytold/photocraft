@@ -263,8 +263,9 @@ fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
         app.session.set_active(i);
-        app.session.restore_use_order(std::mem::take(&mut run.used));
     }
+    // Also when that tab has closed: the run's own visits don't count as use.
+    app.session.restore_use_order(std::mem::take(&mut run.used));
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))

@@ -2043,6 +2043,14 @@ impl OpenedBatch {
         )
         .err()
         .map(|error| error.to_string());
+        // The tab and order of use from before the run come back first, so that closing that tab goes to
+        // the document used before it, not to one the run visited.
+        if let Some(id) = self.previous
+            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
+        {
+            s.set_active(position);
+        }
+        s.restore_use_order(self.used);
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {
@@ -2061,12 +2069,6 @@ impl OpenedBatch {
             if let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == *id) {
                 s.close_and_release(position);
             }
-        }
-        if let Some(id) = self.previous
-            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
-        {
-            s.set_active(position);
-            s.restore_use_order(self.used);
         }
         let log_failure = log_validation_failure.or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
