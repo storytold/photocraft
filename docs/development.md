@@ -336,7 +336,7 @@ cargo run -p photocraft-cli -- commands --filter blur                    # searc
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, so it goes with `commands --json` only, without IDs or groups.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
