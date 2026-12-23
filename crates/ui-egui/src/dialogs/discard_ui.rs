@@ -158,18 +158,35 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 }
 
 /// Puts up `prompt`. A close shows the document it asks about first (over several documents,
-/// each later one is shown as it comes up, see [`advance`]).
+/// each later one is shown as it comes up, see [`advance`]). A single Close does so only for a
+/// document in the tab strip: one with a floating view, or in an arranged layout, keeps what it shows.
 fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
-    if prompt.id != "file.revert" {
+    let shows = match prompt.id.as_str() {
+        "file.revert" => false,
+        "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc)),
+        _ => true,
+    };
+    if shows {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
 }
 
-/// Makes `doc` the active tab, if it is still open.
+/// Whether the single canvas of the main window shows `doc` as a tab: no view of it floats in a
+/// window, and the docked views are not split into panes by Window › Arrange.
+fn in_tab_strip(app: &PhotocraftApp, doc: DocId) -> bool {
+    let windows = &app.ui.document_windows;
+    let floats = windows.floating.iter().any(|(group, _)| group.documents.iter().any(|key| key.doc == doc));
+    let in_panes = windows.arrangement.is_some() && windows.docked.len() >= 2;
+    !floats && !in_panes
+}
+
+/// Makes `doc` the active tab, if it is still open, and shows it over a background open's card.
 fn show_tab(app: &mut PhotocraftApp, doc: Option<DocId>) {
     if let Some(i) = doc.and_then(|d| index_of(app, d)) {
         app.session.set_active(i);
+        // The card of a file still opening would be drawn instead of the document (the open keeps running).
+        app.jobs.focus = None;
     }
 }
 
