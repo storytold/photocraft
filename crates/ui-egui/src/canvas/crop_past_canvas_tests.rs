@@ -54,7 +54,6 @@ fn document() -> Document {
 fn harness(gpu: bool, delete: bool) -> Option<Harness> {
     let mut session = Session::new();
     session.add_document(document(), None);
-    session.tools.background = NEW_AREA;
     let builder = std::panic::catch_unwind(|| {
         egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
             .with_size(egui::vec2(1400.0, 900.0))
@@ -84,6 +83,8 @@ fn harness(gpu: bool, delete: bool) -> Option<Harness> {
         eprintln!("skipping: no GPU adapter");
         return None;
     };
+    // After the app is built: it starts with its own colours.
+    h.state_mut().session.tools.background = NEW_AREA;
     h.run_steps(8);
     Some(h)
 }
