@@ -331,6 +331,22 @@ fn a_closed_views_pictures_go_while_its_document_stays() {
     assert_eq!(kept(&app), before);
 }
 
+/// A view of the document that a hidden tab holds draws nothing, so it keeps no pictures; the front view keeps its own.
+#[test]
+fn a_hidden_views_pictures_go_while_its_document_stays() {
+    let mut app = dragged(document());
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    let doc = app.session.documents()[0].doc.id;
+    let views = document_windows::views_of(&app, doc);
+    assert_eq!(views.len(), 2, "two views of the document");
+    let shown: Vec<CanvasHost> = views.iter().filter_map(|key| document_windows::host_of(&app, *key)).collect();
+    assert_eq!(shown.len(), 1, "one of them is in a hidden tab");
+    let kept: Vec<CanvasHost> = all_kept(&app).into_keys().collect();
+    assert_eq!(kept, shown, "only the canvas that draws keeps pictures");
+}
+
 /// A drag further past the largest canvas does not run the refused crop again.
 #[test]
 fn a_refused_frame_is_not_tried_again_while_it_grows() {
@@ -349,21 +365,40 @@ fn look(factor: u32) -> Look {
     Look { key: 0, fill: None, delete: false, factor, sampled: false, draft: false }
 }
 
-/// The crop copies the ring's pixels, not the picture inside the canvas; an effect still gets its whole layer.
+/// The crop copies the tiles around the ring, not the picture inside the canvas; an effect still gets its whole layer.
+/// The canvas is large enough to hold a tile (the one at 256, 256) that touches no band of the ring.
 #[test]
 fn the_scratch_copy_leaves_out_the_picture_inside_the_canvas() {
-    let canvas = DRect::from_xywh(0, 0, 400, 300);
-    let area = DRect::from_xywh(0, 0, 440, 300);
-    let mut doc = Document::new("big", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
+    let canvas = DRect::from_xywh(0, 0, 800, 600);
+    let area = DRect::from_xywh(0, 0, 840, 600);
+    let mut doc = Document::new("big", Size::new(800, 600), ColorMode::Rgb, SampleType::U8);
     let mut layer = Layer::raster("Paint", doc.pixel_format());
-    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, 0, 420, 300), &[1.0, 0.0, 0.0, 1.0]);
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, 0, 820, 600), &[1.0, 0.0, 0.0, 1.0]);
     doc.layers.push(layer);
-    let alpha = |doc: &Document, x: i32| photocraft_compose::render(doc, DRect::from_xywh(x, 150, 1, 1)).px[0][3];
+    let alpha = |doc: &Document, x: i32| photocraft_compose::render(doc, DRect::from_xywh(x, 300, 1, 1)).px[0][3];
     let plain = Scratch::new(&doc, area, canvas, look(1)).unwrap().doc;
-    assert_eq!([200, 410, 430].map(|x| alpha(&plain, x)), [0.0, 1.0, 0.0], "only the ring's own pixels");
+    assert_eq!([300, 810, 830].map(|x| alpha(&plain, x)), [0.0, 1.0, 0.0], "only the tiles around the ring");
     doc.layers[0].effects.items.push(stroke(4.0));
     let styled = Scratch::new(&doc, area, canvas, look(1)).unwrap().doc;
-    assert_eq!(alpha(&styled, 200), 1.0, "the effect reads the whole layer");
+    assert_eq!(alpha(&styled, 300), 1.0, "the effect reads the whole layer");
+}
+
+/// A crop that fills the new area works on the tiles around the ring as well: the tiles inside the canvas stay absent.
+#[test]
+fn a_filling_crop_leaves_the_tiles_inside_the_canvas_absent() {
+    let canvas = DRect::from_xywh(0, 0, 800, 600);
+    let area = DRect::from_xywh(0, 0, 840, 600);
+    let mut doc = Document::with_background("big", Size::new(800, 600), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(0, 0, 820, 600), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let look = Look { fill: Some(NEW_AREA), delete: true, ..look(1) };
+    let scratch = Scratch::new(&doc, area, canvas, look).unwrap().doc;
+    let stored = |layer: &Layer, at: DRect| layer.surface().unwrap().tiles().any(|(tile, _)| tile.rect().contains_rect(&at));
+    // The Background is the one layer the crop paints into: it fills what it holds no pixels of, solid and shared.
+    let paint = scratch.layers.iter().find(|layer| layer.name == "Paint").expect("the large layer");
+    assert!(!stored(paint, DRect::from_xywh(300, 300, 1, 1)), "nothing stored inside the canvas");
+    assert!(stored(paint, DRect::from_xywh(810, 300, 1, 1)), "the ring's own tiles");
 }
 
 /// Zoomed out, the resting picture averages the pixels under each texel, as the canvas beside it does.

@@ -81,17 +81,11 @@ fn kept_id() -> egui::Id {
 pub(crate) fn drop_stale(app: &PhotocraftApp) {
     let shown = app.session.active().filter(|_| crate::crop_ui::shows_beyond_canvas(app)).map(|st| (st.doc.id, Arc::downgrade(&st.doc)));
     let views = shown.as_ref().map_or_else(Vec::new, |(doc, _)| document_windows::views_of(app, *doc));
-    let docked = document_windows::full_screen_shows_active(app);
-    let floating = &app.ui.document_windows.floating;
-    let drawn = |host: &CanvasHost| {
-        views.iter().any(|key| {
-            let window = floating.iter().find(|(group, _)| !docked && group.documents.contains(key)).map(|(group, _)| group.id);
-            key.view == host.view && window == host.window
-        })
-    };
+    // The canvases that draw a view now: a view in a hidden tab keeps no picture.
+    let drawn: Vec<CanvasHost> = views.iter().filter_map(|key| document_windows::host_of(app, *key)).collect();
     app.ctx().data_mut(|d| {
         let kept = d.get_temp_mut_or_default::<Kept>(kept_id());
-        kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn(host));
+        kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn.contains(host));
     });
 }
 
