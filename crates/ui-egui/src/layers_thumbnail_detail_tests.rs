@@ -56,7 +56,7 @@ fn a_non_finite_pixel_away_from_the_centre_does_not_spoil_its_texel() {
     // 128 px at side 32: texel 0 averages the pixels (0..4, 0..4); the bad pixel at (0, 0) is not its centre.
     let frame = Rect::new(0, 0, 128, 128);
     for bad in [[f32::NAN, 0.0, 0.0, 0.0], [f32::NAN, f32::NAN, f32::NAN, 1.0], [1.0, 1.0, 1.0, f32::NAN], [f32::INFINITY, 0.0, 0.0, 0.0]] {
-        let (w, h, px) = reduced(frame, 32, |x, y| if (x, y) == (0, 0) { bad } else { [0.5, 0.5, 0.5, 1.0] });
+        let (w, h, px) = reduced(frame, 32, 1.0, |x, y| if (x, y) == (0, 0) { bad } else { [0.5, 0.5, 0.5, 1.0] });
         assert_eq!((w, h), (32, 32));
         let [r, g, b, a] = px[0];
         let finite = [r, g, b, a].iter().all(|v| v.is_finite());
@@ -75,7 +75,7 @@ fn bright_32_bit_values_keep_their_range_through_the_average() {
     // white that 32-bit layers keep, and half hold 0.0; the texel is their mean, not the mean of clipped values.
     let frame = Rect::new(0, 0, 128, 128);
     let bright = 2.0;
-    let (_, _, px) = reduced(frame, 32, |x, _| if x < 2 { [bright, bright, bright, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
+    let (_, _, px) = reduced(frame, 32, 1.0, |x, _| if x < 2 { [bright, bright, bright, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
     let mean = (bright * 8.0) / 16.0;
     let [r, g, b, a] = px[0];
     assert_eq!(a, 1.0, "every sample is opaque");
