@@ -76,6 +76,7 @@ fn a_quick_mask_takes_the_room_of_a_channel() {
 fn a_mode_change_cannot_pass_the_limit() {
     let mut s = full("grayscale");
     refused(&mut s, "image.mode.rgb", json!({}));
+    refused(&mut s, "image.mode.indexedColor", json!({}));
     let mut s = full("rgb");
     refused(&mut s, "image.mode.cmyk", json!({}));
     s.execute("image.mode.multichannel", json!({})).unwrap();
@@ -83,6 +84,34 @@ fn a_mode_change_cannot_pass_the_limit() {
     refused(&mut s, "channel.new", json!({}));
     refused(&mut s, "image.mode.cmyk", json!({}));
     s.execute("image.mode.rgb", json!({})).unwrap();
+    assert_eq!(alphas(&s), MAX_CHANNELS - 3);
+}
+
+/// A document opened with more channels than the limit still changes to a mode that needs no more.
+#[test]
+fn a_document_over_the_limit_changes_mode_when_it_does_not_grow() {
+    let mut s = full("rgb");
+    s.edit("Open with too many channels", |doc, _| {
+        let extra = doc.channels[0].clone();
+        doc.channels.push(extra);
+        Ok(())
+    })
+    .unwrap();
+    refused(&mut s, "image.mode.cmyk", json!({}));
+    s.execute("image.mode.lab", json!({})).unwrap();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(alphas(&s), MAX_CHANNELS - 2);
+}
+
+#[test]
+fn merge_channels_stops_at_the_limit() {
+    let mut s = crate::session();
+    for _ in 0..=MAX_CHANNELS {
+        s.execute("file.new", json!({"width": 1, "height": 1, "mode": "grayscale"})).unwrap();
+    }
+    let documents: Vec<usize> = (0..=MAX_CHANNELS).collect();
+    refused(&mut s, "channel.merge", json!({"documents": documents}));
+    s.execute("channel.merge", json!({"documents": documents[1..]})).unwrap();
     assert_eq!(alphas(&s), MAX_CHANNELS - 3);
 }
 

@@ -19,10 +19,14 @@ fn colors_in(mode: ColorMode, doc: &Document) -> usize {
     }
 }
 
+/// The channels of `doc` that count towards the limit.
+fn used(doc: &Document) -> usize {
+    colors_in(doc.mode, doc) + doc.channels.len() + usize::from(doc.quick_mask.is_some())
+}
+
 /// Refuses one more channel in a document that has all it can have.
 pub(super) fn room_for_channel(doc: &Document) -> std::result::Result<(), String> {
-    let used = colors_in(doc.mode, doc) + doc.channels.len() + usize::from(doc.quick_mask.is_some());
-    if used < MAX_CHANNELS { Ok(()) } else { Err(format!("the document already has the maximum of {MAX_CHANNELS} channels")) }
+    if used(doc) < MAX_CHANNELS { Ok(()) } else { Err(format!("the document already has the maximum of {MAX_CHANNELS} channels")) }
 }
 
 /// [`room_for_channel`] for the active document, as a command's enabled predicate.
@@ -35,11 +39,12 @@ pub(super) fn admit_channel(doc: &Document) -> Result<()> {
     room_for_channel(doc).map_err(EngineError::Other)
 }
 
-/// Refuses a mode change that needs more channels than a document can have: `colors` colour
-/// channels (or inks) in the new mode beside the `extra` channels that stay.
-fn admit_mode_channels(colors: usize, extra: usize) -> Result<()> {
+/// Refuses a mode change of `doc` that needs more channels than a document can have: `colors`
+/// colour channels (or inks) in the new mode beside the `extra` channels that stay. A document
+/// opened with more than that can still change to a mode that needs no more than it has.
+fn admit_mode_channels(doc: &Document, colors: usize, extra: usize) -> Result<()> {
     let needed = colors.saturating_add(extra);
-    if needed <= MAX_CHANNELS {
+    if needed <= MAX_CHANNELS.max(used(doc)) {
         return Ok(());
     }
     Err(EngineError::Other(format!("this mode change needs {needed} channels and a document can have {MAX_CHANNELS}: delete some channels first")))
@@ -50,11 +55,12 @@ pub(crate) fn admit_mode(doc: &Document, mode: ColorMode) -> Result<()> {
     let extra = doc.channels.len() + usize::from(doc.quick_mask.is_some());
     match (doc.mode, mode) {
         (from, to) if from == to => Ok(()),
-        // The Quick Mask ends with the conversion, so it needs no room.
-        (_, ColorMode::Multichannel) => admit_mode_channels(ink_count(doc), doc.channels.len()),
+        // The Quick Mask ends with these conversions, so it needs no room.
+        (_, ColorMode::Multichannel) => admit_mode_channels(doc, ink_count(doc), doc.channels.len()),
+        (_, ColorMode::Indexed) => admit_mode_channels(doc, mode.color_channels(), doc.channels.len()),
         // The inks become the new mode's colour channels.
-        (ColorMode::Multichannel, _) => admit_mode_channels(mode.color_channels(), extra - doc.channels.iter().filter(|c| c.spot.is_some()).count()),
-        _ => admit_mode_channels(mode.color_channels(), extra),
+        (ColorMode::Multichannel, _) => admit_mode_channels(doc, mode.color_channels(), extra - doc.channels.iter().filter(|c| c.spot.is_some()).count()),
+        _ => admit_mode_channels(doc, mode.color_channels(), extra),
     }
 }
 
@@ -64,7 +70,15 @@ pub(crate) fn admit_profile_mode(doc: &Document, mode: ColorMode) -> Result<()> 
     if doc.mode == mode {
         return Ok(());
     }
-    admit_mode_channels(mode.color_channels(), doc.channels.len() + usize::from(doc.quick_mask.is_some()))
+    admit_mode_channels(doc, mode.color_channels(), doc.channels.len() + usize::from(doc.quick_mask.is_some()))
+}
+
+/// Refuses Merge Channels of more documents than a document can have channels: each becomes one.
+pub(super) fn admit_merge(sources: usize) -> Result<()> {
+    if sources <= MAX_CHANNELS {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!("merging {sources} documents needs {sources} channels and a document can have {MAX_CHANNELS}")))
 }
 
 /// The inks `doc` has as a Multichannel document: a Duotone has one colour channel but as many
@@ -95,6 +109,8 @@ pub(crate) fn admit_command(s: &Session, id: &str, p: &Value) -> Result<()> {
         "image.mode.grayscale" => admit_mode(active, ColorMode::Grayscale),
         "image.mode.cmyk" => admit_mode(active, ColorMode::Cmyk),
         "image.mode.lab" => admit_mode(active, ColorMode::Lab),
+        "channel.merge" => admit_merge(p.get("documents").and_then(Value::as_array).map_or(0, Vec::len)),
+        "image.mode.indexedColor" => admit_mode(active, ColorMode::Indexed),
         "image.mode.multichannel" => admit_mode(active, ColorMode::Multichannel),
         "edit.convertToProfile" | "color.profileMismatch" => crate::color_cmds::admit_profile_command(s, id, p),
         _ => Ok(()),
