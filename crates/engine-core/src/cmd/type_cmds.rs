@@ -2007,3 +2007,7 @@ mod vertical_history_name_tests;
 #[cfg(test)]
 #[path = "type_history_names_tests.rs"]
 mod type_history_names_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_new_text_tests.rs"]
+mod default_styles_new_text_tests;

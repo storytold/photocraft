@@ -164,7 +164,7 @@ fn captions_do_not_take_the_formatting_of_a_layer_active_at_a_type_style_save() 
         for pt in [12.0, 20.0] {
             let (plain, saved) = (seeded(&dir, dpi, pt, false), seeded(&dir, dpi, pt, true));
             let (plain, saved) = (captions(&plain), captions(&saved));
-            assert_eq!(saved.len(), 2);
+            assert_eq!((plain.len(), saved.len()), (2, 2));
             for ((_, a), (_, b)) in plain.iter().zip(&saved) {
                 assert_eq!((&a.shape, a.transform), (&b.shape, b.transform));
                 assert_eq!((a.char_runs(), a.paragraph_runs()), (b.char_runs(), b.paragraph_runs()));

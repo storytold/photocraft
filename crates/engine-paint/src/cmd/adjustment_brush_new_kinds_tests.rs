@@ -7,7 +7,7 @@
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, SampleType};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{INDEXED_ALERT, enabled_in, entry_of, offered_kind, starting_adjustment};
+use super::adjustment_brush_cmds::{INDEXED_ALERT, active_kind, enabled_in, entry_of, offered_kind, starting_adjustment};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -280,4 +280,14 @@ fn existing_entries_keep_their_starting_values() {
     for kind in ["clarityDehaze", "grain"] {
         assert!(starting_adjustment(kind, ColorMode::Rgb).is_err(), "{kind} still has no starting values");
     }
+}
+
+/// Selecting a layer of a kind the brush doesn't offer must not turn its choice into another kind.
+#[test]
+fn a_selected_clarity_and_dehaze_layer_leaves_the_dropdown_alone() {
+    let mut s = doc();
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    assert_eq!(active_kind(&s), None);
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    assert_eq!(active_kind(&s), Some("levels"));
 }
