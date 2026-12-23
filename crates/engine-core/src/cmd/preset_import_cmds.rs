@@ -200,9 +200,11 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
             return Err(bad("brush.presets.importAbr", "the replacement group name is too long and its shortened name is already in use"));
         }
-        std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
-        // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
-        s.tools.forget_missing_presets();
+        crate::brush_preset_cmds::preserve_selection(s, |s| {
+            std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+            // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
+            s.tools.forget_missing_presets();
+        });
         bounded.to_owned()
     } else {
         // One pass over the library, not one per numbered candidate.

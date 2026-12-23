@@ -123,3 +123,40 @@ fn unnamed_update_targets_the_newest_duplicate() {
     let moved = s.tools.presets.iter().find(|p| p.group == "Moved").unwrap();
     assert!((moved.brush.spacing - 0.3).abs() < f32::EPSILON);
 }
+
+/// #20690: delete, update, setCurrent and the step keys reach each preset of a shared name.
+#[test]
+fn commands_with_an_occurrence_act_on_that_duplicate() {
+    let mut s = session(8);
+    let made = |s: &Session| s.tools.presets.iter().filter(|p| p.name == "Duplicate").map(|p| p.brush.spacing).collect::<Vec<_>>();
+    for _ in 0..3 {
+        s.execute("edit.defineBrushPreset", json!({"name": "Duplicate"})).unwrap();
+    }
+    for (occurrence, spacing) in [(0, 0.5), (1, 0.25), (2, 0.75)] {
+        s.execute("brush.presets.update", json!({"name": "Duplicate", "occurrence": occurrence, "brush": {"spacing": spacing}})).unwrap();
+    }
+    assert_eq!(made(&s), [0.5, 0.25, 0.75]);
+    assert!(s.execute("brush.presets.update", json!({"occurrence": 0, "brush": {"spacing": 0.9}})).is_err(), "an occurrence of no name");
+    assert_eq!(made(&s), [0.5, 0.25, 0.75], "a refused update changes nothing");
+
+    s.execute("tools.lastBrush", json!({})).unwrap();
+    let mut stepped = vec![s.tools.brush.spacing];
+    for _ in 0..2 {
+        s.execute("tools.previousBrush", json!({})).unwrap();
+        stepped.push(s.tools.brush.spacing);
+    }
+    assert_eq!(stepped, [0.75, 0.25, 0.5], "Previous Brush stops at every duplicate");
+
+    s.execute("brush.presets.setCurrent", json!({"name": "Duplicate", "occurrence": 2})).unwrap();
+    s.execute("brush.presets.delete", json!({"name": "Duplicate", "occurrence": 1})).unwrap();
+    assert_eq!(made(&s), [0.5, 0.75], "only the addressed one goes");
+    assert_eq!(s.tools.current_preset_occurrence, 1, "the current preset is still the last one");
+    let listed = s.execute("brush.presets.list", json!({})).unwrap();
+    let listed: Vec<_> = listed["presets"].as_array().unwrap().iter().filter(|p| p["name"] == "Duplicate").map(|p| p["occurrence"].clone()).collect();
+    assert_eq!(listed, [json!(0), json!(1)], "the list gives the occurrence to address each by");
+    s.execute("brush.presets.delete", json!({"name": "Duplicate"})).unwrap();
+    assert_eq!(made(&s), [0.75], "without an occurrence the first goes");
+    for command in ["brush.presets.delete", "brush.presets.update", "brush.presets.setCurrent"] {
+        assert!(s.execute(command, json!({"name": "Duplicate", "occurrence": 1})).is_err(), "{command}: there is no second one left");
+    }
+}

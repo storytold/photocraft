@@ -52,6 +52,10 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The dialog proposes "<name> copy": the name the text gives a new layer still being edited,
     // not its provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
+    // Drops on New Layer and the control channel come here without the menu's greyed state (#27888).
+    if let Some(why) = app.session.disabled_reason(KEY) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
     let source = st.doc.id.0;
     let selected = st.selected_layers();
@@ -278,12 +282,12 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
             params.insert("centerOutside".into(), json!(true));
             // The dialog keeps the source active; a tab drop still shows the destination.
             params.insert("activate".into(), json!(false));
-            // An artboard picked in the Artboard row, by name as the command takes it (#14613).
+            // An artboard picked in the Artboard row (#14613), by id: several can have the same name.
             let board = fields.text("artboard").filter(|id| *id != CANVAS).and_then(|id| id.parse::<u64>().ok());
-            if let Some(name) = board.and_then(|id| {
-                app.session.documents()[destination].doc.layer(photocraft_doc::LayerId(id)).filter(|l| l.artboard().is_some()).map(|l| l.name.clone())
-            }) {
-                params.insert("artboard".into(), json!(name));
+            if let Some(id) =
+                board.filter(|id| app.session.documents()[destination].doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|l| l.artboard().is_some()))
+            {
+                params.insert("artboardId".into(), json!(id));
             }
             app.run_command("layer.copyToDocument", Value::Object(params))
         }
@@ -478,6 +482,35 @@ mod tests {
         assert_eq!(doc.artboard_of(ink), Some(one), "the copy is inside the picked board");
         let step = app.session.journal.iter().rev().find(|(id, _)| id == "layer.copyToDocument").map(|(_, p)| p.clone()).unwrap();
         assert_eq!(step["artboard"], json!("AB One"), "the step names the board");
+    }
+
+    /// Two artboards of one name: the copy goes into the one preselected or picked, not into the first of that name.
+    #[test]
+    fn of_two_artboards_with_the_same_name_the_copy_goes_into_the_picked_one() {
+        // `pick`: the entry chosen, counted from the bottom of the stack; `None` leaves the preselected upper one.
+        for (pick, lands) in [(None, 1), (Some(1usize), 1), (Some(0), 0)] {
+            let mut app = make_app();
+            app.session.execute("file.new", json!({"width":600,"height":400,"name":"ab"})).unwrap();
+            for rect in [[0, 0, 200, 150], [300, 100, 200, 150]] {
+                app.session.execute("layer.new.artboard", json!({"name":"Same","rect":rect})).unwrap();
+                app.session.execute("layer.new.layer", json!({"name":"Inside"})).unwrap();
+            }
+            app.session.set_active(0);
+            let boards: Vec<_> = app.session.documents()[1].doc.artboards().into_iter().map(|(id, _, _)| id).collect();
+            let ctx = app.ctx().clone();
+            let dialog = invoke(&mut app);
+            let ab = key(&app, 1);
+            set(&mut app, dialog, "document", ab).unwrap();
+            assert_eq!(artboard_field(&mut app), Some(boards[1].0.to_string()), "the upper one holds ab's active layer");
+            if let Some(i) = pick {
+                set(&mut app, dialog, "artboard", json!(boards[i].0.to_string())).unwrap();
+            }
+            confirm(&mut app, &ctx, dialog).unwrap();
+            let doc = &app.session.documents()[1].doc;
+            let ink = doc.walk().into_iter().find(|(_, _, l)| l.name == "Ink").map(|(_, _, l)| l.id).expect("the copy");
+            assert_eq!(doc.artboard_of(ink), Some(boards[lands]), "{pick:?}");
+            assert_eq!(doc.layer(boards[lands]).unwrap().children().unwrap().last().map(|l| l.id), Some(ink), "{pick:?}: on top of the board");
+        }
     }
 
     /// Closing the picked document refuses OK with the reason and keeps the dialog open.

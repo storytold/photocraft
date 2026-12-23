@@ -137,13 +137,14 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     if !layer.advanced.transparency_shapes {
         return Ok(mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]));
     }
+    let shape_alloc = ForEffectShape { alloc };
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
         // A group holding a fill layer is rendered once, with its fills ending at the canvas
         // ([`FillsEndAt`]): inside the canvas that is the plain render, past it the group's shape.
         let rendered = if matches!(layer.content, LayerContent::Group(_)) && !cx.canvas.contains_rect(&rect) && holds_fill(layer) {
-            render_content_with(layer, rect, cx, &FillsEndAt { alloc, canvas: cx.canvas })?
+            render_content_with(layer, rect, cx, &FillsEndAt { alloc: &shape_alloc, canvas: cx.canvas })?
         } else {
-            render_content_with(layer, rect, cx, alloc)?
+            render_content_with(layer, rect, cx, &shape_alloc)?
         };
         let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
@@ -152,7 +153,7 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
     let a: Vec<f32> = match layer.surface() {
-        Some(s) => surface_to_buffer_with(s, rect, alloc)?.px.iter().map(|p| p[3]).collect(),
+        Some(s) => surface_to_buffer_with(s, rect, &shape_alloc)?.px.iter().map(|p| p[3]).collect(),
         None => vec![0.0; n],
     };
     let cov = photocraft_vector::path_coverage(path, rect);
@@ -261,11 +262,22 @@ impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         self.alloc.render_mode()
     }
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
+    }
     fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
         self.alloc.surface(surface, rect)
     }
     fn surface_with_coverage(&self, surface: &photocraft_raster::Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<super::Buffer>, Self::Error> {
         self.alloc.surface_with_coverage(surface, rect, coverage)
+    }
+    fn surface_for_effect_shape(
+        &self,
+        surface: &photocraft_raster::Surface,
+        rect: Rect,
+        coverage: Option<&[f32]>,
+    ) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
     }
     fn fill(&self, fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
         self.alloc.fill(fill)
@@ -273,8 +285,80 @@ impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
     fn gradient(&self, layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &super::gradient_fill::Ramp, bool)> {
         self.alloc.gradient(layer)
     }
+    fn effects(&self, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        self.alloc.effects(layer)
+    }
+    fn shape(&self, layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
+        self.alloc.shape(layer)
+    }
     fn fills_end_at(&self) -> Option<Rect> {
         Some(self.canvas)
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
+        self.alloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &super::Buffer) -> Result<super::Buffer, Self::Error> {
+        self.alloc.clone(buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        self.alloc.scalar_filled(rect, value)
+    }
+}
+
+/// `alloc` routed through [`BufferAlloc::surface_for_effect_shape`], so silhouette pixels outside
+/// a selection still contribute to effects whose reach crosses the selection boundary.
+struct ForEffectShape<'a, E> {
+    alloc: &'a dyn BufferAlloc<Error = E>,
+}
+
+impl<E: Send> BufferAlloc for ForEffectShape<'_, E> {
+    type Error = E;
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        self.alloc.render_mode()
+    }
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
+    }
+    fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, None)
+    }
+    fn surface_with_coverage(&self, surface: &photocraft_raster::Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
+    }
+    fn surface_for_effect_shape(
+        &self,
+        surface: &photocraft_raster::Surface,
+        rect: Rect,
+        coverage: Option<&[f32]>,
+    ) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
+    }
+    fn fill(&self, fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        self.alloc.fill(fill)
+    }
+    fn gradient(&self, layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &super::gradient_fill::Ramp, bool)> {
+        self.alloc.gradient(layer)
+    }
+    fn effects(&self, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        self.alloc.effects(layer)
+    }
+    fn shape(&self, layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
+        self.alloc.shape(layer)
+    }
+    fn fills_end_at(&self) -> Option<Rect> {
+        self.alloc.fills_end_at()
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
         self.alloc.filled(rect, color)
