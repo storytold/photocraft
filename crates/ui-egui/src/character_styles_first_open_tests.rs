@@ -102,6 +102,19 @@ fn choosing_the_entry_of_the_panel_in_front_hides_that_panel() {
     }
 }
 
+/// A script's `{show: false}` closes only what is open beside the column, as for every panel of icons.
+#[test]
+fn show_false_closes_the_open_panel_and_leaves_the_layout() {
+    for panel in PAIR {
+        let mut app = app();
+        choose(&mut app, panel);
+        let layout = app.ui.docking.layout().clone();
+        invoke(&mut app, &format!("window.panel.{panel}"), json!({"show": false}));
+        assert!(!is_front(&app, panel), "{panel} is closed");
+        assert_eq!(app.ui.docking.layout(), &layout, "{panel} keeps its icon and its tab");
+    }
+}
+
 /// Hidden one at a time, they open again one at a time, as the tabs of the other groups do.
 #[test]
 fn hidden_one_by_one_each_comes_back_to_the_group() {
@@ -234,4 +247,24 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
         click(&mut h, canvas);
         assert!(!is_front(h.state(), panel), "without the picker a press beside {panel} closes it again");
     }
+}
+
+/// The picker keeps only the style panels open. A press in it closes any other panel that is open beside the column.
+#[test]
+fn with_auto_collapse_another_panel_closes_under_the_color_picker_of_a_style() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    app.run("prefs.set", json!({"path": "workspace.autoCollapseIconPanels", "value": true})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let style = app.run("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"color": "#ff0000"}})).unwrap()["id"].as_u64().unwrap();
+    choose(&mut app, "characterStyles");
+    invoke(&mut app, "window.panel.float", json!({"panel": "characterStyles"}));
+    choose(&mut app, "notes");
+    color_picker::open(&mut app, Kind::Character, u32::try_from(style).unwrap()).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    assert!(is_front(h.state(), "notes"));
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Color Picker (Text Color)").rect();
+    click(&mut h, dialog.min + vec2(100.0, 150.0));
+    assert!(!is_front(h.state(), "notes"), "the press closes Notes");
+    assert!(is_front(h.state(), "characterStyles") && h.state().dialog_open(), "the picker of the floating panel stays open");
 }
