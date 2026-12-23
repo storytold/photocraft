@@ -152,7 +152,7 @@ fn the_first_time_it_opens_the_picker_fills_its_default_size_under_the_icon() {
     assert_fills_its_layer_in_the_window(&h);
     let area = layer(&h);
     assert!((area.left() - icon.left()).abs() <= 1.0, "its left edge is under the icon's: {icon:?} -> {area:?}");
-    // Every tool's presets are more than the six rows the list opens with; they scroll and the picker keeps its size.
+    // Every tool's presets are more than fit: they scroll, and the list and the picker keep their size.
     let list_before = list(&h);
     let check = check_box(&h).center();
     click(&mut h, check);
