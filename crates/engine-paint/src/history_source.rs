@@ -103,49 +103,29 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
-/// Where the saved or spot channel at `index` of `current` sits in `source`, an older state or a
-/// snapshot (a channel has no identity of its own, and New Spot Channel, Channel Order and Delete
-/// Channel move the others). The channels of both are lined up in order by name and kind (spot or
-/// not), as the longest run they share, so a channel that only moved is found where it is. A
-/// channel that is not in the run (renamed, or made after `source`) keeps `index`, which also holds
-/// for an `index` past the end of `current`.
+/// Where the saved or spot channel at `index` of `current` is read from in `source`, an older state or a snapshot: in the
+/// same place, less the spot channels added or deleted since. New Spot Channel puts one after the spot channels that open
+/// the list, before the first alpha channel (#27562), so all below it move. A spot channel made since gets an index past
+/// the end of `source`, which holds no channel to read.
 pub fn source_channel_index(current: &Document, source: &Document, index: usize) -> usize {
-    fn key(c: &photocraft_doc::AlphaChannel) -> (&str, bool) {
-        (c.name.as_str(), c.spot.is_some())
+    let spots = |doc: &Document| doc.channels.iter().take_while(|c| c.spot.is_some()).count();
+    let (now, then) = (spots(current), spots(source));
+    let (len, was) = (current.channels.len(), source.channels.len());
+    // Channel Options can turn a channel into a spot channel, too: that alone moves none, and the list keeps its length.
+    let added = now.saturating_sub(then).min(len.saturating_sub(was));
+    let deleted = then.saturating_sub(now).min(was.saturating_sub(len));
+    if index >= now {
+        (index - added).saturating_add(deleted)
+    } else if index >= now - added {
+        was
+    } else {
+        index
     }
-    let (now, then) = (&current.channels, &source.channels);
-    if index >= now.len() {
-        return index;
-    }
-    // `run[i][j]`: the length of the longest shared run of `now[i..]` and `then[j..]`.
-    let mut run = vec![vec![0usize; then.len() + 1]; now.len() + 1];
-    for i in (0..now.len()).rev() {
-        for j in (0..then.len()).rev() {
-            run[i][j] = if key(&now[i]) == key(&then[j]) { run[i + 1][j + 1] + 1 } else { run[i + 1][j].max(run[i][j + 1]) };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    while i < now.len() && j < then.len() {
-        if key(&now[i]) == key(&then[j]) {
-            if i == index {
-                return j;
-            }
-            (i, j) = (i + 1, j + 1);
-        } else if run[i + 1][j] >= run[i][j + 1] {
-            if i == index {
-                return index;
-            }
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    index
 }
 
 /// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
-/// a snapshot of `current`: a saved or spot channel target is read from where that channel sits in
-/// `source` ([`source_channel_index`]), not from its place in `current`.
+/// a snapshot of `current`: a saved or spot channel target is read from its place in `source`
+/// ([`source_channel_index`]), which can differ from the one in `current`.
 pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
     use crate::channel_cmds::{Target, read_target_surface, target_of};
     if let Target::Alpha(i) = target_of(p) {

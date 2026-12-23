@@ -177,6 +177,52 @@ mod channel_index {
     }
 
     #[test]
+    fn a_new_spot_channel_has_nothing_to_bring_back_from_the_state_before_it() {
+        let (mut s, state) = with_a_spot_after(&["Alpha 1"]);
+        fill(&mut s, "white", 0);
+        // The older state holds `Alpha 1`, black, at the index of `Ink`.
+        let refused = s.execute("edit.fill", json!({"contents": "history", "state": state, "target": {"channel": 0}}));
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(tone(&s, 0), 1.0);
+    }
+
+    /// Only spot channels added or deleted at the top of the list move the place a channel is read from.
+    #[test]
+    fn a_channel_is_read_from_its_place_less_the_new_or_deleted_spot_channels() {
+        let list = |names: &str| {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
+            let mut doc = (*s.active().unwrap().doc).clone();
+            for name in names.split_whitespace() {
+                let surface = photocraft_raster::Surface::new(crate::channel_cmds::channel_format(&doc));
+                let mut channel = photocraft_doc::AlphaChannel::new(name, surface);
+                channel.spot = name.starts_with("spot").then_some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.0));
+                doc.channels.push(channel);
+            }
+            doc
+        };
+        // The list in the older state, the list now, and the place each of its channels is read from.
+        for (then, now, places) in [
+            ("a b", "spot1 a b", vec![2, 0, 1]),
+            ("a b", "spot1 spot2 a b", vec![2, 2, 0, 1]),
+            ("spot1 a", "spot1 spot2 a", vec![0, 2, 1]),
+            ("a", "spot1 a new", vec![1, 0, 1]),
+            ("a spot0", "spot1 a spot0", vec![2, 0, 1]),
+            ("spot1 a b", "a b", vec![1, 2]),
+            // An alpha channel turned into a spot channel, alone and with a new one.
+            ("a b", "spot-a b", vec![0, 1]),
+            ("a b", "spot-a spot1 b", vec![0, 2, 1]),
+            // Moved and deleted alpha channels: the place decides, as before.
+            ("a b c", "c a b", vec![0, 1, 2]),
+            ("a b", "b", vec![0]),
+        ] {
+            let (source, current) = (list(then), list(now));
+            let read: Vec<usize> = (0..current.channels.len()).map(|i| crate::history_source::source_channel_index(&current, &source, i)).collect();
+            assert_eq!(read, places, "{then} -> {now}");
+        }
+    }
+
+    #[test]
     fn a_channel_that_was_renamed_keeps_its_index() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
