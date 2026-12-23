@@ -135,6 +135,29 @@ fn the_warning_follows_the_layer_param_not_the_active_layer() {
     assert!(asking(&h), "the targeted layer overflows, so the warning opens");
 }
 
+/// #27881: every selected paragraph layer converts, so one that is not the active layer is warned about too.
+#[test]
+fn the_warning_covers_every_selected_layer() {
+    let mut h = harness();
+    let overflowing = h.state().session.active().unwrap().active_layer.unwrap();
+    let fitting = h
+        .state_mut()
+        .run("type.create", json!({"x": 100.0, "y": 100.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 100.0, 300.0, 200.0]}))
+        .unwrap()["layer"]
+        .clone();
+    h.state_mut().run("layer.select", json!({"layers": [overflowing.0, fitting]})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().active_layer, Some(overflowing), "the fitting layer is active");
+    let before = steps(&h);
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "the other selected layer would lose text");
+    assert_eq!(steps(&h), before, "nothing converts before the answer");
+    answer(&mut h, false, true);
+    assert_eq!(steps(&h), before + 1, "both convert in one step");
+    let doc = &h.state().session.active().unwrap().doc;
+    let point = |id| matches!(&doc.layer(id).unwrap().content, LayerContent::Text(t) if t.shape == TextShape::Point);
+    assert!(point(overflowing) && text(&h).1);
+}
+
 /// The warning is about the document as it was when it opened: after an edit made while it is open, OK converts
 /// nothing (the edit could have changed what the box hides, or which layer is meant).
 #[test]
