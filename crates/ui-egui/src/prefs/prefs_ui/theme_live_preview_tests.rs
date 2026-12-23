@@ -52,17 +52,22 @@ fn a_clicked_theme_repaints_app_and_dialog_together_and_cancel_restores_it() {
     let revision = h.state().session.prefs.rev();
     let dark = grounds(&h);
     assert!(dark.len() > 1, "the app and the dialog paint their grounds: {dark:?}");
+    let [_, _, light_gray, _] = AppTheme::brightnesses();
     for escape in [false, true] {
         h.get_by_label("Pro Light Gray").click();
-        // No frame mixes the two themes: every ground is an old one until every ground is a new one.
+        let mut frames = Vec::new();
         for _ in 0..6 {
             h.step();
-            let now = grounds(&h);
-            let old = now.iter().filter(|color| dark.contains(color)).count();
-            assert!(old == 0 || old == now.len(), "{old} of {} grounds kept the old theme: {now:?}", now.len());
+            frames.push(grounds(&h));
         }
-        assert_shows(&h, &AppTheme::pro_light());
-        assert!(grounds(&h).iter().all(|color| !dark.contains(color)));
+        assert_shows(&h, &light_gray);
+        // No frame mixes the two themes. A hovered row's own colour is in neither set.
+        let light = grounds(&h);
+        assert!(light.len() > 1 && light.iter().all(|color| !dark.contains(color)), "{light:?} against {dark:?}");
+        for frame in frames {
+            let has = |set: &[Color32]| frame.iter().any(|color| set.contains(color));
+            assert!(!(has(&dark) && has(&light)), "a frame shows both themes: {frame:?}");
+        }
         assert_eq!(h.state().session.prefs().interface, saved, "a preview saves nothing");
         if escape {
             h.key_press(Key::Escape);
