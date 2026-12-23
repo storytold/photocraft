@@ -1106,10 +1106,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for (_, row) in tab_rows {
         let _ = super::tabs::apply(app, ui.ctx(), row);
     }
-    // A title bar menu's command runs once every window drew, as it may open a dialog or another document.
+    // A title bar menu's command runs as the menu bar's does, once every window drew: it may open a dialog or a document.
     if let Some((key, command)) = title_menu_pick {
         activate_view(app, key);
-        super::tabs::tab_item(app, ui.ctx(), key, command, serde_json::json!({}));
+        crate::shortcut_dispatch::dispatch(app, ui.ctx(), command);
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     close_views(app, ui.ctx(), closed, activated_by);

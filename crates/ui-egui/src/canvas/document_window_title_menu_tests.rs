@@ -36,10 +36,11 @@ struct Host {
     shown: HashMap<ViewportId, Vec<Shown>>,
     commands: Vec<ViewportCommand>,
     time: f64,
+    /// The OS window has the keyboard; the main window holds it otherwise.
+    focused: bool,
 }
 
 impl Host {
-    /// The main window keeps the keyboard, so only the click itself can choose the window's document.
     fn infos(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
         let info = |rect: Rect, focused: bool| egui::ViewportInfo {
             inner_rect: Some(rect),
@@ -48,8 +49,8 @@ impl Host {
             native_pixels_per_point: Some(1.0),
             ..Default::default()
         };
-        let windows = self.shown.keys().map(|id| (*id, info(window_rect(), false)));
-        std::iter::once((ViewportId::ROOT, info(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)), true))).chain(windows).collect()
+        let windows = self.shown.keys().map(|id| (*id, info(window_rect(), self.focused)));
+        std::iter::once((ViewportId::ROOT, info(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)), !self.focused))).chain(windows).collect()
     }
 
     fn render(host: &RefCell<Self>, ctx: &egui::Context, mut viewport: egui::ImmediateViewport<'_>) {
@@ -203,10 +204,18 @@ fn a_right_click_the_system_reports_opens_the_menu() {
     assert_eq!(d.labels(), ROWS);
 }
 
-/// Every entry works on the document of the window it was opened in, though another one was active.
+/// Every entry works on the document of the window it was opened in, though another one was active and the main window
+/// keeps the keyboard, so only the click itself chooses the document.
 #[test]
 fn an_entry_acts_on_the_document_the_window_shows() {
-    for label in ROWS {
+    let mut d = Desktop::new();
+    let at = d.band();
+    d.click(at, PointerButton::Secondary);
+    d.pick("Duplicate…");
+    let documents = d.h.state().session.documents();
+    assert_eq!(documents.iter().map(|st| st.doc.size.width).collect::<Vec<_>>(), [200, 320, 200], "the window's document is copied");
+
+    for label in &ROWS[1..] {
         let mut d = Desktop::new();
         let at = d.band();
         d.click(at, PointerButton::Secondary);
@@ -223,6 +232,9 @@ fn an_entry_is_enabled_as_in_the_menu_bar() {
     let at = d.band();
     d.click(at, PointerButton::Secondary);
     assert!(d.rows().iter().all(|row| row.enabled));
+    // The click gave the window the keyboard.
+    d.host.borrow_mut().focused = true;
+    d.steps(1);
     d.send(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     d.steps(3);
     assert!(d.labels().is_empty(), "Esc closes the menu");
