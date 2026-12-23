@@ -999,7 +999,7 @@ impl Para<'_> {
         for g in gr.glyphs() {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
-            let slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
+            let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
@@ -1007,12 +1007,25 @@ impl Para<'_> {
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
             if self.is_soft_hyphen(&source_range) {
                 // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
-                // hyphen belongs to the character before it.
+                // hyphen belongs to the character before it: it moves with that cluster when the
+                // line is stretched, as the soft hyphen's own slot has no cluster.
                 let hyphen =
                     self.hyphens.end_width(range.start).and_then(|_| super::hyphen::hyphen_glyph(run.font(), run.normalized_coords(), run.font_size()));
-                let owner = out.clusters.iter().rev().take_while(|c| c.line == lc.line_index).find(|c| c.range.end == range.start).map(|c| c.range.clone());
+                // The line's clusters are the last ones of `out.clusters`, one owner slot each.
+                let line_start = out.clusters.len().saturating_sub(state.owners.clusters.len());
+                let owner = out
+                    .clusters
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .take_while(|(_, c)| c.line == lc.line_index)
+                    .find(|(_, c)| c.range.end == range.start)
+                    .map(|(i, c)| (c.range.clone(), i.checked_sub(line_start).and_then(|i| state.owners.clusters.get(i)).copied()));
                 match (hyphen, owner) {
-                    (Some((gid, _)), Some(owner)) => (id, range) = (gid, owner),
+                    (Some((gid, _)), Some((owner, owner_slot))) => {
+                        (id, range) = (gid, owner);
+                        slot = owner_slot;
+                    }
                     _ => {
                         state.extra += g.advance * (hs - 1.0);
                         pen += g.advance;

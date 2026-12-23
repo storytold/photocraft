@@ -448,6 +448,9 @@ impl Layouter {
         let in_ligature = para.hyphens_in_ligatures(&layout);
         if in_ligature {
             para.split_hyphens = true;
+            // The lines of the first break are discarded: the points and the re-breaks it spent
+            // on lines without room for their hyphen belong to them, not to this layout.
+            para.forget_tight_lines();
             (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
         }
         // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that

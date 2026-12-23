@@ -398,6 +398,37 @@ fn justified_lines_with_hyphenation_points_stretch_as_without_hyphenate() {
     }
 }
 
+/// A hyphen drawn at the end of a line the engine stretches itself moves with its letter. In
+/// area text that does not fit the shape the last line that fits counts as the paragraph's last,
+/// and Justify All spreads its letters over the width, though it ends at a hyphenation point.
+#[test]
+fn a_stretched_line_end_hyphen_stays_with_its_letter() {
+    if !has_hyphenation_data() {
+        return;
+    }
+    use photocraft_doc::vector::{Path, Subpath};
+    let mut e = TextEngine::new();
+    let hyphen_id = e.layout(&layer("-", None, TextShape::Point, false), 72.0).glyphs[0].id;
+    let text = "international communication hyphenation ".repeat(6);
+    let text = text.trim_end();
+    let mut checked = 0;
+    // Shapes of several heights, so the rows run out at different places in the text.
+    for height in (60..=240).step_by(6) {
+        let h = f64::from(height);
+        let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (130.0, 0.0), (130.0, h), (0.0, h)])]);
+        let mut t = layer(text, None, TextShape::Area { path }, true);
+        t.paragraphs[0].style.align = TextAlign::JustifyAll;
+        let l = e.layout(&t, 72.0);
+        let Some(last) = l.lines.len().checked_sub(1) else { continue };
+        let Some((hyphen, _)) = line_glyphs(&l, last).find(|(g, _)| g.id == hyphen_id) else { continue };
+        let end = l.lines[last].range.end;
+        let owner = l.clusters.iter().find(|c| c.line == last && c.range.end == end).expect("the line's last letter");
+        assert!(owner.x < hyphen.x && owner.x + owner.advance >= hyphen.x, "height {h}: {owner:?} vs hyphen at {}", hyphen.x);
+        checked += 1;
+    }
+    assert!(checked > 0, "no shape ended on a hyphen");
+}
+
 /// A font that joins the letters `a` and `b` into one glyph, as Inter would with an "ff" ligature
 /// of its own: Inter with its substitutions replaced by one `liga` lookup.
 fn ligature_font(a: char, b: char) -> Vec<u8> {

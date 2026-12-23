@@ -526,6 +526,14 @@ impl<'a> Para<'a> {
         roman
     }
 
+    /// Forgets the points found ending a line without room for their hyphen and the re-breaks
+    /// spent on them, for a layout that starts over.
+    pub(super) fn forget_tight_lines(&self) {
+        self.no_room.borrow_mut().clear();
+        self.hyphen_rebreaks.set(MAX_HYPHEN_REBREAKS);
+        self.area_budget.set(MAX_AREA_PASSES);
+    }
+
     /// The paragraph shaped again with the hyphenation `hyphens`, less the points a line had no
     /// room to end at.
     pub(super) fn with_hyphens(mut self, mut hyphens: Hyphens) -> Self {
