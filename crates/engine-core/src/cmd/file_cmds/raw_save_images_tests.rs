@@ -1,5 +1,5 @@
 //! RAW Develop's Save Images through `file.rawSaveImages`: each raw developed with its own settings and written under
-//! the name the parts give it, a taken name never replaced, the size, depth and format options applied, and every
+//! the name the parts give it, a taken name numbered and never replaced, the size, depth and format options applied, and every
 //! option PhotoCraft can't honour refused before anything is written.
 
 use std::path::{Path, PathBuf};
@@ -76,8 +76,8 @@ fn a_taken_name_is_never_replaced_and_the_other_raws_are_still_written() {
     std::fs::write(&taken, b"not ours").unwrap();
     let report = save(json!([{"path": a}, {"path": b}]), json!({"format": "jpeg"})).unwrap();
     assert_eq!(std::fs::read(&taken).unwrap(), b"not ours", "the file that was there is kept");
-    assert_eq!(report["errors"].as_array().map(Vec::len), Some(1), "{report}");
-    assert_eq!(report["errors"][0]["file"], "a.dng");
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert!(dir.path().join("a_1.jpg").is_file(), "the taken name is numbered: {report}");
     assert!(dir.path().join("b.jpg").is_file(), "Save in Same Location writes beside the original, and the other raw is written");
 }
 

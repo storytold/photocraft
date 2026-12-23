@@ -4,14 +4,14 @@
 //! Each raw is developed as RAW Develop's Open develops it (the raw-stage settings in the develop, the rest as one
 //! Camera Raw step), then converted to the chosen colour space and depth, fitted to the chosen size, given the chosen
 //! resolution and written with PhotoCraft's writer for the format. Output Sharpening is the develop's sharpening for the
-//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: Save as JPEG under the raw's
-//! own name takes the next free `_1`, `_2`… name; otherwise a taken name is a per-file error and the other files are
-//! still written. The command runs as a background job where the session has workers; Stop Saving (a cancel) ends it
-//! after the file being written, and the reply still lists what was written.
+//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: every save whose name is
+//! taken, whether the raw's own or one set in the Save Options, takes the next free `_1`, `_2`… name. The command runs
+//! as a background job where the session has workers; Stop Saving (a cancel) ends it after the file being written, and
+//! the reply still lists what was written.
 
 use std::sync::Arc;
 
-use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFormat, SaveImagesOptions, SaveMetadata, SavePreset, SharpenAmount, SharpenFor};
+use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFormat, SaveImagesOptions, SaveMetadata, SharpenAmount, SharpenFor};
 use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::raw::{Demosaic, RawTuning};
 
@@ -256,19 +256,14 @@ fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl F
     Ok((smallest, Some(format!("larger than {limit_kb} K even at quality 0"))))
 }
 
-/// Whether a taken name is numbered instead of refused: Save as JPEG, unless the Save Options window set the names.
-fn numbers_taken_names(options: &SaveImagesOptions) -> bool {
-    options.preset == SavePreset::SaveAsJpeg && options.name_parts() == SaveImagesOptions::default().name_parts()
-}
-
-/// Writes `bytes` to `path`, never over a file that is there: with `number_from`, the extension of `path`, a taken name
-/// is retried as `name_1`, `name_2`… A name that is visibly taken is skipped without staging the bytes, so a folder full
+/// Writes `bytes` to `path`, never over a file that is there: a taken name is retried as `name_1`, `name_2`…, the
+/// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the bytes, so a folder full
 /// of earlier saves costs a lookup per number, not a write; the no-replace write still claims the name atomically, and
 /// a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends the search before the next
 /// try. Returns the path written; its `Some` says the file is in place but its completion could not be confirmed (the
 /// folder could not be flushed).
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8], number_from: Option<&str>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(String, Option<String>)> {
     /// The last number tried for a taken name.
     const LAST_TAKEN_NUMBER: u32 = 9999;
     let target = std::path::Path::new(path);
@@ -293,19 +288,17 @@ fn publish(path: &str, bytes: &[u8], number_from: Option<&str>, ctx: &JobCtx) ->
                 Err(error) => return Err(EngineError::Other(format!("{out}: {error}"))),
             }
         }
-        match number_from {
-            Some(extension) if number < LAST_TAKEN_NUMBER => {
-                number += 1;
-                let suffix = format!(".{extension}");
-                out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
-            }
-            _ => return Err(EngineError::Other(format!("{out} already exists; Save Images never replaces a file"))),
+        if number >= LAST_TAKEN_NUMBER {
+            return Err(EngineError::Other(format!("{out} already exists; Save Images never replaces a file")));
         }
+        number += 1;
+        let suffix = format!(".{extension}");
+        out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8], _number_from: Option<&str>, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
+fn publish(path: &str, _bytes: &[u8], _extension: &str, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
@@ -336,8 +329,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
-    let extension = options.extension_text();
-    let (out, unconfirmed) = publish(&out, &bytes, numbers_taken_names(options).then_some(extension.as_str()), ctx)?;
+    let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), ctx)?;
     let note = match (note, unconfirmed) {
         (Some(note), Some(more)) => Some(format!("{note}; {more}")),
         (note, more) => note.or(more),
