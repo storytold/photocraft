@@ -1,0 +1,161 @@
+//! #27044: the Pencil's cursor is a small cross on the pointer, and the canvas outlines the pixels a click fills. Driven
+//! through real egui input on the real canvas; the marks are read from the shapes the frame painted.
+
+use craft::behavior::{Cursor, PaintedCursor};
+use craft::ui::runtime::windows::WindowHost;
+use egui::epaint::Shape;
+use egui::{Modifiers, Pos2, Rect};
+use egui_kittest::Harness;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::guide_cursor_tests::{harness, hover, screen};
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The canvas centred on document point (100, 150) at `zoom`, with `tool` and a `size` tip.
+fn canvas(tool: Tool, zoom: f32, size: f32) -> H {
+    let mut h = harness(tool);
+    h.state_mut().session.tools.brush.size = size;
+    let v = &mut h.state_mut().ui.views[0];
+    v.zoom = zoom;
+    v.center = [100.0, 150.0];
+    v.clear_pending();
+    h.run_steps(2);
+    h
+}
+
+fn cursor(h: &H) -> PaintedCursor {
+    match h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone()) {
+        Some(Cursor::Painted(painted)) => painted,
+        other => panic!("a painted cursor, not {other:?}"),
+    }
+}
+
+fn is_cross(cursor: &PaintedCursor) -> bool {
+    matches!(cursor, PaintedCursor::Outline { rings, centre: true, .. } if rings.is_empty())
+}
+
+fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+    match shape {
+        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+        s => out.push(s.clone()),
+    }
+}
+
+/// The closed stroked lines painted this frame round `at`, no wider than `widest` points.
+fn outlines(h: &H, at: Pos2, widest: f32) -> Vec<Vec<Pos2>> {
+    let mut all = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| flatten(&clipped.shape, &mut all));
+    all.into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(p) if p.closed && p.stroke.width > 0.0 && p.fill.a() == 0 => Some(p.points),
+            _ => None,
+        })
+        .filter(|points| {
+            let bounds = Rect::from_points(points);
+            bounds.contains(at) && bounds.width() <= widest
+        })
+        .collect()
+}
+
+/// Whether `p` lies inside the closed line `ring`.
+fn inside(ring: &[Pos2], p: Pos2) -> bool {
+    let crosses = |i: usize| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+    };
+    (0..ring.len()).filter(|i| crosses(*i)).count() % 2 == 1
+}
+
+/// At 1200 % a move inside one document pixel keeps the outline on its pixels, and the pointer stays a cross: the
+/// overlay host draws it on the pointer itself, so it is the part that says where in the pixel the pointer is.
+#[test]
+fn the_cross_follows_the_pointer_inside_one_pixel_and_the_outline_stays() {
+    for (tool, mode) in [(Tool::Pencil, "brush"), (Tool::Eraser, "pencil")] {
+        let (zoom, size) = (12.0, 5.0);
+        let mut h = canvas(tool, zoom, size);
+        h.state_mut().ui.tool_options.eraser_mode = mode.into();
+        let mut seen = Vec::new();
+        for (x, y) in [(100.1, 150.1), (100.8, 150.7)] {
+            hover(&mut h, x, y, Modifiers::NONE);
+            assert!(is_cross(&cursor(&h)), "{tool:?} at ({x}, {y}): {:?}", cursor(&h));
+            let at = screen(&h, x, y);
+            let rings = outlines(&h, at, size * zoom + 4.0);
+            assert!(!rings.is_empty(), "{tool:?} at ({x}, {y}): the filled pixels are outlined");
+            seen.push(rings);
+        }
+        assert_eq!(seen[0], seen[1], "{tool:?}: a click fills the same pixels from both points");
+    }
+}
+
+/// The outline holds exactly the pixels a click paints, from the smallest disc up and for a squashed, turned tip.
+#[test]
+fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
+    for (size, roundness, zoom) in [(4.0, 1.0, 12.0), (5.0, 1.0, 12.0), (13.0, 1.0, 1.0), (13.0, 0.4, 8.0), (17.0, 1.0, 3.3)] {
+        let mut h = canvas(Tool::Pencil, zoom, size);
+        h.state_mut().session.tools.brush.roundness = roundness;
+        h.state_mut().session.tools.brush.angle = if roundness < 1.0 { 30.0 } else { 0.0 };
+        h.state_mut().run("layer.new", json!({})).unwrap();
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+        let at = screen(&h, 100.3, 150.6);
+        let rings = outlines(&h, at, size * zoom + 4.0);
+        assert!(!rings.is_empty(), "{size} px at {zoom}x is outlined");
+        let reach = size as i32;
+        let centres: Vec<(i32, i32, Pos2)> = (100 - reach..=100 + reach)
+            .flat_map(|x| (150 - reach..=150 + reach).map(move |y| (x, y)))
+            .map(|(x, y)| (x, y, screen(&h, x as f32 + 0.5, y as f32 + 0.5)))
+            .collect();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        let st = h.state().session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        let mut painted = 0;
+        for (x, y, centre) in centres {
+            let filled = surface.rgba(x, y)[3] > 0.0;
+            painted += usize::from(filled);
+            for ring in &rings {
+                assert_eq!(inside(ring, centre), filled, "{size} px, roundness {roundness}, {zoom}x: pixel ({x}, {y})");
+            }
+        }
+        assert!(painted > 0, "the click painted");
+    }
+}
+
+/// Show Crosshair in Brush Tip keeps the Pencil's outline and still swaps the Block's square for the crosshair; Precise,
+/// Standard and Caps Lock show their own pointer with no outline.
+#[test]
+fn the_crosshair_setting_keeps_the_outline_and_the_other_cursors_stay() {
+    let (zoom, size) = (12.0, 5.0);
+    let mut h = canvas(Tool::Pencil, zoom, size);
+    let mut at_rest = |h: &mut H| {
+        hover(h, 99.0, 150.0, Modifiers::NONE);
+        hover(h, 100.3, 150.6, Modifiers::NONE);
+        let at = screen(h, 100.3, 150.6);
+        (cursor(h), outlines(h, at, size * zoom + 4.0).len())
+    };
+    h.state_mut().run("prefs.set", json!({"path": "cursors.showCrosshairInBrushTip", "value": true})).unwrap();
+    let (pointer, outlined) = at_rest(&mut h);
+    assert!(is_cross(&pointer) && outlined > 0, "with the crosshair on: {pointer:?}, {outlined} outlines");
+
+    h.state_mut().ui.tool = Tool::Eraser;
+    h.state_mut().ui.tool_options.eraser_mode = "block".into();
+    assert_eq!(at_rest(&mut h).0, PaintedCursor::Crosshair, "the Block with the crosshair on");
+    h.state_mut().run("prefs.set", json!({"path": "cursors.showCrosshairInBrushTip", "value": false})).unwrap();
+    assert_eq!(at_rest(&mut h).0, PaintedCursor::Hidden, "the Block with it off");
+
+    h.state_mut().ui.tool = Tool::Pencil;
+    WindowHost::of(&h.ctx).set_caps_lock(Some(true));
+    assert_eq!(at_rest(&mut h), (PaintedCursor::PreciseCrosshair, 0), "Caps Lock");
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
+    assert_eq!(at_rest(&mut h), (PaintedCursor::PreciseCrosshair, 0), "Precise");
+    h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+    let (pointer, outlined) = at_rest(&mut h);
+    assert!(matches!(pointer, PaintedCursor::Tool { .. }) && outlined == 0, "Standard: {pointer:?}");
+}

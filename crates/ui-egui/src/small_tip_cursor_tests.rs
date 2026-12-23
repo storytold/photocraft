@@ -56,7 +56,7 @@ fn a_round_brush_tip_under_three_points_shows_at_its_size_inside_the_arms() {
 }
 
 #[test]
-fn a_pencil_square_under_three_points_gets_the_arms_and_a_larger_one_hides_the_pointer() {
+fn a_pencil_square_under_three_points_gets_the_arms_and_a_larger_one_the_cross() {
     let mut h = harness(Tool::Pencil);
     for size in [1.0f32, 2.0] {
         let c = cursor(&mut h, size);
@@ -64,9 +64,10 @@ fn a_pencil_square_under_three_points_gets_the_arms_and_a_larger_one_hides_the_p
         // The square is snapped to the pixel grid, so the arms clear its corner farthest from the pointer.
         assert!(at > size / 2.0 && at < size * std::f32::consts::SQRT_2 + 0.01, "{size} px: {at}");
     }
-    assert_eq!(cursor(&mut h, 8.0), PaintedCursor::Hidden, "the canvas shows an 8 px square itself");
+    let cross = cursor(&mut h, 8.0);
+    assert!(matches!(&cross, PaintedCursor::Outline { rings, centre: true, .. } if rings.is_empty()), "the canvas outlines 8 px itself: {cross:?}");
     h.state_mut().run("prefs.set", json!({"path": "cursors.showCrosshairInBrushTip", "value": true})).unwrap();
-    assert_eq!(cursor(&mut h, 8.0), PaintedCursor::Crosshair, "with Show Crosshair in Brush Tip");
+    assert_eq!(cursor(&mut h, 8.0), cross, "Show Crosshair in Brush Tip changes nothing: the cross is always there");
 }
 
 #[test]

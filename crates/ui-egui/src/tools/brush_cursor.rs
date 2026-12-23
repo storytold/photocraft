@@ -3,13 +3,14 @@
 //! The app keeps one [`BrushTip`] for the brush (`PhotocraftApp::brush_tip`), rebuilt by [`sync_tip`] only when
 //! a field the outline depends on changes, so the framework reuses its cursor image while the pointer moves.
 //! The Pencil and the Eraser in Pencil or Block mode have no held tip: their pixel cell follows the pointer, so
-//! [`cursor`] builds it per call.
+//! [`cursor`] builds it per call. The Pencil's pointer is a small cross; the canvas outlines the pixels a click fills
+//! under it, traced only when the brush changes ([`AliasedOutline`]).
 //!
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
 
-use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
+use craft::behavior::kurbo::{BezPath, Point, Rect};
+use craft::behavior::{CanvasView, Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
@@ -138,9 +139,92 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     if crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false) != Some(app.ui.tool) {
         return None;
     }
+    target_format(app)
+}
+
+/// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
+fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     let st = app.session.active()?;
     let params = serde_json::json!({"target": crate::canvas::paint_target(app)});
     photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &params).ok().map(|surface| surface.format())
+}
+
+/// The pixels the aliased tip fills around a dab at the origin, with what they were traced for.
+#[derive(Clone)]
+pub(crate) struct AliasedOutline {
+    key: AliasedKey,
+    /// `None` for a tip that cannot be traced ([`photocraft_paint::outline::aliased_outline`]).
+    rings: Option<Vec<Vec<[i32; 2]>>>,
+}
+
+/// What the pixels of an aliased dab depend on.
+#[derive(Clone, PartialEq)]
+struct AliasedKey {
+    tip: TipShape,
+    /// See [`TipKey::bitmap_loaded`].
+    bitmap_loaded: bool,
+    size: f32,
+    angle: f32,
+    roundness: f32,
+    hardness: f32,
+    flip: [bool; 2],
+    format: Option<photocraft_color::PixelFormat>,
+}
+
+/// The boundary of the pixels a click of the aliased tip at document point `at` fills, in document units, traced again
+/// only when the brush or the target's format changed. `None` while a document pixel is under a device pixel on screen,
+/// where the steps cannot be told from the smooth disc, and for a tip that cannot be traced.
+fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_per_point: f32) -> Option<BezPath> {
+    // A hair under one: a zoom of exactly 100 % may come out rounded down.
+    let shows_pixels = [egui::Vec2::X, egui::Vec2::Y].iter().all(|axis| {
+        let [origin, end] = [Point::ZERO, Point::new(f64::from(axis.x), f64::from(axis.y))].map(|p| view.to_screen(p));
+        (end - origin).length() * pixels_per_point >= 0.99
+    });
+    if !shows_pixels || !(at.x.is_finite() && at.y.is_finite()) {
+        return None;
+    }
+    let format = target_format(app);
+    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    let size = brush.size;
+    let key = AliasedKey {
+        tip: (*brush.tip).clone(),
+        bitmap_loaded: brush.tip.is_loaded(),
+        size,
+        angle: brush.angle,
+        roundness: brush.roundness,
+        hardness: brush.hardness,
+        flip: [brush.flip_x, brush.flip_y],
+        format,
+    };
+    if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
+        let rings = photocraft_paint::outline::aliased_outline(brush, format);
+        app.aliased_outline = Some(AliasedOutline { key, rings });
+    }
+    let rings = app.aliased_outline.as_ref()?.rings.as_ref()?;
+    // The dab lands on the pixel grid, so its pixels move by whole ones.
+    let ((cx, cy), (ox, oy)) = (photocraft_paint::grid_center(at.x, at.y, size), photocraft_paint::grid_center(0.0, 0.0, size));
+    let (dx, dy) = (f64::from(cx - ox), f64::from(cy - oy));
+    // In an upright view every side lies on whole device pixels, so the line stays crisp at any zoom.
+    let snap = |p: Point| {
+        if !view.axis_aligned() {
+            return p;
+        }
+        let on_screen = view.to_screen(p).to_vec2() * pixels_per_point;
+        view.to_doc((on_screen.round() / pixels_per_point).to_pos2())
+    };
+    let mut path = BezPath::new();
+    for ring in rings {
+        for (i, [x, y]) in ring.iter().enumerate() {
+            let p = snap(Point::new(f64::from(*x) + dx, f64::from(*y) + dy));
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close_path();
+    }
+    Some(path)
 }
 
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
@@ -428,6 +512,12 @@ pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
     }
 }
 
+/// The Pencil's pointer: only the small cross of a brush ring, on the hotspot. The pixels it fills move by whole pixels,
+/// so they cannot say where in a pixel the pointer is (#27044).
+fn pencil_cross(tone: RingTone) -> Cursor {
+    Cursor::Painted(PaintedCursor::outline(Vec::new()).marked(true, None).toned(tone))
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow. The ring takes the [`ring_tone`] of the backdrop, held while `painting`.
 pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
@@ -471,15 +561,24 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
         // A cell small enough for the framework's small tip draws it in the backdrop's tone, like the round ring.
         let tone = ring_tone(app, cx, painting);
-        let brush = BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).tone(tone);
+        // Show Crosshair in Brush Tip swaps the Block's square for the crosshair; the Pencil has its cross without it.
+        let brush = BrushCursor::new(&tip).centre(block && centre).painting(painting).icon(icon).tone(tone);
         let cursor = brush.cursor(cx, &options, &space.view);
         // The framework hides the pointer for a cell as wide as the crosshair and leaves the cell to the tool: the
         // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
         if cursor == Cursor::Painted(PaintedCursor::Hidden) {
+            use crate::tools::brush_feedback::{TipCellOutline, TipFootprint};
+            if !block && let Some(path) = pixel_footprint(app, at, &space.view, space.pixels_per_point) {
+                app.tip_cell = Some(TipFootprint::Pixels(path));
+                return pencil_cross(tone);
+            }
             let cell = Rect::new(x0, y0, x1, y1);
             let square_pixels = (space.view.aspect - 1.0).abs() <= f64::EPSILON;
             let boxed = space.view.axis_aligned() && (!round || square_pixels);
-            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, boxed });
+            app.tip_cell = Some(TipFootprint::Cell(TipCellOutline { cell, round, boxed }));
+            if !block {
+                return pencil_cross(tone);
+            }
         }
         return cursor;
     }
@@ -525,6 +624,10 @@ mod brush_tip_outline_tests;
 #[cfg(test)]
 #[path = "../canvas/pencil_tip_cell_tests.rs"]
 mod pencil_tip_cell_tests;
+
+#[cfg(test)]
+#[path = "../canvas/pencil_cursor_cross_tests.rs"]
+mod pencil_cursor_cross_tests;
 
 #[cfg(test)]
 #[path = "../canvas/no_cursor_while_painting_tests.rs"]
