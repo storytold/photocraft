@@ -1607,7 +1607,8 @@ pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
         return Vec::new();
     }
-    morphology::contract_octagon(m, w, h, r as usize)
+    // The octagon covers the whole buffer by then.
+    morphology::contract_octagon(m, w, h, (r as usize).min(w + h))
 }
 
 /// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges

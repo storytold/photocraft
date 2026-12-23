@@ -152,3 +152,9 @@ fn shapes_without_an_inner_corner_keep_the_round_result() {
         }
     }
 }
+
+#[test]
+fn an_enormous_radius_ends() {
+    // A negative zero sends the filter through its path of one pass per pixel.
+    assert_eq!(contract_octagon(&[1.0, -0.0, 1.0], 3, 1, f32::MAX), [0.0; 3]);
+}
