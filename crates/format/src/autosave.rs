@@ -59,7 +59,8 @@ impl OriginalStamp {
 }
 
 fn readable_stamp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<OriginalStamp>, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(|stamp| serde_json::from_value(stamp).unwrap_or_default())
+    // As raw JSON: a number no float can hold (`1e400`) would fail the whole sidecar as a `Value`.
+    Box::<serde_json::value::RawValue>::deserialize(deserializer).map(|stamp| serde_json::from_str(stamp.get()).unwrap_or_default())
 }
 
 /// Whether this snapshot can keep the original editor's protected save path on restart.
@@ -932,6 +933,13 @@ mod tests {
             assert_eq!((entries[0].info.original_path.as_deref(), entries[0].info.original_stamp), (Some("own.psd"), None), "{bad}");
             assert_eq!(recover(&entries[0]).unwrap(), *doc);
         }
+        // A number out of range is no `Value`, so this one is written as text.
+        let mut info = written.clone();
+        info["original_stamp"] = json!("STAMP");
+        std::fs::write(&sidecar, info.to_string().replace("\"STAMP\"", r#"{"len":1e400,"modified":null}"#)).unwrap();
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1, "a number out of range: the work is still offered");
+        assert_eq!(entries[0].info.original_stamp, None);
         let mut absent = written.clone();
         absent.as_object_mut().unwrap().remove("original_stamp");
         std::fs::write(&sidecar, absent.to_string()).unwrap();
