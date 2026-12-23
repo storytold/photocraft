@@ -91,12 +91,11 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
-        let row = self.row_before_jump(id);
         let result = self.run_command_typed_with_target(id, params, target);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
-        if result.is_ok() {
+        if let Ok(reply) = &result {
             crate::filter_dialog::remember_runs(self, journal_from);
-            self.pass_quick_mask(row);
+            self.pass_quick_mask(id, reply);
         }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);

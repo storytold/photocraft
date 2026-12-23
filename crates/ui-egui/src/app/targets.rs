@@ -231,21 +231,11 @@ impl PhotocraftApp {
         }
     }
 
-    /// The current row of the History panel before command `id` runs, when `id` jumps to another row; for
-    /// [`Self::pass_quick_mask`].
-    pub(crate) fn row_before_jump(&self, id: &str) -> Option<usize> {
-        self.session.active().filter(|_| id == "history.selectState").map(|st| st.history.past_len())
-    }
-
-    /// A jump from History row `before` doesn't stop at the states between. Quick Mask in one of them still takes over
-    /// from the pixel layer's mask, as [`Self::sync_mask_targets`] lets it when Undo or Redo stop there, so past it the
-    /// pixels are the target.
-    pub(crate) fn pass_quick_mask(&mut self, before: Option<usize>) {
-        let (Some(from), Some(st)) = (before, self.session.active()) else { return };
-        let to = st.history.past_len();
-        let mut passed = if to < from { to..from } else { from + 1..to + 1 };
-        let raster = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
-        if raster && passed.any(|row| st.history.row_doc(row, &st.doc).is_some_and(|doc| doc.quick_mask.is_some())) {
+    /// A jump in the History panel doesn't stop at the states between. Quick Mask in one of them (its `reply` tells) still
+    /// takes over from the pixel layer's mask, as [`Self::sync_mask_targets`] lets it when Undo or Redo stop there, so past
+    /// it the pixels are the target.
+    pub(crate) fn pass_quick_mask(&mut self, id: &str, reply: &Value) {
+        if id == "history.selectState" && reply["quickMask"] == true {
             self.ui.mask_target = false;
             self.sync_mask_targets();
         }

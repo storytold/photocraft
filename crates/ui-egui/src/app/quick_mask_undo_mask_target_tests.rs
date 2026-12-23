@@ -131,6 +131,42 @@ fn a_jump_past_quick_mask_targets_what_undo_and_redo_do() -> Result<(), String> 
     Ok(())
 }
 
+/// Quick Mask takes over by the layer active in its own state, not by the one the jump ends on.
+#[test]
+fn a_jump_past_quick_mask_on_another_layer_targets_what_undo_does() -> Result<(), String> {
+    for on_pixels in [false, true] {
+        let mut ends = Vec::new();
+        for jump in [false, true] {
+            let mut app = mask_targeted()?;
+            let active = |app: &PhotocraftApp| app.session.active().and_then(|st| st.active_layer).map(|id| id.0);
+            let pixels = active(&app);
+            app.run("layer.newAdjustmentLayer.levels", json!({}))?;
+            let (before, during) = if on_pixels { (active(&app), pixels) } else { (pixels, active(&app)) };
+            app.run("layer.select", json!({"layer": before}))?;
+            // The state to return to holds the pixels or the icon as the target, so it doesn't bring a mask back itself.
+            app.run("channel.target", json!({"channel": "composite"}))?;
+            let row = history(&app).len() - 1;
+            app.run(toolbar::QUICK_MASK, json!({}))?;
+            app.run("layer.select", json!({"layer": during}))?;
+            app.run(toolbar::QUICK_MASK, json!({}))?;
+            // As after a click on the thumbnail of the mask.
+            app.ui.mask_target = true;
+            app.sync_mask_targets();
+            if jump {
+                app.run("history.selectState", json!({"state": row}))?;
+            } else {
+                app.run("edit.undo", json!({}))?;
+                assert!(in_quick_mask(&app));
+                app.run("edit.undo", json!({}))?;
+            }
+            assert_eq!((in_quick_mask(&app), active(&app)), (false, before));
+            ends.push(app.ui.mask_target);
+        }
+        assert_eq!(ends, [!on_pixels; 2], "Undo twice, then the jump (Quick Mask on the pixel layer: {on_pixels})");
+    }
+    Ok(())
+}
+
 #[test]
 fn undoing_enter_quick_mask_keeps_a_pixel_target() -> Result<(), String> {
     let mut app = mask_targeted()?;
