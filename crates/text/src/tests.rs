@@ -340,18 +340,6 @@ fn justify_all_keeps_a_single_rtl_cluster_at_the_right_edge() {
 }
 
 #[test]
-fn justify_all_does_not_stretch_a_word_without_an_interword_gap() {
-    let mut engine = TextEngine::new();
-    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point("  office  ", 20.0) };
-    let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
-    let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
-    assert!((justified.lines[0].x1 - natural.lines[0].x1).abs() < 0.01);
-    for (before, after) in natural.glyphs.iter().zip(&justified.glyphs) {
-        assert!((before.x - after.x).abs() < 0.01);
-    }
-}
-
-#[test]
 fn metrics_are_stable_and_scale_with_dpi() {
     let mut e = TextEngine::new();
     let a = e.layout(&point("Hamburgefonstiv", 12.0), 72.0);

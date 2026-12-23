@@ -417,6 +417,8 @@ mod block_tests;
 #[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod justify_all_tests;
+#[cfg(test)]
 mod list_marker_tests;
 #[cfg(test)]
 mod tests;
