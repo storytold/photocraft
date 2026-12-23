@@ -51,7 +51,7 @@ fn edits() -> Vec<(&'static str, &'static str, Value)> {
         json!({"rect": rect, "warp": photocraft_geom::warp::Warp::custom(mesh, rect)})
     };
     vec![
-        ("scale", "edit.transform", json!({"scaleX": 1.3, "scaleY": 0.7})),
+        ("scale", "edit.transform", json!({"scaleX": 130, "scaleY": 70})),
         ("rotate", "edit.transform", json!({"rotate": 10})),
         ("distort", "edit.transform", json!({"rect": [25, 20, 75, 60], "quad": [[30, 22], [72, 15], [80, 62], [21, 55]]})),
         ("warp", "edit.transform.warp", warp),
@@ -69,7 +69,10 @@ fn smooth_transforms_of_a_selection_keep_to_the_table() {
                 let mut p = p.clone();
                 p["interpolation"] = json!(interp);
                 s.execute(cmd, p).unwrap();
-                assert_ne!(pixels(&s), before, "{what}: nothing moved");
+                let after = pixels(&s);
+                assert_ne!(after, before, "{what}: nothing moved");
+                // The area left behind is white, so this black is the moved part.
+                assert_eq!(after[40 * 100 + 40], [0, 0, 0, 255], "{what}: the moved black part");
                 assert_no_blends(&s, &what);
                 assert!(s.active().unwrap().doc.background().is_some(), "{what}: no Background left");
             }

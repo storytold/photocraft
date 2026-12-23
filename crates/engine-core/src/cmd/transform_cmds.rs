@@ -1651,7 +1651,7 @@ fn transform_doc(
     // Smooth sampling would blend colours the table of an Indexed Color document doesn't have. The reference
     // application samples its pixels without smoothing whatever method is chosen, as Image Size does (#27070).
     let sampling = if doc.mode == ColorMode::Indexed { LayerInterpolation { pixels: Interp::Nearest, other: Interp::Nearest, ..sampling } } else { sampling };
-    let sel = lifting_selection(doc, sel)?;
+    let sel = if h.is_identity() { sel } else { lifting_selection(doc, sel)? };
     // A group moves whole: the selection doesn't limit what is inside it.
     let layer_sel = |l: &Layer| if l.is_group() { None } else { sel.as_ref() };
     // Every layer is priced before any is built, so one that doesn't fit leaves all as they were.
