@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use photocraft_engine::color_cmds::ColorExt as _;
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, Started};
 use photocraft_engine::{Session, command_specs, file_cmds};
 use photocraft_format::PcraftWriter;
@@ -443,6 +444,27 @@ impl Headless {
             this.sync_jobs();
             Ok(photocraft_engine::import_data_sets_text(&mut this.session, &text, params)?)
         })
+    }
+
+    /// The PDF/X options `params` ask for the document at `index`. A profile named by its file is
+    /// read with this session's read authority, as an opened image is: its bytes go into the PDF.
+    pub(crate) fn pdf_options(&self, index: Option<usize>, params: &file_cmds::PdfParams) -> Result<photocraft_io::PdfOptions, AutomationError> {
+        let bad = |e: String| AutomationError::BadRequest(e);
+        let file = params.profile.as_deref().filter(|spec| file_cmds::names_a_profile_file(spec));
+        let request = match (file, &self.filesystem) {
+            (Some(spec), Filesystem::Workspace(workspace)) => {
+                let icc = workspace.read(spec)?;
+                let named = file_cmds::PdfParams { profile: None, ..params.clone() };
+                let request = file_cmds::PdfRequest::resolve(self.session.color(), &named).map_err(|e| bad(e.to_string()))?;
+                request.map(|request| request.with_output(&icc)).transpose().map_err(|e| bad(e.to_string()))?
+            }
+            (Some(_), Filesystem::Denied) => {
+                return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
+            }
+            _ => file_cmds::PdfRequest::resolve(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+        };
+        let doc = &self.session.documents()[self.doc_index(index)?].doc;
+        Ok(request.map(|request| request.options_for(doc)).unwrap_or_default())
     }
 
     /// Save (`.pcraft` or any export format by extension). With no path,

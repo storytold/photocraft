@@ -1,0 +1,282 @@
+//! Save as PDF on Save As and Save a Copy: a plain PDF or PDF/X with its output condition and
+//! bleed, the conditions a standard can't take, and scripted saves that never ask.
+use super::jpeg_tests::parked;
+use super::*;
+use crate::FormatChoices;
+use crate::pdf_options_ui::PdfOptionsDialog;
+use craft::host::{Picked, ScriptedFiles};
+use craft::ui::dialog::StackDialog as _;
+use egui_kittest::kittest::Queryable;
+use photocraft_engine::color_cmds::ColorExt as _;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+/// What one export was asked for: `None` for a plain PDF, else the standard id, the bleed (pt),
+/// whether the document's colour is read through its own profile and whether it is converted.
+type Asked = Option<(String, f64, bool, bool)>;
+/// Each write: the path and what its export was asked for.
+type Writes = Rc<RefCell<Vec<(String, Asked)>>>;
+
+/// One 8×8 RGB document at 1 ppi (an 8 × 8 inch page, room for any bleed) whose exports record
+/// their PDF options, in a harness running the dialogs and answering a save dialog with `to`.
+fn pdf_app(to: &str) -> (Prompted, Writes) {
+    pdf_app_with(to, |_| {})
+}
+
+fn pdf_app_with(to: &str, prepare: impl FnOnce(&mut PhotocraftApp)) -> (Prompted, Writes) {
+    let mut app = app_with_docs_over(1, Some(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![to.into()])]))));
+    resolution(&mut app, 1.0);
+    prepare(&mut app);
+    let writes: Writes = Rc::default();
+    let written = writes.clone();
+    app.services.export = Some(Box::new(|_, _, settings| {
+        let asked: Asked = settings.pdf.x.as_ref().map(|x| (x.standard.id().to_string(), x.bleed_pt, x.source.is_some(), x.convert));
+        Ok((serde_json::to_vec(&asked).unwrap(), Vec::new()))
+    }));
+    app.services.write = Some(Box::new(move |path, bytes| {
+        written.borrow_mut().push((path.to_string(), serde_json::from_slice(bytes).unwrap()));
+        Ok(())
+    }));
+    let builder = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone());
+    let builder = if std::env::var_os("PHOTOCRAFT_PDF_SNAPSHOTS").is_some() { builder.wgpu() } else { builder };
+    let h = builder.build_ui_state(
+        |ui, app| {
+            crate::dialogs::run(app, ui);
+            app.poll_file_dialog();
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    (h, writes)
+}
+
+fn resolution(app: &mut PhotocraftApp, dpi: f32) {
+    app.session
+        .edit("resolution", |doc, _| {
+            doc.resolution_dpi = dpi;
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Saves what the harness shows when `PHOTOCRAFT_PDF_SNAPSHOTS` names a folder (for reviews).
+fn capture(h: &mut Prompted, name: &str) {
+    if let Some(dir) = std::env::var_os("PHOTOCRAFT_PDF_SNAPSHOTS") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// An ICC v2 CMYK profile file (the built-in profile relabelled v2.1; no v2 profile ships), as an
+/// installed printer profile would be, set as the working CMYK space.
+fn v2_working_cmyk(app: &mut PhotocraftApp, dir: &std::path::Path) {
+    let mut bytes = craft::cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    bytes[8] = 2;
+    bytes[9] = 0x10;
+    let path = dir.join("printer.icc");
+    std::fs::write(&path, bytes).unwrap();
+    app.run("edit.colorSettings", json!({"workingCmyk": path.to_string_lossy()})).unwrap();
+    assert_eq!(app.session.color().working(photocraft_doc::ColorMode::Cmyk).version.0, 2, "the printer profile is the working CMYK");
+}
+
+fn ask(h: &mut Prompted) {
+    h.state_mut().save_as(None).unwrap();
+    h.run_steps(3);
+    assert!(open(h), "Save as PDF asks");
+}
+
+fn open(h: &Prompted) -> bool {
+    h.state().framework.dialogs.is_open::<PdfOptionsDialog>()
+}
+
+fn fields(h: &Prompted) -> Value {
+    h.state().framework.dialogs.get::<PdfOptionsDialog>().and_then(|d| d.json_fields()).expect("Save as PDF is open")
+}
+
+fn try_set(h: &mut Prompted, field: &str, value: Value) -> Result<(), String> {
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.get::<PdfOptionsDialog>().expect("Save as PDF is open").id();
+    let set = h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value);
+    h.run_steps(2);
+    set
+}
+
+fn set(h: &mut Prompted, field: &str, value: Value) {
+    try_set(h, field, value).unwrap();
+}
+
+fn press(h: &mut Prompted, key: Key) {
+    h.key_press(key);
+    h.run_steps(3);
+}
+
+/// Save As to a PDF picked in the dialog asks first, and writes a plain PDF when the standard
+/// stays None.
+#[test]
+fn save_as_to_a_pdf_asks_and_writes_plain_by_default() {
+    let (mut h, writes) = pdf_app("t.pdf");
+    ask(&mut h);
+    assert_eq!((fields(&h)["pdfStandard"].as_str(), parked(&h).map(|p| p.1)), (Some("none"), Some(false)));
+    capture(&mut h, "01-plain");
+    assert!(writes.borrow().is_empty(), "nothing is written before the answer");
+    assert!(h.state_mut().save_as(Some("other.dds".into())).is_err(), "one save at a time");
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().as_slice(), &[("t.pdf".to_string(), None)]);
+    assert!(!open(&h) && h.state().parked_save.is_none());
+}
+
+/// PDF/X-3 writes the chosen condition and bleed, converting an RGB document to it. The answer is
+/// recorded, a script passes the same params without being asked, and the next save opens on it.
+#[test]
+fn pdf_x3_is_written_recorded_scripted_and_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, writes) = pdf_app_with("x.pdf", |app| v2_working_cmyk(app, dir.path()));
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x3-2002"));
+    set(&mut h, "pdfBleedMm", json!(3.0));
+    for section in ["general", "compression", "output", "summary"] {
+        set(&mut h, "section", json!(section));
+        capture(&mut h, &format!("02-x3-{section}"));
+    }
+    assert_eq!(fields(&h)["problem"], Value::Null);
+    h.get_by_label("Save PDF").click();
+    h.run_steps(3);
+    let (id, step) = h.state().session.journal.last().cloned().expect("a recorded step");
+    assert_eq!(id, "file.saveAs");
+    assert_eq!(step, json!({"path": "x.pdf", "pdfStandard": "x3-2002", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0}));
+
+    let ctx = h.ctx.clone();
+    let mut scripted = step.clone();
+    scripted["path"] = "s.pdf".into();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", scripted).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "p.pdf"})).unwrap();
+    assert!(!open(&h), "scripts are never asked");
+    for bad in [
+        json!({"path": "b.pdf", "pdfStandard": "x5"}),
+        json!({"path": "b.pdf", "pdfBleedMm": 3}),
+        json!({"path": "b.pdf", "pdfStandard": "x3-2002", "pdfBleedMm": -1}),
+    ] {
+        assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", bad.clone()).is_err(), "{bad}");
+    }
+    let w = writes.borrow().clone();
+    assert_eq!(w.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["x.pdf", "s.pdf", "p.pdf"], "bad params write nothing");
+    for (path, asked) in &w[..2] {
+        let (standard, bleed, source, convert) = asked.clone().expect("PDF/X");
+        assert_eq!((standard.as_str(), source, convert), ("x3-2002", true, true), "{path}");
+        assert!((bleed - 3.0 * 72.0 / 25.4).abs() < 1e-9, "3 mm in points: {bleed}");
+    }
+    assert_eq!(w[2].1, None, "a script that names no standard gets a plain PDF");
+
+    crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), false, "file.saveAs").unwrap();
+    h.run_steps(2);
+    let f = fields(&h);
+    assert_eq!((f["pdfStandard"].as_str(), f["pdfBleedMm"].as_f64()), (Some("x3-2002"), Some(3.0)));
+}
+
+/// An ICC v4 condition (the built-in CMYK) can't go into PDF/X-1a or PDF/X-3: the dialog says so
+/// and stays. PDF/X-4 takes it and can keep the document's colour.
+#[test]
+fn a_version_4_condition_fits_only_pdf_x4() {
+    let (mut h, writes) = pdf_app("v4.pdf");
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    for standard in ["x1a2001", "x3-2002"] {
+        set(&mut h, "pdfStandard", json!(standard));
+        assert!(fields(&h)["problem"].is_string(), "{standard}");
+        press(&mut h, Key::Enter);
+        assert!(open(&h) && writes.borrow().is_empty(), "{standard}: still asking, nothing written");
+    }
+    capture(&mut h, "03-v4-refused");
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    set(&mut h, "pdfConvert", json!(false));
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().as_slice(), &[("v4.pdf".to_string(), Some(("x4-2008".to_string(), 0.0, true, false)))]);
+    assert_eq!(h.state().session.journal.last().unwrap().1["pdfConvert"], false);
+}
+
+/// PDF/X-3 can't keep the colour of a document whose profile is ICC v4 (the built-in sRGB), and
+/// PDF/X-1a never keeps it.
+#[test]
+fn keeping_the_colour_needs_a_standard_and_a_profile_that_allow_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, writes) = pdf_app_with("k.pdf", |app| v2_working_cmyk(app, dir.path()));
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x1a2001"));
+    assert!(try_set(&mut h, "pdfConvert", json!(false)).is_err());
+    set(&mut h, "pdfStandard", json!("x3-2002"));
+    set(&mut h, "pdfConvert", json!(false));
+    press(&mut h, Key::Enter);
+    assert!(open(&h) && writes.borrow().is_empty(), "refused, still asking");
+    set(&mut h, "pdfConvert", json!(true));
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().len(), 1);
+}
+
+/// A bleed that leaves no trim on the page is refused, and Cancel writes nothing.
+#[test]
+fn a_bleed_too_wide_is_refused_and_cancel_drops_the_save() {
+    let (mut h, writes) = pdf_app_with("b.pdf", |app| resolution(app, 72.0));
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    set(&mut h, "pdfBleedMm", json!(3.0)); // the 8 px page at 72 ppi is 2.8 mm wide
+    press(&mut h, Key::Enter);
+    assert!(open(&h), "refused, still asking");
+    press(&mut h, Key::Escape);
+    assert!(!open(&h) && h.state().parked_save.is_none() && writes.borrow().is_empty());
+}
+
+/// Save a Copy to a PDF asks too, and the copy leaves the document's path alone.
+#[test]
+fn save_a_copy_to_a_pdf_asks_and_keeps_the_document() {
+    let (mut h, writes) = pdf_app("copy.pdf");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveACopy", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(parked(&h), Some(("copy.pdf".to_string(), true)));
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().as_slice(), &[("copy.pdf".to_string(), None)]);
+    assert_eq!(h.state().session.active().unwrap().path, None);
+}
+
+/// A replayed PDF/X Save a Copy step and an automation save with PDF/X params write PDF/X. An
+/// automation save can't name its profile by file, which would read outside the granted paths; a
+/// save to another format ignores the PDF choices.
+#[test]
+fn replayed_copies_and_automation_saves_write_pdf_x() {
+    let (mut h, writes) = pdf_app("unused.pdf");
+    let x4 = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk"});
+    let mut copy = x4.clone();
+    copy["path"] = "copy.pdf".into();
+    h.state_mut().replay_save("file.saveACopy", &copy).unwrap();
+    let automated = writes.clone();
+    h.state_mut().services.automation_write = Some(Box::new(move |path: &str, bytes: &[u8]| {
+        automated.borrow_mut().push((path.to_string(), serde_json::from_slice(bytes).unwrap()));
+        Ok(())
+    }));
+    let mut save = |path: &str, params: &Value| {
+        let choices = FormatChoices::from_params(params, "app.save").unwrap();
+        h.state_mut().save_automation_with(Some(path.into()), choices)
+    };
+    save("auto.pdf", &x4).unwrap();
+    let file = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "C:/secret/printer.icc"});
+    assert!(save("refused.pdf", &file).unwrap_err().contains("profile file"));
+    save("a.png", &file).unwrap();
+    let written: Vec<(String, bool)> = writes.borrow().iter().map(|(path, asked)| (path.clone(), asked.is_some())).collect();
+    assert_eq!(written, [("copy.pdf".to_string(), true), ("auto.pdf".to_string(), true), ("a.png".to_string(), false)]);
+}
+
+/// The sections are reached by keyboard: arrows in the section list move between them.
+#[test]
+fn the_section_list_is_worked_by_keyboard() {
+    let (mut h, _writes) = pdf_app("keys.pdf");
+    ask(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "General").focus();
+    h.run_steps(2);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(fields(&h)["section"], "output");
+}

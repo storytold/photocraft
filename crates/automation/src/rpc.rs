@@ -212,8 +212,12 @@ impl Headless {
                         opts.encode.webp_lossless = false;
                     }
                 }
+                let index = index_of(&p)?;
+                if let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
+                    opts.pdf = self.pdf_options(index, &params)?;
+                }
                 let path = str_of(&p, "path").map(PathBuf::from);
-                self.save(index_of(&p)?, path.as_deref(), str_of(&p, "format"), &opts)
+                self.save(index, path.as_deref(), str_of(&p, "format"), &opts)
             }
             "doc.exportLayers" | "doc.exportDataSets" => {
                 let dir = str_of(&p, "dir").ok_or_else(|| bad(format!("{method} needs `dir`")))?;

@@ -162,7 +162,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         }
 
         let name = file_name(l, &number);
-        let mut save = include_icc(&mut one, &format, icc, save);
+        let mut save = include_icc(&mut one, &format, icc, save.clone());
         // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
         // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
         // keep transparency; other modes and 32-bit documents keep today's output (not measured), and

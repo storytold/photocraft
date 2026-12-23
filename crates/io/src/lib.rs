@@ -108,6 +108,7 @@ pub use flat::{
     export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
+pub use pdf::{PdfOptions, PdfX, PdfXStandard};
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
 pub use pdf_import::page_count as pdf_page_count;
@@ -516,6 +517,9 @@ pub struct ExportOptions {
     /// Grayscale or CMYK document loses its plates and a Multichannel document, which has no
     /// image to write, is refused.
     pub pdf_spot_plates: bool,
+    /// PDF: a plain PDF, or PDF/X for a print shop ([`PdfOptions::x`]), which is always one
+    /// flattened page without spot plates or the document's own XMP.
+    pub pdf: PdfOptions,
     /// `.pcraft`: request the flattened document at its canvas size as `composite/full.png`
     /// (Preferences › File Handling › Save Full-Size Composite in .pcraft Files). The save may
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
@@ -548,6 +552,7 @@ impl Default for ExportOptions {
             pcraft_cache: None,
             read_linked_files: true,
             pdf_spot_plates: true,
+            pdf: PdfOptions::default(),
             pcraft_full_composite: false,
             layer_alpha: false,
         }
@@ -1490,7 +1495,10 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        let mut res = pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+        let mut res = match &opts.pdf.x {
+            Some(x) => pdf::pdfx::export(doc, x, ctl)?,
+            None => pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?,
+        };
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());

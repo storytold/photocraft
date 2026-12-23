@@ -708,6 +708,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
+    pdf_options_ui::take,
     pattern_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
@@ -1167,6 +1168,7 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
 pub mod shape_dialog;

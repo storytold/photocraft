@@ -533,10 +533,10 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         let path = join(&dir, name);
         match png_kind {
             PngKind::Plain => {
-                save_doc(&one, &path, save)?;
+                save_doc(&one, &path, save.clone())?;
             }
             PngKind::Indexed => artboard_cmds::write_png8(&one, &path, cmd)?,
-            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save)?,
+            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save.clone())?,
         }
         files.push(path);
     }
