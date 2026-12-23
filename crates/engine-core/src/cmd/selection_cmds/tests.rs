@@ -984,6 +984,17 @@ fn a_wand_click_without_memory_for_its_buffers_is_refused() {
     }
 }
 
+/// As the Paint Bucket (#17734): the composite of a canvas over the renderer's pixel cap has no pixels.
+#[test]
+fn an_all_layers_wand_on_a_canvas_too_large_to_render_selects_nothing() {
+    for depth in [8, 16] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 300000, "height": 4000, "depth": depth, "background": "transparent"})).unwrap();
+        let out = s.execute("select.magicWand", json!({"x": 1, "y": 1, "sampleAllLayers": true})).unwrap();
+        assert_eq!(out["selected"], false, "depth {depth}");
+    }
+}
+
 #[test]
 fn the_composite_sample_is_the_rendered_composite() {
     let mut s = session();
@@ -997,7 +1008,7 @@ fn the_composite_sample_is_the_rendered_composite() {
     let doc = &s.active().unwrap().doc;
     let rendered = photocraft_compose::render(doc, doc.bounds());
     let mut rows = 0;
-    let sampled = composite_rgba8(doc, |band| {
+    let sampled = composite_rgba8(doc, 0, |band| {
         rows += band.rect.height();
         Ok(())
     })
