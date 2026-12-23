@@ -1,6 +1,7 @@
 //! #10893: a floating document window, Float in Window's and New Window for Document's alike, stays in front of the
 //! main window, so a click on the toolbar, the options bar or a panel no longer sends it behind. #27049: it also stays
-//! there under a dialog of the main window, which shows above both, and on Windows and X11 while another app is active.
+//! there under a dialog of the main window, which shows above both. While another app is active it stays there on
+//! Windows, and on X11 once the window is marked as owned; on Wayland it goes behind the main window.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -183,7 +184,7 @@ fn a_dialog_shows_above_the_floating_document_windows_which_stay_in_front_of_the
     }
     assert!(
         layers.iter().any(Built::in_front_of_main),
-        "the dialog has a window of its own in front of the main window, which craft-libs keeps above the documents: {layers:?}"
+        "the dialog has a window of its own in front of the main window (its order against the documents is tested in craft-libs): {layers:?}"
     );
     let ids: Vec<_> = floated.app.framework.dialogs.stack().ids().collect();
     for id in ids {
