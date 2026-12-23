@@ -71,8 +71,8 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
 /// (#5262, #27044): closed rings of pixel corners in pixels (x right, y down) around a dab centred at
 /// the origin. Each ring keeps the filled pixels on its right, so an outer ring runs clockwise on
 /// screen and a hole counter-clockwise; where two filled pixels touch only at a corner, each ring turns
-/// there to stay on its own pixel. A dab centred at (x, y) fills the same pixels moved by
-/// `grid_center(x, y, b.size) - grid_center(0, 0, b.size)`.
+/// there to stay on its own pixel. A click at (x, y), snapped to `grid_center(x, y, b.size)` as the
+/// Pencil's is, fills the same pixels moved by `grid_center(x, y, b.size) - grid_center(0, 0, b.size)`.
 ///
 /// The rings come from the renderer's own rasterisation, so they are what a click at full pressure
 /// paints: tip, size, roundness, angle, flips and the measured rims. What changes from dab to dab (Shape
@@ -93,7 +93,9 @@ pub fn aliased_outline(b: &BrushSettings, format: Option<PixelFormat>) -> Option
     b.dual_brush.enabled = false;
     b.wet_edges = false;
     b.noise = false;
-    let mut dab = crate::Dab::round(Point::new(0.0, 0.0), (b.size / 2.0).max(0.5), 1.0);
+    // On the grid, where a click at the origin lands: a square tip's block hangs on the dab's own point.
+    let (x, y) = crate::grid_center(0.0, 0.0, b.size);
+    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), (b.size / 2.0).max(0.5), 1.0);
     dab.angle = b.angle.to_radians();
     dab.roundness = b.roundness.clamp(0.01, 1.0);
     dab.flip_x = b.flip_x;
@@ -707,7 +709,7 @@ mod tests {
     }
 
     /// The outline holds exactly the pixels one real dab paints, at 8, 16 and 32 bits: round, squashed,
-    /// turned and flipped tips, a sampled tip with a hole, and sizes with a measured rim.
+    /// turned, flipped and square tips, a sampled tip with a hole, and sizes with a measured rim.
     #[test]
     fn aliased_outlines_hold_the_pixels_one_dab_paints() {
         let ring_tip = GrayTile::from_fn(24, 24, |x, y| {
@@ -721,6 +723,8 @@ mod tests {
             BrushSettings { size: 9.0, roundness: 0.5, angle: 30.0, flip_x: true, ..Default::default() },
             BrushSettings { size: 9.0, roundness: 0.01, angle: 45.0, ..Default::default() },
             BrushSettings { size: 12.0, tip: TipShape::Sampled(ring_tip).into(), ..Default::default() },
+            BrushSettings { size: 9.0, square: true, ..Default::default() },
+            BrushSettings { size: 12.5, square: true, ..Default::default() },
         ]);
         for b in &brushes {
             for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
@@ -737,8 +741,9 @@ mod tests {
                         ..b.clone()
                     };
                     let mut s = photocraft_raster::Surface::new(fmt);
-                    crate::render::render_stroke(&mut s, &pencil, &[crate::StrokePoint::new(at[0], at[1], 1.0)], None, false, 1.0);
                     let ((cx, cy), (ox, oy)) = (crate::grid_center(at[0], at[1], b.size), crate::grid_center(0.0, 0.0, b.size));
+                    // The Pencil's click is snapped to the grid before it is painted.
+                    crate::render::render_stroke(&mut s, &pencil, &[crate::StrokePoint::new(f64::from(cx), f64::from(cy), 1.0)], None, false, 1.0);
                     let (dx, dy) = ((cx - ox) as i32, (cy - oy) as i32);
                     for y in -25..45 {
                         for x in -30..45 {

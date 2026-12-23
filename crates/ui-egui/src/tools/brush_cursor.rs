@@ -561,11 +561,19 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // The whole-pixel cell the dab fills at the pointer; without a pointer there is nothing to outline.
         let Some(pointer) = cx.pointer.as_ref() else { return arrow };
         let at = space.view.to_doc(pointer.pos);
-        // The Block's square is the one it erases around the pointer (#17667).
-        let square = if block { photocraft_engine::paint::block_square } else { photocraft_engine::paint::grid_square };
-        let [x0, y0, x1, y1] = square(at.x, at.y, size);
+        // The Block's square is the one it erases around the pointer (#17667). A square tip the brush itself carries fills
+        // such a block too, around the grid point the press snaps to (`snap_aliased_tip`).
+        let square_tip = !block && app.session.tools.brush.square;
+        let [x0, y0, x1, y1] = if block {
+            photocraft_engine::paint::block_square(at.x, at.y, size)
+        } else if square_tip {
+            let (x, y) = photocraft_engine::paint::grid_center(at.x, at.y, size);
+            photocraft_engine::paint::block_square(f64::from(x), f64::from(y), size)
+        } else {
+            photocraft_engine::paint::grid_square(at.x, at.y, size)
+        };
 
-        let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
+        let round = !block && !square_tip && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
         // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and

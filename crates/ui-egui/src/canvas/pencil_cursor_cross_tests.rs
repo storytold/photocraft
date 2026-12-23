@@ -45,12 +45,15 @@ fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
     }
 }
 
-/// The closed stroked lines painted this frame round `at`, no wider than `widest` points.
+/// The closed stroked lines and boxes painted this frame round `at`, no wider than `widest` points.
 fn outlines(h: &H, at: Pos2, widest: f32) -> Vec<Vec<Pos2>> {
     let mut all = Vec::new();
     h.output().shapes.iter().for_each(|clipped| flatten(&clipped.shape, &mut all));
     all.into_iter()
         .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => {
+                Some(vec![r.rect.left_top(), r.rect.right_top(), r.rect.right_bottom(), r.rect.left_bottom()])
+            }
             Shape::Path(p) if p.closed && p.stroke.width > 0.0 && p.fill.a() == 0 => Some(p.points),
             _ => None,
         })
@@ -107,11 +110,15 @@ fn the_cross_follows_the_pointer_inside_one_pixel_and_the_outline_stays() {
     }
 }
 
-/// The outline holds exactly the pixels a click paints, from the smallest disc up and for a squashed, turned tip.
+/// The outline holds exactly the pixels a click paints, from the smallest disc up, for a squashed, turned tip and for a
+/// square one.
 #[test]
 fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
-    for (size, roundness, zoom) in [(4.0, 1.0, 12.0), (5.0, 1.0, 12.0), (13.0, 1.0, 1.0), (13.0, 0.4, 8.0), (17.0, 1.0, 3.3)] {
+    for (size, roundness, zoom, square) in
+        [(4.0, 1.0, 12.0, false), (5.0, 1.0, 12.0, false), (13.0, 1.0, 1.0, false), (13.0, 0.4, 8.0, false), (17.0, 1.0, 3.3, false), (9.0, 1.0, 12.0, true)]
+    {
         let mut h = canvas(Tool::Pencil, zoom, size);
+        h.state_mut().session.tools.brush.square = square;
         h.state_mut().session.tools.brush.roundness = roundness;
         h.state_mut().session.tools.brush.angle = if roundness < 1.0 { 30.0 } else { 0.0 };
         h.state_mut().run("layer.new.layer", json!({})).unwrap();
@@ -140,6 +147,35 @@ fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
             }
         }
         assert!(painted > 0, "the click painted");
+    }
+}
+
+/// Below 100 % the pixels are not traced, and a square tip's box still starts where its click's pixels do, which is well
+/// off a square centred on the pointer.
+#[test]
+fn a_square_tips_box_starts_where_the_click_fills_below_100_percent() {
+    let (zoom, size) = (0.5, 96.0);
+    let mut h = canvas(Tool::Pencil, zoom, size);
+    h.state_mut().session.tools.brush.square = true;
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+    hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+    let at = screen(&h, 100.3, 150.6);
+    let boxes = outlines(&h, at, size * zoom + 4.0);
+    assert!(!boxes.is_empty(), "the cell is outlined");
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let st = h.state().session.active().unwrap();
+    let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let painted: Vec<(i32, i32)> = (0..200).flat_map(|x| (0..250).map(move |y| (x, y))).filter(|(x, y)| surface.rgba(*x, *y)[3] > 0.0).collect();
+    let left = painted.iter().map(|p| p.0).min().expect("the click painted");
+    let top = painted.iter().map(|p| p.1).min().expect("the click painted");
+    let corner = screen(&h, left as f32, top as f32);
+    for outline in &boxes {
+        let off = Rect::from_points(outline).min - corner;
+        assert!(off.x.abs() < 2.0 && off.y.abs() < 2.0, "the box starts {off:?} from the painted corner");
     }
 }
 

@@ -113,7 +113,8 @@ pub(crate) struct TipCellOutline {
 /// What the canvas outlines for an aliased tip whose outline is not part of the pointer.
 #[derive(Clone, Debug)]
 pub(crate) enum TipFootprint {
-    /// The tip's cell: the Block's square, or the smooth disc of a Pencil tip whose pixels are not traced.
+    /// The tip's cell: a square (the Block's, or a square or small Pencil tip's), or the smooth disc of a Pencil tip
+    /// whose pixels are not traced.
     Cell(TipCellOutline),
     /// The boundary of the pixels a click fills, in document units.
     Pixels(kurbo::BezPath),
