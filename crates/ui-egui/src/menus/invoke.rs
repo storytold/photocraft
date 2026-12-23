@@ -660,12 +660,32 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
 }
 
 /// Runs Layer Content Options before Properties opens. The Layers panel comes here also where the menu entry is greyed:
-/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155).
-/// Only a bare request skips the engine: one with parameters goes to it, which refuses what the command does not take.
+/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155). Parameters the
+/// command does not document are refused either way, as the engine refuses them before Properties shows.
 fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
-    let bare = params.is_null() || params.as_object().is_some_and(|object| object.is_empty());
-    if bare && !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
-        return Ok(Value::Null);
+    if !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
+        photocraft_engine::check_command_parameter_keys(id, &params)?;
+        // No command runs here, so the reply the engine would give (the layer and its editor) is built from the
+        // active layer, and a failure shown earlier is cleared as a command's success does.
+        let reply = app.session.active().and_then(|st| {
+            use photocraft_doc::LayerContent as C;
+            let l = st.doc.layer(st.active_layer?)?;
+            let editor = match &l.content {
+                C::Adjustment(a) => format!("adjustment:{}", photocraft_engine::commands::adjustment_kind(a)),
+                C::Fill(_) => "fill".to_owned(),
+                C::Text(_) => "text".to_owned(),
+                C::Smart(_) => "smartObject".to_owned(),
+                C::Shape(_) => "shape".to_owned(),
+                C::Filter(f) => format!("filter:{}", f.command),
+                _ => return None,
+            };
+            Some(json!({"layer": l.id.0, "editor": editor}))
+        });
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
+        return Ok(reply.unwrap_or(Value::Null));
     }
     app.run_typed(id, params)
 }
@@ -780,11 +800,6 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
             let r = run_content_options(app, id, params)?;
             crate::panel_docking::show_panel(app, "properties", Some(true)).map_err(EngineError::Other)?;
-            // As a command that ran: an earlier failure's message goes (the skip above bypasses `run_typed`'s cleanup).
-            if app.ui.status_error {
-                app.ui.status.clear();
-                app.ui.status_error = false;
-            }
             Ok(r)
         }
         // Edit › Stroke…: open its full options dialog when called from menus/context

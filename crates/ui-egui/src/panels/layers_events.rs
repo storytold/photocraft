@@ -600,10 +600,12 @@ fn activate(
             if active != Some(id) && !actions.is_empty() {
                 run_actions(app, ctx, std::mem::take(actions));
             }
-            let runs = if command == CONTENT_OPTIONS { opens_content(app) } else { crate::menus::is_enabled(app, command) };
-            if runs {
+            if crate::menus::is_enabled(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
+            } else if command == CONTENT_OPTIONS && opens_content(app) {
+                // Its menu entry is greyed for more layers than this double-click (#27151, #27154, #27155).
+                actions.push((CONTENT_OPTIONS.into(), Value::Null));
             }
         }
         LayerRowKey::Effects(id, index) => {

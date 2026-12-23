@@ -137,3 +137,20 @@ fn a_pending_crop_still_stops_the_double_click() {
     double_click(&mut app, id);
     assert!(!crate::panel_docking::is_shown(&app, "properties"));
 }
+
+/// While the entry is greyed the Layers panel's request gets the reply the command would give, and an earlier failure's
+/// message goes. A parameter the command does not document is refused, and Properties stays closed.
+#[test]
+fn the_request_answers_like_the_command_while_the_entry_is_greyed() {
+    let (mut app, id) = app("layer.newAdjustmentLayer.levels", json!({}));
+    let ctx = app.ctx().clone();
+    crate::panel_docking::show_panel(&mut app, "properties", Some(false)).unwrap();
+    let error = crate::menus::invoke(&mut app, &ctx, CMD, json!({"junk": 1})).unwrap_err();
+    assert!(error.contains("unknown parameter `junk`"), "{error}");
+    assert!(!crate::panel_docking::is_shown(&app, "properties"));
+    (app.ui.status, app.ui.status_error) = ("an earlier failure".into(), true);
+    let reply = crate::menus::invoke(&mut app, &ctx, CMD, json!({})).unwrap();
+    assert_eq!(reply, json!({"layer": id.0, "editor": "adjustment:levels"}));
+    assert!(crate::panel_docking::is_front(&app, "properties"));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
