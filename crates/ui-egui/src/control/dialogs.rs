@@ -370,6 +370,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
     }
+    // New Channel opened by Alt on Save selection as channel runs `select.saveSelection`, so it is judged as that.
+    if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some()
+        && let Some(command) = crate::channel_options_ui::save_selection_command(app, &key, &fields_of(app, id))
+    {
+        return Some(command);
+    }
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
