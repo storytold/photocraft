@@ -2623,6 +2623,14 @@ fn self_labelled_performance_rows_show_their_label_once() {
 
 #[test]
 fn the_compositing_checkboxes_persist_their_choice() {
+    /// The setting switches the whole process: on again for the tests after this one.
+    struct SwitchOn;
+    impl Drop for SwitchOn {
+        fn drop(&mut self) {
+            photocraft_compose::set_multithreaded(true);
+        }
+    }
+    let _switch_on = SwitchOn;
     checkbox_persists_its_choice("Foreground composite caching", |p| p.foreground_composite_caching);
     checkbox_persists_its_choice("Multithreaded compositing", |p| p.multithreaded_compositing);
 }

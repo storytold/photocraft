@@ -10,11 +10,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 /// The switch is process-wide: one test at a time, and on again afterwards.
-struct Switch(#[allow(dead_code)] MutexGuard<'static, ()>);
+struct Switch {
+    _held: MutexGuard<'static, ()>,
+}
 static SWITCH: Mutex<()> = Mutex::new(());
 impl Switch {
     fn hold() -> Self {
-        Self(SWITCH.lock().unwrap_or_else(PoisonError::into_inner))
+        Self { _held: SWITCH.lock().unwrap_or_else(PoisonError::into_inner) }
     }
 }
 impl Drop for Switch {
