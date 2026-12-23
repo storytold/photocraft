@@ -22,7 +22,7 @@ craft-pcraft-bundle = { workspace = true }
 craft-psd = { workspace = true }
 craft-zip = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["unbounded_depth", "float_roundtrip"] }
+serde_json = { workspace = true, features = ["unbounded_depth", "float_roundtrip", "raw_value"] }
 thiserror = { workspace = true }
 # Unix directory cleanup uses no-follow descriptor-relative operations; the same
 # dependency provides the plain-fsync fallback on Apple file systems and the
