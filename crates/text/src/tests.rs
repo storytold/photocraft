@@ -4960,6 +4960,7 @@ fn extreme_horizontal_scale_keeps_the_line_start_finite() {
         let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
         assert!(!l.glyphs.is_empty());
         assert!(l.glyphs.iter().all(|g| g.x.is_finite()), "{align:?}: {:?}", l.glyphs);
+        assert!(l.lines.iter().all(|ln| ln.x0.is_finite() && ln.x1.is_finite()), "{align:?}: {:?}", l.lines);
     }
 }
 
@@ -5000,7 +5001,7 @@ fn scaled_rtl_paragraph_of_latin_words_keeps_its_alignment() {
 #[test]
 fn kerned_lines_keep_their_alignment_when_wider_than_the_box() {
     let mut e = TextEngine::new();
-    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, kern: 50.0, ..Default::default() };
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, kern: 150.0, ..Default::default() };
     let latin = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
     let hebrew = ["שלום"; 12].join(" ");
     for (direction, text) in [(TextDirection::Ltr, latin), (TextDirection::Rtl, hebrew.as_str())] {
@@ -5932,6 +5933,86 @@ fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
             let word = l.clusters.iter().filter(|c| c.advance > 0.0 && text.get(c.range.clone()) != Some(" "));
             let (x0, x1) = word.fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)));
             assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.01, "{shape:?} {align:?}: ink {x0}..{x1}");
+        }
+    }
+}
+
+/// The ink of line `li` of `l`, laid out from `text`: from its first letter's left to its last one's right.
+fn letters_of(l: &crate::TextLayout, text: &str, li: usize) -> (f32, f32) {
+    let ink = l.clusters.iter().filter(|c| c.line == li && text.get(c.range.clone()).is_some_and(|s| s.chars().all(char::is_alphabetic)));
+    ink.fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)))
+}
+
+fn right_to_left_box(text: &str, style: CharStyle, align: TextAlign, width: f32) -> TextLayer {
+    let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 400.0 }, ..styled(text, style) };
+    with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() })
+}
+
+/// #27106: a right-to-left line that wraps after a left-to-right word keeps the space it wraps at
+/// between its words, so that space is part of the line.
+#[test]
+fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
+    let mut e = TextEngine::new();
+    let text = "שלום abc def ghi";
+    for horizontal_scale in [1.0, 1.5] {
+        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 0.0)] {
+            let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() };
+            let width = 150.0 * horizontal_scale;
+            let l = e.layout(&right_to_left_box(text, style, align, width), 72.0);
+            assert_eq!(l.lines.len(), 2, "wraps before the last word: {:?}", l.lines);
+            let (x0, x1) = letters_of(&l, text, 0);
+            assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{horizontal_scale} {align:?}: ink {x0}..{x1}");
+            assert!((l.lines[0].x0 - x0).abs() < 0.05 && (l.lines[0].x1 - x1).abs() < 0.05, "{horizontal_scale} {align:?}: {:?}, ink {x0}..{x1}", l.lines[0]);
+        }
+    }
+}
+
+/// #27106: justified right-to-left lines with scaled and kerned letters all end at the right edge.
+#[test]
+fn kerned_justified_right_to_left_lines_end_at_the_edge() {
+    let mut e = TextEngine::new();
+    let text = ["אבג דה"; 16].join(" ");
+    for horizontal_scale in [0.5, 1.5] {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, kern: 10.0, ..Default::default() };
+        let l = e.layout(&right_to_left_box(&text, style, TextAlign::JustifyLeft, 300.0), 72.0);
+        assert!(l.lines.len() >= 3, "the paragraph wraps: {:?}", l.lines);
+        for li in 0..l.lines.len() - 1 {
+            let (x0, x1) = letters_of(&l, &text, li);
+            assert!((x1 - 300.0).abs() < 0.05 && x0 < 0.05, "{horizontal_scale} line {li}: ink {x0}..{x1}");
+        }
+    }
+}
+
+/// #27106: a justified line that wraps after a tab fills the box beside scaled text.
+#[test]
+fn justified_line_ending_in_a_tab_fills_the_box_beside_scaled_text() {
+    let mut e = TextEngine::new();
+    let text = "aa bb cc\twwwwwwwwww";
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let runs = vec![TextRun { len: 9, style: base.clone() }, TextRun { len: 10, style: CharStyle { horizontal_scale: 1.5, ..base } }];
+    let shape = TextShape::Box { x: 0.0, y: 0.0, width: 250.0, height: 200.0 };
+    let t = TextLayer { text: text.into(), runs, shape, ..Default::default() };
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+    let (x0, x1) = letters_of(&l, text, 0);
+    assert_eq!(l.lines[0].range, 0..9, "the line wraps after the tab");
+    assert!(x0.abs() < 0.05 && (x1 - 250.0).abs() < 0.05, "ink {x0}..{x1}");
+}
+
+/// #29473: a right-to-left line's trailing spaces hang off it when they share a run with its word.
+#[test]
+fn right_to_left_trailing_spaces_in_the_words_run_hang() {
+    let mut e = TextEngine::new();
+    for spaces in [0, 1, 3] {
+        // The override makes the Latin word right-to-left: word and spaces are one run.
+        let text = format!("\u{202E}abc{}", " ".repeat(spaces));
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+        for (align, factor) in [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0)] {
+            let boxed = right_to_left_box(&text, style.clone(), align, 300.0);
+            let point = TextLayer { shape: TextShape::Point, ..boxed.clone() };
+            for (t, width) in [(boxed, 300.0), (point, 0.0)] {
+                let (x0, x1) = letters_of(&e.layout(&t, 72.0), &text, 0);
+                assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
+            }
         }
     }
 }
