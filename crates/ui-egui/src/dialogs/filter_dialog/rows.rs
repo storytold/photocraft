@@ -41,6 +41,7 @@ const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const DIFFUSE: &str = "filter.stylize.diffuse";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -69,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        DIFFUSE => diffuse(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -94,6 +96,20 @@ fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> Para
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
     }
+}
+
+// --- Diffuse ---------------------------------------------------------------------------------------------------
+
+/// Mode is a group of radio buttons, so all four are visible and one click apart (#29472).
+fn diffuse(params: &mut [Param]) {
+    let Some(p) = row(params, "mode") else { return };
+    let options = vec![
+        ("normal".to_owned(), Label::from(tl!("Normal"))),
+        ("darkenOnly".to_owned(), Label::from(tl!("Darken Only"))),
+        ("lightenOnly".to_owned(), Label::from(tl!("Lighten Only"))),
+        ("anisotropic".to_owned(), Label::from(tl!("Anisotropic"))),
+    ];
+    *p = Param::new("mode", Label::from(tl!("Mode")), ParamKind::radio(options, Some("normal".to_owned())));
 }
 
 // --- Indexed Color ---------------------------------------------------------------------------------------------
