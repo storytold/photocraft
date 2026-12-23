@@ -48,6 +48,8 @@ fn with_the_background_active_the_menu_starts_with_layer_from_background_and_a_s
     if let Some(at) = others.iter().position(|id| id.as_deref() == Some(photocraft_engine::layer_menu_cmds::blend_into_scene::ID)) {
         others.drain(at..(at + 2).min(others.len()));
     }
+    // Nor is Merge Down, which needs a layer below (#27146).
+    others.retain(|id| id.as_deref() != Some("layer.mergeLayers"));
     select_background(&mut app);
     let ids = row_ids(&app);
     assert_eq!(ids.first().cloned().flatten().as_deref(), Some(FROM_BACKGROUND), "{ids:?}");
