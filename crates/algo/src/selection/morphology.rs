@@ -40,6 +40,30 @@ fn window(m: &[f32], w: usize, h: usize, r: f32) -> Option<Window> {
     Some(Window { x0: b.x0.saturating_sub(halo), x1: b.x1.saturating_add(halo).min(w), y0: b.y0.saturating_sub(halo), y1: b.y1.saturating_add(halo).min(h) })
 }
 
+/// The lowest value in the octagon `|dx| <= r`, `|dy| <= r`, `|dx| + |dy| <= r + ⌊r/2⌋` around each pixel.
+/// [`crate::matting::morph`] reaches `r + ⌈r/2⌉`, the same for even `r`. An odd `r` takes the octagon one
+/// pixel smaller and then the four direct neighbours. Pixels outside the buffer do not count.
+pub(super) fn contract_octagon(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let even = crate::matting::morph(m, w, h, r - r % 2, false);
+    if r.is_multiple_of(2) {
+        return even;
+    }
+    let mut out = even.clone();
+    crate::photo_util::par_rows(&mut out, w, 1, |y, row| {
+        let line = |y: Option<usize>| y.and_then(|y| even.get(y * w..(y + 1) * w)).unwrap_or_default();
+        let here = line(Some(y));
+        for other in [line(y.checked_sub(1)), line(y.checked_add(1)), here.get(1..).unwrap_or_default()] {
+            for (o, v) in row.iter_mut().zip(other) {
+                *o = o.min(*v);
+            }
+        }
+        for (o, v) in row.iter_mut().skip(1).zip(here) {
+            *o = o.min(*v);
+        }
+    });
+    out
+}
+
 pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f32> {
     if w == 0 || h == 0 || w.checked_mul(h) != Some(m.len()) || m.len() > isize::MAX as usize / 4 || !r.is_finite() || r < 0.0 {
         return Vec::new();
