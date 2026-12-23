@@ -165,6 +165,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     // The step that made the current state: the layers whose visibility it changed get it back.
     let changed = st.history.current_visibility().to_vec();
     let samplers = st.history.current_color_sampler_change().cloned();
+    let left = st.history.row_id(st.history.past_len());
     let (mut d, layers) = st.history.drop_current().ok_or_else(|| EngineError::Other("the history can't step back right now".into()))?;
     if let Some(change) = samplers {
         st.color_samplers = change.before().to_vec();
@@ -178,6 +179,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let view_only = std::sync::Arc::ptr_eq(&d, &st.doc);
     let before = std::mem::replace(st.doc_mut(), d);
     let keep_clean = st.keeps_clean(&before);
+    crate::channel_cmds::restore_view_after_undo(st, left);
     crate::restore_target(st, layers);
     crate::symmetry_cmds::restore_state_symmetry(st);
     st.finish_history_move(view_only, keep_clean, damage);

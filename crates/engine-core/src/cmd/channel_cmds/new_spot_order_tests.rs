@@ -150,6 +150,47 @@ fn after_redo_every_eye_and_the_target_belong_to_their_own_channel() {
     assert_eq!((shown(&s), active(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1")));
 }
 
+fn select_state(s: &mut Session, state: usize) {
+    s.execute("history.selectState", json!({"state": state})).unwrap();
+}
+
+/// Clicking a History row goes through the same view steps as Undo and Redo.
+#[test]
+fn history_rows_bring_back_the_view_like_undo_and_redo() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let before = view(&s).clone();
+    new_spot(&mut s, "Ink");
+    let spot_row = s.active().unwrap().history.past_len();
+    select_state(&mut s, spot_row - 1);
+    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before), "back to the row before");
+    // The user picks the alpha channel again; the row after inserts the spot before it.
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    select_state(&mut s, spot_row);
+    assert_eq!((names(&s), active(&s), shown(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1"), vec!["Ink", "Alpha 1"]));
+}
+
+/// Two spot channels made as one coalesced history row: Undo brings back the view from before
+/// the row, Redo moves the eyes and the target for both.
+#[test]
+fn coalesced_new_spot_channels_keep_their_view_for_undo_and_redo() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    set_eye(&mut s, "Alpha 1", false);
+    let (before, steps) = (view(&s).clone(), s.active().unwrap().history.past_len());
+    for name in ["First", "Second"] {
+        let made = s.execute("channel.newSpot", json!({"name": name, "fromSelection": false, "coalesce": "spots"})).unwrap();
+        assert!(made["channel"].is_u64());
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert!(s.undo());
+    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before));
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    assert!(s.redo());
+    assert_eq!((names(&s), active(&s)), (vec!["First", "Second", "Alpha 1"], Some("Alpha 1")));
+    assert_eq!(view(&s).target, ChannelTarget::Alpha(2));
+}
+
 /// Not measured, so kept: in Quick Mask the mask stays what is edited, and leaving it targets the ink from before.
 #[test]
 fn in_quick_mask_the_mask_stays_active_and_the_saved_ink_moves_with_its_channel() {

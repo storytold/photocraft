@@ -301,6 +301,8 @@ pub(crate) enum RedoView {
     /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
     /// that view back.
     Whole(Box<ChannelView>),
+    /// Steps that share one history row (the same `coalesce` key): redo makes each change in turn.
+    Sequence(Vec<RedoView>),
 }
 
 impl RedoView {
@@ -330,7 +332,21 @@ impl RedoView {
                 }
             }
             Self::Whole(ref view) => v.clone_from(view),
+            Self::Sequence(ref steps) => steps.iter().for_each(|step| step.apply(v, doc)),
         }
+    }
+
+    /// This change, then `next`, as one change.
+    fn then(self, next: Self) -> Self {
+        let mut steps = match self {
+            Self::Sequence(steps) => steps,
+            one => vec![one],
+        };
+        match next {
+            Self::Sequence(more) => steps.extend(more),
+            one => steps.push(one),
+        }
+        Self::Sequence(steps)
     }
 }
 
@@ -342,6 +358,17 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
     let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    // A step that coalesced into the row before it (`from` is that row) leaves the view the row
+    // started from to undo, and redo makes both changes.
+    if from == to
+        && let Some(kept) = st.undo_channel_views.iter_mut().find(|(_, kept_to, ..)| *kept_to == to)
+    {
+        kept.3 = match (kept.3.take(), redo) {
+            (Some(first), Some(next)) => Some(first.then(next)),
+            (first, next) => first.or(next),
+        };
+        return;
+    }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_channel_views.push((from, to, view, redo));
@@ -350,11 +377,19 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
 /// target and show the channels it did.
 pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
-    let Some(left) = left else { return };
-    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    if set_view_after_undo(st, left) {
+        fix_view(st);
+    }
+}
+
+/// [`restore_view_after_undo`] without checking the view against the document; whether a kept view
+/// was brought back.
+fn set_view_after_undo(st: &mut DocState, left: Option<u64>) -> bool {
+    let Some(left) = left else { return false };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return false };
+    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return false };
     st.channel_view = view.clone();
-    fix_view(st);
+    true
 }
 
 /// Redo just left the state `left` for the current one: when that redid a step that kept its change
@@ -362,9 +397,24 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 /// redone channels and the rest of the view stays. Call before the view is checked against the
 /// redone document, which would drop a shifted channel's index.
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
+    let doc = st.doc.clone();
+    set_view_after_redo(st, left, &doc);
+}
+
+fn set_view_after_redo(st: &mut DocState, left: Option<u64>, doc: &Document) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
     let Some(redo) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id).and_then(|(.., redo)| redo.clone()) else { return };
-    let doc = st.doc.clone();
-    redo.apply(&mut st.channel_view, &doc);
+    redo.apply(&mut st.channel_view, doc);
+}
+
+/// One state passed by a jump through the history (the History panel): the view Undo or Redo would
+/// leave at that state, for `doc`, the document the step reached. The view is checked against the
+/// document once the jump has ended, as the callers do with [`crate::restore_target`].
+pub(crate) fn restore_view_in_jump(st: &mut DocState, left: Option<u64>, undoing: bool, doc: &Document) {
+    if undoing {
+        set_view_after_undo(st, left);
+    } else {
+        set_view_after_redo(st, left, doc);
+    }
 }
