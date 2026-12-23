@@ -10,6 +10,38 @@ pub mod convert;
 
 pub use blend::BlendMode;
 
+/// A finite value outside normal coverage identifies associated light with zero coverage.
+/// It survives float32 and half-float GPU storage without relying on the sign of zero.
+/// Ordinary transparent pixels, including negative zero, may have hidden straight colour.
+pub const EMISSIVE_ALPHA: f32 = -1.0;
+
+#[inline]
+pub fn is_emissive_alpha(alpha: f32) -> bool {
+    alpha.to_bits() == EMISSIVE_ALPHA.to_bits()
+}
+
+/// RGB stays associated when division by coverage would overflow. The finite negative
+/// range starting at -1 has room for every f32 bit pattern in [0, 1). Keep the zero
+/// case at -1 so it also survives a half-float round trip. Mirrored in compose.wgsl.
+#[inline]
+pub fn associated_alpha(coverage: f32) -> f32 {
+    if coverage >= 1.0 {
+        return 1.0;
+    }
+    if coverage > 0.0 { f32::from_bits(EMISSIVE_ALPHA.to_bits() + coverage.to_bits()) } else { EMISSIVE_ALPHA }
+}
+
+#[inline]
+pub fn has_associated_rgb(alpha: f32) -> bool {
+    (EMISSIVE_ALPHA.to_bits()..EMISSIVE_ALPHA.to_bits() + 1.0f32.to_bits()).contains(&alpha.to_bits())
+}
+
+/// Physical coverage of a straight or associated float sample.
+#[inline]
+pub fn alpha_coverage(alpha: f32) -> f32 {
+    if has_associated_rgb(alpha) { f32::from_bits(alpha.to_bits() - EMISSIVE_ALPHA.to_bits()) } else { alpha.max(0.0) }
+}
+
 /// Per-pixel gradient dither noise in `[0, 1)` from a position hash (decorrelated, no visible
 /// pattern). Shared by the Gradient tool and Gradient Fill layers (and mirrored in the GPU
 /// compositor), so a live gradient dithers exactly like the painted one.

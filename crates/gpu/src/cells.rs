@@ -258,6 +258,7 @@ impl Compositor {
                     queue,
                     encoder,
                     plan,
+                    fr.emission,
                     runs,
                     &bg0,
                     &bg1,
@@ -291,6 +292,7 @@ impl Compositor {
                                 queue,
                                 encoder,
                                 plan,
+                                fr.emission,
                                 runs,
                                 &bg0,
                                 &bg1,
@@ -319,6 +321,7 @@ impl Compositor {
                             queue,
                             encoder,
                             plan,
+                            fr.emission,
                             runs,
                             &bg0,
                             &bg1,
@@ -338,7 +341,7 @@ impl Compositor {
                 if ready && let (Some(e), Some((_, backdrop))) = (self.suffix.entry(*c), self.suffix.backdrop_view()) {
                     let dummy = &self.kit.dummy;
                     let group = texture_group(device, &self.kit.bgl1, &[backdrop, &e.views[0], &e.views[2], dummy, dummy, &e.views[1], dummy, dummy]);
-                    let pipeline = self.kit.pipelines.get(device, Kernel::Suffix, self.acc_format)?;
+                    let pipeline = self.kit.pipelines.get(device, Kernel::Suffix, self.acc_format, fr.emission)?;
                     let target = &self.pool[plan.root as usize].1;
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("pc_compose_suffix"),
@@ -364,7 +367,24 @@ impl Compositor {
                     stats.suffix_hits = stats.suffix_hits.saturating_add(1);
                     stats.suffix_passes_skipped = stats.suffix_passes_skipped.saturating_add(n - s.at.pass_end);
                 }
-            } else if !self.draw_passes(device, queue, encoder, plan, runs, &bg0, &bg1, op_base, ci, *c, resume..n, resume, checkpoint, stats, batch)? {
+            } else if !self.draw_passes(
+                device,
+                queue,
+                encoder,
+                plan,
+                fr.emission,
+                runs,
+                &bg0,
+                &bg1,
+                op_base,
+                ci,
+                *c,
+                resume..n,
+                resume,
+                checkpoint,
+                stats,
+                batch,
+            )? {
                 return Ok(());
             }
             // Not after the cached stack: its result is within rounding of a full render, and
@@ -392,6 +412,7 @@ impl Compositor {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         plan: &Plan<'_>,
+        emission: bool,
         runs: &[usize],
         bg0: &wgpu::BindGroup,
         bg1: &[Option<wgpu::BindGroup>],
@@ -483,7 +504,7 @@ impl Compositor {
                 _ => (p.kernel, p.dst),
             };
             let clear = p.kernel == Kernel::Clear;
-            let pipeline = if clear { None } else { Some(self.kit.pipelines.get(device, kernel, self.acc_format)?) };
+            let pipeline = if clear { None } else { Some(self.kit.pipelines.get(device, kernel, self.acc_format, emission)?) };
             let target = &self.pool[dst as usize].1;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pc_compose_pass"),

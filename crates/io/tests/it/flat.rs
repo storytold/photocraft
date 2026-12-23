@@ -219,7 +219,18 @@ fn exr_rgba32() {
     let back = import("x.exr", &r.bytes).expect("import").document;
     assert_eq!((back.size, back.mode, back.depth), (d.size, d.mode, d.depth));
     assert_eq!(back.icc_profile.as_deref(), d.icc_profile.as_deref(), "tagged linear sRGB");
-    pixels_eq(&d, &back, 0.0);
+    // Require an exact round trip in the file's associated representation,
+    // including the original coverage. Straight RGB rounds on division.
+    let input = d.layers[0].surface().unwrap().read_region(d.bounds());
+    let output = back.layers[0].surface().unwrap().read_region(back.bounds());
+    assert_eq!(input.len(), output.len());
+    for (before, after) in input.chunks_exact(4).zip(output.chunks_exact(4)) {
+        assert_eq!(after[3], before[3]);
+        for c in 0..3 {
+            assert_eq!(after[c] * after[3], before[c] * before[3]);
+            assert!((after[c] - before[c]).abs() <= f32::EPSILON);
+        }
+    }
     // Untagged (sRGB) → linearised.
     let srgb = single(ColorMode::Rgb, SampleType::F32, true);
     let r = export(&srgb, "exr", &ExportOptions::default()).expect("export");

@@ -91,6 +91,42 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 // --- document tiles ------------------------------------------------------------------------
 
+// Transform associated light before adding it to a covered sample. Using the
+// covered sample's alpha to unassociate both would clip bright emitting edges.
+fn display_colour(sampled: vec4<f32>) -> vec4<f32> {
+    var col = sampled;
+    if (col.a <= 0.0 && all(col.rgb <= vec3(0.0))) { return vec4(0.0); }
+    let weight = select(col.a, 1.0, col.a <= 0.0);
+    if (view.f.w > 0.0) {
+        // View › 32-bit Preview Options: exposure and gamma in linear light on the sRGB-encoded
+        // texture value, before the display LUT. A float canvas keeps values above 1.0, so they
+        // are brought into range by the exposure instead of clipped.
+        let lin = srgb_to_linear(max(col.rgb / weight, vec3(0.0))) * view.f.w;
+        let v = linear_to_srgb(min(pow(max(lin, vec3(1e-12)), vec3(view.g.w)), vec3(1.0)));
+        col = vec4(v * weight, col.a);
+    }
+    if (view.d.z > 0.5) {
+        // Colour management, Proof Colors, Gamut Warning: the document's display LUT (alpha flags
+        // out-of-gamut colours).
+        let c = clamp(col.rgb / weight, vec3(0.0), vec3(1.0));
+        var shown: vec3<f32>;
+        if (view.d.z > 2.5) {
+            shown = matrix_display(c);
+        } else {
+            let n = f32(textureDimensions(lut).x);
+            let l = textureSampleLevel(lut, samp, (c * (n - 1.0) + 0.5) / n, 0.0);
+            shown = select(l.rgb, mix(l.rgb, view.g.xyz, view.e.w), view.d.z > 1.5 && l.a > 0.5);
+        }
+        col = vec4(shown * weight, col.a);
+    }
+    // Document pixels only, premultiplied: the canvas draws the checkerboard under them and the pixel grid over them.
+    var rgb = col.rgb;
+    if (view.d.w > 0.5) {
+        rgb = srgb_to_linear(rgb / weight) * weight;
+    }
+    return vec4(rgb, col.a);
+}
+
 // The fraction of the span [lo, hi) that texel `i` covers.
 fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
     return max(min(hi, i + 1.0) - max(lo, i), 0.0) / (hi - lo);
@@ -118,6 +154,7 @@ fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
     // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most three.
     let first = floor(lo);
     var sum = vec4(0.0);
+    var light = vec3(0.0);
     for (var y = 0; y < 3; y++) {
         let ty = first.y + f32(y);
         let wy = box_weight(lo.y, hi.y, ty);
@@ -127,10 +164,25 @@ fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
             let w = box_weight(lo.x, hi.x, tx) * wy;
             if (w <= 0.0) { continue; }
             let q = clamp(vec2<i32>(vec2(tx, ty)), vec2(0), dims - 1);
-            sum += textureLoad(tex, q, i32(level)) * w;
+            let tap = textureLoad(tex, q, i32(level));
+            if (tap.a == 0.0 && any(tap.rgb > vec3(0.0))) {
+                light += display_colour(tap).rgb * w;
+            } else {
+                sum += tap * w;
+            }
         }
     }
-    return sum;
+    return display_colour(sum) + vec4(light, 0.0);
+}
+
+fn bilinear(uv: vec2<f32>) -> vec4<f32> {
+    let col = textureSampleLevel(tex, samp, uv, 0.0);
+    // A unit-width box has the bilinear weights. Visit its taps separately only
+    // when a nonlinear display step could mix light with unrelated coverage.
+    if (col.a < 1.0 && any(col.rgb > vec3(0.0)) && (view.f.w > 0.0 || view.d.z > 0.5 || view.d.w > 0.5)) {
+        return area_average(uv * vec2<f32>(textureDimensions(tex, 0)), 0.0);
+    }
+    return display_colour(col);
 }
 
 @vertex
@@ -165,7 +217,7 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         let per = vec2<f32>(textureDimensions(tex, 0)) / size;
         col = area_average(t * per, view.c.y + log2(max(per.x, per.y)));
     } else if (mode < 1.5) {
-        col = textureSampleLevel(tex, samp, t / size, 0.0);
+        col = bilinear(t / size);
     } else if (mode < 2.5) {
         // Crisp texels with a one-device-pixel anti-aliased edge ("sharp bilinear"), worked out
         // in stored texels: a reduced viewport page's texel covers several document pixels, so
@@ -176,43 +228,16 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         let tt = t * per - 0.5;
         let i = floor(tt);
         let f = clamp((tt - i - 0.5) * (scale / per) + 0.5, vec2(0.0), vec2(1.0));
-        col = textureSampleLevel(tex, samp, (i + 0.5 + f) / texels, 0.0);
+        col = bilinear((i + 0.5 + f) / texels);
     } else {
         // View › Pixel Art Preview: the one stored texel under the pixel centre, from the full-resolution level, never
         // an average of several (#9831).
         let texels = vec2<f32>(textureDimensions(tex, 0));
         let i = clamp(floor(t * texels / size), vec2(0.0), texels - 1.0);
-        col = textureLoad(tex, vec2<i32>(i), 0);
+        col = display_colour(textureLoad(tex, vec2<i32>(i), 0));
     }
-    if (view.f.w > 0.0 && col.a > 0.0) {
-        // View › 32-bit Preview Options: exposure and gamma in linear light on the sRGB-encoded
-        // texture value, before the display LUT. A float canvas keeps values above 1.0, so they
-        // are brought into range by the exposure instead of clipped.
-        let lin = srgb_to_linear(max(col.rgb / col.a, vec3(0.0))) * view.f.w;
-        let v = linear_to_srgb(min(pow(max(lin, vec3(1e-12)), vec3(view.g.w)), vec3(1.0)));
-        col = vec4(v * col.a, col.a);
-    }
-    if (view.d.z > 0.5 && col.a > 0.0) {
-        // Colour management, Proof Colors, Gamut Warning: the document's display LUT (alpha flags
-        // out-of-gamut colours).
-        let c = clamp(col.rgb / col.a, vec3(0.0), vec3(1.0));
-        var shown: vec3<f32>;
-        if (view.d.z > 2.5) {
-            shown = matrix_display(c);
-        } else {
-            let n = f32(textureDimensions(lut).x);
-            let l = textureSampleLevel(lut, samp, (c * (n - 1.0) + 0.5) / n, 0.0);
-            shown = select(l.rgb, mix(l.rgb, view.g.xyz, view.e.w), view.d.z > 1.5 && l.a > 0.5);
-        }
-        col = vec4(shown * col.a, col.a);
-    }
-    // Document pixels only, premultiplied: the canvas draws the checkerboard under them and the pixel grid over them.
-    if (col.a <= 0.0) { discard; }
-    var rgb = col.rgb;
-    if (view.d.w > 0.5) {
-        rgb = srgb_to_linear(rgb / col.a) * col.a;
-    }
-    return vec4(rgb, col.a);
+    if (col.a <= 0.0 && all(col.rgb <= vec3(0.0))) { discard; }
+    return col;
 }
 "#;
 
@@ -233,7 +258,9 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(acc, vec2<i32>(floor(pos.xy)) - offset.xy, 0);
-    let a = clamp(c.a, 0.0, 1.0);
+    let bits = bitcast<u32>(c.a);
+    let associated = bits >= 0xbf800000u && bits < 0xff000000u;
+    let a = select(clamp(c.a, 0.0, 1.0), bitcast<f32>(bits - 0xbf800000u), associated);
     var rgb = max(c.rgb, vec3(0.0));
     if (offset.w == 0) {
         rgb = min(rgb, vec3(1.0));
@@ -242,7 +269,10 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // Linear composite: store its sRGB encoding (8-bit precision where it matters).
         rgb = srgb_encode(rgb);
     }
-    return vec4(rgb * a, a);
+    let light = min(rgb * select(a, 1.0, associated), vec3(65504.0));
+    // Keep positive coverage distinct from emission on the RGBA16F target.
+    let alpha = select(a, max(a, 0x1p-24f), a > 0.0 && any(light > vec3(0x1p-25f)));
+    return vec4(light, alpha);
 }
 "#;
 
@@ -297,7 +327,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             total += w;
         }
     }
-    return base + diff / max(total, 1e-6);
+    let filtered = base + diff / max(total, 1e-6);
+    let alpha = select(filtered.a, max(filtered.a, 0x1p-24f), filtered.a > 0.0 && any(filtered.rgb > vec3(0x1p-25f)));
+    return vec4(filtered.rgb, alpha);
 }
 
 // Writes a scratch level into the canvas texture texel for texel (`separate_mip_targets`).
