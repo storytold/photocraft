@@ -1,7 +1,8 @@
 //! #27608: with Show Overlay off, holding Alt+Shift with the Clone Stamp shows the Clone Source
 //! overlay for as long as both keys are held. Driven through real egui input on the real canvas.
 
-use egui::Modifiers;
+use craft::ui::canvas::{PixelRect, RasterSource};
+use egui::{Color32, ColorImage, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_engine::presets::PresetsExt;
@@ -45,9 +46,55 @@ fn alt_shift_shows_the_overlay_only_while_both_keys_are_held() {
     assert_eq!(h.state().session.active().unwrap().revision, revision, "no edit");
 }
 
+/// The held overlay's pixels at the pointer, as the canvas draws them; `None` when none shows.
+fn overlay_image(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Option<ColorImage> {
+    let source = crate::canvas::strokes::clone_source(h.state_mut(), [150.0, 150.0])?;
+    let size = source.size();
+    let mut image = ColorImage::filled([size.width as usize, size.height as usize], Color32::TRANSPARENT);
+    source.read(PixelRect::of_size(size), 1, &mut image);
+    Some(image)
+}
+
+fn centre(image: &ColorImage) -> Color32 {
+    image.pixels[image.height() / 2 * image.width() + image.width() / 2]
+}
+
+/// An opaque grey within a few levels of `level` (the display's colour management rounds).
+fn is_near(c: Color32, level: i32) -> bool {
+    c.a() >= 250 && [c.r(), c.g(), c.b()].iter().all(|&v| (i32::from(v) - level).abs() <= 8)
+}
+
+#[test]
+fn the_held_overlay_uses_the_panels_current_settings() {
+    let mut h = overlay_off(Tool::CloneStamp);
+    h.state_mut().session.tools.brush.size = 20.0;
+    assert!(held(&mut h, ALT_SHIFT), "Alt+Shift");
+    let plain = overlay_image(&mut h).expect("the held overlay draws");
+    assert!(is_near(centre(&plain), 255), "the white source at full strength: {:?}", centre(&plain));
+    assert_eq!(plain.pixels[0].a(), 0, "Clipped: the brush's circle, not its square");
+
+    h.state_mut().session.presets_mut().clone.overlay.clipped = false;
+    assert_eq!(overlay_image(&mut h).unwrap().pixels[0].a(), 255, "Clipped off: the whole square");
+    h.state_mut().session.presets_mut().clone.overlay.clipped = true;
+
+    h.state_mut().session.presets_mut().clone.overlay.opacity = 40.0;
+    let faded = centre(&overlay_image(&mut h).unwrap()).a();
+    assert!((i32::from(faded) - 102).abs() <= 2, "40 % Opacity: {faded}");
+    h.state_mut().session.presets_mut().clone.overlay.opacity = 100.0;
+
+    h.state_mut().session.presets_mut().clone.overlay.invert = true;
+    assert!(is_near(centre(&overlay_image(&mut h).unwrap()), 0), "Invert turns white black");
+    h.state_mut().session.presets_mut().clone.overlay.invert = false;
+
+    h.state_mut().session.presets_mut().clone.overlay.blend = "difference".into();
+    assert!(is_near(centre(&overlay_image(&mut h).unwrap()), 0), "Difference with the same white under the brush is black");
+}
+
 #[test]
 fn alt_shift_keeps_the_overlay_hidden_during_a_stroke() {
+    // With Auto Hide off, only the stroke check of the held overlay hides it during a stroke.
     let mut h = overlay_off(Tool::CloneStamp);
+    h.state_mut().session.presets_mut().clone.overlay.auto_hide = false;
     let from = crate::guide_cursor_tests::screen(&h, 150.0, 150.0);
     let to = crate::guide_cursor_tests::screen(&h, 170.0, 150.0);
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
