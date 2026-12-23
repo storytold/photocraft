@@ -242,6 +242,8 @@ fn remember_tiled(app: &PhotocraftApp, before: &[(u64, egui::Vec2)]) {
 fn cascade_floating(app: &mut PhotocraftApp) {
     let area = area_without_strip(app, space(app).area);
     let sizes = sizes_before_tile(app).into_iter().map(|(_, size)| Some(size)).collect();
+    // Given back once: a window that gets Tile's size again later has it from the user.
+    app.ctx().data_mut(|d| d.remove::<TiledSizes>(tiled_sizes_key()));
     cascade_windows(app, area, FLOAT_ALL_STEP, sizes);
 }
 

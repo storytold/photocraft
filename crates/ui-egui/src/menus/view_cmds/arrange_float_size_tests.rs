@@ -219,9 +219,16 @@ fn cascade_gives_float_all_s_places_and_sizes() {
     assert_same(&floated, &rects(&h), "Cascade after Float All");
     arrange(&mut h, &host, "tile");
     arrange(&mut h, &host, "tile");
-    assert!((rects(&h)[0].size() - floated[0].size()).length() > 1.0, "Tile gave the windows other sizes: {:?}", rects(&h));
+    let tiled = rects(&h)[0].size();
+    assert!((tiled - floated[0].size()).length() > 1.0, "Tile gave the windows other sizes: {tiled:?}");
     arrange(&mut h, &host, "cascade");
     assert_same(&floated, &rects(&h), "Cascade after Tile");
+
+    // The user gives a window the size it had tiled: the next Cascade keeps it.
+    let window = &mut h.state_mut().ui.document_windows.floating[0].1;
+    *window = Rect::from_min_size(window.min, tiled);
+    arrange(&mut h, &host, "cascade");
+    assert!((rects(&h)[0].size() - tiled).length() < 0.5, "the window keeps the user's size: {:?}", rects(&h)[0]);
 }
 
 /// Cascade moves a single floating window back to the document area's top left and keeps its size (#28370), also a
