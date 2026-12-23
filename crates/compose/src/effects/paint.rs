@@ -779,6 +779,12 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
     ((size * spread).round(), size * (1.0 - spread))
 }
 
+/// A Softer Outer Glow uses the Size 1 taps when one pixel remains after whole-pixel spread
+/// (#14950, #26289), even if the fractional blur width from `spread_split` differs from 1.
+pub fn outer_glow_size_one_remainder(size: f32, spread: f32) -> bool {
+    size - spread_split(size, spread).0 == 1.0
+}
+
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
     shadow_map_shifted(shape, s, offset(angle, s.distance), inner, origin)
@@ -966,13 +972,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             let (r, bw) = spread_split(g.size, g.spread);
             let src = soft_source();
             let mut m = dilate(&src, r);
-            if !inner && g.size == 1.0 && g.spread == 0.0 {
-                // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
-                // identity (`box_width` floors it at 1 px), so the glow stays the hard layer alpha
-                // and no coverage ever reaches past the edge. The reference application puts half a
-                // glow on the first pixel outside every edge: `SIZE_ONE_TAPS`, whose ¼ coverage the
-                // Range 50 % LUT doubles to ½. Inner glows (#14924) and a spread or choked Size 1
-                // keep today's map.
+            if !inner && outer_glow_size_one_remainder(g.size, g.spread) {
+                // #14950, #26289: the one-pixel falloff applies the Size 1 taps to the spread shape.
+                // The default Range 50 % approximately doubles their quarter-strength edge.
                 size_one_blur(&mut m);
             } else {
                 blur(&mut m, bw);
