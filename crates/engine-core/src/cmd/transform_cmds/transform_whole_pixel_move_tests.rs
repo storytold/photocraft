@@ -121,7 +121,9 @@ fn pixels_moved_with_a_smart_object_stay_beside_it() {
         }
         let doc = &s.active().unwrap().doc;
         let surface = doc.layer(pixels).unwrap().surface().unwrap();
-        assert!(surface.sample_channel(100, 150, 3) < 0.9, "grouped {grouped}: the pixels moved by the fraction");
+        // Each move by 0.4 px leaves the edge column 0.6 of its alpha; a jump to a whole pixel leaves none or all.
+        let edge = surface.sample_channel(100, 150, 3);
+        assert!((edge - 0.36).abs() < 0.01, "grouped {grouped}: the pixels moved by the fraction, not to alpha {edge}");
         let LayerContent::Smart(sm) = &doc.layer(smart).unwrap().content else { panic!("a smart object") };
         assert!((sm.transform.m[4].fract() - 0.8).abs() < 1e-6, "grouped {grouped}: {:?}", sm.transform);
     }
