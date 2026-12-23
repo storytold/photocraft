@@ -909,15 +909,6 @@ fn box_command(id: &str) -> bool {
     ) || preset_for_command(id).is_some()
 }
 
-/// The commands that read the document's pixels and are refused while a box is open: the
-/// reference application greys Cut, Copy and Copy Merged during a Free Transform rather than
-/// copying the untransformed layer, so they do nothing until the box is committed (#12876).
-/// Layer via Copy and Cut are left out: they make a new layer instead of filling the clipboard,
-/// so they are a different case.
-pub fn reads_the_pixels(id: &str) -> bool {
-    matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
-}
-
 /// `None` for other commands or when not transforming.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
