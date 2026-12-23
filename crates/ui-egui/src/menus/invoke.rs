@@ -1264,10 +1264,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 /// Commands already dispatched to the edited text or selected Type layers, rather than the
 /// active layer. The enabled check must use that same target while a mask keeps a pixel layer active.
 pub(super) fn formats_type(id: &str) -> bool {
-    id.starts_with("type.antiAlias.")
-        || id.starts_with("type.orientation.")
-        || id.starts_with("type.openType.")
-        || matches!(id, "type.warpText" | "type.loadDefaultTypeStyles")
+    id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") || id.starts_with("type.openType.") || id == "type.warpText"
 }
 
 pub(super) fn steps_type_size(id: &str) -> bool {
