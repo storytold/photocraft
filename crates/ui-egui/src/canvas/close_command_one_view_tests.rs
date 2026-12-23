@@ -181,13 +181,37 @@ fn a_close_keeps_both_views_when_the_transform_is_refused() {
     let t = h.state_mut().ui.transform.as_mut().unwrap();
     t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
     h.run_steps(2);
-    for close in [ctrl_w as fn(&mut App), file_close] {
-        close(&mut h);
-        let app = h.state();
-        assert!(app.ui.transform.is_some(), "the box stays open");
-        assert!(app.ui.status_error);
-        assert_eq!(views_of(app, first.doc), [first, second], "both views stay");
-        assert_eq!(app.session.active().unwrap().doc.id, first.doc, "this document stays active");
-        assert!(app.discard.is_none());
-    }
+    ctrl_w(&mut h);
+    assert!(h.state().ui.status_error, "the shortcut says why nothing closed");
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err(), "the refusal is an error, not a reply that closed nothing");
+    h.run_steps(4);
+    let app = h.state();
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    assert_eq!(views_of(app, first.doc), [first, second], "both views stay");
+    assert_eq!(app.session.active().unwrap().doc.id, first.doc, "this document stays active");
+    assert!(app.discard.is_none());
+}
+
+/// A control client's Close did not authorize applying the transform: it is refused with the box untouched, and the
+/// client's own apply, then Close, goes through.
+#[test]
+fn a_control_close_does_not_apply_the_transform_itself() {
+    let (mut h, first, second, w2) = window_with_open_transform();
+    let ctx = h.ctx.clone();
+    h.state_mut().control_invoked = true;
+    let refused = crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({}));
+    h.state_mut().control_invoked = false;
+    assert!(refused.is_err(), "{refused:?}");
+    h.run_steps(4);
+    let app = h.state();
+    assert!(app.ui.transform.is_some(), "the box is untouched");
+    assert_eq!(views_of(app, first.doc), [first, second]);
+
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(4);
+    file_close(&mut h);
+    let app = h.state();
+    assert_eq!(views_of(app, first.doc), [first]);
+    assert_eq!(app.session.active().unwrap().doc.id, w2.doc);
 }
