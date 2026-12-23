@@ -380,7 +380,8 @@ fn a_blending_smart_object_in_the_group_previews_without_its_filters() {
     }
 }
 
-/// A smart object in the group that is shown only while the box is open shows without its smart filters too.
+/// A smart object in the group that is shown only while the box is open shows without its smart filters too, also
+/// where they had moved its pixels into the box from outside it.
 #[test]
 fn a_smart_object_shown_under_the_open_box_previews_without_its_filters() {
     let mut app = document();
@@ -395,7 +396,7 @@ fn a_smart_object_shown_under_the_open_box_previews_without_its_filters() {
         l.blend = BlendMode::PassThrough;
         let children = l.children_mut().unwrap();
         children[0].visible = false;
-        children.insert(0, pixels("white", Rect::new(10, 10, 190, 70), [1.0; 4]));
+        children.insert(0, pixels("white", Rect::new(110, 10, 190, 70), [1.0; 4]));
     });
     open_box(&mut app);
     move_box(&mut app, 0.0, 60.0);

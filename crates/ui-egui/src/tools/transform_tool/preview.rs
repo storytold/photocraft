@@ -319,15 +319,20 @@ pub(super) fn prepare_layer(
     if matches!(mode, LayerPreview::Unfiltered) {
         render_unfiltered(doc, layer, &mut unfiltered);
     }
+    // A group's box stays on what it framed, as in the reference, and its texture covers the sources reaching
+    // past that too, with the styles in the group drawn around them.
+    let sources = unfiltered_bounds(layer, &unfiltered);
+    let texture = if matches!(layer.content, LayerContent::Group(_)) && !b.is_empty() && !sources.is_empty() {
+        texture.union(&sources.inflate(super::style_reach(doc, &[id])))
+    } else {
+        texture
+    };
     check_cancel(canceled)?;
     let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), &unfiltered);
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
-    // Only unfiltered smart objects move the texture off `texture`. A group's box stays on what it
-    // framed, as in the reference, and its texture covers the sources reaching past that too.
-    let group = matches!(layer.content, LayerContent::Group(_)) && !b.is_empty();
-    let texture = if group { bounds } else { texture };
+    // Only an unfiltered smart object, or a group with nothing else to frame, moves the texture off `texture`.
     let texture_frame =
         (bounds != texture).then(|| craft::behavior::kurbo::Rect::new(f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1)));
     Ok(Prepared {
@@ -624,6 +629,15 @@ pub(super) fn shows_smart_filters(layer: &photocraft_doc::Layer) -> bool {
     shown_within(layer).any(|l| matches!(&l.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart)))
 }
 
+/// Where the pixels in `unfiltered` of the smart objects showing in `layer` are; empty when it has none.
+pub(super) fn unfiltered_bounds(layer: &photocraft_doc::Layer, unfiltered: &[SourcePixels]) -> photocraft_geom::Rect {
+    shown_within(layer)
+        .filter_map(|shown| source_pixels(shown, unfiltered))
+        .map(photocraft_raster::Surface::content_bounds)
+        .filter(|bounds| !bounds.is_empty())
+        .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
+}
+
 /// Adds to `unfiltered` the pixels, without their smart filters, of the smart objects moving `layer` moves.
 /// Those already in it are rendered again only when the object changed.
 pub(super) fn render_unfiltered(doc: &Document, layer: &photocraft_doc::Layer, unfiltered: &mut Unfiltered) {
@@ -728,8 +742,7 @@ pub(super) fn warp_preview_image(
 }
 
 /// A placed object can keep its transform box while its preview texture covers a different area: its
-/// pixels in `unfiltered` cover their own bounds, and a group's area grows to hold those of the smart
-/// objects in it.
+/// pixels in `unfiltered` cover their own bounds. A group keeps the area `b`, unless it is empty.
 pub(super) fn moving_preview_image(
     doc: &Document,
     id: LayerId,
@@ -758,13 +771,9 @@ pub(super) fn moving_preview_image(
             }
             if let Some(l) = solo.layer_mut(id) {
                 // Only what shows in it: `unfiltered` can hold a smart object hidden in this document.
-                let bounds = shown_within(l)
-                    .filter_map(|shown| source_pixels(shown, unfiltered))
-                    .map(photocraft_raster::Surface::content_bounds)
-                    .filter(|bounds| !bounds.is_empty())
-                    .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds));
-                if !bounds.is_empty() {
-                    b = if matches!(l.content, LayerContent::Group(_)) { b.union(&bounds) } else { bounds };
+                let bounds = unfiltered_bounds(l, unfiltered);
+                if !bounds.is_empty() && (b.is_empty() || !matches!(l.content, LayerContent::Group(_))) {
+                    b = bounds;
                 }
                 show_unfiltered(l, unfiltered);
                 if flat.bare {

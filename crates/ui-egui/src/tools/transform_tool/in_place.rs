@@ -155,10 +155,14 @@ impl<'a> InPlaceSource<'a> {
                 // A frame in the group can't take perspective: then the group stays too.
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
-            // Smart objects without their filters can reach past the box, where it opened and where it is.
-            if let Some(r) = pv.texture_rect {
-                let opened = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
-                for [x, y] in corners(opened).into_iter().chain(super::draw::texture_quad(t, pv).map(|p| [p.x, p.y])) {
+            // Smart objects without their filters can reach past the box, where they are and where it puts them,
+            // those shown since it opened too.
+            let sources = super::preview::unfiltered_bounds(layer, &pv.unfiltered);
+            if !sources.is_empty() {
+                let still = corners([sources.x0, sources.y0, sources.x1, sources.y1].map(f64::from));
+                let map = t.session.homography();
+                let moved = still.map(|[x, y]| map.as_ref().map_or(Point::new(x, y), |h| h.apply(Point::new(x, y)))).map(|p| [p.x, p.y]);
+                for [x, y] in still.into_iter().chain(moved) {
                     if x.is_finite() && y.is_finite() {
                         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
                     }
