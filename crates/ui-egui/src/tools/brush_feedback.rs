@@ -113,11 +113,11 @@ pub(crate) struct TipCellOutline {
 /// What the canvas outlines for an aliased tip whose outline is not part of the pointer.
 #[derive(Clone, Debug)]
 pub(crate) enum TipFootprint {
-    /// The tip's cell: a square (the Block's, or a square or small Pencil tip's), or the smooth disc of a Pencil tip
-    /// whose pixels are not traced.
+    /// The tip's cell: a square (the Block's, or a square or small Pencil tip's), or the smooth disc of a round Pencil
+    /// tip whose pixels are not traced.
     Cell(TipCellOutline),
-    /// The boundary of the pixels a click fills, in document units.
-    Pixels(kurbo::BezPath),
+    /// The boundary of the pixels a click fills, or a shaped tip's smooth outline, in document units.
+    Outline(kurbo::BezPath),
 }
 
 /// The footprint of the Pencil, or the Eraser in Pencil or Block mode, under the pointer: the Block's cursor hides the
@@ -135,7 +135,7 @@ pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: eg
     }
     match tip {
         TipFootprint::Cell(cell) => show_outline(ui, &cell, rect),
-        TipFootprint::Pixels(path) => {
+        TipFootprint::Outline(path) => {
             HoverOutline::new(tl!("Tip cell"), Some(HoverShape::Path(path))).show_at(ui, rect);
         }
     }
