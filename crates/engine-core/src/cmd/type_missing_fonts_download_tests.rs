@@ -4,7 +4,7 @@
 //! `FakeStore`) takes the place of the network.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft_font_manager::index::Index;
 use craft_font_manager::store::{Call, FakeStore, Installer};
@@ -217,6 +217,11 @@ fn an_index_that_could_not_be_loaded_is_named_in_the_reply() {
 /// suite's store does by rescanning it), so the command's registration and redraw run.
 const FRESH: &str = "Zetbrains Down";
 
+/// Held for the whole of each test that installs through [`CatalogStore`]. The installed-font catalog
+/// and the shared text engine are the process's: with plain `cargo test`, one test's registration
+/// would otherwise take the fonts the other just installed, and the other's layer is not redrawn.
+static CATALOG_INSTALLS: Mutex<()> = Mutex::new(());
+
 /// [`FakeStore`] whose installs also add the files to the installed-font catalog.
 struct CatalogStore {
     inner: Arc<FakeStore>,
@@ -305,6 +310,7 @@ fn layer_bounds(s: &Session) -> [i32; 4] {
 
 #[test]
 fn an_installed_family_is_registered_and_its_type_layers_are_redrawn() {
+    let _installs = CATALOG_INSTALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = std::env::temp_dir().join(format!("photocraft-7532-{}-registered", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files: HashMap<String, Vec<u8>> = [(file_path(FRESH), renamed_font(FRESH))].into();
@@ -372,6 +378,7 @@ fn map_and_download_are_not_combined() {
 #[test]
 fn a_missing_face_of_an_installed_family_is_installed_with_its_family() {
     const FAMILY: &str = "Store Gap Probe";
+    let _installs = CATALOG_INSTALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let face = |source: &[u8], ps: &str| super::tests::renamed_face(source, FAMILY, ps);
     let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-face", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
