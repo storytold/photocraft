@@ -767,8 +767,9 @@ fn deep_mask_smooth_ease(u: f32) -> f32 {
 /// gamut and clipping it there moves the level by 0.016.
 pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoothness: f32) -> Vec<(f32, f32)> {
     const LUMINANCE: [f32; 3] = [0.2225, 0.7169, 0.0606];
-    /// Samples over the whole gradient, shared out by segment length: as many as [`bake`] takes,
-    /// since every painted pixel searches them.
+    /// Samples over the whole gradient, shared out by segment length: as many as [`bake`] takes.
+    /// With many stops there are more (a few per authored stop); the caller thins the ramp to a
+    /// fixed number of stops, as every painted pixel searches them.
     const STEPS: f32 = 96.0;
     /// A short segment keeps its curve too: on a long drag it still covers many pixels.
     const MIN_STEPS: f32 = 8.0;

@@ -151,14 +151,59 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
     ramp.sort_by(|a, b| a.0.total_cmp(&b.0));
     // The ramp is sorted, so the opacity is read in one ordered pass over its stops.
     let mut alpha = OrderedOpacity::new(&fade);
-    Ok(Some(
-        ramp.into_iter()
-            .map(|(t, y)| {
-                let g = levels.level(y);
-                (t, [g, g, g, alpha.at(t)])
+    let dense: gradients::Stops = ramp
+        .into_iter()
+        .map(|(t, y)| {
+            let g = levels.level(y);
+            (t, [g, g, g, alpha.at(t)])
+        })
+        .collect();
+    Ok(Some(thin(dense, MAX_STOPS)))
+}
+
+/// The most stops handed to the rasterizer, whatever the number of colour and opacity stops: it
+/// searches them for every pixel it paints. A ramp from a few stops is far below this.
+const MAX_STOPS: usize = 256;
+
+/// `stops` (sorted) reduced to at most `max` of them (`max >= 2`): the end stops stay, then the stop
+/// whose level or opacity is furthest from the straight line between its kept neighbours is added
+/// until the budget is spent. A hard step (coincident stops) is that far off, so it stays unless a
+/// bigger deviation takes the last place. Fewer than `max` stops come back as they are.
+fn thin(stops: gradients::Stops, max: usize) -> gradients::Stops {
+    let n = stops.len();
+    if n <= max.max(2) {
+        return stops;
+    }
+    // The interior stop of `lo..hi` furthest from the line between those two, and by how much.
+    let worst = |lo: usize, hi: usize| -> Option<(usize, usize, usize, f32)> {
+        let (a, b) = (stops.get(lo)?, stops.get(hi)?);
+        (lo + 1..hi)
+            .filter_map(|m| {
+                let (t, v) = stops.get(m)?;
+                let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+                let d = [0, 3].iter().map(|&c| (v[c] - (a.1[c] + (b.1[c] - a.1[c]) * k)).abs()).fold(0.0, f32::max);
+                Some((lo, hi, m, d))
             })
-            .collect(),
-    ))
+            .max_by(|x, y| x.3.total_cmp(&y.3))
+    };
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut kept = 2;
+    let mut spans: Vec<(usize, usize, usize, f32)> = worst(0, n - 1).into_iter().collect();
+    while kept < max {
+        let Some(at) = spans.iter().enumerate().max_by(|x, y| x.1.3.total_cmp(&y.1.3)).map(|(i, _)| i) else { break };
+        let (lo, hi, m, d) = spans.swap_remove(at);
+        if d <= 0.0 {
+            // What is left lies on its lines.
+            break;
+        }
+        keep[m] = true;
+        kept += 1;
+        spans.extend(worst(lo, m));
+        spans.extend(worst(m, hi));
+    }
+    stops.into_iter().zip(keep).filter_map(|(s, k)| k.then_some(s)).collect()
 }
 
 /// The opacity of sorted stops at ascending positions: [`photocraft_algo::paint::sample_stops`]'s

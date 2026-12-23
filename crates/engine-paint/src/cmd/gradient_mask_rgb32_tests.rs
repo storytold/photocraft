@@ -283,3 +283,14 @@ fn a_short_segment_of_a_long_drag_keeps_the_smooth_curve() {
         assert!(row[149] <= TOL && row[451] >= 1.0 - TOL, "{depth} bit: the ends moved");
     }
 }
+
+/// Hundreds of colour stops are thinned for the rasterizer; a hard step among them stays hard.
+#[test]
+fn a_hard_step_among_hundreds_of_stops_stays_hard() {
+    let mut stops: Vec<Value> = (0..=300).map(|i| json!([i as f32 / 600.0, "#000000"])).collect();
+    stops.extend((300..=600).map(|i| json!([i as f32 / 600.0, "#ffffff"])));
+    for depth in [16, 32] {
+        let row = drag(depth, None, json!({"stops": stops, "method": "smooth"}));
+        assert!(row[..298].iter().all(|v| *v <= TOL) && row[303..].iter().all(|v| *v >= 1.0 - TOL), "{depth} bit: the step is not hard");
+    }
+}
