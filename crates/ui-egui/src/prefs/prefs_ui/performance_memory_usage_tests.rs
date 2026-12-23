@@ -142,10 +142,37 @@ fn without_a_known_memory_size_the_page_keeps_the_field_in_mb() {
     assert_eq!(h.state().get::<u32>(MEMORY_MB), Some(1024));
 }
 
+/// This machine's memory in MB, where the page shows a share of it.
+fn machine_mb() -> Option<u64> {
+    crate::gpu_canvas::physical_memory().map(|ram| ram >> 20).filter(|ram| *ram as f64 > super::MEMORY_LEAST_MB)
+}
+
+/// An amount between two percents stores the default's percent, so the reset changes no setting but still has to put the
+/// default's amount back.
+#[test]
+fn reset_section_shows_the_default_amount_again() {
+    let Some(ram) = machine_mb() else { return };
+    let mut h = window_tests::prefs_harness(&Arc::new(MemoryFiles::new()), "performance", egui::vec2(1600.0, 1000.0), |_| {});
+    let shown = |h: &Harness<'static, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::SpinButton, AMOUNT).accesskit_node().numeric_value().unwrap();
+    let default = shown(&h);
+    let typed = default + (ram / 200) as f64;
+    h.get_by_role_and_label(Role::SpinButton, AMOUNT).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(typed.to_string()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(shown(&h), typed);
+    h.get_by_role_and_label(Role::Button, "Reset Section").click();
+    h.run_steps(4);
+    assert_eq!(shown(&h), default);
+}
+
 /// Through the window: Apply stores the percent, and a window opened again shows that percent's amount.
 #[test]
 fn apply_stores_the_percent_and_a_reopened_window_shows_its_amount() {
-    let Some(ram) = crate::gpu_canvas::physical_memory().map(|ram| ram >> 20) else { return };
+    let Some(ram) = machine_mb() else { return };
     let mut h = window_tests::prefs_harness(&Arc::new(MemoryFiles::new()), "performance", egui::vec2(1600.0, 1000.0), |_| {});
     let shown = |h: &Harness<'static, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::SpinButton, AMOUNT).accesskit_node().numeric_value().unwrap();
     let fifty_and_a_bit = ram / 2 + ram / 200;

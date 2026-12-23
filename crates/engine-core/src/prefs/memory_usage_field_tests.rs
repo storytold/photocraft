@@ -11,6 +11,11 @@ fn performance(value: serde_json::Value) -> Performance {
     serde_json::from_value(value).unwrap()
 }
 
+/// `bytes` as a budget on this build: 32-bit targets saturate.
+fn budget(bytes: u64) -> usize {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
 /// The machine's memory, where this system reports it.
 fn ram() -> Option<u64> {
     crate::memory::physical_memory().filter(|&ram| ram > 0)
@@ -19,10 +24,9 @@ fn ram() -> Option<u64> {
 #[test]
 fn a_new_install_uses_seventy_percent_of_any_machine() {
     let p = Performance::default();
-    // 70 % of 8 GB and of 128 GB, to the MB: a fixed amount would stop fitting one of them.
-    assert_eq!(p.history_budget_for(Some(8 * GIB)) >> 20, 5734);
-    #[cfg(target_pointer_width = "64")]
-    assert_eq!(p.history_budget_for(Some(128 * GIB)) >> 20, 91750);
+    // 70 % of 8 GB and of 128 GB: a fixed amount would stop fitting one of them.
+    assert_eq!(p.history_budget_for(Some(8 * GIB)), budget(6_012_954_150));
+    assert_eq!(p.history_budget_for(Some(128 * GIB)), budget(96_207_267_380));
 }
 
 #[test]
@@ -38,7 +42,7 @@ fn an_older_limit_in_mb_becomes_the_nearest_percent() {
         let mut p = performance(saved.clone());
         p.adopt_memory_percent(Some(ram));
         assert_eq!(p.memory_usage_percent, Some(percent), "{saved}");
-        assert_eq!(p.history_budget_for(Some(ram)) as u64, ram / 100 * u64::from(percent), "{saved}: the percent is the only limit left");
+        assert_eq!(p.history_budget_for(Some(ram)), budget(ram / 100 * u64::from(percent)), "{saved}: the percent is the only limit left");
     }
 }
 
@@ -55,7 +59,8 @@ fn without_a_known_memory_size_the_limit_in_mb_stays() {
 #[test]
 fn loading_an_older_file_keeps_its_limit() {
     let Some(ram) = ram() else { return };
-    let mb = u32::try_from((ram >> 20) / 4).unwrap();
+    // Odd, so never the 8192 MB that every older file holds as its default.
+    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
     let mut s = crate::session();
     s.load_prefs_json(&json!({"performance": {"memoryUsageMb": mb}}).to_string()).unwrap();
     assert_eq!(s.prefs().performance.memory_usage_percent, Some(25));
@@ -72,7 +77,7 @@ fn the_last_of_the_two_keys_set_is_the_limit() {
     p.set("performance.memoryUsageMb", json!((ram >> 20) / 4)).unwrap();
     assert_eq!(p.performance.memory_usage_percent, Some(25), "older clients set MB");
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
-    let share = |percent: u64| usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX);
+    let share = |percent: u64| budget(ram / 100 * percent);
     assert_eq!(p.performance.history_budget_bytes(), share(80), "no MB limit stays behind");
     p.set("performance.memoryUsagePercent", json!(100)).unwrap();
     assert_eq!(p.performance.history_budget_bytes(), share(100));

@@ -280,6 +280,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         false
     }
 
+    fn reset_page(&mut self, page: &str) {
+        if page == "performance" {
+            forget_memory_amount(&self.ctx);
+        }
+    }
+
     fn nested(&mut self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         self.advanced_gpu_dialog(ui, draft);
     }
@@ -1270,7 +1276,8 @@ fn memory_amount_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.memory-amount")
 }
 
-/// Forgets the typed amount of Let PhotoCraft Use: a newly opened window shows the amount of the stored percent.
+/// Forgets the typed amount of Let PhotoCraft Use: a newly opened window, or a reset page, shows the amount of its
+/// percent.
 pub(super) fn forget_memory_amount(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove_temp::<MemoryAmount>(memory_amount_id()));
 }
