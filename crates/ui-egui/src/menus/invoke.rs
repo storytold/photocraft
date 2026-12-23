@@ -1119,6 +1119,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             // finds a layer given by its old name. Params the engine refuses leave the edit open.
             if params.is_object()
                 && let Ok(layer) = photocraft_engine::commands::layer_param(&app.session, &params)
+                && app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|target| matches!(target.content, photocraft_doc::LayerContent::Text(_)))
             {
                 params["layer"] = json!(layer.0);
                 crate::type_tool::commit(app);
