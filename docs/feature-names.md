@@ -44,6 +44,12 @@ program that acts for the person. Several unrelated editors and development tool
 mode that runs such a program "Agent" or "Agent panel" in this descriptive sense. No register search
 was run for this single common word. This is a naming record, not a legal determination.
 
+## Clarity and dehaze (layer.newAdjustmentLayer.clarityDehaze)
+
+Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its Properties rows (Clarity, Dehaze) use plain descriptive words for local contrast and for removing haze. RAW Develop's Effects already names the same two controls so.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Grain (layer.newAdjustmentLayer.grain)
 
 Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
