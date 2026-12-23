@@ -243,6 +243,10 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(&doc, id, row);
     match event {
         LayersEvent::Select(select) => {
+            // Before the select, so a click on a mask thumbnail targets its mask from the composite.
+            if click_targets_composite(st, &select.change) {
+                actions.push(("channel.target".into(), json!({"channel": "composite"})));
+            }
             match &select.row {
                 Some(LayerRowKey::Filters(id, row)) => {
                     let index = row.and_then(|r| filter_index(id, r));
@@ -470,6 +474,28 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
     if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
         let mask = if v.filter { "filter" } else { "layer" };
         actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
+    }
+}
+
+/// Whether a click that makes this selection takes the target off a single colour or alpha channel, so the next edit
+/// reaches the whole layer (#29031). The same selection again leaves an alpha channel, but keeps a colour channel.
+/// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured).
+fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    if st.doc.quick_mask.is_some() || st.doc.mode == photocraft_color::ColorMode::Multichannel {
+        return false;
+    }
+    let alpha = match st.channel_view.target {
+        ChannelTarget::Alpha(_) => true,
+        ChannelTarget::Color(_) => false,
+        _ => return false,
+    };
+    let selected = st.selected_layers();
+    match change {
+        SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.as_slice() != selected,
+        // Ctrl+click on the only selected layer leaves it selected.
+        SelectionChange::Toggle(id) => alpha || selected != [*id],
+        _ => false,
     }
 }
 
