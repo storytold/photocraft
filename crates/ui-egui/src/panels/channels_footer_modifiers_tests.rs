@@ -123,7 +123,8 @@ fn ok_after_another_document_became_active_saves_nothing_there() {
     let session = &mut h.state_mut().session;
     session.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
     session.execute("select.all", json!({})).unwrap();
-    let _ = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    let confirmed = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    assert!(confirmed.is_err(), "OK is refused, not silently dropped");
     h.run_steps(2);
     assert_eq!(channels(&h), 0, "the other document gets no channel");
 }
