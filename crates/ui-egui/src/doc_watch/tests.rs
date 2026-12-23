@@ -36,6 +36,7 @@ fn app() -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.session.edit_prefs(|p| p.general.auto_update_open_documents = true);
     app.doc_watch.inline();
     app.open_path(&file).unwrap();
     frames(&mut app);
@@ -190,6 +191,7 @@ fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String, Authority
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.session.edit_prefs(|p| p.general.auto_update_open_documents = true);
     app.doc_watch.inline();
     let ctx = app.ctx().clone();
     let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": "art.png"}));
@@ -280,6 +282,37 @@ fn a_document_automation_opened_and_saved_elsewhere_is_not_reloaded_from_its_old
     frames(&mut app);
     assert_eq!(width(&app), 16, "neither the old file's bytes nor the new file's are read");
     assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
+}
+
+// Saved under another spelling of its own path, a document automation opened is still that file.
+#[test]
+fn a_document_automation_opened_and_saved_under_another_spelling_is_still_watched() {
+    let (mut app, dir, _file, authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let spelled = dir.path().join("sub").join("..").join("art.png").to_string_lossy().into_owned();
+    app.session.active_mut().unwrap().path = Some(spelled.clone());
+    app.remember_stamp(doc, &spelled);
+    app.automation_document_saved(doc);
+    frames(&mut app);
+    *authority.borrow_mut() = Ok(png(40, 12));
+    write_elsewhere(&spelled, &png(40, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
+}
+
+// Another app writes the file between PhotoCraft's save and the read that takes the saved bytes:
+// that version is a change, not the document's own.
+#[test]
+fn a_version_written_right_after_a_save_of_a_document_automation_opened_is_a_change() {
+    let (mut app, _dir, file, authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    app.remember_stamp(doc, &file);
+    *authority.borrow_mut() = Ok(png(40, 12));
+    write_elsewhere(&file, &png(40, 12));
+    app.automation_document_saved(doc);
+    frames(&mut app);
+    assert_eq!(width(&app), 40, "the other app's version is shown");
 }
 
 // A path the agent gave in full is treated the same: the open hands no version of the file to

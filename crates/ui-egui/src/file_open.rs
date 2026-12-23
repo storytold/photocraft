@@ -335,7 +335,9 @@ impl PhotocraftApp {
         {
             st.path = Some(path.to_string());
             let doc = st.doc.id;
-            self.remember_stamp(doc, path);
+            self.record_disk_stamp(doc, path);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.doc_watch.opened(doc, path);
         }
         if let Some(recent) = recent {
             self.push_recent(recent);
@@ -364,6 +366,7 @@ impl PhotocraftApp {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
+        self.doc_watch.reading(path);
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
         // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -1156,6 +1159,8 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
 #[cfg(test)]

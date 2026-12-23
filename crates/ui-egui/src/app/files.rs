@@ -916,12 +916,17 @@ impl PhotocraftApp {
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        self.record_disk_stamp(doc, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.known_now(doc, path);
+    }
+
+    /// The part of [`Self::remember_stamp`] that File › Save's "changed on disk" question reads.
+    pub(crate) fn record_disk_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
         match self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)) {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.doc_watch.known_now(doc, path);
     }
 
     /// The recorded size of the document's local file after its last open or save.
