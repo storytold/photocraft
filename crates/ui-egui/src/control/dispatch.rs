@@ -1902,6 +1902,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
+            // Read through the automation read authority: nothing of the open reads its file's
+            // contents from the path, and a later version of the file is read through it too.
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(true);
             app.opened_from_listed(path, recent.as_deref());
             // The file the tab writes back to, by where it is: a root-relative request path names a
             // file in the working directory to File › Save and to the comparison of files (#21863).
@@ -1927,6 +1931,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
                     app.disk_stamps.remove(&doc);
                 }
                 None => {}
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
+                app.doc_watch.opened_by_automation(doc, path, &own, &bytes);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

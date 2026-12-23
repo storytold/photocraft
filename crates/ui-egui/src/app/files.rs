@@ -836,6 +836,8 @@ impl PhotocraftApp {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -907,6 +909,8 @@ impl PhotocraftApp {
         let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
         if let Some(own) = own {
             self.remember_stamp(doc, &own);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.automation_document_saved(doc);
         }
     }
 
@@ -916,6 +920,8 @@ impl PhotocraftApp {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.known_now(doc, path);
     }
 
     /// The recorded size of the document's local file after its last open or save.
