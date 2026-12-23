@@ -1,0 +1,144 @@
+//! A theme picked in Preferences shows in the whole app before it is saved, and Cancel takes it back (#25942).
+
+use egui::{Color32, Key, Shape, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+
+use super::*;
+use crate::prefs_ui::tests::{app_with_store, prefs_harness};
+use crate::theme::{AppTheme, Tokens};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// Preferences open on Interface over a dark app whose light theme is not the one the tests pick.
+fn window() -> H {
+    let (_, files) = app_with_store();
+    let h = prefs_harness(&files, "interface", vec2(1400.0, 1000.0), |app| {
+        let values = json!({"interface.language": "en", "interface.appearanceMode": "dark", "interface.lightTheme": "craft.classic"});
+        app.run("prefs.set", json!({"values": values})).unwrap();
+    });
+    assert_shows(&h, &AppTheme::pro_medium());
+    h
+}
+
+fn preferences() -> DialogId {
+    dialog_id("photocraft.preferences")
+}
+
+fn assert_shows(h: &H, theme: &AppTheme) {
+    assert_eq!(h.state().ui.theme, *theme);
+    assert_eq!(Tokens::get(&h.ctx), theme.tokens());
+}
+
+/// The colours of the big opaque rectangles of the last frame: the app's areas and the dialog's own ground.
+fn grounds(h: &H) -> Vec<Color32> {
+    fn collect(shape: &Shape, out: &mut Vec<Color32>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, out)),
+            Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.width() > 400.0 && rect.rect.height() > 20.0 => out.push(rect.fill),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|shape| collect(&shape.shape, &mut out));
+    out
+}
+
+#[test]
+fn a_clicked_theme_repaints_app_and_dialog_together_and_cancel_restores_it() {
+    let mut h = window();
+    let saved = h.state().session.prefs().interface.clone();
+    let revision = h.state().session.prefs.rev();
+    let dark = grounds(&h);
+    assert!(dark.len() > 1, "the app and the dialog paint their grounds: {dark:?}");
+    for escape in [false, true] {
+        h.get_by_label("Pro Light Gray").click();
+        // No frame mixes the two themes: every ground is an old one until every ground is a new one.
+        for _ in 0..6 {
+            h.step();
+            let now = grounds(&h);
+            let old = now.iter().filter(|color| dark.contains(color)).count();
+            assert!(old == 0 || old == now.len(), "{old} of {} grounds kept the old theme: {now:?}", now.len());
+        }
+        assert_shows(&h, &AppTheme::pro_light());
+        assert!(grounds(&h).iter().all(|color| !dark.contains(color)));
+        assert_eq!(h.state().session.prefs().interface, saved, "a preview saves nothing");
+        if escape {
+            h.key_press(Key::Escape);
+        } else {
+            crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+        }
+        h.run_steps(3);
+        assert!(!window_open(h.state()));
+        assert_shows(&h, &AppTheme::pro_medium());
+        assert_eq!(h.state().session.prefs.rev(), revision, "Cancel writes nothing");
+        open_preferences(h.state_mut(), "interface");
+        h.run_steps(4);
+    }
+}
+
+#[test]
+fn the_mode_previews_and_apply_and_ok_keep_what_shows() {
+    let mut h = window();
+    assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    assert_eq!(h.state().session.prefs().interface.appearance_mode, AppearanceMode::Light);
+
+    assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text("craft.adwaita".into())));
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::adwaita());
+    crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    assert_shows(&h, &AppTheme::adwaita());
+    h.run_steps(3);
+    assert_shows(&h, &AppTheme::adwaita());
+    assert_eq!(h.state().session.prefs().interface.light_theme, "craft.adwaita");
+}
+
+/// #11120: the preview covers only what was picked in the window.
+#[test]
+fn a_theme_change_from_elsewhere_shows_at_once_and_survives_an_unrelated_apply() {
+    let mut h = window();
+    let ctx = h.ctx.clone();
+    let studio = AppTheme::studio();
+    assert_eq!(h.state_mut().pick_theme(&ctx, studio.id(), true), None);
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_shows(&h, &studio);
+    h.run_steps(2);
+    assert!(set_draft(h.state_mut(), "interface.showMenuColors", PrefValue::Bool(false)));
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &studio);
+    assert_eq!(h.state().session.prefs().interface.dark_theme, studio.id().as_str());
+    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &studio);
+}
+
+/// An installed theme no app uses yet is in the suite's library but not loaded.
+#[test]
+fn an_installed_theme_previews_before_the_suite_loads_it() {
+    use craft::theme_store::Op;
+    use craft::theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
+    let mut h = window();
+    h.state().framework.suite().watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
+    h.run_steps(3);
+    assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(SAMPLE_THEME_ID.into())));
+    h.run_steps(2);
+    assert_eq!(h.state().ui.theme.id().as_str(), SAMPLE_THEME_ID);
+    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::pro_medium());
+
+    open_preferences(h.state_mut(), "interface");
+    assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(SAMPLE_THEME_ID.into())));
+    crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    for _ in 0..4 {
+        h.step();
+        assert_eq!(h.state().ui.theme.id().as_str(), SAMPLE_THEME_ID, "the saved theme stays on screen while the suite loads it");
+    }
+}

@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
+use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, Interface, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -342,6 +342,44 @@ pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<Transpare
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
+/// The appearance mode and themes picked in the open Preferences window and not saved yet; `None` for one not edited.
+pub(super) struct ThemePreview {
+    mode: Option<AppearanceMode>,
+    light: Option<String>,
+    dark: Option<String>,
+}
+
+impl ThemePreview {
+    /// `saved` with the picks over it. What was not picked stays the saved value, so a theme change made elsewhere
+    /// while the window is open shows at once, also before the window's document has followed it (#11120).
+    pub(super) fn over(self, saved: &Interface) -> Interface {
+        let mut shown = saved.clone();
+        if let Some(mode) = self.mode {
+            shown.appearance_mode = mode;
+        }
+        if let Some(light) = self.light {
+            shown.light_theme = light;
+        }
+        if let Some(dark) = self.dark {
+            shown.dark_theme = dark;
+        }
+        shown
+    }
+}
+
+/// The theme picks of the open Preferences window, which the whole app shows until OK, Apply or Cancel (#25942).
+/// `None` when it is closed.
+pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
+    let doc = app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?;
+    let (draft, saved) = (doc.draft(), doc.saved().interface());
+    // Key by key: a draft value another row holds and the settings can't take does not stop the preview.
+    Some(ThemePreview {
+        mode: draft.get("interface.appearanceMode").filter(|mode| *mode != saved.appearance_mode),
+        light: draft.get("interface.lightTheme").filter(|light| *light != saved.light_theme),
+        dark: draft.get("interface.darkTheme").filter(|dark| *dark != saved.dark_theme),
+    })
+}
+
 /// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
@@ -499,7 +537,10 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
+    let was_open = window_open(app);
+    let answer = app.framework.dialogs.take::<PrefsDialog>();
+    let follow_theme = was_open || answer.is_some();
+    let (mut batches, mut range_alert) = match answer {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),
     };
@@ -576,6 +617,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 app.ui.status_error = true;
             }
         }
+    }
+    // A theme picked in the window shows from the next frame on, menu bar to dialog alike, and Cancel puts the saved
+    // one back (#25942). Here, after the edits are written, so OK goes from the preview to the same saved theme.
+    if follow_theme {
+        super::sync_appearance(app, ctx);
     }
 }
 
@@ -695,6 +741,10 @@ mod grid_live_preview_tests;
 #[cfg(test)]
 #[path = "transparency_live_preview_tests.rs"]
 mod transparency_live_preview_tests;
+
+#[cfg(test)]
+#[path = "theme_live_preview_tests.rs"]
+mod theme_live_preview_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {

@@ -665,7 +665,8 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // An installed theme Preferences only previews is in the library but not loaded: `preview` has it too.
+        let Some(def) = self.suite.preview(id) else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::{AppearanceMode, Color32, PhotocraftApp, json, prefs};
 use crate::theme::AppTheme;
 use craft::menu::{Node, ThemeChoice, ThemeLabels, ThemeMenu};
@@ -231,27 +233,40 @@ pub(super) fn sync_tooltips(app: &PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Shows the theme the saved appearance mode and slots select, without changing them, when it
-/// isn't the one on screen. Runs every frame, so it only compares the slot's id and the mode; a
-/// slot the suite can't resolve, shown as the mode's default, resolves again only when
+/// The Interface settings the theme on screen follows: the saved ones, with the mode and themes picked in the open
+/// Preferences window over them, which show before OK or Apply saves them and are gone after Cancel (#25942).
+fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
+    let saved = &app.session.prefs().interface;
+    match super::dialogs::theme_preview(app) {
+        Some(preview) => Cow::Owned(preview.over(saved)),
+        None => Cow::Borrowed(saved),
+    }
+}
+
+/// Shows the theme the saved appearance mode and slots select, or the open Preferences window's
+/// pick over them ([`shown_interface`]), without changing them, when it isn't the one on screen.
+/// Runs every frame, so it only compares the slot's id and the mode; a slot the suite can't
+/// resolve, shown as the mode's default, resolves again only when
 /// `Framework::sync_theme` reports a change.
 pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A restored or embedding-supplied pin must not suppress native appearance events.
     ctx.set_theme(egui::ThemePreference::System);
     // The native service also covers Wayland sessions where winit has no system theme.
-    let (slot, dark) = selected_slot(&app.session.prefs().interface, system_theme(app, ctx));
+    let interface = shown_interface(app);
+    let (slot, dark) = selected_slot(&interface, system_theme(app, ctx));
     let shown = &app.ui.theme;
     if dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown)) {
         return;
     }
+    drop(interface);
     show_selected_theme(app, ctx);
 }
 
-/// Resolves the theme the saved appearance mode and slots select and shows it when it differs
+/// Resolves the theme the appearance mode and slots select ([`shown_interface`]) and shows it when it differs
 /// from the one on screen: also after the suite moved (`Framework::sync_theme`), when a library
 /// theme's definition may have changed under the same id.
 pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (id, dark) = selected_theme(&app.session.prefs().interface, system_theme(app, ctx));
+    let (id, dark) = selected_theme(&shown_interface(app), system_theme(app, ctx));
     // A library theme the suite is loading: the current look stays until the suite's read shows it.
     if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) {
         return;
@@ -259,6 +274,7 @@ pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) 
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
+        ctx.request_repaint();
     }
 }
 
