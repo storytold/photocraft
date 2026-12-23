@@ -741,6 +741,14 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// Marks `window` when a tool `sampled` in it and it is drawn inside the main window: it has no focus of its own to
+/// gain there, so its sample is noted here (#20144).
+fn mark_embedded_sample(ctx: &egui::Context, window: u64, viewport: egui::ViewportId, sampled: bool) {
+    if sampled && viewport == egui::ViewportId::ROOT {
+        ctx.data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window, viewport }));
+    }
+}
+
 /// Drops the mark of a sample in a window drawn inside the main window ([`DeferredActivation`]) once it no longer
 /// holds: the window came to the front, or a press landed outside it (`pressed_window` is the window pressed in this
 /// pass). No focus change tells either there, as it does for an OS window (#20144).
@@ -1107,15 +1115,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 return_facts.other_focused |= output.focused;
             }
         }
-        // A window drawn inside the main window has no focus of its own to gain, so its sample is noted here (#20144).
         // The active document's own window needs no mark.
-        if sampling_press && sampling_viewport == egui::ViewportId::ROOT && app.session.active_index() != Some(doc) {
-            ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
-        }
+        mark_embedded_sample(ui.ctx(), id, sampling_viewport, sampling_press && app.session.active_index() != Some(doc));
         // The whole window, with the title row it has there above its body.
-        if press_on(ui.ctx(), layer, output.response.rect) {
-            pressed_window = Some(id);
-        }
+        pressed_window = press_on(ui.ctx(), layer, output.response.rect).then_some(id).or(pressed_window);
         shown_by_window.push((key, output.response.id));
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
