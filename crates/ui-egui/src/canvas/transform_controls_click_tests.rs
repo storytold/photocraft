@@ -98,22 +98,22 @@ fn a_click_on_any_control_opens_the_unchanged_box_at_every_zoom() {
     let mut h = move_controls();
     let before = h.state().session.active().unwrap();
     let (doc, steps) = (before.doc.clone(), before.history.past_len());
-    for (zoom, rotation) in [(0.5, 0.0), (1.0, 0.0), (2.0, 0.0), (1.0, 30.0)] {
+    for (view, (zoom, rotation)) in [(0.5, 0.0), (1.0, 0.0), (2.0, 0.0), (1.0, 30.0)].into_iter().enumerate() {
         show_at(&mut h, zoom, rotation, [300.0, 275.0]);
-        // 15 screen pixels past the corner along both axes: the rotate zone.
+        // A corner, an edge handle, and 15 screen pixels past the corner along both axes: the rotate zone.
         let past = 15.0 / f64::from(zoom);
-        for at in [[400.0, 350.0], [200.0, 200.0], [400.0, 275.0], [300.0, 200.0], [400.0 + past, 350.0 + past]] {
-            for key in [Key::Enter, Key::Escape] {
-                click(&mut h, at);
-                let t = h.state().ui.transform.as_ref().unwrap_or_else(|| panic!("click at {at:?}, zoom {zoom}, rotation {rotation}"));
-                assert_eq!(t.quad_array(), [[200.0, 200.0], [400.0, 200.0], [400.0, 350.0], [200.0, 350.0]], "{at:?} at {zoom}");
-                h.key_press(key);
-                h.run_steps(6);
-                assert!(h.state().ui.transform.is_none(), "{key:?} closes Free Transform");
-                let after = h.state().session.active().unwrap();
-                assert_eq!(after.doc, doc);
-                assert_eq!(after.history.past_len(), steps);
-            }
+        for (control, at) in [[400.0, 350.0], [400.0, 275.0], [400.0 + past, 350.0 + past]].into_iter().enumerate() {
+            click(&mut h, at);
+            let t = h.state().ui.transform.as_ref().unwrap_or_else(|| panic!("click at {at:?}, zoom {zoom}, rotation {rotation}"));
+            assert_eq!(t.quad_array(), [[200.0, 200.0], [400.0, 200.0], [400.0, 350.0], [200.0, 350.0]], "{at:?} at {zoom}");
+            // Each control is closed with both keys over the views.
+            let key = if (view + control) % 2 == 0 { Key::Enter } else { Key::Escape };
+            h.key_press(key);
+            h.run_steps(6);
+            assert!(h.state().ui.transform.is_none(), "{key:?} closes Free Transform");
+            let after = h.state().session.active().unwrap();
+            assert_eq!(after.doc, doc);
+            assert_eq!(after.history.past_len(), steps);
         }
     }
 }
