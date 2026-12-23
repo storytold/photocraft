@@ -96,6 +96,32 @@ fn a_smart_objects_warp_is_converted_in_one_step() {
 }
 
 #[test]
+fn an_unevenly_scaled_smart_object_converts_as_warp_mode_does() {
+    let mut s = warped_smart_object();
+    s.edit("squash", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.transform = photocraft_geom::Affine { m: [1.5, 0.0, 0.0, 0.5, 0.0, 0.0] }.mul(&sm.transform);
+        Ok(())
+    })
+    .unwrap();
+    let shown = |s: &Session| {
+        let st = s.active().unwrap();
+        smart_warp_doc_space(st.doc.layer(st.active_layer.unwrap()).unwrap()).unwrap()
+    };
+    let at = shown(&s).mesh.unwrap().points[24];
+    s.execute(ID, json!({"at": at})).unwrap();
+    let corner = shown(&s);
+    let in_warp_mode = run(&mut s, ID, &corner, at);
+    s.execute(ID, json!({"at": at})).unwrap();
+    let points = |w: Warp| w.mesh.unwrap().points;
+    let (got, want) = (points(shown(&s)), points(in_warp_mode));
+    assert_ne!(want, points(corner), "the handles line up");
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g[0] - w[0]).hypot(g[1] - w[1]) < 1e-6, "{g:?} is not where Warp mode puts it, {w:?}");
+    }
+}
+
+#[test]
 fn a_locked_smart_object_keeps_its_warp() {
     let mut s = warped_smart_object();
     s.execute("layer.lockLayers", json!({"position": true})).unwrap();

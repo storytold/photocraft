@@ -778,6 +778,25 @@ fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, pixels: Pix
     })
 }
 
+/// `w` with split point `index` converted as it is seen through the placement `t`, so a stored warp's handles line up
+/// where Warp mode puts them: an uneven scale, a skew or a perspective does not keep the lengths the alignment measures.
+/// Points it leaves in place keep their stored values.
+fn converted_as_placed(w: &Warp, index: usize, t: &Homography) -> Option<Warp> {
+    let stored = w.mesh.as_ref()?;
+    let placed = stored.map_points(|p| hom_apply(t, p));
+    let mut out = Warp { mesh: Some(placed.clone()), ..w.clone() }.with_converted_anchor(index)?;
+    let mesh = out.mesh.as_mut()?;
+    if *mesh == placed {
+        mesh.points.clone_from(&stored.points);
+    } else {
+        let inv = t.inverse()?;
+        for (point, (was, kept)) in mesh.points.iter_mut().zip(placed.points.iter().zip(&stored.points)) {
+            *point = if *point == *was { *kept } else { hom_apply(&inv, *point) };
+        }
+    }
+    mesh.is_valid().then_some(out)
+}
+
 /// Edit › Transform › Convert Warp Anchor Point: switches a split point of the mesh between smooth and corner
 /// ([`Warp::with_converted_anchor`]).
 fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
@@ -810,7 +829,8 @@ fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
         (0..mesh.points.len()).filter(|&i| mesh.is_split_point(i)).min_by(|&a, &b| far(a).total_cmp(&far(b)))
     };
     let index = at.map_or(picked, nearest);
-    let (index, out) = index.and_then(|i| Some((i, w.with_converted_anchor(i)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
+    let (index, out) =
+        index.and_then(|i| Some((i, converted_as_placed(&w, i, &t)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
     if let Some(id) = stored {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let locks = doc.effective_locks(id);
