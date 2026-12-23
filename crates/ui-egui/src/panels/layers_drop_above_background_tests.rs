@@ -38,6 +38,7 @@ fn panel(rows: Rows) -> H {
             s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 4})).unwrap();
         }
         Rows::SmartFilters => {
+            s.execute("edit.fill", json!({"color": "#806040"})).unwrap();
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
             s.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
         }
