@@ -98,12 +98,13 @@ fn a_preset_shows_its_bend_handle_and_no_corners() {
     assert!(square_at(&h, at), "the bend handle is drawn");
     assert!(!of_arc.iter().any(|&corner| square_at(&h, corner)), "and no corner");
 
-    // Just outside the top right corner, where only the corner could take the press.
-    let corner = of_arc[1];
-    let view = active_view(h.state()).unwrap();
-    let beside = view.to_doc(view.to_screen(corner) + egui::vec2(3.0, -3.0));
-    drag_from(&mut h, beside, egui::vec2(30.0, -30.0));
-    assert_eq!(session_warp(h.state()).warp, w, "a drag from the corner changes nothing");
+    // Just outside the top right corner, and just inside, where the surface is under it.
+    for off in [egui::vec2(3.0, -3.0), egui::vec2(-4.0, 0.0)] {
+        let view = active_view(h.state()).unwrap();
+        let beside = view.to_doc(view.to_screen(of_arc[1]) + off);
+        drag_from(&mut h, beside, egui::vec2(30.0, -30.0));
+        assert_eq!(session_warp(h.state()).warp, w, "a drag from the corner changes nothing: {off:?}");
+    }
 
     set_warp(h.state_mut(), Warp::none(w.bounds));
     h.run_steps(3);
