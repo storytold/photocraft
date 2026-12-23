@@ -620,6 +620,21 @@ fn hidden_and_clipped_layers_in_a_group_only_follow_it() {
     assert_eq!(copy(&mut s, &[group], true)["offset"], json!(BOTH));
 }
 
+/// #28931: a fill or adjustment base has no pixels of its own, so the layer clipped to it places the group.
+#[test]
+fn a_layer_clipped_to_a_fill_or_adjustment_base_places_the_group() {
+    use photocraft_doc::{Adjustment, Fill, LayerContent};
+    let bases = [LayerContent::Adjustment(Adjustment::Invert), LayerContent::Fill(Fill::Solid(photocraft_color::Color::rgb(0.0, 1.0, 0.0)))];
+    for base in bases {
+        for (visible, offset) in [(true, [60, -170]), (false, [0, 0])] {
+            let (mut s, group, p, x) = group_of_two((300, 200), (20, 200));
+            change(&mut s, p, |l| (l.content, l.visible) = (base.clone(), visible));
+            change(&mut s, x, |l| l.clipped = true);
+            assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "{base:?}, visible {visible}");
+        }
+    }
+}
+
 /// A smart object counts like the pixels it shows.
 #[test]
 fn a_smart_object_in_a_group_counts() {

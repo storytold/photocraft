@@ -449,13 +449,16 @@ fn counts_for_placement(layer: &Layer) -> bool {
 }
 
 /// A group's children, each with whether it can help decide where the group lands (#27850): a hidden layer, or one
-/// clipped to a layer below it, only follows. The lowest layer has nothing to clip to and counts either way.
+/// clipped to a layer below it, only follows. The lowest layer has nothing to clip to and counts either way, and so
+/// does a layer clipped to a visible fill or adjustment layer, which shows its own pixels, as in [`shown_children`].
 fn placed_children(children: &[Layer]) -> impl Iterator<Item = (&Layer, bool)> {
-    let mut base = false;
+    let mut base: Option<&Layer> = None;
     children.iter().map(move |c| {
-        let clipped = c.clipped && base;
-        base |= !c.clipped;
-        (c, c.visible && !clipped)
+        let follows = base.filter(|_| c.clipped).is_some_and(|b| !(b.visible && matches!(b.content, LayerContent::Fill(_) | LayerContent::Adjustment(_))));
+        if !c.clipped {
+            base = Some(c);
+        }
+        (c, c.visible && !follows)
     })
 }
 
