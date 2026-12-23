@@ -49,6 +49,9 @@ pub struct SessionWarp {
     /// The session edits a smart object's stored warp over its unwarped source, so a flat warp removes the stored one:
     /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
     pub replaces_stored: bool,
+    /// The stored warp opened flat in the document but is not flat over the source (an upright grid on a flipped
+    /// object). As opened it is untouched; an edit that asks for a flat warp, such as Reset, replaces it.
+    pub flat_over_stored: bool,
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
@@ -61,7 +64,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, replaces_stored: false, entered_from: None }
+        Self { warp, mesh, on_type, stored: false, replaces_stored: false, flat_over_stored: false, entered_from: None }
     }
 }
 
@@ -213,6 +216,7 @@ impl FreeTransform {
             warp.warp != opening.warp.warp
                 || warp.mesh != opening.warp.mesh
                 || warp.on_type != opening.warp.on_type
+                || (warp.flat_over_stored && warp.replaces_stored)
                 || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
                 || {
                     let r = self.session.rect();

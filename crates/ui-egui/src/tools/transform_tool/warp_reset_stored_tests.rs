@@ -108,6 +108,47 @@ fn reset_under_a_placement_removes_only_the_warp() {
     }
 }
 
+/// A stored warp whose grid is upright in the document, but not over its flipped source, opens flat. Left alone, or
+/// after a drag that ends where it began, it stays; Reset removes it.
+#[test]
+fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
+    use craft::behavior::{EditEvent, EditEvents, GestureId};
+
+    let ctx = egui::Context::default();
+    let flip = json!({"scaleX": -100, "reference": [32, 32]});
+    let mut plain = warped(arc());
+    plain.run("edit.undo", json!({})).unwrap();
+    plain.run("edit.transform", flip.clone()).unwrap();
+
+    let mut app = warped(arc());
+    app.run("edit.transform", flip).unwrap();
+    begin_warp(&mut app, &ctx).unwrap();
+    let b = session_warp(&app).bounds;
+    cancel(&mut app);
+    app.run("edit.transform.warp", json!({"warp": Warp::custom(BezierMesh::identity(b, 1, 1), b), "rect": b})).unwrap();
+    let kept = stored(&app).expect("a warp is stored");
+    assert!(!kept.is_identity(), "not flat over the source");
+    let before = steps(&app);
+
+    begin_warp(&mut app, &ctx).unwrap();
+    assert!(session_warp(&app).is_identity(), "flat in the document");
+    let opened = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
+    let mut dragged = opened.clone();
+    dragged.points[0].x -= 4.0;
+    for mesh in [dragged, opened] {
+        super::super::warp::grid_edit(&mut app, &EditEvents::from(EditEvent::update(GestureId::new(1), mesh)), false);
+    }
+    commit(&mut app);
+    assert_eq!((stored(&app), steps(&app)), (Some(kept), before), "nothing was edited");
+
+    begin_warp(&mut app, &ctx).unwrap();
+    reset_warp(&mut app);
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.warp_differs_from_opening()), "Reset is an unsaved change");
+    commit(&mut app);
+    assert!(stored(&app).is_none(), "no warp is stored");
+    assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
+}
+
 /// Edits between entering Warp and going flat, and leaving Warp mode and coming back, don't lose that a warp is stored.
 #[test]
 fn a_flat_warp_after_other_edits_removes_it_too() {

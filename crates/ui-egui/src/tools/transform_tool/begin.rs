@@ -1012,11 +1012,13 @@ fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp) {
     }
 }
 
-/// A smart object's stored warp as the session edits it. One that is flat already has nothing for a flat warp to remove.
-fn stored_session_warp(warp: Warp) -> SessionWarp {
-    let flat = warp.is_identity();
-    let warp = SessionWarp::new(warp, false).stored();
-    if flat { warp } else { warp.replacing_stored() }
+/// A smart object's stored warp as the session edits it. One flat in the document opens untouched, and has something
+/// for a later flat warp to remove only when it is not flat over the source too.
+fn stored_session_warp(layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
+    let LayerContent::Smart(sm) = &layer.content else { return None };
+    let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
+    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_doc_space(layer)?, false).stored();
+    Some(if warp.warp.is_identity() { SessionWarp { flat_over_stored: !flat_over_source, ..warp } } else { warp.replacing_stored() })
 }
 
 /// Start (or switch an active Free Transform into) Warp mode.
@@ -1091,7 +1093,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(stored_session_warp));
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
@@ -1105,16 +1107,16 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         if let Some(pv) = app.transform_preview.as_mut() {
             swap_mode_texels(pv);
         }
-        report_warp(app, stored_session_warp(w.clone()));
+        report_warp(app, w.clone());
         return Ok(());
     }
     // The stored warp is edited only when the source can be previewed without it: the texels
     // the box opened with have the warp in them, and the mesh would warp them again.
     if untouched
         && let Some(w) = existing
-        && preview_without_smart_warp(app, ctx, w.bounds)
+        && preview_without_smart_warp(app, ctx, w.warp.bounds)
     {
-        report_warp(app, stored_session_warp(w));
+        report_warp(app, w);
         return Ok(());
     }
     let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
