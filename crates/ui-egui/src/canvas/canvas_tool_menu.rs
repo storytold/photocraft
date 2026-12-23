@@ -1173,9 +1173,9 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             return label;
         }
     }
-    // A selection over one shape layer (#27743). The Magic Wand's menu keeps its labels.
+    // The marquees' menu with a selection over one shape layer (#27743). The other selection tools keep their labels.
     if menu.has_selection
-        && menu.tool != Tool::MagicWand
+        && matches!(menu.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
         && matches!(command, "layer.new.layerViaCopy" | "layer.new.layerViaCut")
         && !several_layers_selected(app)
         && app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
@@ -3178,6 +3178,9 @@ mod star_canvas_menu_tests;
 
 #[cfg(test)]
 mod quick_selection_menu_tests;
+
+#[cfg(test)]
+mod shape_via_copy_label_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
