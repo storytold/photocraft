@@ -29,12 +29,21 @@ fn eyes_of(st: &DocState) -> (Vec<bool>, Vec<bool>, bool, Option<LayerMaskView>)
     (colors, others, v.quick_mask_hidden, v.layer_mask)
 }
 
-/// Whether the Quick Mask is what a pixel layer's tools paint on. Where Undo or Redo stop at such a state, the app gives up
-/// the layer mask targeted before; the reply tells it that a jump passed one.
-fn quick_mask_over_pixels(st: &DocState) -> bool {
-    st.doc.quick_mask.is_some()
-        && st.channel_view.target == channel_cmds::ChannelTarget::Composite
-        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+/// What this state makes of the thumbnails of the layer mask and of the vector mask: the target (`true`), not the target any
+/// more (`false`), or what they were (`None`). The app decides this where Undo and Redo stop, so the reply tells it for the
+/// states a jump passes. `had_quick_mask`: Quick Mask was on before, so it doesn't take over from the layer mask here.
+fn mask_targets(st: &DocState, had_quick_mask: bool) -> [Option<bool>; 2] {
+    use channel_cmds::ChannelTarget;
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return [Some(false); 2] };
+    let takes_over = st.doc.quick_mask.is_some() && !had_quick_mask && matches!(layer.content, photocraft_doc::LayerContent::Raster(_));
+    let [mask, vector] = match (crate::mask_view_cmds::current(st), st.channel_view.target) {
+        (Some(view), _) => [Some(!view.filter), Some(false)],
+        (None, ChannelTarget::LayerMask) => [Some(true), Some(false)],
+        (None, ChannelTarget::VectorMask) => [Some(false), Some(true)],
+        (None, ChannelTarget::Composite) if takes_over => [Some(false), None],
+        _ => [None; 2],
+    };
+    [if layer.mask.is_some() { mask } else { Some(false) }, if layer.vector_mask.is_some() { vector } else { Some(false) }]
 }
 
 fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
@@ -60,7 +69,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // current once: one revision, one damage rect for the canvas.
     let start = st.doc.clone();
     let mut doc = start.clone();
-    let (mut stepped, mut quick_mask) = (false, false);
+    let (mut stepped, mut masks) = (false, [None; 2]);
     let (eyes, channel) = (eyes_of(st), st.channel_view.target);
     let mut at = past;
     while at != target {
@@ -70,7 +79,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         let undoing = target < at;
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
         let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
-        let left = st.history.row_id(st.history.past_len());
+        let (left, had_quick_mask) = (st.history.row_id(st.history.past_len()), doc.quick_mask.is_some());
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
         // Save As changes file identity outside history, as Edit › Undo keeps it. Before the state passed is made
@@ -103,7 +112,8 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
             channel_cmds::restore_view_after_redo(st, left);
             crate::restore_target(st, l);
         }
-        quick_mask |= quick_mask_over_pixels(st);
+        let [mask, vector] = mask_targets(st, had_quick_mask);
+        masks = [mask.or(masks[0]), vector.or(masks[1])];
         at = if target < at { at - 1 } else { at + 1 };
     }
     if !stepped {
@@ -131,7 +141,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));
     }
-    Ok(json!({ "state": target, "changed": true, "current": label, "quickMask": quick_mask }))
+    Ok(json!({ "state": target, "changed": true, "current": label, "maskTargets": { "layer": masks[0], "vector": masks[1] } }))
 }
 
 fn can_select(s: &Session) -> std::result::Result<(), String> {
@@ -145,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Select History State",
         menu: &[],
         shortcut: None,
-        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,quickMask?}: returns the document to that state in one step; the states after it stay redoable; quickMask: a state passed or reached had the Quick Mask targeted on a pixel layer"##,
+        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,maskTargets?:{layer,vector}}: returns the document to that state in one step; the states after it stay redoable; maskTargets: whether the states passed made the layer mask, or the vector mask, the target (true), ended that (false) or did neither (null)"##,
         enabled: can_select,
         run: select_state,
         journal: true,

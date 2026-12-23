@@ -231,12 +231,13 @@ impl PhotocraftApp {
         }
     }
 
-    /// A jump in the History panel doesn't stop at the states between. Quick Mask in one of them (its `reply` tells) still
-    /// takes over from the pixel layer's mask, as [`Self::sync_mask_targets`] lets it when Undo or Redo stop there, so past
-    /// it the pixels are the target.
-    pub(crate) fn pass_quick_mask(&mut self, id: &str, reply: &Value) {
-        if id == "history.selectState" && reply["quickMask"] == true {
-            self.ui.mask_target = false;
+    /// A jump in the History panel doesn't stop at the states between. Its `reply` tells what they make of a mask's targeted
+    /// thumbnail, as [`Self::sync_mask_targets`] decides it where Undo and Redo stop.
+    pub(crate) fn pass_mask_targets(&mut self, id: &str, reply: &Value) {
+        if id == "history.selectState" {
+            let passed = |mask: &str| reply["maskTargets"][mask].as_bool();
+            self.ui.mask_target = passed("layer").unwrap_or(self.ui.mask_target);
+            self.ui.vector_mask_target = passed("vector").unwrap_or(self.ui.vector_mask_target);
             self.sync_mask_targets();
         }
     }

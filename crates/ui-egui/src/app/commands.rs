@@ -95,7 +95,7 @@ impl PhotocraftApp {
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if let Ok(reply) = &result {
             crate::filter_dialog::remember_runs(self, journal_from);
-            self.pass_quick_mask(id, reply);
+            self.pass_mask_targets(id, reply);
         }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);

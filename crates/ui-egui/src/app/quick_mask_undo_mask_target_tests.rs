@@ -167,6 +167,98 @@ fn a_jump_past_quick_mask_on_another_layer_targets_what_undo_does() -> Result<()
     Ok(())
 }
 
+/// Whether the layer mask's and the vector mask's thumbnails are the target after `steps` and then going `back` that many
+/// states, by Undo and by one jump.
+fn back_by_undo_and_by_a_jump(back: usize, steps: impl Fn(&mut PhotocraftApp) -> Result<(), String>) -> Result<[(bool, bool); 2], String> {
+    let mut ends = [(false, false); 2];
+    for (jump, end) in [false, true].into_iter().zip(&mut ends) {
+        let mut app = mask_targeted()?;
+        steps(&mut app)?;
+        if jump {
+            let state = history(&app).len() - 1 - back;
+            app.run("history.selectState", json!({"state": state}))?;
+        } else {
+            for _ in 0..back {
+                app.run("edit.undo", json!({}))?;
+            }
+        }
+        *end = (app.ui.mask_target, app.ui.vector_mask_target);
+    }
+    Ok(ends)
+}
+
+fn click_mask_thumbnail(app: &mut PhotocraftApp) {
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+}
+
+/// Between the two states the layer had no such mask, so the thumbnail of the one added since is not the target.
+#[test]
+fn a_jump_past_a_state_without_the_mask_targets_what_undo_does() -> Result<(), String> {
+    for kind in ["layerMask", "vectorMask"] {
+        let ends = back_by_undo_and_by_a_jump(2, |app| {
+            app.run("layer.new.layer", json!({}))?;
+            app.run(&format!("layer.{kind}.revealAll"), json!({}))?;
+            app.run("channel.target", json!({"channel": "composite"}))?;
+            app.run(&format!("layer.{kind}.delete"), json!({}))?;
+            app.run(&format!("layer.{kind}.revealAll"), json!({}))?;
+            assert!(app.ui.mask_target || app.ui.vector_mask_target, "{kind}: the new mask is the target");
+            Ok(())
+        })?;
+        assert_eq!(ends, [(false, false); 2], "{kind}");
+    }
+    Ok(())
+}
+
+/// The state before "B" has the mask as its target. New Channel "A" before it only brings the colours back.
+#[test]
+fn a_jump_past_a_state_that_targets_a_mask_targets_what_undo_does() -> Result<(), String> {
+    for (mask, end) in [("mask", (true, false)), ("vectorMask", (false, true))] {
+        let ends = back_by_undo_and_by_a_jump(2, |app| {
+            app.run("layer.vectorMask.revealAll", json!({}))?;
+            app.run("channel.target", json!({"channel": "composite"}))?;
+            app.run("channel.new", json!({"name": "A"}))?;
+            app.run("channel.target", json!({"channel": mask}))?;
+            app.run("channel.new", json!({"name": "B"}))?;
+            app.run("channel.target", json!({"channel": "composite"}))?;
+            Ok(())
+        })?;
+        assert_eq!(ends, [end; 2], "{mask}");
+    }
+    Ok(())
+}
+
+/// Going back, Quick Mask takes over from the mask first, and the state before Quick Mask targets the mask again.
+#[test]
+fn a_jump_past_quick_mask_and_a_new_channel_targets_what_undo_does() -> Result<(), String> {
+    let ends = back_by_undo_and_by_a_jump(3, |app| {
+        app.run("channel.target", json!({"channel": "composite"}))?;
+        app.run("channel.new", json!({}))?;
+        app.run("channel.target", json!({"channel": "composite"}))?;
+        click_mask_thumbnail(app);
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        click_mask_thumbnail(app);
+        Ok(())
+    })?;
+    assert_eq!(ends, [(true, false); 2]);
+    Ok(())
+}
+
+/// The mask's thumbnail clicked while Quick Mask is on is the target after it, so a jump within Quick Mask leaves it.
+#[test]
+fn a_jump_within_quick_mask_keeps_a_thumbnail_clicked_there() -> Result<(), String> {
+    let ends = back_by_undo_and_by_a_jump(2, |app| {
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        app.run("edit.fill", json!({"color": "#000000"}))?;
+        app.run("edit.fill", json!({"color": "#ffffff"}))?;
+        click_mask_thumbnail(app);
+        Ok(())
+    })?;
+    assert_eq!(ends, [(true, false); 2]);
+    Ok(())
+}
+
 #[test]
 fn undoing_enter_quick_mask_keeps_a_pixel_target() -> Result<(), String> {
     let mut app = mask_targeted()?;
