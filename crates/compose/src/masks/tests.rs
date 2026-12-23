@@ -446,3 +446,31 @@ fn feathered_mask_over_the_working_budget_keeps_its_shape() {
         assert!(worst <= 2.0 / f32::from(u16::MAX), "blocks differ from one dense build by {worst} (vector mask: {vector})");
     }
 }
+
+/// #27052: a hit test samples one point of a large feathered mask, with the value the compositor
+/// uses there, and leaves the cache alone, so it can't evict the masks being drawn.
+#[test]
+fn a_point_of_a_feathered_mask_is_sampled_without_building_the_mask() {
+    let canvas = Rect::new(0, 0, 600, 500);
+    let mut pixel = LayerMask::hide_all();
+    pixel.surface.fill_rect(Rect::new(0, 0, 300, 500), &[1.0]);
+    pixel.feather = 6.0;
+    let mut vector = VectorMask::new(photocraft_vector::shapes::rect(100.0, 100.0, 500.0, 400.0));
+    vector.feather = 3.0;
+    for (m, v) in [(Some(pixel.clone()), None), (None, Some(vector.clone())), (Some(pixel), Some(vector))] {
+        let mut layer = Layer::raster("soft", PixelFormat::RGBA8);
+        (layer.mask, layer.vector_mask) = (m, v);
+        let whole = build_mask(&layer, canvas);
+        // Along the canvas edge, over the soft edges, and far from them.
+        for y in [0, 98, 101, 250, 399, 499] {
+            for x in [0, 97, 103, 290, 299, 305, 318, 450, 599] {
+                assert_eq!(feathered_value_at(&layer, canvas, x, y), whole.sample_channel(x, y, 0), "at {x},{y}");
+            }
+        }
+        assert!(cache().lock().unwrap().get(key(&layer, canvas)).is_none(), "the hit test cached the whole mask");
+    }
+    // Outside the mask's area too: a density just short of full rounds to no coverage at all.
+    let mut layer = Layer::raster("nearly hidden", PixelFormat::RGBA8);
+    layer.mask = Some(LayerMask { density: 0.999_999, feather: 6.0, ..LayerMask::hide_all() });
+    assert_eq!(feathered_value_at(&layer, canvas, 5, 5), build_mask(&layer, canvas).sample_channel(5, 5, 0));
+}

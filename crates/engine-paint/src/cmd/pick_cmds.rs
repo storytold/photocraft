@@ -4,8 +4,9 @@
 //! text's bounds, so a click between letters picks the type rather than the layer under it (#2370).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
-use photocraft_doc::{Document, LayerContent, LayerId, ShapeLayer};
+use photocraft_doc::{BlendMode, Document, Layer, LayerContent, LayerId, ShapeLayer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -16,7 +17,8 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
-/// Layers with visible pixels at (x, y), topmost first (hidden layers and hidden groups skipped).
+/// Layers with visible pixels at (x, y), topmost first (hidden layers and hidden groups skipped, and
+/// layers that a mask or their clipping base hides there).
 pub fn layers_at(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
     layers_hit(doc, x, y, false, false)
 }
@@ -39,8 +41,16 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
     }
     let rows = doc.walk();
     let mut out = Vec::new();
-    // Patterns that paint shapes off the canvas, converted once for every layer at the point.
-    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
+    let mut spot = Spot {
+        doc,
+        x,
+        y,
+        type_bounds,
+        off_canvas,
+        paints: photocraft_compose::shape_paint::ShapePaints::new(doc),
+        groups: HashMap::new(),
+        bases: HashMap::new(),
+    };
     for (path, _, l) in rows.iter().rev() {
         // The layer and every enclosing group must be visible.
         if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
@@ -54,30 +64,54 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
         if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
         }
-        if l.artboard().is_some() {
+        let own = match &l.content {
+            _ if l.artboard().is_some() => true,
+            LayerContent::Group(_) | LayerContent::Adjustment(_) => false,
+            _ => spot.content_alpha(l) > 0.0 && spot.mask(l) > 0.0,
+        };
+        if own && spot.reached(path) {
             out.push(l.id);
-            continue;
         }
-        if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
-            continue;
-        }
-        let alpha = match &l.content {
+    }
+    out
+}
+
+/// One point of the hit test, with what is known about the groups and clipping bases there.
+struct Spot<'a> {
+    doc: &'a Document,
+    x: i32,
+    y: i32,
+    type_bounds: bool,
+    off_canvas: bool,
+    /// Patterns that paint shapes off the canvas, converted once for every layer at the point.
+    paints: photocraft_compose::shape_paint::ShapePaints<'a>,
+    /// Whether a group lets its layers show here.
+    groups: HashMap<LayerId, bool>,
+    /// Whether a clipping base has pixels here.
+    bases: HashMap<LayerId, bool>,
+}
+
+impl Spot<'_> {
+    /// The alpha of a layer's own content, its masks and opacity left out.
+    fn content_alpha(&self, l: &Layer) -> f32 {
+        let (x, y) = (self.x, self.y);
+        match &l.content {
             // Fill layers cover the canvas (their mask limits them).
-            LayerContent::Fill(_) if off_canvas => 0.0,
+            LayerContent::Fill(_) if self.off_canvas => 0.0,
             LayerContent::Fill(_) => 1.0,
             // A shape's rendered pixels stop at the canvas edge: off it, render its part there at the point in the
             // document's format, its gradients laid out in the document's frame as the cache does and a feather
             // blurred over its reach around the point.
-            LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
+            LayerContent::Shape(sh) if self.off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
                 let r = Rect::from_xywh(x, y, 1, 1);
                 let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
-                let shape = paints.compile(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
+                let shape = self.paints.compile(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
                 let mut px = [[0.0f32; 4]; 1];
-                shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
+                shape.render(self.doc.pixel_format(), r).read_rgba_into(r, &mut px);
                 px[0][3]
             }),
             // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
-            LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
+            LayerContent::Text(t) if self.type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
             _ => match l.surface() {
                 Some(s) => {
                     let mut px = [[0.0f32; 4]; 1];
@@ -86,14 +120,105 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
                 }
                 None => 0.0,
             },
-        };
-        // As the compositor sees it: density applied, all ones when the mask is disabled.
-        let mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
-        if alpha * mask > 0.0 {
-            out.push(l.id);
         }
     }
-    out
+
+    /// The layer's pixel and vector mask here as the compositor sees them: density and feather
+    /// applied, all ones when a mask is disabled.
+    fn mask(&self, l: &Layer) -> f32 {
+        // The compositor's feathered mask ends at the canvas; past it the masks count unblurred.
+        if !self.off_canvas && photocraft_compose::masks::has_feather(l) {
+            return photocraft_compose::masks::feathered_value_at(l, self.doc.bounds(), self.x, self.y);
+        }
+        let pixel = l.mask.as_ref().map_or(1.0, |m| m.value(self.x, self.y));
+        match &l.vector_mask {
+            Some(vm) if pixel > 0.0 => {
+                let v = photocraft_vector::CompiledVectorMask::new(vm).render_sequential(Rect::from_xywh(self.x, self.y, 1, 1));
+                pixel * v.first().copied().unwrap_or(1.0)
+            }
+            _ => pixel,
+        }
+    }
+
+    /// Whether what the layer at `path` draws here shows: the masks of the groups around it let it
+    /// through, and where it (or a group around it) is clipped, the base has pixels (#27052). The
+    /// layer's own pixels and masks, and that it and its groups are visible, are the caller's to check.
+    fn reached(&mut self, path: &[usize]) -> bool {
+        let doc = self.doc;
+        let Some((&k, parent)) = path.split_last() else { return true };
+        let Some(l) = doc.layer_at(path) else { return false };
+        let siblings = if parent.is_empty() {
+            &doc.layers[..]
+        } else {
+            let Some(group) = doc.layer_at(parent) else { return false };
+            let open = match self.groups.get(&group.id) {
+                Some(open) => *open,
+                None => {
+                    let open = self.mask(group) > 0.0 && self.reached(parent);
+                    self.groups.insert(group.id, open);
+                    open
+                }
+            };
+            if !open {
+                return false;
+            }
+            group.children().unwrap_or_default()
+        };
+        if !l.clipped {
+            return true;
+        }
+        // A clipped run at the bottom of its list has no base: the compositor draws it unclipped.
+        siblings.get(..k).and_then(|below| below.iter().rfind(|b| !b.clipped)).is_none_or(|base| self.base_shows(base))
+    }
+
+    /// Whether the clipping base `base` has pixels here. Its opacity doesn't count: a layer clipped
+    /// to a base at 0 % opacity is still picked, as in the reference application, and so is one
+    /// between the letters of a type base when type counts by its bounds.
+    fn base_shows(&mut self, base: &Layer) -> bool {
+        if !base.visible {
+            return false;
+        }
+        if let Some(shows) = self.bases.get(&base.id) {
+            return *shows;
+        }
+        let shows = match &base.content {
+            _ if base.artboard().is_some_and(|a| !a.rect.contains(self.x, self.y)) => false,
+            // These redraw what is beneath them, so their mask limits them. Where nothing is beneath
+            // them either (over transparency) the clipped layer is still picked, though it draws nothing
+            // there: not measured in the reference application, so kept as it was.
+            LayerContent::Adjustment(_) | LayerContent::Filter(_) => self.mask(base) > 0.0,
+            // Rendered as the compositor does, masks included: a gradient fades out, a group is what its
+            // layers draw, and a frame's stroke lies over its mask. A board counts by what its layers
+            // draw too, not by its background: the compositor clips to the layers' content.
+            LayerContent::Fill(_) | LayerContent::Group(_) => {
+                let mut plain = Layer {
+                    opacity: 1.0,
+                    fill_opacity: 1.0,
+                    blend: BlendMode::Normal,
+                    clipped: false,
+                    effects: Default::default(),
+                    excluded_channels: 0,
+                    blend_if: Default::default(),
+                    advanced: Default::default(),
+                    ..base.clone()
+                };
+                if let LayerContent::Group(g) = &mut plain.content {
+                    g.artboard = None;
+                }
+                let at = Rect::from_xywh(self.x, self.y, 1, 1);
+                // A fill renders on past the canvas's bounds. That shows on a board there; without
+                // boards a fill covers only the canvas, as for its own hit.
+                if self.off_canvas {
+                    photocraft_compose::layer_shape(self.doc, &plain, at).first().is_some_and(|a| *a > 0.0)
+                } else {
+                    photocraft_compose::render_layer_in(self.doc, &plain, at).px.first().is_some_and(|p| p[3] > 0.0)
+                }
+            }
+            _ => self.content_alpha(base) > 0.0 && self.mask(base) > 0.0,
+        };
+        self.bases.insert(base.id, shows);
+        shows
+    }
 }
 
 /// The outermost group containing `id` (the layer itself when it isn't in a group). An artboard
@@ -232,11 +357,12 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "layer": target.0 }))
 }
 
-/// Visible layers whose content touches document rect `r`, top to bottom, excluding the locked
+/// Visible layers whose bounds touch document rect `r`, top to bottom, excluding the locked
 /// Background and layers with effective All locks. A layer on an artboard counts only where the
 /// board shows it. Without artboards a layer's own pixels or shape count also outside the canvas
-/// (#23499), where a fill layer doesn't reach (#10665). With `group`, each counts as its outermost
-/// group (deduplicated).
+/// (#23499), where a fill layer doesn't reach (#10665). Masks and clipping bases don't limit the
+/// bounds: as in the reference application, a box over only the hidden part of a layer selects it.
+/// With `group`, each counts as its outermost group (deduplicated).
 pub fn layers_in_rect(doc: &Document, r: Rect, group: bool) -> Vec<LayerId> {
     layers_in_rect_with_locks(doc, r, group, false)
 }
@@ -408,6 +534,10 @@ mod pick_artboard_empty_spot_tests;
 #[cfg(test)]
 #[path = "pick_board_position_lock_tests.rs"]
 mod pick_board_position_lock_tests;
+
+#[cfg(test)]
+#[path = "pick_hidden_part_tests.rs"]
+mod pick_hidden_part_tests;
 
 #[cfg(test)]
 mod tests {
