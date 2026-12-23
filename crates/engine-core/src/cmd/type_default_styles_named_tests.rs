@@ -210,6 +210,46 @@ fn no_history_step_takes_the_loaded_styles_back() {
     assert_eq!(doc(&s).text_styles, loaded);
 }
 
+/// A style the load skipped is not put into the older states that lack it; the one it added is in all of them.
+#[test]
+fn only_the_styles_the_load_added_go_into_the_stored_states() {
+    let mut s = saved();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    set_styles(&mut s, vec![char_def(1, "Big", 20.0)], Vec::new());
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!(r["skipped"], json!({"character": ["Big"], "paragraph": []}), "{r}");
+    assert!(s.undo(), "the state before the document's own style");
+    let styles = &doc(&s).text_styles;
+    assert!(styles.character.is_empty(), "the skipped saved style is not added: {:?}", styles.character);
+    assert_eq!(styles.paragraph.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Head"]);
+    assert!(s.redo());
+    assert_eq!(doc(&s).text_styles.character, [char_def(1, "Big", 20.0)], "the document's own style, not the saved one");
+}
+
+/// An action's one state takes back to the document before its first step: that document has the loaded styles too.
+#[test]
+fn undoing_an_action_keeps_the_styles_loaded_in_it() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = saved();
+    new_doc(&mut s);
+    let id = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    let text = |s: &Session| match &doc(s).layer(id).unwrap().content {
+        LayerContent::Text(t) => t.text.clone(),
+        c => panic!("not type: {}", c.kind_name()),
+    };
+    let steps = vec![ActionStep::new("type.edit", json!({"layer": id.0, "text": "One"})), ActionStep::new(LOAD, json!({}))];
+    s.actions_mut().list.push(Action::new("Load", steps)).unwrap();
+    s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert_eq!(text(&s), "One");
+    assert_eq!(doc(&s).text_styles.character.len(), 1);
+    assert!(s.undo(), "the action's one state");
+    assert_eq!(text(&s), "Abc");
+    assert_eq!((doc(&s).text_styles.character.len(), doc(&s).text_styles.paragraph.len()), (1, 1), "the loaded styles stay");
+    assert!(s.redo());
+    assert_eq!((text(&s).as_str(), doc(&s).text_styles.character.len()), ("One", 1));
+}
+
 /// A state without a free style id refuses the whole load.
 #[test]
 fn a_load_that_cannot_reach_every_state_changes_nothing() {

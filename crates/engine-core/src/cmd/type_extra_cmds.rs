@@ -1628,7 +1628,9 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 
 /// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. No layer
 /// changes and there is no history state. A style whose name the document already has stays as it is and is
-/// listed under `skipped`; when nothing is added, `reason` says why.
+/// listed under `skipped`; when nothing is added, `reason` says why. The added styles also go into every stored
+/// state (history, an open text edit's steps, the boundary of a playing action), except into a state that has a
+/// style of that name: it keeps its own, which its text may use.
 fn load_defaults(s: &mut Session) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let saved = &s.default_type_styles;
@@ -1660,29 +1662,37 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     if added == (0, 0) {
         return Ok(out);
     }
-    let saved = saved.clone();
+    // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
+    // the whole saved set: a style the load skipped must not turn up in a state that lacks it.
+    let accepted = TextStyles {
+        character: saved.character.iter().filter(|d| own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
+        paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
+        ..Default::default()
+    };
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let run = st.coalesce.clone();
+    let (id, run) = (st.doc.id, st.coalesce.clone());
     let before = st.doc.clone();
     // The load has no step of its own, so no step may take it back: every state Undo, Redo and a cancelled text edit
-    // can return to gets the styles too. They are all made before anything changes, so an error leaves no half load.
-    // States that share a document go on sharing it.
+    // can return to gets the styles too, and so does the boundary an action's one state takes back to. They are all
+    // made before anything changes, so an error leaves no half load. A state that has a style of an added name
+    // keeps its own, which text in that state may use. States that share a document go on sharing it.
     let mut with_styles: HashMap<*const Document, Arc<Document>> = HashMap::new();
-    for doc in st.history.documents().chain(st.type_steps.documents()) {
+    for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
         if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
             let mut new = Document::clone(doc);
-            add_new_styles(&mut new.text_styles, &saved)?;
+            add_new_styles(&mut new.text_styles, &accepted)?;
             with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
         }
     }
-    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &saved))?;
+    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &accepted))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
         with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
         st.history.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
         st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     }
+    crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     Ok(out)
 }
 
