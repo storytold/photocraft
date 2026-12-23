@@ -1733,3 +1733,6 @@ mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod view_compare_split_mode_tests;

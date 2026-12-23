@@ -90,6 +90,9 @@ pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
 /// eraser end do, so remember the tool they will return to instead. A different explicit choice
 /// (or beginning a type edit) owns the tool and stands, just as in `spring_tools::tick`.
 pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
+    if let Some(tool) = crate::canvas::compare_split::tool_before(app) {
+        return tool;
+    }
     let tool = if app.ui.tool == Tool::Eraser { app.stylus.tool_before_eraser.unwrap_or(app.ui.tool) } else { app.ui.tool };
     if let Some(s) = &app.ui.spring
         && tool == s.tool

@@ -28,6 +28,7 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub mod compare_split;
 pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;

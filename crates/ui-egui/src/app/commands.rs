@@ -30,6 +30,13 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        // Panels and automation reach the engine here without the menus' check.
+        if crate::canvas::compare_split::blocks(self, id) {
+            let message = crate::canvas::compare_split::refusal();
+            self.ui.status = message.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
+        }
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),

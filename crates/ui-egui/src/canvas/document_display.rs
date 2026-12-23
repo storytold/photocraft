@@ -557,6 +557,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
+        if primary && app.session.active_index() == Some(idx) {
+            let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
+            let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+            super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
+        }
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -1061,6 +1066,10 @@ fn canvas_controls(
 }
 
 fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
+    // Its buttons edit, which waits for the comparison's end.
+    if super::compare_split::on(app) {
+        return;
+    }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
     if primary {
         let transform = crate::transform_task_bar::show(app, ui, bar_area);

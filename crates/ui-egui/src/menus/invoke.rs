@@ -86,6 +86,13 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    if crate::canvas::compare_split::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
+    }
+    if id == "file.close" {
+        // The comparison ends before the close asks to save, and stays ended when the answer is Cancel.
+        crate::canvas::compare_split::end(app);
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
