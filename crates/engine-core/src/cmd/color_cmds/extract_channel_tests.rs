@@ -39,8 +39,8 @@ fn doc(s: &Session) -> &Document {
 /// The grey of the lone Background; every pixel must be opaque.
 fn grey(s: &Session) -> Vec<f32> {
     let px = doc(s).background().and_then(Layer::surface).unwrap().read_region(doc(s).bounds());
-    assert!(px.chunks_exact(2).all(|p| p[1] == 1.0));
-    px.chunks_exact(2).map(|p| p[0]).collect()
+    assert!(px.as_chunks::<2>().0.iter().all(|p| p[1] == 1.0));
+    px.as_chunks::<2>().0.iter().map(|p| p[0]).collect()
 }
 
 /// The only channel is the picture, shown and active.
