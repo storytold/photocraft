@@ -72,6 +72,8 @@ fn an_active_alpha_channel_becomes_the_grey_document_in_one_undoable_step() {
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(*doc(&s), before, "{mode}");
+        // As in the reference application, undo makes the composite active, not the extracted channel.
+        assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
         s.execute("edit.redo", json!({})).unwrap();
         assert_lone_grey(&s);
         assert_eq!(grey(&s), alpha);

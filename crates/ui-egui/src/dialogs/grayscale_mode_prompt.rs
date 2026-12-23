@@ -73,7 +73,8 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
     }
     let (document, revision) = (state.doc.id, state.revision);
     if photocraft_engine::color_cmds::grayscale_keeps_one_channel(state) {
-        if !layered(&state.doc) {
+        // Everything is flattened, so the layers of a lone group count too.
+        if state.doc.layer_count() <= 1 {
             return ask_discard_channels(app, document, revision, false);
         }
         let prompt = StandardPrompt::custom(tl!(CHANNEL_FLATTEN_QUESTION))

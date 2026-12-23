@@ -230,3 +230,16 @@ fn a_flat_document_asks_only_about_the_other_channels_and_another_target_makes_t
     answer(&mut app, id, "proceed", false);
     assert_eq!((mode(&app), channels(&app)), (ColorMode::Rgb, 1), "the question was about another channel");
 }
+
+/// The layers of a lone group are flattened too, so they are asked about.
+#[test]
+fn one_active_channel_asks_to_flatten_a_lone_group_with_layers() {
+    let mut app = app(false);
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 1);
+    menu(&mut app, json!({}));
+    let (_, flatten) = open_question(&app).expect("the flatten question");
+    assert!(flatten);
+}

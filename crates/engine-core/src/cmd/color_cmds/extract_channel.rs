@@ -51,8 +51,8 @@ pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc
     let (dst, name) = s.edit("Extract Channel", |doc, active| {
         // 32-bit samples are linear, so the kept ones need the linear variant of the grey profile.
         let dst = if doc.depth == SampleType::F32 { profile_from_bytes(&linear_variant(dst)?).map_err(cms_err)? } else { dst.clone() };
-        let (name, plane) = take_plane(doc, active, source)?;
-        let grey = background_surface(doc, &plane)?;
+        let (name, plane, ink) = take_plane(doc, active, source)?;
+        let grey = background_surface(doc, &plane, ink)?;
         // An empty Background takes the document through the mode change; the channel's samples then go in untouched.
         let mut background = Layer::raster("Background", doc.pixel_format());
         background.locks.transparency = true;
@@ -72,37 +72,33 @@ pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc
     Ok(json!({ "profile": dst.description, "extracted": name }))
 }
 
-/// The name of `source` and its plane as the Channels panel shows it (white = no ink). A colour channel is the
-/// flattened picture's.
-fn take_plane(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, source: Source) -> Result<(String, Surface)> {
+/// The name of `source`, its plane and whether that plane stores ink, which the Channels panel shows inverted (white =
+/// no ink). A colour channel is the flattened picture's, already as the panel shows it.
+fn take_plane(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, source: Source) -> Result<(String, Surface, bool)> {
     match source {
         Source::Color(k) => {
             let name = color_names(doc.mode).get(k).copied().unwrap_or_default().to_string();
             flatten_for_conversion(doc, active, COMMAND)?;
             let flat = doc.background().and_then(Layer::surface).ok_or_else(|| EngineError::Other("the flattened document has no pixels".into()))?;
-            Ok((name, crate::color_channels::extract(flat, k)?))
+            Ok((name, crate::color_channels::extract(flat, k)?, false))
         }
         Source::Alpha(i) => {
-            let bounds = doc.bounds();
-            let channel = doc.channels.get_mut(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i}")))?;
-            // A spot channel stores ink.
-            if channel.spot.is_some() {
-                crate::channel_cmds::invert_region(&mut channel.surface, bounds)?;
-            }
-            Ok((channel.name.clone(), channel.surface.clone()))
+            let channel = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i}")))?;
+            Ok((channel.name.clone(), channel.surface.clone(), channel.spot.is_some()))
         }
     }
 }
 
-/// `plane` over the canvas as an opaque grey Background at the document's depth, tile by tile.
-fn background_surface(doc: &Document, plane: &Surface) -> Result<Surface> {
+/// `plane` over the canvas, inverted when it stores `ink`, as an opaque grey Background at the document's depth, tile by
+/// tile.
+fn background_surface(doc: &Document, plane: &Surface, ink: bool) -> Result<Surface> {
     let bounds = doc.bounds();
     crate::allocation::check_layer(bounds, 2 * doc.depth.bytes() as u64, "extracting a channel")?;
     let mut out = Surface::new(PixelFormat::new(ColorMode::Grayscale, doc.depth, true));
     let step = plane.channels().max(1);
     for coord in bounds.tiles() {
         let area = coord.rect().intersect(&bounds);
-        let opaque: Vec<f32> = plane.read_region(area).chunks_exact(step).flat_map(|px| [px[0], 1.0]).collect();
+        let opaque: Vec<f32> = plane.read_region(area).chunks_exact(step).flat_map(|px| [if ink { 1.0 - px[0] } else { px[0] }, 1.0]).collect();
         out.try_write_region(area, &opaque)?;
     }
     Ok(out)
