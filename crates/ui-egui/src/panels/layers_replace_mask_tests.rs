@@ -1,9 +1,9 @@
 //! #16787: a layer mask dragged (or Alt-dragged) onto a layer that already has a layer mask asks
 //! "Replace Layer Mask?" with Yes (the default), No and an unticked "Don't show again", as in the
 //! reference application, instead of refusing the drop. Yes moves (with Alt copies) the mask in one
-//! undo step, No changes nothing, a ticked "Don't show again" replaces at once next time. A drop on
-//! the mask's own layer or on a group or adjustment layer that already has a pixel mask is still
-//! refused.
+//! undo step, No changes nothing, a ticked "Don't show again" replaces at once next time. Adjustment
+//! layers, groups and artboards ask too (#27085). A drop on the mask's own layer or on the Background
+//! is still refused.
 
 use craft::layers::ui::tree::LayerPart;
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
@@ -184,19 +184,69 @@ fn a_drop_on_a_layer_without_a_mask_still_moves_without_asking() {
     assert_eq!(steps(&h), n + 1);
 }
 
-#[test]
-fn the_own_layer_a_masked_group_and_a_masked_adjustment_still_refuse() {
+/// [`masked_pair`] with a masked adjustment layer "Tone", a masked group "Folder" and a masked artboard "Board".
+fn masked_kinds() -> Session {
     let mut s = masked_pair();
     s.execute("layer.newAdjustmentLayer.brightnessContrast", json!({"name": "Tone", "brightness": 12})).unwrap();
     s.execute("layer.new.group", json!({"name": "Folder"})).unwrap();
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
-    let mut h = harness(s);
-    assert!(mask(&h, "Tone").is_some() && mask(&h, "Folder").is_some(), "both have a mask");
-    let snapshot = |h: &H| ["Source", "Target", "Tone", "Folder"].map(|name| mask(h, name));
+    s.execute("layer.new.artboard", json!({"name": "Board", "rect": [70, 0, 32, 24]})).unwrap();
+    s.execute("layer.layerMask.hideAll", json!({})).unwrap();
+    s
+}
+
+/// #27085: an adjustment layer, a group and an artboard that have a mask ask like every other layer.
+#[test]
+fn a_masked_adjustment_layer_group_and_artboard_ask_and_replace_in_one_undo_step() {
+    for to in ["Tone", "Folder", "Board"] {
+        for mods in [Modifiers::NONE, Modifiers::ALT] {
+            let mut h = harness(masked_kinds());
+            let (source, target, n) = (mask(&h, "Source"), mask(&h, to), steps(&h));
+            assert!(target.is_some() && target != source, "{to} has its own mask");
+
+            drag_mask(&mut h, "Source", to, mods);
+            let id = question(&h).unwrap_or_else(|| panic!("{to} {mods:?}: the drop asks"));
+            answer_no(&mut h, id);
+            assert_eq!((mask(&h, "Source"), mask(&h, to), steps(&h)), (source.clone(), target.clone(), n), "{to} {mods:?}: No changes nothing");
+
+            drag_mask(&mut h, "Source", to, mods);
+            let id = question(&h).unwrap_or_else(|| panic!("{to} {mods:?}: the drop asks again after No"));
+            answer_default(&mut h, id, false);
+            let left = if mods.alt { source.clone() } else { None };
+            assert_eq!(mask(&h, "Source"), left, "{to} {mods:?}: only an Alt-drag leaves the original");
+            assert_eq!(mask(&h, to).map(|m| m.surface), source.clone().map(|m| m.surface), "{to} {mods:?}: the mask is replaced");
+            assert_eq!(steps(&h), n + 1, "{to} {mods:?}: one step");
+            assert!(h.state_mut().session.undo());
+            assert_eq!((mask(&h, "Source"), mask(&h, to)), (source, target), "{to} {mods:?}: one undo puts both back");
+        }
+    }
+}
+
+#[test]
+fn dont_show_again_counts_for_adjustment_layers_groups_and_artboards() {
+    let mut h = harness(masked_kinds());
+    let source = mask(&h, "Source");
+    drag_mask(&mut h, "Source", "Target", Modifiers::ALT);
+    let id = question(&h).expect("the question");
+    answer_default(&mut h, id, true);
+    for to in ["Tone", "Folder", "Board"] {
+        let n = steps(&h);
+        drag_mask(&mut h, "Source", to, Modifiers::ALT);
+        assert!(question(&h).is_none(), "{to}: no question");
+        assert_eq!(mask(&h, to).map(|m| m.surface), source.clone().map(|m| m.surface), "{to}: replaced at once");
+        assert_eq!(steps(&h), n + 1, "{to}: in one step");
+    }
+}
+
+#[test]
+fn the_own_layer_and_the_background_still_refuse() {
+    let mut h = harness(masked_kinds());
+    let background = h.state().session.active().unwrap().doc.layers[0].name.clone();
+    let snapshot = |h: &H| ["Source", "Target", "Tone", "Folder", "Board", background.as_str()].map(|name| mask(h, name));
     let (before, n) = (snapshot(&h), steps(&h));
-    for to in ["Source", "Tone", "Folder"] {
-        drag_mask(&mut h, "Source", to, Modifiers::NONE);
-        assert!(question(&h).is_none(), "onto {to}: no question");
+    for (from, to) in [("Source", "Source"), ("Tone", "Tone"), ("Source", background.as_str())] {
+        drag_mask(&mut h, from, to, Modifiers::NONE);
+        assert!(question(&h).is_none(), "{from} onto {to}: no question");
     }
     assert_eq!((snapshot(&h), steps(&h)), (before, n), "nothing changed");
 }
