@@ -28,4 +28,15 @@ fn warp_and_seam_scaling_refuse_a_generative_layer() {
         assert!(err.contains("must be rasterized"), "{cmd}: {err}");
         assert!(state(&s) == before, "{cmd} changed the layer or added a History step");
     }
+
+    // A refusal leaves a floating selection floating: the drop it ran before the command is undone (#13169).
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 30})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let before = state(&s);
+    for (cmd, params) in [("edit.transform.warp", json!({"style": "arc", "bend": 50})), ("edit.contentAwareScale", json!({"width": 30}))] {
+        let err = s.execute(cmd, params).unwrap_err().to_string();
+        assert!(err.contains("must be rasterized"), "{cmd}: {err}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{cmd} dropped the floating selection");
+        assert!(state(&s) == before, "{cmd} changed the layer or added a History step with a floating selection");
+    }
 }
