@@ -100,7 +100,8 @@ impl Session {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
         // Before the checks of the layer's kind: showing the layer comes first (#27088).
         if let Some(why) = hidden_target::menu_refusal(self, id, params) {
-            return Err(EngineError::Other(why.into()));
+            // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
+            return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
         }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));

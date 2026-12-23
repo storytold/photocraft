@@ -339,16 +339,14 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     }
     let st = app.session.active()?;
     let layer = st.active_layer?;
-    if !matches!(st.doc.layer(layer)?.content, photocraft_doc::LayerContent::Text(_)) {
+    let target = st.doc.layer(layer)?;
+    // A hidden layer refuses the filters that change it (#10476): the item stays
+    // grey and no prompt opens, so the layer is not rasterized for a filter that is then refused.
+    if !target.visible || !matches!(target.content, photocraft_doc::LayerContent::Text(_)) {
         return None;
     }
     let locks = st.doc.effective_locks(layer);
     if locks.all || locks.pixels {
-        return None;
-    }
-    // A hidden layer refuses every filter (#10476): the item stays
-    // grey and no prompt opens, so the layer is not rasterized for a filter that is then refused.
-    if photocraft_engine::hidden_target::refusal(&app.session, id, &json!({})).is_some() {
         return None;
     }
     // Last Filter checks the layer before the journal: with no filter to repeat it stays grey.

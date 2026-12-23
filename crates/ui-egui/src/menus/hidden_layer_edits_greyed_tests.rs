@@ -63,3 +63,26 @@ fn a_layer_hidden_by_its_group_keeps_the_edits() {
     app.run("layer.select", json!({"layer": "Paint"})).unwrap();
     assert_eq!(live(&app), all);
 }
+
+/// The status bar shows the refusal in the interface language; the command's own error stays English.
+#[test]
+fn the_refusal_is_translated_in_the_status_bar() {
+    let mut app = app();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    let hidden = photocraft_engine::hidden_target::HIDDEN;
+    let catalog: &'static str = format!("\t{hidden}\tLe calque cible est masqué\n").leak();
+    let error = crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || app.run("edit.cut", json!({}))).unwrap_err();
+    assert_eq!(error, hidden);
+    assert_eq!(app.ui.status, "Le calque cible est masqué");
+}
+
+/// Last Filter would run on a new layer here, but no prompt offers to rasterize the hidden type layer for it.
+#[test]
+fn last_filter_on_a_hidden_type_layer_asks_nothing() {
+    let mut app = app();
+    app.run("filter.render.pictureFrame", json!({"frame": 13, "newLayer": true})).unwrap();
+    app.run("type.create", json!({"text": "Hi", "x": 5, "y": 20})).unwrap();
+    assert!(crate::dialogs::rasterize_prompt::filter_needs(&app, "filter.lastFilter").is_some(), "a shown one asks");
+    app.run("layer.setProps", json!({"visible": false})).unwrap();
+    assert!(crate::dialogs::rasterize_prompt::filter_needs(&app, "filter.lastFilter").is_none());
+}

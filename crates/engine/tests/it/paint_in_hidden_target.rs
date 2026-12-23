@@ -327,3 +327,41 @@ fn a_render_filter_on_a_new_layer_runs_over_a_hidden_one() {
     s.execute("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
     assert_eq!(pixel(&mut s), json!([0.0, 1.0, 0.0, 1.0]), "the hidden layer kept its pixels");
 }
+
+/// Review on #29146: automation tells the refusal of a greyed edit from a real failure.
+#[test]
+fn a_refused_edit_reaches_automation_as_a_disabled_command() {
+    let (mut s, id) = session();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    for cmd in ["edit.fill", "edit.cut", "filter.blur.gaussianBlur"] {
+        let mut reply = json!({});
+        s.execute(cmd, json!({})).unwrap_err().insert_automation_fields(&mut reply);
+        assert_eq!(reply, json!({"errorCode": "command_disabled", "reason": HIDDEN}), "{cmd}");
+    }
+}
+
+/// Review on #29146: a render filter draws on a new layer when the target has no pixels, so a hidden type layer
+/// doesn't stop it.
+#[test]
+fn a_render_filter_runs_over_a_hidden_layer_without_pixels() {
+    let (mut s, _) = session();
+    let text = s.execute("type.create", json!({"text": "Hi", "x": 10, "y": 40})).unwrap()["layer"].as_u64();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    assert!(s.is_enabled("filter.render.pictureFrame"));
+    let made = s.execute("filter.render.pictureFrame", json!({"frame": 13})).unwrap();
+    assert_eq!(made["newLayer"], json!(true));
+    assert_ne!(made["layer"].as_u64(), text);
+}
+
+/// Review on #29146: Last Filter is greyed on a hidden layer by the filter it repeats.
+#[test]
+fn last_filter_on_a_hidden_layer_follows_the_filter_it_repeats() {
+    for new_layer in [false, true] {
+        let (mut s, id) = session();
+        s.execute("filter.render.pictureFrame", json!({"frame": 13, "newLayer": new_layer})).unwrap();
+        s.execute("layer.select", json!({"layer": id})).unwrap();
+        s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+        assert_eq!(s.is_enabled("filter.lastFilter"), new_layer);
+        assert_eq!(s.execute("filter.lastFilter", json!({})).is_ok(), new_layer);
+    }
+}

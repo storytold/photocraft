@@ -95,6 +95,9 @@ const GATED_EDITS: &[&str] = &[
     "edit.clear",
 ];
 
+/// The filters that draw on a new layer by themselves when the target is not a pixel layer (`render_cmds::draw`).
+const DRAWS_OVER_NON_PIXELS: &[&str] = &["filter.render.flame", "filter.render.tree", "filter.render.pictureFrame"];
+
 /// The filters whose `newLayer` puts their result on a new layer above the target.
 const DRAWS_ON_NEW_LAYER: &[&str] = &["filter.render.flame", "filter.render.tree", "filter.render.pictureFrame", "filter.vanishingPoint"];
 
@@ -129,9 +132,9 @@ const IGNORES_TARGET: &[&str] = &[
 ];
 
 /// Does command `id` act on the channel target in its params? Only then does such a target mean
-/// no layer is touched, and only then may it lift the refusal. A command that ignores the target
-/// (a render filter, Liquify, or anything outside the routed set, like Cut) edits the layer
-/// whatever the params say.
+/// no layer is touched, and only then may it lift the refusal. A routed command outside
+/// [`IGNORES_TARGET`] (Liquify and the raw filter among them) follows the target; Cut is routed
+/// but always clears the layer, which [`acts_on_channel`] handles.
 fn uses_channel_target(id: &str) -> bool {
     crate::channel_cmds::routed(id) && !IGNORES_TARGET.contains(&id)
 }
@@ -193,6 +196,10 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    // Last Filter is judged as the filter it repeats, which is what runs.
+    if let Some((filter, params)) = crate::filters::repeat_last_filter(s, id, params) {
+        return refusal(s, &filter, &params);
+    }
     let edit = is_edit(id, params);
     if !edit && !GATED.contains(&id) {
         return None;
@@ -234,7 +241,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     }
     let layer = st.doc.layer(layer_of(s, id, &params)?)?;
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) };
-    if visible {
+    if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
