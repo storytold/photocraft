@@ -446,8 +446,9 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
 #[test]
 fn dx12_is_left_out_only_when_an_nvidia_vulkan_adapter_wins_without_it() {
     use wgpu::{Backend as B, DeviceType as T};
+    type Gpus = &'static [(u32, T)];
     let info = |vendor, ty| wgpu::AdapterInfo { vendor, ..wgpu::AdapterInfo::new(ty, B::Vulkan) };
-    let cases: [(&[(u32, T)], &[(u32, T)], bool); 8] = [
+    let cases: [(Gpus, Gpus, bool); 8] = [
         // (DX12 adapters, Vulkan adapters, DX12 left out)
         (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], true),
         (&[(NVIDIA, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], true),
