@@ -236,8 +236,8 @@ fn set_document_name(fields: &mut DialogFields, key: &str, value: Value) -> Resu
 
 /// The Destination › Document entries before New: the open documents in tab order, keyed by
 /// their document id, without those `layer.copyToDocument` refuses (Indexed Color and the other modes
-/// outside `layered`), as Photoshop leaves them out (#14612). The source stays: copying within it
-/// is a plain duplicate.
+/// outside `layered`), as the reference application leaves them out (#14612). The source stays: a copy
+/// within it is a duplicate, into another of its artboards for one layer that is not a group (#27140).
 pub(crate) fn destinations(app: &PhotocraftApp) -> Vec<(String, String)> {
     let source = app.session.active_index();
     app.session
