@@ -212,7 +212,7 @@ impl PrefsDialog {
         // The draft's language previews inside the window; the main window keeps the committed one.
         let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
-            doc = doc.pages(preference_pages(wanted));
+            doc = doc.pages(pages_with_agents(wanted, &self.custom, host));
             doc.relabel(&host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
@@ -402,7 +402,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         }
     };
     let host = Arc::clone(app.framework.host());
-    let doc = doc.pages(preference_pages(host.lang())).rules(rules(app.ctx())).custom_page("cursors");
+    let custom = PrefsCustom::new(app, false);
+    let doc = doc.pages(pages_with_agents(host.lang(), &custom, &host)).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -410,7 +411,6 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
-    let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog {
@@ -429,6 +429,20 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     app.framework.dialogs.open(dialog);
 }
 
+/// [`preference_pages`] with the settings the Agents page draws in this app, for the search.
+fn pages_with_agents(lang: Lang, custom: &PrefsCustom, host: &Host) -> Vec<PageInfo> {
+    let mut pages = preference_pages(lang);
+    // The web build shows that page's settings as rows.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(at) = pages.iter().position(|page| page.id == super::custom_rows::AGENTS_PAGE) {
+        let page = pages.remove(at);
+        pages.insert(at, page.settings(custom.agents_settings(host.app().name)));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (custom, host);
+    pages
+}
+
 pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
     let app_lang = crate::i18n::Lang::from_code(crate::i18n::framework_i18n().code(lang)).unwrap_or(crate::i18n::Lang::EN);
     let mut pages: Vec<_> = StandardPage::ALL
@@ -439,7 +453,9 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                     .search_words([Word::plain("AI Integrations")])
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
-            StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            StandardPage::Cursors => {
+                page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()).settings(super::custom_rows::cursors_settings())
+            }
             _ => page.info(),
         })
         .collect();

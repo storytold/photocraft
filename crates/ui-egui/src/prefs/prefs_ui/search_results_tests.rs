@@ -135,3 +135,33 @@ fn a_control_client_reads_the_results_and_picks_one() {
     set(&mut h, "result", result["key"].clone()).expect("a listed result");
     assert_picked(&h, &before, &result);
 }
+
+/// Cursors and AI Integrations draw their own rows; the search knows them as it knows every other page's.
+#[test]
+fn the_settings_of_the_pages_the_app_draws_are_results_too() {
+    let cursors = super::custom_rows::cursors_settings().len();
+    let mut h = results("brush tip outline");
+    let before = fields(&h);
+    let result = before["results"][0].clone();
+    assert_eq!(result["key"], json!("cursors.brushTipOutline"), "{result}");
+    row(&h, "Brush Tip Outline").click();
+    h.run_steps(4);
+    assert_picked(&h, &before, &result);
+
+    set(&mut h, "search", json!("control port")).expect("search is a field");
+    assert_eq!(fields(&h)["results"][0]["page"], json!("integrations"));
+
+    // Every setting listed for Cursors is on the page, under its label.
+    set(&mut h, "search", json!("")).expect("search is a field");
+    set(&mut h, "page", json!("cursors")).expect("page is a field");
+    let mut listed = 0;
+    for word in ["cursor", "brush", "crosshair"] {
+        set(&mut h, "search", json!(word)).expect("search is a field");
+        for found in fields(&h)["results"].as_array().unwrap().iter().filter(|found| found["page"] == json!("cursors")) {
+            let label = found["label"].as_str().unwrap();
+            assert!(h.query_all_by_label(label).next().is_some(), "{label} is on the Cursors page");
+            listed += 1;
+        }
+    }
+    assert!(listed >= cursors, "all {cursors} settings are found: {listed}");
+}
