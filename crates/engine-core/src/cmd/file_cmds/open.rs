@@ -133,7 +133,9 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let bytes = read_file(&path)?;
-    let fresh = import_opened(s, &file_name(&path), &bytes)?;
+    let mut fresh = import_opened(s, &file_name(&path), &bytes)?;
+    // The file has the canvas it was saved with.
+    fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;

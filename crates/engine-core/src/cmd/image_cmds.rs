@@ -13,6 +13,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::before_image_cmds::CanvasStep;
 use crate::commands::CommandSpec;
 use crate::document_preset_cmds::MAX_RESOLUTION;
 use crate::{EngineError, Result, Session};
@@ -94,7 +95,7 @@ pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn Fn
 /// Drops every fill cache of a layer tree. A fill layer covers the whole canvas, but its cache
 /// (the pixels a PSD stored) only the old one: after the canvas grows the fill must re-render
 /// from its model, or the added area stays transparent (#7362).
-fn drop_fill_caches(layers: &mut [Layer]) {
+pub(crate) fn drop_fill_caches(layers: &mut [Layer]) {
     for l in layers {
         l.fill_cache = None;
         if let LayerContent::Group(g) = &mut l.content {
@@ -430,6 +431,13 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    let filter = match resample {
+        Method::None => None,
+        Method::Filter(f) => Some(f),
+        Method::Automatic if nw > ow || nh > oh => Some(Resample::PreserveDetails),
+        Method::Automatic => Some(Resample::BicubicSharper),
+    };
+    s.set_canvas_step(CanvasStep::Resize { resolution: dpi.map(|r| r as f32), resample: filter.map(|f| (Size::new(nw, nh), f)), scale_styles });
     s.edit("Image Size", |doc, _| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
         // changes, while keeping the measurement scale and logged rows (#16545).
@@ -438,12 +446,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
             crate::canvas_geom::set_resolution(doc, r as f32);
         }
-        let filter = match resample {
-            Method::None => return Ok(()),
-            Method::Filter(f) => f,
-            Method::Automatic if nw > ow || nh > oh => Resample::PreserveDetails,
-            Method::Automatic => Resample::BicubicSharper,
-        };
+        let Some(filter) = filter else { return Ok(()) };
         // Resampling to a new pixel size drops the selection rather than scaling it, as Photoshop
         // does (#13856); undo brings it back with the old size. Taken before the resample so it
         // isn't scaled for nothing. A resolution-only change (returned above) keeps it.
@@ -492,7 +495,7 @@ pub(crate) fn resample_doc(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
 }
 
 /// Resize document content while optionally retaining layer-effect sizes in pixels.
-fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool) -> Result<()> {
+pub(crate) fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool) -> Result<()> {
     let (ow, oh) = (doc.size.width, doc.size.height);
     let (sx, sy) = (nw as f64 / ow.max(1) as f64, nh as f64 / oh.max(1) as f64);
     if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
@@ -929,6 +932,11 @@ fn extension_color(s: &Session, p: &Value) -> [f32; 4] {
     }
 }
 
+/// Whether Canvas Size to `nw` x `nh` cuts the Background of `doc` to the new canvas (#14538).
+fn cuts_background(doc: &Document, nw: u32, nh: u32) -> bool {
+    (nw < doc.size.width || nh < doc.size.height) && doc.mode != ColorMode::Indexed && doc.artboards().is_empty() && doc.background().is_some()
+}
+
 /// Image → Canvas Size.
 fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -970,6 +978,8 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let dy = ((nh as f64 - oh) * ay).trunc() as i32;
     let ext = extension_color(s, p);
     s.set_sampler_map(photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
+    let cuts_background = s.active().is_some_and(|d| cuts_background(&d.doc, nw, nh));
+    s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
         // The reference application drops the selection when the canvas size changes (#14539);
@@ -988,11 +998,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // (#14538), so a later grow fills the whole new area with the extension colour instead of
         // bringing the cut pixels back. Normal layers keep their pixels past the canvas. Artboard
         // and Indexed Color documents were not measured and keep today's behaviour.
-        if (nw < ow as u32 || nh < oh as u32)
-            && doc.mode != ColorMode::Indexed
-            && doc.artboards().is_empty()
-            && let Some(bg) = doc.background_mut()
-        {
+        if cuts_background && let Some(bg) = doc.background_mut() {
             for surf in background_surfaces(bg) {
                 *surf = crop_surface(surf, canvas);
             }
@@ -1120,6 +1126,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
     let mut filled = false;
+    target.note(s, r, delete);
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
@@ -1153,12 +1160,22 @@ struct CropTarget {
 }
 
 impl CropTarget {
+    /// As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
+    fn filter_for(&self, mode: ColorMode) -> Resample {
+        if mode == ColorMode::Indexed { Resample::Nearest } else { self.filter }
+    }
+
+    /// The next edit crops the active document to `rect` and applies the target.
+    fn note(&self, s: &mut Session, rect: Rect, delete: bool) {
+        let Some(mode) = s.active().map(|d| d.doc.mode) else { return };
+        let resample = self.size.map(|(w, h)| (Size::new(w, h), self.filter_for(mode)));
+        s.set_canvas_step(CanvasStep::Crop { rect, delete, resample, resolution: self.resolution });
+    }
+
     /// Applies the target to a document that has just been cropped (inside the crop's history step).
     fn apply(&self, doc: &mut Document) -> Result<()> {
         if let Some((w, h)) = self.size {
-            // As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
-            let filter = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { self.filter };
-            resample_doc(doc, "image.crop", w, h, filter)?;
+            resample_doc(doc, "image.crop", w, h, self.filter_for(doc.mode))?;
         }
         if let Some(r) = self.resolution {
             doc.resolution_dpi = r;
@@ -1352,6 +1369,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
+        crop_target.note(s, target, delete);
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1449,6 +1467,7 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     );
     s.set_sampler_map(photocraft_geom::Affine::translate(-f64::from(r.x0), -f64::from(r.y0)));
     let extension = s.tools.background;
+    s.set_canvas_step(CanvasStep::Crop { rect: r, delete: true, resample: None, resolution: None });
     s.edit("Trim", |doc, _| crop_doc(doc, "image.trim", r, true, extension))?;
     Ok(bounds(r))
 }

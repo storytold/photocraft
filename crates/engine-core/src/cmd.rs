@@ -39,6 +39,7 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]

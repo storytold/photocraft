@@ -1,0 +1,260 @@
+//! #28251: the "before" of a compare view is the document as opened, carried along with every canvas change, so an
+//! unedited pixel sits at the same place in it and in the current image. The expected squares are the reference
+//! application's measured ones, at a tenth of the size.
+
+use std::sync::Arc;
+
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Color, Document, Layer, PixelFormat, Size};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+/// The red square of [`picture`].
+const SQUARE: Rect = Rect { x0: 10, y0: 15, x1: 30, y1: 35 };
+
+/// 80 x 60 with a white Background that has a red square.
+fn picture() -> Document {
+    let mut doc = Document::with_background("picture", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers[0].surface_mut().unwrap().fill_rect(SQUARE, &RED);
+    doc
+}
+
+/// [`picture`] open, with a green square painted after it was opened.
+fn painted() -> Session {
+    let mut s = crate::session();
+    s.add_document(picture(), None);
+    paint(&mut s);
+    s
+}
+
+fn paint(s: &mut Session) {
+    s.edit("Paint", |doc, _| {
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(40, 40, 50, 50), &GREEN);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+fn before(s: &Session) -> Arc<Document> {
+    s.active().unwrap().before_image().unwrap()
+}
+
+/// The bounds of the pixels of the composite closest to `colour`, a pure red or green.
+fn bounds(doc: &Document, colour: [f32; 4]) -> Rect {
+    let px = photocraft_compose::flatten(doc).px;
+    let w = doc.size.width as usize;
+    let mut out = Rect::EMPTY;
+    for (i, _) in px.iter().enumerate().filter(|(_, p)| p.iter().zip(colour).all(|(a, b)| (a - b).abs() < 0.5)) {
+        let at = Rect::from_xywh((i % w) as i32, (i / w) as i32, 1, 1);
+        out = if out.is_empty() { at } else { out.union(&at) };
+    }
+    out
+}
+
+/// Both images have the red square at the same place on a canvas of the same size; the green one is only in the
+/// current image. Returns where the square is.
+fn aligned(s: &Session, what: &str) -> Rect {
+    let (now, was) = (&s.active().unwrap().doc, before(s));
+    assert_eq!(was.size, now.size, "{what}");
+    let at = bounds(&was, RED);
+    assert!(!at.is_empty(), "{what}: no square in before");
+    assert_eq!(at, bounds(now, RED), "{what}");
+    assert!(bounds(&was, GREEN).is_empty(), "{what}: an edit shows in before");
+    at
+}
+
+fn alpha(doc: &Document, x: i32, y: i32) -> f32 {
+    photocraft_compose::render(doc, Rect::from_xywh(x, y, 1, 1)).px[0][3]
+}
+
+/// Every canvas command with where it leaves the square ([`None`]: only that both images agree).
+fn changes() -> Vec<(&'static str, Value, Option<Rect>)> {
+    vec![
+        ("image.imageRotation.90cw", json!({}), Some(Rect::new(25, 10, 45, 30))),
+        ("image.imageRotation.90ccw", json!({}), Some(Rect::new(15, 50, 35, 70))),
+        ("image.imageRotation.180", json!({}), Some(Rect::new(50, 25, 70, 45))),
+        ("image.imageRotation.flipCanvasHorizontal", json!({}), Some(Rect::new(50, 15, 70, 35))),
+        ("image.imageRotation.flipCanvasVertical", json!({}), Some(Rect::new(10, 25, 30, 45))),
+        ("image.rotation.arbitrary", json!({"angle": 20}), None),
+        ("image.rotation.arbitrary", json!({"angle": 90}), Some(Rect::new(25, 10, 45, 30))),
+        ("image.imageSize", json!({"width": 160, "height": 120, "resample": "nearest"}), Some(Rect::new(20, 30, 60, 70))),
+        ("image.imageSize", json!({"width": 57}), None),
+        ("image.crop", json!({"x": 5, "y": 5, "width": 70, "height": 50}), Some(Rect::new(5, 10, 25, 30))),
+        ("image.crop", json!({"x": -5, "y": 5, "width": 70, "height": 50, "deleteCroppedPixels": false}), Some(Rect::new(15, 10, 35, 30))),
+        ("image.crop", json!({"x": 5, "y": 5, "width": 60, "height": 50, "angle": 12}), None),
+        (
+            "image.crop",
+            json!({"x": 5, "y": 5, "width": 60, "height": 50, "targetWidth": 120, "targetHeight": 100, "resample": "nearest"}),
+            Some(Rect::new(10, 20, 50, 60)),
+        ),
+        ("image.canvasSize", json!({"width": 100, "height": 70}), Some(Rect::new(20, 20, 40, 40))),
+        ("image.canvasSize", json!({"width": 60, "height": 50, "anchor": "topLeft"}), Some(SQUARE)),
+        ("image.perspectiveCrop", json!({"corners": [[5, 5], [70, 8], [75, 55], [2, 50]], "width": 70, "height": 50}), None),
+    ]
+}
+
+#[test]
+fn every_canvas_change_keeps_before_aligned_through_undo_and_redo() {
+    for (id, p, expected) in changes() {
+        let what = format!("{id} {p}");
+        let mut s = painted();
+        run(&mut s, id, p);
+        let at = aligned(&s, &what);
+        if let Some(expected) = expected {
+            assert_eq!(at, expected, "{what}");
+        }
+        assert!(s.undo());
+        assert_eq!(aligned(&s, &format!("{what}, undone")), SQUARE);
+        assert!(s.redo());
+        assert_eq!(aligned(&s, &format!("{what}, redone")), at);
+        // A second change starts from the first one's canvas.
+        run(&mut s, "image.imageRotation.90cw", json!({}));
+        aligned(&s, &format!("{what}, then turned"));
+    }
+}
+
+/// Trim's result depends on the current pixels, not on those of "before".
+#[test]
+fn trim_cuts_before_to_the_current_image() {
+    let mut s = crate::session();
+    let mut doc = Document::new("picture", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("square", PixelFormat::RGBA8);
+    layer.surface_mut().unwrap().fill_rect(SQUARE, &RED);
+    doc.layers.push(layer);
+    s.add_document(doc, None);
+    paint(&mut s);
+    run(&mut s, "image.trim", json!({}));
+    assert_eq!(before(&s).size, Size::new(40, 35));
+    assert_eq!(aligned(&s, "trim"), Rect::new(0, 0, 20, 20));
+}
+
+#[test]
+fn area_added_by_canvas_size_is_transparent_in_before_only() {
+    let mut s = painted();
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 70}));
+    assert_eq!((alpha(&before(&s), 2, 2), alpha(&s.active().unwrap().doc, 2, 2)), (0.0, 1.0));
+    assert_eq!(alpha(&before(&s), 15, 10), 1.0, "the opened canvas keeps its white");
+    // What a smaller canvas cut off the Background does not come back with a larger one, as in the current image.
+    let mut s = painted();
+    run(&mut s, "image.canvasSize", json!({"width": 20, "height": 60, "anchor": "topLeft"}));
+    run(&mut s, "image.canvasSize", json!({"width": 80, "height": 60, "anchor": "topLeft"}));
+    assert_eq!(aligned(&s, "smaller, then larger"), Rect::new(10, 15, 20, 35));
+    assert_eq!(alpha(&before(&s), 25, 20), 0.0);
+}
+
+/// A flat file's Background can come without an alpha channel, whose empty area would read as opaque.
+#[test]
+fn a_background_without_alpha_gets_transparent_new_area_too() {
+    let mut doc = picture();
+    let surf = doc.layers[0].surface_mut().unwrap();
+    *surf = surf.convert(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 70}));
+    assert_eq!((alpha(&before(&s), 2, 2), alpha(&before(&s), 15, 10)), (0.0, 1.0));
+    aligned(&s, "canvas size");
+}
+
+#[test]
+fn before_needs_no_snapshot_and_no_early_history_state() {
+    let mut s = crate::session();
+    s.edit_prefs(|p| {
+        p.history_options.automatically_create_first_snapshot = false;
+        p.performance.history_states = 2;
+    });
+    s.add_document(picture(), None);
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    for _ in 0..4 {
+        paint(&mut s);
+    }
+    assert!(s.active().unwrap().snapshots().is_empty());
+    let states = s.active().unwrap().history.entries().len();
+    aligned(&s, "history dropped");
+    assert_eq!(s.active().unwrap().history.entries().len(), states, "asking for before is no step");
+}
+
+/// A snapshot brings its own canvas back, and before follows it; the chosen history source has no say.
+#[test]
+fn before_follows_the_canvas_of_a_chosen_snapshot_but_not_the_history_source() {
+    let mut s = painted();
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    let turned = run(&mut s, "history.newSnapshot", json!({}))["snapshot"].clone();
+    run(&mut s, "history.setSource", json!({"snapshot": turned.clone()}));
+    assert_eq!(aligned(&s, "other source"), Rect::new(25, 10, 45, 30));
+    run(&mut s, "history.selectSnapshot", json!({"snapshot": 0}));
+    assert_eq!(aligned(&s, "the opening snapshot"), SQUARE);
+    run(&mut s, "history.selectSnapshot", json!({"snapshot": turned}));
+    assert_eq!(aligned(&s, "the turned snapshot"), Rect::new(25, 10, 45, 30));
+}
+
+#[test]
+fn saving_leaves_before_and_the_file_holds_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picture.pcraft").to_string_lossy().into_owned();
+    let mut s = painted();
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    run(&mut s, "file.saveAs", json!({"path": path}));
+    let turned = aligned(&s, "saved");
+    // Revert goes back to the canvas the file was saved with.
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 100}));
+    run(&mut s, "file.revert", json!({}));
+    assert_eq!(aligned(&s, "reverted"), turned);
+    // Opened again, before is the file: the painted square is in it.
+    run(&mut s, "file.close", json!({"force": true}));
+    run(&mut s, "file.open", json!({"path": path}));
+    let was = before(&s);
+    assert!(!bounds(&was, GREEN).is_empty());
+}
+
+#[test]
+fn before_shares_the_unchanged_tiles() {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("wide", Size::new(1200, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    let bytes = s.active().unwrap().memory_bytes();
+    paint(&mut s);
+    let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
+    let tiles = |d: &Document| d.layers[0].surface().unwrap().tiles().map(|(c, t)| (*c, t.clone())).collect::<std::collections::HashMap<_, _>>();
+    let (now, was) = (tiles(&now), tiles(&was));
+    assert_eq!(now.iter().filter(|(c, t)| !Arc::ptr_eq(t, &was[c])).count(), 1, "only the painted tile is held twice");
+    assert!(s.active().unwrap().memory_bytes() > bytes, "and counted");
+}
+
+#[test]
+fn the_commands_describe_and_open_before() {
+    let mut s = painted();
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    let r = run(&mut s, "document.before", json!({"x": 30, "y": 15}));
+    assert_eq!((&r["width"], &r["height"], &r["pixel"]), (&json!(60), &json!(80), &json!(RED)));
+    assert!(s.execute("document.before", json!({"x": 30})).is_err(), "half a point");
+    let source = s.active().unwrap().doc.id;
+    run(&mut s, "document.openBefore", json!({}));
+    let copy = s.active().unwrap();
+    assert_ne!(copy.doc.id, source);
+    assert_eq!(bounds(&copy.doc, RED), Rect::new(25, 10, 45, 30));
+    // The copy is a document of its own: its before starts as it was made.
+    assert_eq!(aligned(&s, "the copy"), Rect::new(25, 10, 45, 30));
+    assert!(crate::session().execute("document.before", json!({})).is_err(), "no document");
+}
+
+/// A refused canvas change, and one taken back with its compound step, leave before where it was.
+#[test]
+fn a_failed_change_does_not_move_before() {
+    let mut s = painted();
+    assert!(s.execute("image.crop", json!({"x": i32::MIN, "y": 0, "width": 10, "height": 10})).is_err());
+    let failed: crate::Result<()> = crate::analysis_cmds::compound(&mut s, "Both", |s| {
+        s.execute("image.imageRotation.90cw", json!({}))?;
+        Err(crate::EngineError::Other("no".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(aligned(&s, "failed"), SQUARE);
+    run(&mut s, "image.imageRotation.180", json!({}));
+    assert_eq!(aligned(&s, "after the failure"), Rect::new(50, 25, 70, 45));
+}

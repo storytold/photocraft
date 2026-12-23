@@ -1,0 +1,344 @@
+//! The "before" of a compare view (#28251): the document as it was opened or created, carried along with every change of
+//! the canvas (rotation, flip, Image Size, Crop, Trim, Canvas Size), so an unedited pixel sits at the same place in it
+//! and in the current image.
+//!
+//! [`BeforeImage`] keeps the opened document, whose tiles are shared with the current one, and the canvas changes made
+//! since as a tree: a document names the place it stands at ([`photocraft_doc::CanvasState`]), so undo, redo, a chosen
+//! snapshot and a step taken back need nothing here. The image itself is made only when it is asked for, by running the
+//! canvas changes on the opened document. It is not written to a file and is no history state.
+
+use std::sync::{Arc, Mutex};
+
+use photocraft_algo::resample::{Resample, crop_surface};
+use photocraft_algo::transform::{Homography, Interp};
+use photocraft_color::{ColorMode, PixelFormat};
+use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+use serde_json::{Value, json};
+
+use crate::canvas_geom::{self, Turn};
+use crate::commands::{CommandSpec, int_i32};
+use crate::{DocState, EngineError, Result, Session, image_cmds};
+
+/// The command a refused canvas change names.
+const CMD: &str = "document.before";
+
+/// One change of the canvas, with every setting resolved against the document it was made in.
+#[derive(Clone, Debug)]
+pub(crate) enum CanvasStep {
+    /// Image Rotation by a right angle, or a flip.
+    Turn(Turn),
+    /// Image Rotation by any other angle, clockwise in degrees. `flush`: the turned image starts at the canvas's corner.
+    Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool },
+    /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
+    Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
+    /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
+    Canvas { offset: (i32, i32), size: Size, cut_background: bool },
+    /// Crop or Trim to `rect`, then a new size in pixels and resolution. `delete`: the pixels outside are gone.
+    Crop { rect: Rect, delete: bool, resample: Option<(Size, Resample)>, resolution: Option<f32> },
+    /// Perspective Crop of the quad `corners`, which `map` takes onto a canvas of `size`.
+    Perspective { corners: [[f64; 2]; 4], map: Homography, size: Size, interp: Resample, resolution: Option<f32> },
+}
+
+// Plain values throughout; the resampling and geometry types belong to crates below the marker trait's.
+impl craft_tracked::PlainData for CanvasStep {}
+
+/// A canvas change and the state it was made from.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+struct CanvasNode {
+    parent: CanvasState,
+    step: CanvasStep,
+    /// The canvas it left.
+    size: Size,
+}
+
+/// The document as opened, taken along to the canvas state `at`.
+#[derive(Clone, Debug)]
+struct Placed {
+    at: CanvasState,
+    doc: Arc<Document>,
+    /// The layer that was the Background, which the canvas changes treat as a normal layer.
+    background: Option<LayerId>,
+}
+
+/// The last [`Placed`] made, so a view can ask for it with every frame.
+#[derive(Debug, Default)]
+struct Held(Mutex<Option<Placed>>);
+
+impl Held {
+    fn get(&self) -> Option<Placed> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+    fn set(&self, placed: Option<Placed>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = placed;
+    }
+}
+
+// A copy of its own: the states of two copies of a document go apart.
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.get()))
+    }
+}
+
+// What it holds is a pure function of the opened document and the canvas changes, so a shared reference can't change
+// what readers see.
+impl craft_tracked::PlainData for Held {}
+
+/// The document as opened or created, and the canvas changes made since.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub(crate) struct BeforeImage {
+    opened: Arc<Document>,
+    /// [`CanvasState`] n is the nth of these; 0 is the document as opened.
+    nodes: Vec<CanvasNode>,
+    /// The canvas state the file holds, which Revert goes back to.
+    pub(crate) saved: CanvasState,
+    held: Held,
+}
+
+impl BeforeImage {
+    pub(crate) fn new(opened: Arc<Document>) -> Self {
+        Self { opened, nodes: Vec::new(), saved: CanvasState::default(), held: Held::default() }
+    }
+
+    /// The document as opened or created, without the canvas changes.
+    pub(crate) fn opened(&self) -> &Arc<Document> {
+        &self.opened
+    }
+
+    /// The type layers of the opened document were drawn again: their font arrived late.
+    pub(crate) fn redrawn(&mut self, opened: Arc<Document>) {
+        self.opened = opened;
+        self.held.set(None);
+    }
+
+    /// The documents it keeps in memory.
+    pub(crate) fn documents(&self) -> Vec<Arc<Document>> {
+        std::iter::once(self.opened.clone()).chain(self.held.get().map(|p| p.doc)).collect()
+    }
+
+    fn node(&self, at: CanvasState) -> Option<&CanvasNode> {
+        self.nodes.get((at.0 as usize).checked_sub(1)?)
+    }
+
+    fn size(&self, at: CanvasState) -> Size {
+        self.node(at).map_or(self.opened.size, |n| n.size)
+    }
+
+    /// `doc` was made by `step`, or, without one, by an edit that may have changed its canvas by itself (artboards,
+    /// Auto-Align) and moved everything by `offset`. Notes the change and gives the document its new state.
+    pub(crate) fn note(&mut self, doc: &mut Document, step: Option<CanvasStep>, offset: (i32, i32)) {
+        let step = match step {
+            Some(step) => step,
+            None if doc.size == self.size(doc.canvas_state) && offset == (0, 0) => return,
+            None => CanvasStep::Canvas { offset, size: doc.size, cut_background: false },
+        };
+        self.nodes.push(CanvasNode { parent: doc.canvas_state, step, size: doc.size });
+        doc.canvas_state = CanvasState(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+    }
+
+    /// The opened document with the canvas changes that lead to `at`.
+    fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
+        if self.node(at).is_none() {
+            return Ok(self.opened.clone());
+        }
+        let held = self.held.get();
+        let mut steps = Vec::new();
+        let mut from = at;
+        while held.as_ref().is_none_or(|p| p.at.0 != from.0)
+            && let Some(node) = self.node(from)
+        {
+            steps.push(&node.step);
+            from = node.parent;
+        }
+        let (mut doc, background) = match held {
+            Some(p) if p.at.0 == from.0 => {
+                if steps.is_empty() {
+                    return Ok(p.doc);
+                }
+                ((*p.doc).clone(), p.background)
+            }
+            _ => {
+                let mut doc = (*self.opened).clone();
+                // View and tool state of the opened file, not its picture.
+                doc.selection = None;
+                doc.quick_mask = None;
+                let background = open_background(&mut doc);
+                (doc, background)
+            }
+        };
+        for step in steps.into_iter().rev() {
+            step.run(&mut doc, background)?;
+        }
+        let doc = Arc::new(doc);
+        self.held.set(Some(Placed { at, doc: doc.clone(), background }));
+        Ok(doc)
+    }
+}
+
+/// Makes the Background a normal layer whose pixels end at the canvas: area a canvas change adds is transparent in
+/// "before". Returns its id.
+fn open_background(doc: &mut Document) -> Option<LayerId> {
+    let canvas = doc.bounds();
+    let bg = doc.background_mut()?;
+    crate::extra_cmds::unlock_background(bg);
+    if let LayerContent::Raster(surf) = &mut bg.content {
+        *surf = clear_outside(surf, canvas);
+    }
+    Some(bg.id)
+}
+
+/// `surf` cut to `canvas`, with an alpha channel and nothing outside, also when it came without alpha or with an opaque
+/// default pixel.
+fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
+    let default = surf.default_pixel();
+    let fmt = surf.format();
+    if fmt.alpha && default.last().is_none_or(|a| *a == 0.0) {
+        return crop_surface(surf, canvas);
+    }
+    let with_alpha = |px: &[f32]| -> Vec<f32> {
+        if fmt.alpha { px.to_vec() } else { px.chunks_exact(fmt.channels().max(1)).flat_map(|p| p.iter().copied().chain([1.0])).collect() }
+    };
+    let mut out = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
+    out.fill_rect(canvas, &with_alpha(&default));
+    for (at, _) in surf.tiles() {
+        let r = at.rect().intersect(&canvas);
+        if !r.is_empty() {
+            out.write_region(r, &with_alpha(&surf.read_region(r)));
+        }
+    }
+    out
+}
+
+impl CanvasStep {
+    /// Makes the change on `doc`, whose `background` is a normal layer ([`open_background`]).
+    fn run(&self, doc: &mut Document, background: Option<LayerId>) -> Result<()> {
+        // Those modes hold only their own colours, so no blends of them.
+        let filter = |doc: &Document, f: Resample| if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) { Resample::Nearest } else { f };
+        match self {
+            Self::Turn(turn) => canvas_geom::turn_canvas(doc, *turn),
+            Self::Rotate { degrees, flush, interp, image_rotation } => {
+                crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true)?;
+            }
+            Self::Resize { resolution, resample, scale_styles } => {
+                if let Some(dpi) = resolution {
+                    canvas_geom::set_resolution(doc, *dpi);
+                }
+                if let Some((size, f)) = resample {
+                    let f = filter(doc, *f);
+                    image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
+                    image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, f, *scale_styles)?;
+                }
+            }
+            Self::Canvas { offset: (dx, dy), size, cut_background } => {
+                image_cmds::translate_doc(doc, CMD, *dx, *dy)?;
+                doc.size = *size;
+                image_cmds::drop_fill_caches(&mut doc.layers);
+                canvas_geom::refresh(doc, canvas_geom::Refresh::Shapes);
+                let canvas = doc.bounds();
+                if *cut_background && let Some(surf) = background.and_then(|id| doc.layer_mut(id)).and_then(Layer::surface_mut) {
+                    *surf = crop_surface(surf, canvas);
+                }
+            }
+            Self::Crop { rect, delete, resample, resolution } => {
+                image_cmds::crop_doc(doc, CMD, *rect, *delete, [0.0; 4])?;
+                if let Some((size, f)) = resample {
+                    let f = filter(doc, *f);
+                    image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
+                    image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
+                }
+                if let Some(dpi) = resolution {
+                    doc.resolution_dpi = *dpi;
+                }
+            }
+            Self::Perspective { corners, map, size, interp, resolution } => {
+                // Type, shapes and smart objects can't follow the map as they are: one picture does.
+                let merged = crate::file_cmds::flattened_checked(doc, doc.pixel_format(), CMD)?;
+                let mut layer = Layer::new("Layer 0", LayerContent::Raster(merged));
+                layer.id = background.unwrap_or(layer.id);
+                doc.layers = vec![layer].into();
+                crate::perspective_crop_cmds::apply(doc, corners, map, (size.width, size.height), *interp, [0.0; 4])?;
+                if let Some(dpi) = resolution {
+                    doc.resolution_dpi = *dpi;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DocState {
+    /// The document as it was opened or created, with the canvas changes the current one has had: rotation, flips,
+    /// Image Size, Crop, Trim and Canvas Size. The area they added is transparent. It does not depend on the history or
+    /// its snapshots, and without a canvas change it is the opened document itself.
+    pub fn before_image(&self) -> Result<Arc<Document>> {
+        self.before.at(self.doc.canvas_state)
+    }
+}
+
+/// The `x` and `y` params, both or neither.
+fn point(p: &Value) -> Result<Option<(i32, i32)>> {
+    match (int_i32(CMD, p, "x")?, int_i32(CMD, p, "y")?) {
+        (Some(x), Some(y)) => Ok(Some((x, y))),
+        (None, None) => Ok(None),
+        _ => Err(EngineError::BadParams { cmd: CMD.into(), msg: "`x` and `y` go together".into() }),
+    }
+}
+
+fn read(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = point(p)?;
+    let before = s.active().ok_or(EngineError::NoDocument)?.before_image()?;
+    let mut out = json!({
+        "width": before.size.width,
+        "height": before.size.height,
+        "resolution": before.resolution_dpi,
+        "mode": before.mode,
+        "depth": before.depth.bits(),
+        "layers": before.layers.len(),
+    });
+    if let (Some((x, y)), Some(o)) = (at, out.as_object_mut()) {
+        let pixel = photocraft_compose::render(&before, Rect::from_xywh(x, y, 1, 1)).px.first().copied().unwrap_or_default();
+        o.insert("pixel".into(), json!(pixel));
+    }
+    Ok(out)
+}
+
+fn open(s: &mut Session, _: &Value) -> Result<Value> {
+    let mut doc = (*s.active().ok_or(EngineError::NoDocument)?.before_image()?).clone();
+    doc.id = photocraft_doc::DocId::fresh();
+    doc.name = format!("{} before", doc.name);
+    image_cmds::reidentify_copied_layers(&mut doc);
+    let name = doc.name.clone();
+    let index = s.add_document(doc, None);
+    Ok(json!({ "document": index, "name": name }))
+}
+
+fn has_doc(s: &Session) -> std::result::Result<(), String> {
+    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+}
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec {
+            id: CMD,
+            label: "Read Before Image",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"x":i32?,"y":i32?} → {width,height,resolution,mode,depth,layers,pixel?}: the document as it was opened or created, turned, resized and cropped along with the canvas since; pixel: its composite [r,g,b,a] at x, y (area the canvas gained is transparent)"##,
+            enabled: has_doc,
+            run: read,
+            journal: false,
+        },
+        CommandSpec {
+            id: "document.openBefore",
+            label: "New Document from Before Image",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {document,name}: the image `document.before` describes as a new untitled document, to render or export"##,
+            enabled: has_doc,
+            run: open,
+            journal: true,
+        },
+    ]
+}

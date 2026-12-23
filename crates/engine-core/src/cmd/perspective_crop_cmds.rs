@@ -345,7 +345,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rec
     Ok(())
 }
 
-fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
+pub(crate) fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
     let (w, ht) = size;
     let clip = Rect::from_xywh(0, 0, w, ht);
     // The Background stays opaque, whatever the background colour's alpha.
@@ -444,6 +444,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::extra_cmds::rasterize_one(s, id, None, &key)?;
             }
         }
+        s.set_canvas_step(crate::before_image_cmds::CanvasStep::Perspective { corners: q, map, size: Size::new(w, h), interp, resolution: res });
         s.edit("Perspective Crop", |doc, _| {
             apply(doc, &q, &map, (w, h), interp, bg)?;
             if let Some(r) = res {
