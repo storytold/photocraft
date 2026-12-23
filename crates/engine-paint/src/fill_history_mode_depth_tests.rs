@@ -215,6 +215,8 @@ mod channel_index {
             // An alpha channel turned into a spot channel before a new one is made, and the other way round.
             (vec![kind(2, "spot"), spot("New")], "S1 S2 A1 - A2"),
             (vec![kind(1, "masked"), spot("New")], "S1 - S2 A1 A2"),
+            // No channel is left, and a new one has the name of an old one.
+            (vec![delete(0), delete(0), delete(0), delete(0), spot("S1")], "-"),
         ] {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
@@ -230,17 +232,5 @@ mod channel_index {
             }
             assert_eq!(read_from(&s.active().unwrap().doc, &then).join(" "), read, "{steps:?}");
         }
-    }
-
-    /// File › Revert reads the channels again, so none of them is one an earlier state holds.
-    #[test]
-    fn the_names_tell_the_channels_apart_in_a_state_from_before_a_revert() {
-        let (s, state) = with_a_spot_after(&["Alpha 1", "Alpha 2"]);
-        let st = s.active().unwrap();
-        let mut read_again = (*st.doc).clone();
-        for channel in &mut read_again.channels {
-            channel.id = Default::default();
-        }
-        assert_eq!(read_from(&read_again, &st.history.state(state).unwrap()), ["-", "Alpha 1", "Alpha 2"]);
     }
 }

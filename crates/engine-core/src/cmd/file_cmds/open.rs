@@ -133,7 +133,13 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let bytes = read_file(&path)?;
-    let fresh = import_opened(s, &file_name(&path), &bytes)?;
+    let mut fresh = import_opened(s, &file_name(&path), &bytes)?;
+    // They are the channels that were saved, so the Channels panel and the History states know them again.
+    if let Some(st) = s.active()
+        && st.saved_channels.len() == fresh.channels.len()
+    {
+        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    }
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
@@ -145,6 +151,7 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
+    st.saved_channels = st.doc.channel_ids();
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 

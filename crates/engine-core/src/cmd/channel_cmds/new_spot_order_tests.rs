@@ -271,14 +271,165 @@ fn undo_to_a_later_state_with_other_channels_keeps_the_target_on_its_channel() {
         assert_eq!((names(&s), shown(&s), active(&s)), (stayed.clone(), vec!["Alpha 2"], Some("Alpha 2")), "{first}, {step}, undone");
         assert!(s.redo());
         assert_eq!((names(&s), shown(&s), active(&s)), (made.clone(), seen.clone(), Some("Alpha 2")), "{first}, {step}, redone");
-        // Without the state that stayed, Redo makes both changes at once.
+        // Without the state that stayed they go to the state the step started from and back.
         let between = s.active().unwrap().history.past_len() - 1;
         s.execute("history.deleteState", json!({"state": between})).unwrap();
         assert!(s.undo());
-        assert_eq!(names(&s), ["Alpha 1", "Alpha 2"]);
-        s.execute("channel.target", json!({"channel": "Alpha 2"})).unwrap();
+        assert_eq!((names(&s), shown(&s), active(&s)), (vec!["Alpha 1", "Alpha 2"], vec!["Alpha 2"], Some("Alpha 2")), "{first}, {step}, deleted");
         assert!(s.redo());
-        assert_eq!((names(&s), active(&s)), (made.clone(), Some("Alpha 2")), "{first}, {step}, joined");
+        assert_eq!((names(&s), shown(&s), active(&s)), (made.clone(), seen.clone(), Some("Alpha 2")), "{first}, {step}, deleted");
+    }
+}
+
+/// The same for steps that keep no view: a new layer there, and a click on a snapshot.
+#[test]
+fn every_way_through_the_history_keeps_the_eyes_and_the_target_on_their_channels() {
+    let mut s = document(&["Alpha 1", "Alpha 2"]);
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    let snapshot = s.execute("history.newSnapshot", json!({"name": "Before"})).unwrap()["snapshot"].clone();
+    new_spot(&mut s, "Ink");
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let (without, with) = (vec!["Alpha 1", "Alpha 2"], vec!["Ink", "Alpha 1", "Alpha 2"]);
+    let expect = |s: &Session, channels: &[&str]| assert_eq!((names(s), shown(s), active(s)), (channels.to_vec(), vec!["Alpha 1"], Some("Alpha 1")));
+    assert!(s.undo());
+    expect(&s, &with);
+    assert!(s.redo());
+    expect(&s, &without);
+    assert!(s.undo());
+    s.execute("history.selectSnapshot", json!({"snapshot": snapshot})).unwrap();
+    expect(&s, &without);
+
+    // A target the snapshot doesn't have leaves the composite, and every colour channel shows.
+    s.execute("history.options", json!({"allowNonLinearHistory": false})).unwrap();
+    new_spot(&mut s, "Ink");
+    s.execute("channel.target", json!({"channel": "Ink"})).unwrap();
+    set_eye(&mut s, "Alpha 2", true);
+    s.execute("history.selectSnapshot", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!((view(&s).target, view(&s).visible_colors(3), shown(&s)), (ChannelTarget::Composite, 3, vec!["Alpha 2"]));
+}
+
+/// A mode change takes the inks out of the document, and with them the one saved for leaving Quick Mask. After Undo it is
+/// that ink again, with an alpha channel behind the inks too.
+#[test]
+fn the_ink_saved_in_quick_mask_is_known_again_after_undo_of_a_mode_change() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert_eq!(names(&s), ["Alpha 1"]);
+    assert!(s.undo());
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!((names(&s), active(&s)), (vec!["Cyan", "Magenta", "Yellow", "Alpha 1"], Some("Magenta")));
+}
+
+/// File › Revert reads the channels from the file again. They are the ones that were saved, whatever other channel had their
+/// name before: the eyes and the target stay with them, and a state from before still knows them.
+#[test]
+fn revert_brings_back_the_saved_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["channels.psd", "channels.tif"] {
+        let path = dir.path().join(name);
+        let write = |s: &Session| std::fs::write(&path, photocraft_io::export(&s.active().unwrap().doc, name, &Default::default()).unwrap().bytes).unwrap();
+        let mut s = document(&["Alpha 2", "Alpha 1"]);
+        for again in ["Alpha 2", "Alpha 1"] {
+            s.execute("channel.delete", json!({"channel": again})).unwrap();
+            s.execute("channel.new", json!({"name": again})).unwrap();
+        }
+        write(&s);
+        s.saved_to(path.to_string_lossy().into_owned());
+        for target in ["Alpha 1", "Ink"] {
+            new_spot(&mut s, "Ink");
+            s.execute("channel.rename", json!({"channel": "Alpha 2", "name": "Other"})).unwrap();
+            s.execute("channel.target", json!({"channel": target})).unwrap();
+            let edited = s.active().unwrap().doc.clone();
+            s.execute("file.revert", json!({})).unwrap();
+            let stays = Some(target).filter(|t| *t != "Ink");
+            assert_eq!((names(&s), active(&s)), (vec!["Alpha 2", "Alpha 1"], stays), "{name}");
+            assert_eq!(view(&s).visible_colors(3), if stays.is_some() { 0 } else { 3 }, "{name}");
+            let doc = &s.active().unwrap().doc;
+            assert_eq!([0, 1].map(|i| doc.channel_in(i, &edited)), [Some(1), Some(2)], "{name}");
+        }
+        // Another program wrote the file with one channel more: these are new, and the next Revert knows them.
+        write(&document(&["A", "B", "C"]));
+        for target in ["composite", "B"] {
+            s.execute("channel.target", json!({"channel": target})).unwrap();
+            s.execute("file.revert", json!({})).unwrap();
+            assert_eq!((names(&s), active(&s)), (vec!["A", "B", "C"], Some(target).filter(|t| *t == "B")), "{name}");
+        }
+    }
+}
+
+/// An action's one history state does for the view what its steps did, in turn. With 2 History States the first steps fall
+/// off the list while the action plays.
+#[test]
+fn an_action_with_new_spot_channels_keeps_the_view_for_undo_and_redo() {
+    for states in [50, 2] {
+        let mut s = document(&["Alpha 1"]);
+        s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": states})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        let (before, steps) = (view(&s).clone(), s.active().unwrap().history.past_len());
+        crate::action_history::begin_document_history(&mut s, "Inks");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        new_spot(&mut s, "First");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        new_spot(&mut s, "Second");
+        crate::action_history::finish_document_history(&mut s);
+        assert_eq!(s.active().unwrap().history.past_len(), (steps + 1).min(states - 1), "one history state");
+        assert_eq!(active(&s), Some("Second"));
+        assert!(s.undo());
+        assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before), "{states} states");
+        s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        assert!(s.redo());
+        assert_eq!((names(&s), active(&s)), (vec!["First", "Second", "Alpha 1"], Some("Alpha 1")));
+        assert_eq!(shown(&s), ["First", "Second", "Alpha 1"], "{states} states");
+    }
+}
+
+/// An action that ends with the document it began with makes no state, and the channel it made again is the earlier one.
+#[test]
+fn an_action_without_a_state_leaves_the_target_on_its_channel() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    crate::action_history::begin_document_history(&mut s, "Again");
+    s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    crate::action_history::finish_document_history(&mut s);
+    assert_eq!((s.active().unwrap().history.past_len(), active(&s)), (steps, Some("Alpha 1")));
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!((shown(&s), active(&s)), (vec!["Alpha 1"], Some("Alpha 1")));
+}
+
+/// The History Brush's source state stays when the states after it fall off the list, so Undo goes back to it from a later
+/// one. The new channel's own state brings the view back. Without it the active channel is still the same channel.
+#[test]
+fn undo_to_the_source_state_that_stayed_keeps_the_target_on_its_channel() {
+    for (layers_after, own_state) in [(1, true), (2, false)] {
+        let mut s = document(&["Alpha 1", "Alpha 2"]);
+        let source = s.active().unwrap().history.past_len();
+        s.execute("history.setSource", json!({"state": source})).unwrap();
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        let before = view(&s).clone();
+        new_spot(&mut s, "Ink");
+        s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        for _ in 0..layers_after {
+            s.execute("layer.new.layer", json!({})).unwrap();
+        }
+        assert!(s.undo());
+        assert_eq!((names(&s), active(&s)), (vec!["Ink", "Alpha 1", "Alpha 2"], Some("Alpha 1")));
+        assert!(s.undo());
+        assert_eq!((names(&s), s.active().unwrap().doc.layers.len()), (vec!["Alpha 1", "Alpha 2"], 1), "the source state");
+        if own_state {
+            assert_eq!(view(&s), &before);
+        } else {
+            assert_eq!((shown(&s), active(&s)), (vec!["Alpha 1"], Some("Alpha 1")));
+        }
     }
 }
 

@@ -1032,6 +1032,13 @@ pub enum ColorIndicates {
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct ChannelId(Arc<()>);
 
+impl ChannelId {
+    /// Whether both are one channel's; `==` can't tell, as it compares what channels hold.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
 /// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
@@ -1503,13 +1510,15 @@ impl Document {
         }
     }
 
-    /// Where the saved or spot channel at `index` is in `other`, another state of this document, if it is there. File › Revert
-    /// reads every channel again, so in a state without any of these channels the name tells.
+    /// The identities of the saved and spot channels, in their order.
+    pub fn channel_ids(&self) -> Vec<ChannelId> {
+        self.channels.iter().map(|channel| channel.id.clone()).collect()
+    }
+
+    /// Where the saved or spot channel at `index` is in `other`, another state of this document, if it is there.
     pub fn channel_in(&self, index: usize, other: &Document) -> Option<usize> {
-        let same = |a: &AlphaChannel, b: &AlphaChannel| Arc::ptr_eq(&a.id.0, &b.id.0);
-        let channel = self.channels.get(index)?;
-        let known = self.channels.iter().any(|a| other.channels.iter().any(|b| same(a, b)));
-        other.channels.iter().position(|c| if known { same(c, channel) } else { c.name == channel.name })
+        let id = &self.channels.get(index)?.id;
+        other.channels.iter().position(|channel| channel.id.is(id))
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {

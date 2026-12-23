@@ -165,6 +165,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
             *st.doc_mut() = before.doc.clone();
+            // A channel the action made again is the earlier one now, at the same place.
+            st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
@@ -176,6 +178,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
+            // that have fallen off the list. A later state has a higher id.
+            let start = &before.saved.history;
+            let steps: Vec<_> = st.history.row_ids().take(st.history.past_len() + 1).filter(|id| start.row_of(*id).is_none()).collect();
+            let (earlier, first) = (start.row_ids().max(), steps.iter().min().copied());
+            let gone = |id| steps.contains(&id) || (Some(id) > earlier && Some(id) < first);
+            crate::channel_cmds::join_views(st, gone, (Some(start.current_id()), Some(history.current_id())));
         }
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {

@@ -102,21 +102,23 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     let before = view_before_step(s);
-    let i = s.edit("New Spot Channel", |doc, _| {
+    let (i, id) = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         // After the spot channels at the top of the list, before every alpha channel (#27562).
         let i = doc.channels.iter().position(|c| c.spot.is_none()).unwrap_or(doc.channels.len());
-        doc.channels.insert(i, AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
-        Ok(i)
+        let channel = AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) };
+        let id = channel.id.clone();
+        doc.channels.insert(i, channel);
+        Ok((i, id))
     })?;
-    keep_view_for_undo_and_redo(s, before, RedoView::InsertSpot(i));
+    keep_view_for_undo_and_redo(s, before, RedoView::Show(id));
     let mut activates = false;
     if let Some(st) = s.active_mut() {
-        // In Quick Mask the mask stays the channel being edited; that case was not measured.
+        // In Quick Mask the target stays as it is: that case was not measured.
         activates = st.doc.quick_mask.is_none();
         let v = &mut st.channel_view;
-        v.insert_shown_alpha(i);
+        v.set_alpha_visible(i, true);
         if activates {
             // Unlike `target`, which shows a channel alone: the colour channels show and no other eye changes.
             (v.target, v.all_inks, v.adjustment_icon) = (ChannelTarget::Alpha(i), false, None);
@@ -239,20 +241,15 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     };
-    // `edit` validates the view against the shorter channel list before we can remap it.
-    // Keep the original indices and eyes so a surviving final channel is not discarded.
-    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        st.channel_view = view;
-        st.channel_view.remove_alpha(i);
-        fix_view_now(st);
+        touch(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
+    keep_view_for_undo(s, before);
     Ok(Value::Null)
 }
 
@@ -289,10 +286,9 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        st.channel_view.move_alpha(i, to, n);
         touch(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
+    keep_view_for_undo(s, before);
     Ok(json!({ "channel": to }))
 }
 
