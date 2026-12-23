@@ -2,7 +2,7 @@
 //! shown again with its handles.
 
 use craft::imaging::ui::warp::WarpFields;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::super::options_bar::{style_entries, warp_values};
 use super::*;
