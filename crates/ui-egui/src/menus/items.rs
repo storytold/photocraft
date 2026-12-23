@@ -169,7 +169,7 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
 fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     let vector_mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.vector_mask.as_ref());
     let enable = crate::panels::layers_tree::vector_mask_toggle_label(vector_mask.is_some_and(|m| m.enabled));
-    let link = if vector_mask.is_none_or(|m| m.linked) { "Unlink Vector Mask" } else { "Link Vector Mask" };
+    let link = if vector_mask.is_none_or(|m| m.linked) { tl_en!("Unlink Vector Mask") } else { tl_en!("Link Vector Mask") };
     for (id, label) in [("layer.vectorMask.enabled", enable), ("layer.vectorMask.linked", link)] {
         if let Some(item) = find(rows, id) {
             item.label = label.into();

@@ -891,7 +891,7 @@ fn arrow_entries(doc: &Document, group: LayerId) -> Option<[Entry<String>; 2]> {
 
 /// What a pick does to a vector mask, in the thumbnail's menu and in Layer › Vector Mask. English: each menu translates it.
 pub(crate) fn vector_mask_toggle_label(enabled: bool) -> &'static str {
-    if enabled { "Disable Vector Mask" } else { "Enable Vector Mask" }
+    if enabled { tl_en!("Disable Vector Mask") } else { tl_en!("Enable Vector Mask") }
 }
 
 /// The four thumbnail sizes, in menu order.
