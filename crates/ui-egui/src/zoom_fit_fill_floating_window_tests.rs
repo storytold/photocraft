@@ -149,7 +149,7 @@ pub(super) fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) 
 
 /// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
 /// smaller than the desktop's own points the window and the screen are measured in.
-fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+pub(super) fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
     // A fresh window system: the main window has the keyboard and no keys are queued, whatever an earlier setup on
     // this thread sent to its floating window.
     FLOATING_FOCUSED.set(false);

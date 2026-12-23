@@ -353,9 +353,14 @@ impl FitFillWindow {
         let outer = facts.outer?;
         let inner_size = facts.inner.size();
         let frame = outer.size() - inner_size;
-        let monitor = host.monitor_of(viewport)?;
         let zoom = ctx.zoom_factor();
         let scale = facts.scale?;
+        // The host finds the monitor under the window's top-left corner. A window dragged past an edge of the screen has
+        // that corner on none: then the monitor showing most of it, or the nearest one (#27195).
+        let monitor = host.monitor_of(viewport).or_else(|| {
+            let pixels = Rect::from_min_max(outer.min * (scale * zoom), outer.max * (scale * zoom));
+            craft::behavior::placement::monitor_of(&host.monitors(), pixels).cloned()
+        })?;
         let monitor_area = monitor.work_points_at(scale * zoom);
         let monitor_cap = craft::behavior::placement::capped(monitor_area.size() * zoom, &monitor, frame * zoom, MIN_SIZE * zoom) / zoom;
         let area = main_area

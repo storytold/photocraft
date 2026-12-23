@@ -4,10 +4,10 @@
 use egui::{Context, Pos2, Rect, Vec2, vec2};
 use serde_json::json;
 
-use super::zoom_fit_fill_floating_window_tests::{floating, pass, window_rect};
+use super::zoom_fit_fill_floating_window_tests::{floating_at_scale, pass, window_rect};
 use crate::PhotocraftApp;
 
-/// The stand-in screen and the main window's corner on it, in [`floating`].
+/// The stand-in screen and the main window's corner on it, in [`floating_at_scale`].
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1920.0, 1080.0));
 const APP_ORIGIN: Vec2 = vec2(160.0, 90.0);
 
@@ -24,8 +24,13 @@ struct Desk {
 impl Desk {
     /// The document at 25 %, its window wrapped to it.
     fn new() -> Self {
-        let (app, ctx, windows) = floating(true);
-        let area = app.document_arrange_area.expect("the document area is laid out").translate(APP_ORIGIN);
+        Self::at_scale(1.0)
+    }
+
+    /// [`Desk::new`] at the Interface UI Scale `scale`, in whose points every rect is.
+    fn at_scale(scale: f32) -> Self {
+        let (app, ctx, windows) = floating_at_scale(true, scale);
+        let area = app.document_arrange_area.expect("the document area is laid out").translate(APP_ORIGIN / scale);
         let mut desk = Self { app, ctx, windows, area };
         desk.zoom_to(0.25);
         desk
@@ -116,6 +121,28 @@ fn the_first_resize_moves_a_window_left_of_or_above_the_free_area_into_it() {
     desk.move_to(desk.area.min - vec2(30.0, 20.0));
     let grown = desk.run("view.zoomIn");
     assert!(near(grown.min.x, desk.area.min.x) && near(grown.min.y, desk.area.min.y), "{grown:?} in {:?}", desk.area);
+}
+
+/// A window dragged past the edge of the screen, its top-left corner on no monitor.
+#[test]
+fn a_window_whose_corner_is_off_the_screen_is_resized_and_comes_back() {
+    let mut desk = Desk::new();
+    let start = desk.move_to(Pos2::new(-60.0, 300.0));
+    let grown = desk.run("view.zoomIn");
+    assert!(grown.height() > start.height(), "{start:?} -> {grown:?}");
+    assert!(near(grown.min.x, desk.area.min.x), "{grown:?} in {:?}", desk.area);
+    assert_eq!(grown.min.y, start.min.y);
+}
+
+/// The monitor's size is taken at the Interface UI Scale: at 200 % half as many points fit on the screen.
+#[test]
+fn a_large_zoom_keeps_the_window_on_the_screen_at_another_interface_scale() {
+    let mut desk = Desk::at_scale(2.0);
+    let small = desk.rect();
+    let large = desk.zoom_to(8.0);
+    assert!(large.width() > small.width());
+    let screen = Rect::from_min_max(SCREEN.min, (SCREEN.max.to_vec2() / 2.0).to_pos2());
+    assert!(screen.expand(1.0).contains_rect(large), "{large:?} on {screen:?}");
 }
 
 /// The size is capped by the monitor, not by the free area, so a large zoom may outgrow the free area; the window
