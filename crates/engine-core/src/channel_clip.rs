@@ -7,7 +7,8 @@
 //!   stay as they are. Pasting into an alpha channel, a layer mask or the Quick Mask goes through
 //!   [`crate::edit_cmds::paste_to_target`].
 //! - Either paste leaves the pasted pixels selected ([`pasted_selection`]). A layer's empty area is
-//!   not part of the copied channel, so it is neither pasted nor selected (#29072).
+//!   not part of the copied channel, so it is neither pasted nor selected (#29072). A partly
+//!   transparent pixel is copied as strong as it is opaque (#29304).
 //! - Cut with a colour channel targeted copies that channel and fills the cut area of that channel
 //!   only with the background colour (#2698).
 
@@ -78,14 +79,15 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let len = (values.len() / n).checked_mul(2).ok_or_else(|| EngineError::Other("the channel is too large to copy".into()))?;
     let mut px = crate::allocation::capacity(len, "copying a channel")?;
     for (i, p) in values.chunks_exact(n).enumerate() {
-        if has_alpha && is_empty_pixel(p) {
+        let opacity = pixel_opacity(p, has_alpha);
+        if opacity <= 0.0 {
             px.extend([0.0, 0.0]);
             continue;
         }
         // A CMYK or spot channel copies as its tone (#5787).
         px.push(p.get(k).map_or(0.0, |&v| if ink { 1.0 - v } else { v }));
 
-        px.push(cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0)));
+        px.push(opacity * cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0)));
     }
     let mut surface = Surface::new(fmt);
     surface.try_write_region(area, &px)?;
@@ -100,9 +102,9 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     Ok(Some(json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k})))
 }
 
-/// A pixel of a layer with transparency that holds nothing: its alpha, the last component, is 0.
-fn is_empty_pixel(pixel: &[f32]) -> bool {
-    pixel.last().is_some_and(|a| *a <= 0.0)
+/// How opaque a copied pixel is: its alpha, the last component, or 1 where the source has none.
+fn pixel_opacity(pixel: &[f32], has_alpha: bool) -> f32 {
+    if has_alpha { pixel.last().copied().unwrap_or(0.0) } else { 1.0 }
 }
 
 /// The selection a paste into a channel, a mask or the Quick Mask leaves: the pasted pixels of
@@ -190,6 +192,10 @@ mod tests;
 #[path = "channel_clip/paste_selection_tests.rs"]
 mod paste_selection_tests;
 
+#[cfg(test)]
+#[path = "channel_clip/copy_opacity_tests.rs"]
+mod copy_opacity_tests;
+
 pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source = Some(crate::commands::layer_param(s, p)?)
@@ -213,7 +219,8 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         let raw = crate::allocation::read_region(source, r, "copying selected colour channels")?;
         let mut out = crate::allocation::capacity((raw.len() / source.channels()) * fmt.channels(), "copying selected colour channels")?;
         for (i, pixel) in raw.chunks_exact(source.channels()).enumerate() {
-            if source.format().alpha && is_empty_pixel(pixel) {
+            let opacity = pixel_opacity(pixel, source.format().alpha);
+            if opacity <= 0.0 {
                 out.extend(std::iter::repeat_n(0.0, fmt.channels()));
                 continue;
             }
@@ -227,7 +234,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
             }
             let x = r.x0.saturating_add((i % r.width() as usize) as i32);
             let y = r.y0.saturating_add((i / r.width() as usize) as i32);
-            out.push(st.doc.selection.as_ref().map_or(1.0, |m| m.sample_channel(x, y, 0)));
+            out.push(opacity * st.doc.selection.as_ref().map_or(1.0, |m| m.sample_channel(x, y, 0)));
         }
         surface.try_write_region(r, &out)?;
     }
