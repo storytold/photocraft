@@ -307,6 +307,9 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]

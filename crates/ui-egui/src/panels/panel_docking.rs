@@ -558,6 +558,7 @@ struct Panels<'a> {
 impl DockPanels<String> for Panels<'_> {
     /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
+        self.app.framework.windows.note(panel, ui);
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
@@ -592,6 +593,7 @@ impl DockPanels<String> for Panels<'_> {
             return Some(match at {
                 GroupAt::Measure(width) => super::toolbar::measure(self.app, ui, width),
                 GroupAt::Show(rect) => {
+                    self.app.framework.windows.note(TOOLBAR, ui);
                     // The rail is a memoized view of the framework: it replays while nothing it reads changed.
                     super::toolbar::toolbar(self.app, ui);
                     fit_toolbar(self.app, ui, rect.height());
