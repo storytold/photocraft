@@ -151,6 +151,7 @@ pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
+pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;

@@ -984,6 +984,34 @@ fn a_groups_transparency_loads_no_selection() {
     assert_eq!(selection_bounds(&s), Some((100, 50, 60, 40)), "the group's layer mask loads");
 }
 
+/// A floating selection drops before most commands, which moves the selection and adds a Move step. Loading a group's
+/// transparency changes nothing, so the piece floats on; loading a layer's still drops it first.
+#[test]
+fn a_groups_transparency_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.groupLayers", json!({"name": "Group"})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let state = |s: &Session| {
+        let st = s.active().unwrap();
+        (selection_bounds(s), st.history.past_len(), crate::float_cmds::floating(st).map(|f| f.offset))
+    };
+    let before = state(&s);
+    assert_eq!(before.2, Some((5, 0)));
+    let result = s.execute("select.loadSelection", json!({"channel": "transparency", "layer": group.0})).unwrap();
+    assert_eq!(result["loaded"], json!(false), "{result}");
+    assert_eq!(state(&s), before, "the selection, the history and the floating piece are left as they were");
+
+    s.execute("select.loadSelection", json!({"channel": "transparency", "layer": "Paint"})).unwrap();
+    assert!(state(&s).2.is_none(), "a layer's transparency loads, so the piece drops first");
+    assert_eq!(selection_bounds(&s), Some((15, 10, 20, 20)), "it loads the pixels where the piece dropped");
+}
+
 #[test]
 fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
     // A layer's own transparency is read from its tiles alone (`transparency_band`); the

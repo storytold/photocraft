@@ -282,6 +282,12 @@ fn group_transparency(s: &Session, p: &Value, cmd: &str) -> Result<Option<String
     Ok(layer.filter(|l| l.is_group() && l.artboard().is_none()).map(|l| l.name.clone()))
 }
 
+/// Whether `select.loadSelection` with `p` changes nothing because its source is a group's transparency, so that a
+/// floating selection needn't drop for it. A source that doesn't resolve is the command's own error to report.
+pub(crate) fn loads_nothing(s: &Session, p: &Value) -> bool {
+    matches!(group_transparency(s, p, "select.loadSelection"), Ok(Some(_)))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
