@@ -243,6 +243,11 @@ fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
     }
 }
 
+/// The Highlight Color on screen: the open Preferences window's pick, else the saved one (#25950).
+pub(crate) fn shown_highlight(app: &PhotocraftApp) -> prefs::HighlightColor {
+    shown_interface(app).highlight_color
+}
+
 /// Shows the theme the saved appearance mode and slots select, or the open Preferences window's
 /// pick over them ([`shown_interface`]), without changing them, when it isn't the one on screen.
 /// Runs every frame, so it only compares the slot's id and the mode; a slot the suite can't

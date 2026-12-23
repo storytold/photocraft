@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
+use photocraft_engine::prefs::{AppearanceMode, HighlightColor, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -520,6 +520,7 @@ impl Framework {
         session: &mut Session,
         ctx: &egui::Context,
         theme: &AppTheme,
+        highlight: HighlightColor,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
         shortcuts_repeat: bool,
@@ -531,8 +532,8 @@ impl Framework {
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
-        let root = match theme.library() {
-            Some(def) => base_root().library_theme(Arc::clone(def)),
+        let root = match theme.definition(highlight) {
+            Some(def) => base_root().library_theme(def),
             None => base_root().theme(theme.id().clone()),
         };
         let mut root = root
@@ -953,6 +954,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        let highlight = crate::prefs_ui::shown_highlight(self);
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
@@ -960,7 +962,7 @@ impl PhotocraftApp {
             self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
+            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, highlight, gate, latched, shortcuts_repeat)
         });
     }
 

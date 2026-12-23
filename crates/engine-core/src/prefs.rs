@@ -63,6 +63,10 @@ choice!(
     /// The interface density the Craft suite shares (Preferences › Interface › Size).
     UiDensity { Compact = "compact", Comfortable = "comfortable" } default Compact
 );
+choice!(
+    /// The colour of selected rows in lists (Preferences › Interface › Highlight Color): the theme's own, or blue.
+    HighlightColor { Default = "default", Blue = "blue" } default Default
+);
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
 choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
@@ -468,6 +472,8 @@ pub struct Interface {
     pub favorite_themes: Vec<String>,
     /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
     pub density: UiDensity,
+    /// Selected list rows, right after the themes.
+    pub highlight_color: HighlightColor,
     /// Pasteboard colour of the Standard slot ([`PasteboardSlot::Standard`]; `canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
@@ -607,6 +613,7 @@ impl Default for Interface {
             light_theme: "craft.pro".into(),
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
+            highlight_color: HighlightColor::Default,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
