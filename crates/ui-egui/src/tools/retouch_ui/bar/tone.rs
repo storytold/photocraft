@@ -180,13 +180,16 @@ fn invalid_angle_entry<T>(ui: &egui::Ui, app: &mut PhotocraftApp, edit: &EditRes
 
 /// Shows the shared invalid-entry message for a whole angle in -180..180 degrees.
 pub(super) fn show_invalid_angle_alert(ui: &egui::Ui, app: &mut PhotocraftApp) {
+    crate::dialogs::alerts::alert(app, invalid_angle_message(ui));
+}
+
+fn invalid_angle_message(ui: &egui::Ui) -> String {
     let env = Env::of(ui);
     let end = |n: f64| env.words::<TextWords>().range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
-    let message = crate::i18n::fmt(
+    crate::i18n::fmt(
         tl!("Invalid numeric entry. An integer between {low} and {high} is required. Restored last valid value."),
         &[("low", end(-180.0).as_str()), ("high", end(180.0).as_str())],
-    );
-    crate::dialogs::alerts::alert(app, message);
+    )
 }
 
 /// The pressure-for-size switch of Smudge, Blur (#12648) and Color Replacement edits the active
@@ -215,8 +218,9 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     let angle = match tool {
         Tool::Blur => {
             let _ = app.framework.dialogs.take::<BlurAngleAlert>();
-            if let Some(alert) = brush_angle(ui, app) {
-                show_blur_angle_alert(ui, app, &alert);
+            if brush_angle(ui, app).is_some() {
+                let alert = Alert::new(tl!("PhotoCraft"), invalid_angle_message(ui));
+                app.framework.dialogs.open(BlurAngleAlert(HostedAlert::new(alert)));
             }
             None
         }
@@ -258,16 +262,6 @@ pub(super) fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     out.out_of_range
 }
 
-fn show_blur_angle_alert(ui: &egui::Ui, app: &mut PhotocraftApp, alert: &RangeAlert) {
-    let units = Env::of(ui).units();
-    let [low, high, kept] = [*alert.range.start(), *alert.range.end(), alert.kept].map(|value| units.degrees(value));
-    let message = crate::i18n::fmt(
-        tl!("Brush angle must be a whole number between {low} and {high}. The nearest valid angle is {kept}."),
-        &[("low", low.as_str()), ("high", high.as_str()), ("kept", kept.as_str())],
-    );
-    app.framework.dialogs.open(BlurAngleAlert(HostedAlert::new(Alert::new(tl!("PhotoCraft"), message))));
-}
-
 /// The Blur angle alert can stay open when another field opens a standard range alert.
 struct BlurAngleAlert(HostedAlert);
 
@@ -276,6 +270,10 @@ impl StackDialog for BlurAngleAlert {
 
     fn id(&self) -> DialogId {
         dialog_id("blurAngleAlert")
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.0.key()
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<()>> {

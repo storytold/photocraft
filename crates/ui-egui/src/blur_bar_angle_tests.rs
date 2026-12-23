@@ -68,19 +68,14 @@ fn the_blur_bar_reads_and_edits_the_same_angle_as_brush_settings() {
 #[test]
 fn entering_an_angle_past_either_limit_keeps_the_limit_and_shows_one_alert() {
     let mut h = blur_bar();
-    let format = crate::i18n::framework_i18n().format();
-    let degrees = |value| format!("{}°", format.number_ungrouped(value, 0));
-    let (low, high) = (degrees(-180.0), degrees(180.0));
     for (typed, expected) in [("200", 180.0), ("-200", -180.0)] {
         type_number(&mut h, "Angle", typed);
         assert_eq!(h.state().session.tools.brush.angle, expected);
         let dialogs = h.state().framework.dialogs.open_dialogs();
         assert_eq!(dialogs.len(), 1);
         let message = dialogs[0].fields.as_ref().unwrap()["message"].as_str().unwrap();
-        assert_eq!(
-            message,
-            format!("Brush angle must be a whole number between {low} and {high}. The nearest valid angle is {}.", degrees(f64::from(expected)))
-        );
+        assert_eq!(dialogs[0].key.as_deref(), Some("alert"));
+        assert_eq!(message, super::color_replacement_bar_angle_tests::INVALID_ALERT);
         assert_eq!(h.get_by_role(Role::AlertDialog).accesskit_node().description().as_deref(), Some(message));
 
         h.get_by_role_and_label(Role::Button, "OK").click();
