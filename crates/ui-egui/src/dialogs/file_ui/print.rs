@@ -173,13 +173,9 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
         let doc = &state.doc;
-        if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Lab {
-            Label::from(tl!("Lab Color"))
-        } else {
-            // A tagged document by its profile's name; an untagged one as "Untagged RGB", as the
-            // status bar names it.
-            Label::from(crate::panels::chrome_ui::profile_name(doc))
-        }
+        // A tagged document by its profile's name; an untagged one as "Untagged RGB" (Lab: "Lab Color"), as the
+        // status bar names it.
+        Label::from(crate::panels::chrome_ui::profile_name(doc))
     });
     let sections = sections(&fields, document_profile, cmyk);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
