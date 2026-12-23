@@ -508,6 +508,7 @@ fn cmd_drag_with_the_zoom_tool_moves_the_layer_and_does_not_zoom() {
 #[test]
 fn remove_keeps_cmd_alt_drag_for_subtracting_from_the_pending_area() {
     let mut h = harness(Tool::Remove);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     h.state_mut().ui.tool_options.remove_after_each_stroke = false;
     let id = with_layer(&mut h);
     let st = h.state().session.active().unwrap();
