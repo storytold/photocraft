@@ -3195,6 +3195,28 @@ fn flatten_all_layer_effects_keeps_masks() {
 }
 
 #[test]
+fn layers_to_files_preview_matches_written_names_and_skips() {
+    let mut s = session(4, 4, 8);
+    s.execute("layer.new.layer", json!({"name": "Icon / blue"})).unwrap();
+    s.execute("layer.new.groupFromLayers", json!({"name": "Pack"})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    for (format, visible) in [("png", true), ("png", false), ("tiff", false)] {
+        let preview = preview_layer_exports(doc(&s), "My set", format, visible).unwrap();
+        let params = json!({"prefix": "My set", "format": format, "visibleOnly": visible});
+        let mut written = Vec::new();
+        let report = export_layers_report_with(&s, &params, |name, _| {
+            written.push(name.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(preview.files, written);
+        assert_eq!(preview.skipped.len(), usize::from(visible));
+        assert_eq!(json!(preview.skipped), json!(report.skipped));
+    }
+    assert!(preview_layer_exports(doc(&s), &"α".repeat(128), "png", true).is_err());
+}
+
+#[test]
 fn layers_to_files_reports_skipped_layers_without_changing_files() {
     for depth in [8, 16, 32] {
         let dir = tmp(&format!("skipped-layers-{depth}"));

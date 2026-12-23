@@ -22,6 +22,8 @@ use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "artboard_export_options.rs"]
 mod artboard_export_options;
+#[path = "layer_export_preview.rs"]
+mod layer_export_preview;
 pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
@@ -533,6 +535,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
                 Param::section_end("__fileTypeEnd"),
+                layer_export_preview::row(app.session.active()?.doc.clone()),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),

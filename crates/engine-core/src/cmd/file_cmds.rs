@@ -45,7 +45,9 @@ pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub(crate) use export::bare_format;
-pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
+pub use export::{
+    LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers, preview_layer_exports,
+};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};

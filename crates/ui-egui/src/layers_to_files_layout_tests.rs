@@ -94,6 +94,41 @@ fn run_and_cancel_stand_at_the_top_right_beside_destination_and_prefix() {
 }
 
 #[test]
+fn layers_to_files_preview_updates_before_a_destination_is_chosen() {
+    let mut h = harness();
+    h.state_mut().run("layer.setProps", json!({"visible": false})).unwrap();
+    let dialog = open(&mut h, EXPORT);
+    assert!(painted_text_rect(&h, "Skipped Top").is_some());
+    let ctx = h.ctx.clone();
+    for (key, value) in [("visibleOnly", json!(false)), ("prefix", json!("New set")), ("format", json!("tiff"))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, key, value).unwrap();
+    }
+    h.run_steps(3);
+    assert!(painted_text_rect(&h, "Skipped Top").is_none());
+    assert!(painted_text_rect(&h, "New set_0000_Top.tif").is_some());
+}
+
+#[test]
+fn layers_to_files_preview_pages_and_recovers_from_an_overlong_prefix() {
+    let mut h = harness();
+    for name in ["Second", "Third"] {
+        h.state_mut().run("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    let dialog = open(&mut h, EXPORT);
+    assert!(painted_text_rect(&h, "_Third.png").is_some());
+    h.get_by_role_and_label(Role::Button, "Next").click();
+    h.run_steps(3);
+    assert!(painted_text_rect(&h, "_Background.png").is_some());
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "prefix", json!("x".repeat(250))).unwrap();
+    h.run_steps(3);
+    assert!(painted_text_rect(&h, "shorten the layer").is_some());
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "prefix", json!("Fixed")).unwrap();
+    h.run_steps(3);
+    assert!(painted_text_rect(&h, "Fixed_0000_Third.png").is_some());
+}
+
+#[test]
 fn file_type_and_its_options_sit_in_a_framed_group_above_the_help_text() {
     let mut h = harness();
     let dialog = open(&mut h, EXPORT);
