@@ -180,6 +180,8 @@ fn strokes_after_a_conditional_lose_their_old_points_too() {
     s.execute("actions.allowToolRecording", json!({"enabled": false})).unwrap();
     let before = s.journal.len();
     let played = s.execute("actions.conditional", json!({"if": "always", "then": "Strokes"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(played["ran"], 4, "every stroke played: {played}");
     assert_eq!(s.journal.len(), before + 1, "one step: {played}");
     let start = s.journal.len();
     // Allow Tool Recording keeps every point, so the journal grows past the mark uncompacted.
@@ -192,4 +194,29 @@ fn strokes_after_a_conditional_lose_their_old_points_too() {
     let points: Vec<usize> =
         s.journal[start..].iter().filter(|(id, _)| id == "paint.stroke").map(|(_, p)| p["points"].as_array().map_or(0, Vec::len)).collect();
     assert_eq!(points, [0, 0, 0, 30_000]);
+}
+
+/// Undo while typing takes the typed change's own entry out of the journal, from below strokes made
+/// in another document since. The strokes that move down are still compacted later.
+#[test]
+fn strokes_after_an_undone_typing_step_lose_their_old_points_too() {
+    let mut s = session();
+    let stroke = |s: &mut Session| s.execute("paint.stroke", json!({"points": samples(30_000), "size": 2})).unwrap();
+    let text = s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    new_layer(&mut s, "Spare");
+    for (at, typed) in [(2, "!"), (3, "?")] {
+        s.execute("type.edit", json!({"layer": text, "replace": {"start": at, "end": at, "text": typed}, "coalesce": "type-1"})).unwrap();
+    }
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    stroke(&mut s);
+    stroke(&mut s);
+    // A click on the document's tab journals nothing.
+    assert!(s.set_active(0));
+    let before = s.journal.len();
+    assert_eq!(s.execute("type.editStep", json!({"session": "type-1", "direction": "back"})).unwrap()["stepped"], true);
+    assert_eq!(s.journal.len(), before - 1, "the change's entry went");
+    assert!(s.set_active(1));
+    stroke(&mut s);
+    let points: Vec<usize> = s.journal.iter().filter(|(id, _)| id == "paint.stroke").map(|(_, p)| p["points"].as_array().map_or(0, Vec::len)).collect();
+    assert_eq!(points, [0, 0, 30_000]);
 }
