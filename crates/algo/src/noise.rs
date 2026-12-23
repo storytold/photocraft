@@ -62,7 +62,9 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<f32>
     if r == 0 {
         return src.crop(out);
     }
-    let t = threshold.map(|t| t / 255.0);
+    // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
+    // larger. The slack is far below one 16-bit step.
+    let t = threshold.map(|t| t / 255.0 + 1e-6);
     if r >= 2 {
         return median_ranked(src, out, r, t);
     }
