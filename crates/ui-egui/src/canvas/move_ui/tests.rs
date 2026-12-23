@@ -785,6 +785,19 @@ fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) 
     app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
 }
 
+/// Paints the layer below the band under the top band, so the band shows there, and Auto-Select
+/// picks it, once it is clipped to that layer.
+fn paint_layer_below_band(app: &mut PhotocraftApp) {
+    app.session
+        .edit("base", |doc, a| {
+            let at = doc.layers.iter().position(|l| Some(l.id) == *a).unwrap();
+            let below = doc.layers[at - 1].id;
+            doc.layer_mut(below).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4096, 128), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
 /// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, an
 /// adjustment or a Multiply layer above it applying to it, or layers clipped to it (#16770): such
@@ -802,6 +815,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
                 .unwrap();
         }),
         ("clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             app.session
                 .edit("clip", |doc, a| {
                     doc.layer_mut(a.unwrap()).unwrap().clipped = true;
@@ -817,6 +831,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         ("under a Multiply layer", |app| layer_above_band(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
         ("the base of a layer clipped to it", |app| layer_above_band(app, |l| l.clipped = true)),
         ("in a group clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             let band = app.session.active().unwrap().active_layer.unwrap();
             app.session.execute("layer.groupLayers", json!({})).unwrap();
             app.session
