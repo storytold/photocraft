@@ -266,6 +266,7 @@ impl PcRawSource {
         // Before (Y) is the undeveloped proxy, shown through the document's display.
         let before = SharedPicture::new(size);
         before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let running = detail.proxies.clone();
         let detail = Arc::new(Mutex::new(detail));
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
@@ -289,7 +290,7 @@ impl PcRawSource {
             after,
             detail,
             developed: Arc::default(),
-            running: Arc::default(),
+            running,
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),

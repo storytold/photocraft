@@ -20,9 +20,10 @@ use photocraft_raster::Surface;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc::Receiver,
 };
+use web_time::{Duration, Instant};
 
 #[derive(Clone)]
 pub(crate) enum Coverage {
@@ -36,6 +37,10 @@ type DetailResult = Result<(u64, Tile), String>;
 
 /// Refined parts kept for one develop; the oldest goes first.
 const MAX_TILES: usize = 8;
+
+/// How long the settings rest before their refinement starts. The steps of a slider drag come closer together, so a
+/// drag starts none: it would take the cores from the proxy's develops, and the next step throws it away.
+const SETTLE: Duration = Duration::from_millis(150);
 
 /// The largest area one refinement develops: the engine's pipeline needs several float copies of it.
 const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
@@ -71,6 +76,8 @@ type Prepared = Option<(PreparedKey, Arc<PreparedRegion>)>;
 /// with every settings change, unlike the request's revision) and what it runs with.
 struct Wanted {
     order: u64,
+    /// When these settings were first asked for.
+    asked: Instant,
     params: CameraRaw,
     inputs: DevelopInputs,
     ctx: Context,
@@ -98,6 +105,8 @@ pub(crate) struct DetailPreview {
     /// The develop of the settings in force; kept while the view needs none, so zooming back in
     /// does not develop the same settings again.
     wanted: Option<Wanted>,
+    /// The source's proxy develops queued or running: a refinement waits until there is none.
+    pub(crate) proxies: Arc<AtomicUsize>,
     /// The part on screen (document pixels, within the area).
     visible: PixelRect,
     /// Whether the view shows more pixels than the proxy has, so the wanted develop is shown.
@@ -172,6 +181,7 @@ impl DetailPreview {
             failed_revision: None,
             mask: None,
             wanted: None,
+            proxies: Arc::default(),
             visible: area,
             active: false,
             ready: false,
@@ -190,14 +200,14 @@ impl DetailPreview {
     }
 
     /// Asks for the develop `order` of `params` with `visible` (document pixels) on screen: what is not
-    /// refined yet starts once the running develop is done, and the after picture shows each part once
-    /// it lands. The same settings keep the develop already wanted and its refined parts: the workspace
-    /// asks again for every pan and zoom.
+    /// refined yet starts once the running develop is done and the settings rest (see [`Self::settled`]), and
+    /// the after picture shows each part once it lands. The same settings keep the develop already wanted and
+    /// its refined parts: the workspace asks again for every pan and zoom.
     pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs, visible: PixelRect) {
         if !self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs) {
-            self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
+            self.wanted = Some(Wanted { order, asked: Instant::now(), params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
             // The develop of older settings is not shown any more: it stops at its next stage, and the develop of these
-            // settings starts behind it.
+            // settings starts once they rest.
             if let Some((_, _, _, stop)) = self.pending.take() {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -231,15 +241,29 @@ impl DetailPreview {
         self.poll();
         let missing = uncovered(self.visible, self.shown_tiles());
         self.ready = self.active && missing.is_empty();
-        if !self.active || self.ready || self.pending.is_some() {
+        if !self.active || self.ready || self.pending.is_some() || !self.settled() {
             return;
         }
         // Planned while `wanted` is in place: the parts shown are the wanted develop's.
         let rect = self.wanted.is_some().then(|| self.develop_rect(missing));
-        if let (Some(rect), Some(Wanted { order, params, inputs, ctx })) = (rect, self.wanted.take()) {
+        if let (Some(rect), Some(Wanted { order, asked, params, inputs, ctx })) = (rect, self.wanted.take()) {
             self.request(&ctx, order, &params, &inputs, rect);
-            self.wanted = Some(Wanted { order, params, inputs, ctx });
+            self.wanted = Some(Wanted { order, asked, params, inputs, ctx });
         }
+    }
+
+    /// Whether the wanted settings rest and their proxy is shown, so the refinement may take the cores. Asks for the
+    /// pass that looks again; a proxy that lands brings its own.
+    fn settled(&self) -> bool {
+        let Some(wanted) = &self.wanted else { return false };
+        if self.proxies.load(Ordering::Relaxed) > 0 {
+            return false;
+        }
+        let left = SETTLE.saturating_sub(wanted.asked.elapsed());
+        if !left.is_zero() {
+            wanted.ctx.request_repaint_after(left);
+        }
+        left.is_zero()
     }
 
     /// The part a develop refines to cover `missing`.
@@ -380,6 +404,19 @@ impl DetailPreview {
         self.pending.as_ref().map(|(_, rect, _, _)| *rect)
     }
 
+    /// Runs the refinement until a develop has started, for the tests: the part it refines.
+    #[cfg(test)]
+    pub(crate) fn wait_started(&mut self) -> PixelRect {
+        for _ in 0..6000 {
+            self.refresh();
+            if let Some(rect) = self.developing() {
+                return rect;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no refinement started: ready {}, error {:?}", self.ready, self.error);
+    }
+
     /// The order of the running develop, for the tests.
     #[cfg(test)]
     pub(crate) fn developing_order(&self) -> Option<u64> {
@@ -401,7 +438,7 @@ impl DetailPreview {
     /// Shows `surface` as the refinement of the whole area for the develop `order`, as a landed develop would.
     #[cfg(test)]
     fn show_whole(&mut self, order: u64, surface: Surface) {
-        self.wanted = Some(Wanted { order, params: CameraRaw::default(), inputs: DevelopInputs::default(), ctx: Context::default() });
+        self.wanted = Some(Wanted { order, asked: Instant::now(), params: CameraRaw::default(), inputs: DevelopInputs::default(), ctx: Context::default() });
         self.tiles = vec![Tile { rect: self.area, surface }];
         self.tiles_order = order;
         self.visible = self.area;
@@ -1126,7 +1163,7 @@ mod tests {
         let visible = PixelRect::new(0, 0, 2500, 400);
         let ctx = Context::default();
         preview.want(&ctx, 1, &CameraRaw::default(), &inputs(), visible);
-        let developing = preview.developing().expect("the gap is refined");
+        let developing = preview.wait_started();
         assert!(developing.contains_rect(&visible), "one part covers the whole view: {developing:?}");
         for _ in 0..3000 {
             preview.refresh();

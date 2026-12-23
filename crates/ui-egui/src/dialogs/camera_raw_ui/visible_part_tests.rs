@@ -116,8 +116,8 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     let visible = RasterRect::new(400, 300, 900, 700);
     drop(source.preview(&request(1, &warm, visible, 1.0)));
     let (developing, area) = {
-        let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (detail.developing().expect("a refinement started"), detail.area())
+        let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (detail.wait_started(), detail.area())
     };
     let on_screen = Rect::new(400, 300, 900, 700);
     assert!(developing.contains_rect(&on_screen), "the refinement covers the part on screen: {developing:?}");
@@ -146,8 +146,8 @@ fn a_stage_that_reads_the_whole_frame_refines_only_the_part_on_screen() {
     let app = large_app();
     let source = source(&app);
     drop(source.preview(&request(1, &settings(|s| (s.vignette_amount, s.dehaze) = (-40.0, 30.0)), RasterRect::new(400, 300, 900, 700), 1.0)));
-    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let developing = detail.developing().expect("a refinement started");
+    let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let developing = detail.wait_started();
     assert!(developing.contains_rect(&Rect::new(400, 300, 900, 700)) && developing != detail.area(), "{developing:?}");
 }
 
