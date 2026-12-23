@@ -8,6 +8,7 @@ mod actions_panel_menu;
 mod apply_data_set_dialog;
 mod apply_data_set_preview;
 mod batch_export_options;
+mod brush_plain_tips;
 mod brush_reset_defaults;
 mod camera_raw_histogram;
 mod camera_raw_scope;
@@ -22,7 +23,6 @@ mod eraser_reset_defaults;
 mod flatpak_updates;
 mod free_transform_preview_canvas;
 mod gpu_device_loss;
-mod headless_appearance_watcher;
 mod healing_reset_tip;
 // The interactive bench's `#[cfg(test)]` reporting tests: CI runs `--tests`, never examples.
 // Embedding the example leaves its other entrypoints unused in this binary.

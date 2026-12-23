@@ -81,6 +81,75 @@ fn new_document_psd_and_subsequent_save_as_adopt_the_written_file_name() {
 }
 
 #[test]
+fn byte_opened_renamed_native_file_records_its_suggested_name_portably() {
+    let mut app = app();
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("stored-title.pcraft".into())).unwrap();
+    let native = bytes.borrow().clone();
+
+    app.open_bytes("renamed-file.pcraft", &native).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.name, "renamed-file.pcraft", "the imported document uses the opened file name");
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("renamed-file.pcraft"));
+    assert_eq!(app.save_as_record("copies/renamed-file.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
+    assert_eq!(app.save_as_record("copies/custom-name.pcraft"), json!({"path": "copies/custom-name.pcraft"}));
+}
+
+#[test]
+fn adopted_save_replaces_byte_source_name_before_later_detachment() {
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+    let mut app = app_over(Some(files.clone()));
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("seed.pcraft".into())).unwrap();
+    let native = bytes.borrow().clone();
+    app.open_bytes("A.pcraft", &native).unwrap();
+    let first = app.active_doc_id().unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"));
+
+    app.write_document("copy.pcraft".into(), &ExportSettings::default(), true).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"), "a copy does not adopt its destination");
+
+    app.services.write = Some(Box::new(|_, _| Err("disk full".into())));
+    assert!(app.save_as(Some("B.pcraft".into())).is_err());
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"), "a failed save does not adopt its destination");
+
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("B.pcraft".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("B.pcraft"));
+
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "Other"})).unwrap();
+    app.save_as(Some("B.pcraft".into())).unwrap();
+    let first_index = app.session.documents().iter().position(|st| st.doc.id == first).unwrap();
+    app.session.set_active(first_index);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path, None, "the other document saved over B");
+    assert_eq!(st.doc.name, "B.pcraft");
+    assert_eq!(st.source_filename, None);
+    assert_eq!(app.save_as_record("copies/B.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
+
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = files.requests().pop().expect("Save As picker request");
+    assert_eq!(request.file_name.as_deref(), Some("B.psd"), "a detached document with a dotted name defaults to PSD");
+    files.answer(craft::host::Picked::Cancelled).unwrap();
+    app.poll_file_dialog();
+}
+
+#[test]
 fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
     for saved_before in [false, true] {
         let mut app = app();
@@ -372,4 +441,65 @@ fn unconfirmed_download_names_the_document_but_keeps_it_unsaved() {
     app.services.write_unconfirmed = false;
     app.save_as(Some("download.psd".into())).unwrap();
     assert!(!app.has_unsaved_work());
+}
+
+/// A layered Lab (or Multichannel) document saved as TIFF is written flat, so the TIFF can't hold
+/// its layers: the save is a copy, the document keeps its file and its edits stay unsaved, as for
+/// any other flat file (#2550). An RGB document's layered TIFF keeps its layers and becomes its file.
+#[test]
+fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
+    for (mode, keeps) in [("lab", false), ("rgb", true)] {
+        let mut app = app();
+        app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let before = identity(&app);
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        let st = app.session.active().unwrap();
+        if keeps {
+            assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
+        } else {
+            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+        }
+    }
+}
+
+/// The Save dialog suggests the document's own TIFF only while that TIFF can keep its layers; a
+/// layered RGB document converted to Lab is offered a PSD instead.
+#[test]
+fn save_dialog_suggests_the_tiff_only_while_it_keeps_the_layers() {
+    for (lab, suggested) in [(false, "art.tif"), (true, "art.psd")] {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::new());
+        let mut app = app_over(Some(files.clone()));
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("art.tif"));
+        if lab {
+            app.run("image.mode.lab", json!({})).unwrap();
+        }
+        let _ = app.save_as(None);
+        let asked = files.requests().pop().expect("the save dialog was asked");
+        assert!(asked.file_name.as_deref().is_some_and(|n| n.ends_with(suggested)), "lab: {lab}: {:?}", asked.file_name);
+    }
+}
+
+/// The same through TIFF Options, as interactive Save As asks it: OK writes the parked save as a
+/// copy for a layered Lab document, and as the document's file for a layered RGB one.
+#[test]
+fn save_as_tiff_through_tiff_options_is_a_copy_when_the_tiff_cant_keep_the_layers() {
+    for (mode, keeps) in [("lab", false), ("rgb", true)] {
+        let mut app = app();
+        app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let before = identity(&app);
+        app.save_as(Some("art.tif".into())).unwrap();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        let st = app.session.active().unwrap();
+        if keeps {
+            assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
+        } else {
+            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+        }
+    }
 }

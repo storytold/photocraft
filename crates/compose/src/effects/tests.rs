@@ -1411,9 +1411,11 @@ fn an_inside_stroke_emboss_counts_as_an_interior_blend() {
     assert!(!super::composite::blends_inside(&layer(vec![emboss])));
 }
 
-/// #8639 review, measured in the reference application: Stroke Emboss bevels the union of every
-/// enabled Stroke (a 4 px stroke listed over a 10 px one shades the whole 10 px band), and a
-/// stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #8639 review, measured in the reference application: Stroke Emboss bevels the band of every
+/// enabled Stroke, and a stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #24006: strokes wholly outside emboss outward from the shape's own edge (an Outer Bevel of the
+/// shape masked to the band), so the highlight sits within the bevel's reach of the shape edge
+/// (here Size 5: lit 3 px out, gone 5 px out), whatever the band's width beyond that.
 #[test]
 fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
     let stroke = |size: f32, position: StrokePosition, opacity: f32| {
@@ -1435,13 +1437,14 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
         let m = build_maps(&l, square(60, 20, 40).v, Rect::new(0, 0, 60, 60), &GlobalLight::default(), &no_tex());
         (m.per[n - 1].clone(), m.bevel_paint[n - 1])
     };
-    // 7 px above the shape: inside the 10 px band only; the bevel (light from the top) lights it.
-    let lit = |m: &[Map]| m[0].v[13 * 60 + 30];
+    // 3 px above the shape (y 17; the shape's top is y 20): within the bevel's reach, lit from the top.
+    let lit = |m: &[Map]| m[0].v[17 * 60 + 30];
     let (two, paint) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), stroke(10.0, StrokePosition::Outside, 1.0), emboss.clone()]);
     assert!(lit(&two) > 0.1, "{}", lit(&two));
     assert_eq!(paint, BevelPaint::Both);
+    assert_eq!(two[0].v[13 * 60 + 30], 0.0, "7 px out is past the bevel's reach, band or no band");
     let (thin, _) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), emboss.clone()]);
-    assert_eq!(lit(&thin), 0.0);
+    assert_eq!(lit(&thin), lit(&two), "the 4 px band already covers the bevel's reach");
     let (clear, _) = maps(vec![stroke(10.0, StrokePosition::Outside, 0.0), emboss.clone()]);
     assert!(lit(&clear) > 0.1, "{}", lit(&clear));
     // Inside only when every stroke is.
@@ -1449,4 +1452,183 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
     assert_eq!(inside, BevelPaint::Inner);
     let (_, mixed) = maps(vec![stroke(4.0, StrokePosition::Inside, 1.0), stroke(6.0, StrokePosition::Outside, 1.0), emboss]);
     assert_eq!(mixed, BevelPaint::Both);
+}
+
+/// #23867: a premerged layer (`effects::premerges_layer`) over a partly transparent backdrop
+/// already incorporates the backdrop's alpha; the final merge must not count it a second time.
+#[test]
+fn premerged_layer_over_partial_alpha_backdrop_matches_without_effects() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let make_doc = |blend: BlendMode, with_shadow: bool| {
+        let mut doc = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        // Grey raster backdrop at 50 % alpha.
+        let mut bg = Surface::new(fmt);
+        bg.write_region(Rect::new(0, 0, 40, 40), &vec![0.5f32; 40 * 40 * 4]);
+        doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+        // Top layer: Fill 50 %, red 20x20 square in the centre.
+        let mut fg = Surface::new(fmt);
+        let mut px = Vec::with_capacity(20 * 20 * 4);
+        for _ in 0..20 * 20 {
+            px.extend_from_slice(&[0.8, 0.2, 0.1, 1.0]);
+        }
+        fg.write_region(Rect::new(10, 10, 30, 30), &px);
+        let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+        layer.blend = blend;
+        layer.fill_opacity = 0.5;
+        if with_shadow {
+            layer.effects.items.push(Effect::DropShadow(Shadow {
+                common: photocraft_doc::FxCommon::new(BlendMode::Multiply, 0.75),
+                color: Color::BLACK,
+                angle: 120.0,
+                use_global_light: false,
+                distance: 6.0,
+                spread: 0.0,
+                size: 2.0,
+                contour: Contour::Linear,
+                anti_alias: false,
+                noise: 0.0,
+                knocks_out: true,
+            }));
+        }
+        doc.layers.push(layer);
+        doc
+    };
+
+    // Multiply: all four channels match with and without the drop shadow.
+    let plain = crate::render(&make_doc(BlendMode::Multiply, false), Rect::new(0, 0, 40, 40));
+    let with_fx = crate::render(&make_doc(BlendMode::Multiply, true), Rect::new(0, 0, 40, 40));
+    let (p0, p1) = (plain.get(20, 20), with_fx.get(20, 20));
+    for c in 0..4 {
+        assert!((p0[c] - p1[c]).abs() < 1e-4, "Multiply channel {c} inside fill: without fx {p0:?}, with fx {p1:?}");
+    }
+    assert!((p1[3] - 0.75).abs() < 1e-2, "expected ~0.75 alpha, not double-counted ~0.875: {p1:?}");
+
+    // Difference (the issue's example): alpha stays ~0.751 instead of double-counting to ~0.876.
+    let diff_plain = crate::render(&make_doc(BlendMode::Difference, false), Rect::new(0, 0, 40, 40));
+    let diff_fx = crate::render(&make_doc(BlendMode::Difference, true), Rect::new(0, 0, 40, 40));
+    let (d0, d1) = (diff_plain.get(20, 20), diff_fx.get(20, 20));
+    assert!((d0[3] - d1[3]).abs() < 1e-4, "Difference alpha inside fill: without fx {d0:?}, with fx {d1:?}");
+}
+
+/// #23867: Normal layer with Fill 0 % and a 50 % Multiply Color Overlay over a half-transparent
+/// backdrop (premerged because of `blends_inside`) ends at 0.75 alpha instead of double-counting
+/// the backdrop to 0.875.
+#[test]
+fn premerged_normal_layer_with_blending_interior_effect_preserves_backdrop_alpha() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let mut doc = Document::new("t", Size::new(24, 24), ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut bg = Surface::new(fmt);
+    bg.write_region(Rect::new(0, 0, 24, 24), &vec![0.5f32; 24 * 24 * 4]);
+    doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(fmt);
+    let mut px = Vec::with_capacity(12 * 12 * 4);
+    for _ in 0..12 * 12 {
+        px.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+    }
+    fg.write_region(Rect::new(6, 6, 18, 18), &px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.fill_opacity = 0.0;
+    layer.effects.items.push(Effect::ColorOverlay { common: photocraft_doc::FxCommon::new(BlendMode::Multiply, 0.5), color: Color::rgb(1.0, 0.5, 0.0) });
+    assert!(premerges_layer(&layer));
+    doc.layers.push(layer);
+
+    let out = crate::render(&doc, Rect::new(0, 0, 24, 24));
+    let p = out.get(12, 12);
+    assert!((p[3] - 0.75).abs() < 1e-2, "expected ~0.75 alpha, not double-counted ~0.875: {p:?}");
+}
+
+/// #23867: a translucent Normal Inside stroke on a premerged layer knocks out the layer inside its
+/// band while preserving the backdrop beneath it instead of dropping the backdrop's alpha.
+#[test]
+fn premerged_layer_translucent_inside_stroke_preserves_backdrop() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, FxCommon, FxPaint, Layer, LayerContent, StrokeFx, StrokePosition};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    for bg_alpha in [1.0f32, 0.5f32] {
+        let mut doc = Document::new("t", Size::new(24, 24), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        let mut bg = Surface::new(fmt);
+        let mut bg_px = Vec::with_capacity(24 * 24 * 4);
+        for _ in 0..24 * 24 {
+            bg_px.extend_from_slice(&[0.0, 1.0, 0.0, bg_alpha]);
+        }
+        bg.write_region(Rect::new(0, 0, 24, 24), &bg_px);
+        doc.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+        let mut fg = Surface::new(fmt);
+        let mut fg_px = Vec::with_capacity(12 * 12 * 4);
+        for _ in 0..12 * 12 {
+            fg_px.extend_from_slice(&[0.0, 0.0, 1.0, 1.0]);
+        }
+        fg.write_region(Rect::new(6, 6, 18, 18), &fg_px);
+        let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+        layer.blend = BlendMode::Multiply;
+        layer.effects.items.push(Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 0.2),
+            fill: Default::default(),
+            size: 4.0,
+            position: StrokePosition::Inside,
+            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+            overprint: false,
+        }));
+        assert!(premerges_layer(&layer));
+        doc.layers.push(layer);
+
+        let out = crate::render(&doc, Rect::new(0, 0, 24, 24));
+        // (7, 12) lies inside the 4 px inside stroke band (1 px from the left edge at x = 6).
+        let p = out.get(7, 12);
+        let expected = crate::psblend::composite(BlendMode::Normal, [0.0, 1.0, 0.0, bg_alpha], [1.0, 0.0, 0.0, 0.2], 1.0);
+        for c in 0..4 {
+            assert!((p[c] - expected[c]).abs() < 1e-2, "bg_alpha={bg_alpha} channel {c}: got {p:?}, expected {expected:?}");
+        }
+    }
+}
+
+/// #23867: in a Lab document, premerged coverage mixing blends edge pixels in CIELAB rather than sRGB.
+#[test]
+fn premerged_layer_in_lab_document_mixes_edge_coverage_in_cielab() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Fill, FxCommon, Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let mut doc = Document::new("t", Size::new(16, 16), ColorMode::Lab, SampleType::U8);
+    let fmt = doc.pixel_format();
+    doc.layers.push(Layer::new("bg", LayerContent::Fill(Fill::Solid(Color::rgb(1.0, 0.0, 0.0)))));
+
+    let mut fg = Surface::new(fmt);
+    let mut fg_px = Vec::with_capacity(8 * 8 * 4);
+    for _ in 0..8 * 8 {
+        fg_px.extend_from_slice(&[1.0, 0.5, 0.5, 0.5]);
+    }
+    fg.write_region(Rect::new(4, 4, 12, 12), &fg_px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.blend = BlendMode::Multiply;
+    layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 1.0, 0.0) });
+    assert!(premerges_layer(&layer));
+    doc.layers.push(layer);
+
+    let out = crate::render(&doc, Rect::new(0, 0, 16, 16));
+    let p = out.get(8, 8);
+    let la = photocraft_color::convert::srgb_to_lab([1.0, 0.0, 0.0]);
+    let lb = photocraft_color::convert::srgb_to_lab([0.0, 1.0, 0.0]);
+    let expected = photocraft_color::convert::lab_to_srgb([0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1]), 0.5 * (la[2] + lb[2])]);
+    for c in 0..3 {
+        assert!((p[c] - expected[c]).abs() < 2e-2, "Lab edge channel {c}: got {p:?}, expected {expected:?}");
+    }
+    assert!((p[3] - 1.0).abs() < 1e-3, "Lab edge alpha: got {p:?}");
 }

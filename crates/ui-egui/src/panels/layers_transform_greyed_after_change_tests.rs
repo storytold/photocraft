@@ -13,7 +13,7 @@ use crate::layers_panel_nodes::{H, click, harness};
 
 /// The Kind filter and its kind buttons. The panel has no filter on/off switch in PhotoCraft yet.
 const FILTER: &[(Role, &str)] = &[
-    (Role::ComboBox, "Filter type"),
+    (Role::ComboBox, "Kind filter type"),
     (Role::Button, "Filter for pixel layers"),
     (Role::Button, "Filter for adjustment layers"),
     (Role::Button, "Filter for type layers"),

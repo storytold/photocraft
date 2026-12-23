@@ -8,7 +8,7 @@ use super::import::{
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -672,6 +672,79 @@ pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     })
 }
 
+/// Whether reopening the older Photoshop's object `entry` alone gives `layer` back what only
+/// `Txt2` holds (#23727): import reads no OpenType settings from these objects, and a character
+/// without an `AutoKern` mode (its run has none, or the runs stop before it) reopens as EngineData
+/// says (Metrics, or Off), never Optical.
+fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
+    let runs = layer.char_runs();
+    if runs.iter().any(|r| txt2_only_opentype(&r.style)) {
+        return false;
+    }
+    let every_run_has_a_mode = entry.path(&["Model", "StyleRun", "RunArray"]).and_then(E::as_array).is_some_and(|file_runs| {
+        !file_runs.is_empty()
+            && file_runs.iter().all(|r| r.path(&["RunData", "StyleSheet", "Features", "AutoKern"]).and_then(E::as_i64).is_some())
+            && td_runs_cover_optical(layer, file_runs)
+    });
+    every_run_has_a_mode || runs.iter().all(|r| !matches!(r.style.kerning, Kerning::Optical | Kerning::Off))
+}
+
+/// Whether the older Photoshop's runs `file_runs` (their `/Length`s, in UTF-16 units) reach the
+/// last Optical character of `layer`: import gives a run's mode only to the characters it covers.
+fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
+    let covered =
+        file_runs.iter().take(super::import::MAX_ENGINE_RUNS).map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
+    let mut at = 0usize;
+    let mut optical_end = 0usize;
+    for r in layer.char_runs() {
+        at = at.saturating_add(r.len);
+        if r.style.kerning == Kerning::Optical {
+            optical_end = at;
+        }
+    }
+    let Some(head) = layer.text.get(..optical_end.min(layer.text.len())) else { return false };
+    i64::try_from(head.encode_utf16().count()).is_ok_and(|needed| covered >= needed)
+}
+
+/// The older Photoshop's entry `at` (#6971) refitted in place to the engine text `text` and to
+/// `layer`'s character style, when it no longer says them. Returns whether the entry changed,
+/// and whether it now says everything about the layer (#23443): a mismatch it can't take, or a
+/// `Txt2`-only setting it can't give back, needs the numbered objects.
+fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, fonts: &mut Vec<E>, dpi: f32) -> (bool, bool) {
+    let (mut changed, mut matches) = (false, true);
+    // The entry's own text is the check, so a file a previous save left with a stale copy beside
+    // a current `/1 /1` object is repaired here too.
+    let stale = entries.get(at).is_some_and(|entry| entry.path(&["Model", "Text"]).and_then(E::as_str) != Some(text));
+    let fixed = stale.then(|| entries.get(at).and_then(|entry| td_edited_object(entry, text))).flatten();
+    match fixed {
+        Some(fixed) => {
+            if let Some(slot) = entries.get_mut(at) {
+                *slot = fixed;
+                changed = true;
+            }
+        }
+        // Stale text the entry can't take: only the numbered object carries the edit.
+        None => matches = !stale,
+    }
+    // And its character style, when it no longer says what the layer says: a style-only edit
+    // (font, size, faux bold, …) left the old style here, and Photoshop reads it back.
+    if let Some(entry) = entries.get_mut(at)
+        && !td_style_matches(layer, entry, fonts, dpi)
+    {
+        match td_restyled(entry, layer, fonts, dpi) {
+            Some(restyled) => {
+                *entry = restyled;
+                changed = true;
+            }
+            None => matches = false,
+        }
+    }
+    if let Some(entry) = entries.get(at) {
+        matches &= td_reopens_txt2_only(layer, entry);
+    }
+    (changed, matches)
+}
+
 /// A `/53` SimplePaint dictionary (`<< /99 /SimplePaint /0 << >> >>`) for a fresh style run.
 fn simple_paint_dict() -> E {
     E::Dict(vec![("99".into(), E::Name("SimplePaint".into())), ("0".into(), E::dict())])
@@ -775,6 +848,11 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // The frame list grows only for the frames handed out here, never for a frame number an
     // object the file kept names past its list.
     let mut frames_needed = 0usize;
+    // Whether every layer has an entry in the older Photoshop's list (#23443), and whether every
+    // such entry says what the layer says or was rewritten to (a mismatch an entry can't take, or
+    // a Txt2-only setting it can't give back, needs the numbered objects): see below.
+    let mut all_in_td = true;
+    let mut td_all_match = true;
     for (index, layer) in objects {
         if !(0..=MAX_TEXT_INDEX).contains(index) {
             continue;
@@ -782,29 +860,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
         let modes = txt2_mode_runs(layer);
         let at = *index as usize;
-        // The older Photoshop's copy of this object (#6971), refitted like the numbered one
-        // below. The entry's own text is the check, so a file a previous save left with a stale
-        // copy beside a current `/1 /1` object is repaired here too.
+        all_in_td &= td.as_ref().is_some_and(|entries| entries.get(at).is_some());
+        // The older Photoshop's copy of this object (#6971), refitted like the numbered one below.
         if let Some(entries) = td.as_mut() {
-            let fixed = match entries.get(at) {
-                Some(entry) if entry.path(&["Model", "Text"]).and_then(E::as_str) != Some(text.as_str()) => td_edited_object(entry, &text),
-                _ => None,
-            };
-            if let Some(fixed) = fixed
-                && let Some(slot) = entries.get_mut(at)
-            {
-                *slot = fixed;
-                td_changed = true;
-            }
-            // And its character style, when it no longer says what the layer says: a style-only
-            // edit (font, size, faux bold, …) left the old style here, and Photoshop reads it back.
-            if let Some(entry) = entries.get_mut(at)
-                && !td_style_matches(layer, entry, &td_fonts, dpi)
-                && let Some(restyled) = td_restyled(entry, layer, &mut td_fonts, dpi)
-            {
-                *entry = restyled;
-                td_changed = true;
-            }
+            let (changed, matches) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, dpi);
+            td_changed |= changed;
+            td_all_match &= matches;
         }
         // A stub an earlier save wrote beside Photoshop's objects counts as no object at all, so
         // it is replaced like a missing one (below) and re-saving such a file repairs it, whether
@@ -963,9 +1024,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => {}
         }
     }
-    match outer.get_mut("1") {
-        Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
-        _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+    // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
+    // numbered list while those objects still say everything about every layer (text, style and
+    // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
+    // edit, or a layer with no older entry, still gets the numbered objects it always got.
+    let older_only = !native && prev.as_ref().is_some_and(|p| p.path(&["1", "1"]).is_none()) && td.is_some() && all_in_td && td_all_match && !td_changed;
+    if !older_only {
+        match outer.get_mut("1") {
+            Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
+            _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+        }
     }
     // The older Photoshop's objects, whatever the loop fixed in them (an untouched list is left
     // exactly as the file has it, so the byte-for-byte return below still holds).
@@ -1469,7 +1537,11 @@ fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id
             key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
         ]);
     } else {
-        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        // A line gap below zero was read as zero: when the line spacing is untouched, keep what the file stores.
+        let kept = old
+            .get("textDynamicLineGap")
+            .filter(|v| same_layout && dnum(Some(*v)).is_some_and(|g| g.is_finite() && (g as f32).max(DynamicText::LINE_SPACING_MIN) == d.line_spacing));
+        items.push(key("textDynamicLineGap", kept.cloned().unwrap_or_else(|| number(d.line_spacing))));
         items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
     }
     items.push(key("textDynamicMagicPath", D::Boolean(true)));

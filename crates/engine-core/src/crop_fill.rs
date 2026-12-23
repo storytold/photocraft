@@ -267,10 +267,11 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     };
     let filled = [target_layer(doc, active).ok(), if delete { additional_target(doc, active) } else { None }];
     let sample = doc.pixel_format().sample;
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
     doc.walk().into_iter().any(|(_, _, layer)| {
         !matches!(layer.content, photocraft_doc::LayerContent::Group(_))
             && !filled.contains(&Some(layer.id))
-            && crate::damage::align_bounds(layer, canvas, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
+            && crate::damage::align_bounds_with(layer, doc, &paints, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
     })
 }
 

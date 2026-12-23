@@ -48,9 +48,10 @@ fn right_of_box(h: &Harness, pixels: f32) -> Pos2 {
     Pos2::new(right.x + pixels / h.ctx.pixels_per_point(), right.y)
 }
 
+/// A primary click this far applies too (#25012).
 #[test]
-fn a_distant_secondary_click_over_background_applies_once_but_primary_stays_open() {
-    for zoom in [0.5, 1.09] {
+fn a_distant_click_over_background_applies_once() {
+    for (zoom, button) in [0.5, 1.09].into_iter().flat_map(|zoom| [(zoom, PointerButton::Primary), (zoom, PointerButton::Secondary)]) {
         let mut h = started(1024, zoom);
         let layer = h.state().session.active().unwrap().active_layer.unwrap();
         let before = frame_of(h.state(), layer).unwrap();
@@ -58,11 +59,8 @@ fn a_distant_secondary_click_over_background_applies_once_but_primary_stays_open
         let at = right_of_box(&h, 225.0);
         let doc_at = crate::canvas::active_view(h.state()).unwrap().to_doc(at);
         assert!((0.0..1024.0).contains(&doc_at.x) && (0.0..1024.0).contains(&doc_at.y), "Background-only canvas, not pasteboard");
-        click(&mut h, at, PointerButton::Primary);
-        assert!(h.state().ui.transform.is_some(), "the primary Background policy stays unchanged");
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
-        click(&mut h, at, PointerButton::Secondary);
-        assert!(h.state().ui.transform.is_none(), "a distant secondary click applies");
+        click(&mut h, at, button);
+        assert!(h.state().ui.transform.is_none(), "a distant {button:?} click applies");
         assert!(h.state().transform_preview.is_none());
         assert!(h.state().ui.canvas_tool_menu.is_none(), "the commit cannot open a canvas menu");
         let st = h.state().session.active().unwrap();

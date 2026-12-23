@@ -595,7 +595,87 @@ fn row_lock_layers_opens_the_dialog() {
     assert!(layer(&app, group).locks.any(), "Lock Group locks the group at once");
 }
 
+/// An invalid panel lock action is prechecked before the Type session can commit.
+#[test]
+fn rejected_panel_lock_all_keeps_the_active_type_session_open() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let mut app = app_of(s);
+    app.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new Type session started");
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Hi", "coalesce": edit.session})).unwrap();
+    let ctx = app.ctx().clone();
+
+    super::run_actions(
+        &mut app,
+        &ctx,
+        vec![(super::COMMIT_TYPE_BEFORE_LOCK_ALL.into(), json!({"layer": edit.layer, "locks": {"all": true}, "invalid": true}))],
+    );
+
+    assert!(app.ui.text_edit.is_some(), "a rejected command must not end the Type session");
+    assert_eq!(layer(&app, edit.layer).name, "Layer 1", "the provisional name remains while editing");
+    assert!(!layer(&app, edit.layer).locks.all, "the rejected lock does not apply");
+    assert!(app.ui.status_error, "the preflight rejection reaches the status bar");
+}
+
+/// Lock All keeps its target and session when an empty new Type layer would be deleted on commit.
+#[test]
+fn panel_lock_all_preserves_an_empty_new_type_layer() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let mut app = app_of(s);
+    app.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new Type session started");
+    app.run("type.edit", json!({"layer": edit.layer, "text": "", "coalesce": edit.session})).unwrap();
+    let ctx = app.ctx().clone();
+
+    super::run_actions(&mut app, &ctx, vec![(super::COMMIT_TYPE_BEFORE_LOCK_ALL.into(), json!({"layer": edit.layer, "locks": {"all": true}}))]);
+
+    assert!(app.ui.text_edit.is_some(), "the empty Type session stays open");
+    assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
+}
+
 // ------------------------------------------------------------------------------------ activation
+
+/// #10255: editing an existing adjustment reopens Properties in its customized tab group.
+#[test]
+fn double_clicking_an_adjustment_thumbnail_reopens_its_closed_properties_tab() {
+    use craft::behavior::dock::{Action, DockPlacement};
+    use egui_kittest::kittest::Queryable;
+
+    use crate::layers_panel_nodes;
+    use crate::panel_docking::{self, probe::group_of};
+
+    const NAME: &str = "Curves for Properties";
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    session.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    let curves = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.setProps", json!({"layer": curves.0, "name": NAME})).unwrap();
+    let mut app = app_of(session);
+    let ctx = app.ctx().clone();
+    panel_docking::apply(&mut app, vec![Action::move_beside("properties".into(), "layers".into(), DockPlacement::tab(None))]).unwrap();
+    let customized_tabs = group_of(&app, "layers");
+    assert!(customized_tabs.iter().any(|tab| tab == "properties"));
+    crate::menus::invoke(&mut app, &ctx, "window.panel.close", json!({"panel": "properties"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.panel.layers", json!({"show": true})).unwrap();
+
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
+    assert!(!panel_docking::is_shown(h.state(), "properties"), "Properties starts completely closed");
+    let thumbnail = layers_panel_nodes::thumb(&h, NAME, LayerPart::Pixels).center();
+    layers_panel_nodes::click(&mut h, thumbnail, egui::Modifiers::NONE);
+    assert!(!panel_docking::is_shown(h.state(), "properties"), "one click leaves Properties closed");
+    layers_panel_nodes::click(&mut h, thumbnail, egui::Modifiers::NONE);
+
+    assert!(panel_docking::is_front(h.state(), "properties"), "the double-click opens and selects Properties");
+    assert_eq!(group_of(h.state(), "properties"), customized_tabs, "Properties returns to its customized tab group");
+    assert_eq!(active(h.state()), Some(curves));
+    assert!(h.query_by_label("Clip to layer below").is_some(), "the active Curves layer's settings are visible");
+}
 
 /// An activation opens the right editor: a filter row's Blending Options part its blending dialog, the
 /// row its own editor (also on a smart object that is not the active layer), and the effects disclosure

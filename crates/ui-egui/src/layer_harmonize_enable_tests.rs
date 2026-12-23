@@ -231,3 +231,42 @@ fn with_no_ai_service_set_up_the_command_says_so_and_leaves_the_document_unchang
     let automation = app.session.execute(ID, json!({})).expect_err("the engine refuses too");
     assert!(automation.to_string().contains("no AI service"), "{automation}");
 }
+
+/// A layer whose pixels were all erased is empty even where the eraser kept their colour at zero
+/// alpha, and clear pixels around a small box do not make it span the canvas.
+#[test]
+fn clear_pixels_count_as_empty_whatever_colour_they_keep() {
+    let (mut app, layer) = small("rgb", 8);
+    app.run("paint.pencil", json!({"points": [[30.0, 30.0]], "size": 400, "erase": true})).unwrap();
+    let surface = app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+    assert!(surface.covered_bounds().is_empty(), "the Eraser cleared every pixel");
+    assert!(!live(&app), "a pixel layer erased to nothing");
+
+    let mut app = doc("rgb", 8);
+    pixel_layer(&mut app, 0, 0, 80, 60);
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 20, "height": 20})).unwrap();
+    app.run("select.inverse", json!({})).unwrap();
+    app.run("paint.pencil", json!({"points": [[0.0, 0.0], [79.0, 0.0], [79.0, 59.0], [0.0, 59.0], [0.0, 0.0]], "size": 30, "erase": true})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    assert!(live(&app), "a full layer erased down to a small box");
+}
+
+/// Refusing for want of an AI service leaves a floating selection floating, with no History step.
+#[test]
+fn with_no_ai_service_set_up_a_floating_selection_stays_floating() {
+    let (mut app, layer) = small("rgb", 8);
+    app.run("select.rect", json!({"x": 22, "y": 22, "width": 8, "height": 8})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let state = app.session.active().unwrap();
+    let (document, history) = (state.doc.clone(), state.history.past_len());
+    let piece = photocraft_engine::float_cmds::floating(state).expect("the piece floats").clone();
+    assert!(live(&app), "the command is offered over a floating piece");
+
+    app.session.execute(ID, json!({})).expect_err("no success without an AI service");
+
+    let state = app.session.active().unwrap();
+    let remaining = photocraft_engine::float_cmds::floating(state).expect("the piece still floats");
+    assert_eq!((remaining.layer, remaining.offset), (layer, piece.offset), "the same piece at the same place");
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &document), "the document is untouched");
+    assert_eq!(state.history.past_len(), history, "no History step");
+}

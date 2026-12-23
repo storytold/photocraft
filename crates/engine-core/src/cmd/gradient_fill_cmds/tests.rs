@@ -176,6 +176,81 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
 }
 
 #[test]
+fn pixel_locked_gradient_preset_selection_refuses_before_tool_or_history_changes() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        let result = s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]}));
+        assert!(matches!(&result, Err(EngineError::Other(message)) if message.contains("locked")), "depth {depth}: {result:?}");
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: rejected preset changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: rejected preset added history");
+        assert_eq!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: rejected preset changed the tool gradient");
+    }
+}
+
+#[test]
+fn unlocked_gradient_preset_selection_records_one_history_state_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        let before_fill = active_fill(&s);
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_ne!(active_fill(&s), before_fill, "depth {depth}: preset did not change the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history + 1, "depth {depth}: selection must record one state");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: tool gradient did not change");
+    }
+}
+
+#[test]
+fn locked_gradient_preset_tool_only_selection_does_not_edit_the_layer() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"applyToLayer": false, "stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: tool-only pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: tool-only pick added history");
+        assert_ne!(
+            s.execute("gradient.presets.list", json!({})).unwrap()["current"],
+            before_tool,
+            "depth {depth}: tool-only pick did not change the tool gradient"
+        );
+    }
+}
+
+#[test]
+fn lock_all_gradient_preset_selection_is_tool_only_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: Lock All pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: Lock All pick added history");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: Lock All pick did not stay tool-only");
+    }
+}
+
+#[test]
 fn stops_add_move_recolour_delete_and_midpoints() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();

@@ -2,14 +2,14 @@ pub(super) const CANVAS_WGSL: &str = r#"
 struct View {
     a: vec4<f32>, // screen_w, screen_h, scale (device px per doc px), pixels_per_point
     b: vec4<f32>, // doc origin x, y (device px), doc w, h (doc px)
-    c: vec4<f32>, // filter mode, lod, exact doc origin - snapped origin x, y (device px)
+    c: vec4<f32>, // filter mode (0 trilinear, 1 bilinear, 2 sharp, 3 nearest), lod, exact doc origin - snapped origin x, y (device px)
     d: vec4<f32>, // unused, unused, display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper), output linear
     e: vec4<f32>, // unused rgb, gamut warning opacity
     f: vec4<f32>, // unused rgb, 32-bit preview gain (2^exposure; 0 = off)
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
 };
-struct Tile { r: vec4<f32>, core: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1
+struct Tile { r: vec4<f32>, core: vec4<f32>, m: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1; mip levels
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var samp: sampler;
@@ -91,6 +91,48 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 // --- document tiles ------------------------------------------------------------------------
 
+// The fraction of the span [lo, hi) that texel `i` covers.
+fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
+    return max(min(hi, i + 1.0) - max(lo, i), 0.0) / (hi - lo);
+}
+
+// Zoomed out: the average of the texels under one screen pixel, `lod` levels below the
+// texture's (`c`: level-0 texel coordinates of the pixel centre), read over the pixel's whole
+// footprint (one to two texels a side) on the finer of the two levels around `lod`. Trilinear
+// filtering blends that level with the coarser one, which blurs every zoom between them
+// (#24460). At whole levels (50 %, 25 %) the footprint is one texel, centred on it: the same
+// texels as before. This is the level the background redraw's reduced picture goes to
+// (`preview_level`), and a footprint of at most two texels stays inside a viewport page's
+// one-texel apron.
+fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
+    let level = clamp(floor(lod), 0.0, tile.m.x - 1.0);
+    let dims = vec2<i32>(textureDimensions(tex, i32(level)));
+    // A level's side is half the one before, rounded down, and its texels average their share of
+    // the whole side (`MIP_WGSL`): map by the level's real size, which an odd side makes a little
+    // more than half.
+    let k = vec2<f32>(dims) / vec2<f32>(textureDimensions(tex, 0));
+    let at = c * k;
+    let r = clamp(exp2(lod) * k, vec2(1.0), vec2(2.0)) * 0.5;
+    let lo = at - r;
+    let hi = at + r;
+    // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most three.
+    let first = floor(lo);
+    var sum = vec4(0.0);
+    for (var y = 0; y < 3; y++) {
+        let ty = first.y + f32(y);
+        let wy = box_weight(lo.y, hi.y, ty);
+        if (wy <= 0.0) { continue; }
+        for (var x = 0; x < 3; x++) {
+            let tx = first.x + f32(x);
+            let w = box_weight(lo.x, hi.x, tx) * wy;
+            if (w <= 0.0) { continue; }
+            let q = clamp(vec2<i32>(vec2(tx, ty)), vec2(0), dims - 1);
+            sum += textureLoad(tex, q, i32(level)) * w;
+        }
+    }
+    return sum;
+}
+
 @vertex
 fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     // The texels are drawn from the snapped origin (crisp at 100 %), but the document's outer edge sits where the
@@ -120,11 +162,11 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
     let mode = view.c.x;
     var col: vec4<f32>;
     if (mode < 0.5) {
-        // Zoomed out: trilinear through the mip chain.
-        col = textureSampleLevel(tex, samp, t / size, view.c.y);
+        let per = vec2<f32>(textureDimensions(tex, 0)) / size;
+        col = area_average(t * per, view.c.y + log2(max(per.x, per.y)));
     } else if (mode < 1.5) {
         col = textureSampleLevel(tex, samp, t / size, 0.0);
-    } else {
+    } else if (mode < 2.5) {
         // Crisp texels with a one-device-pixel anti-aliased edge ("sharp bilinear"), worked out
         // in stored texels: a reduced viewport page's texel covers several document pixels, so
         // the edge must not depend on the reduction, only on where and how large it is drawn
@@ -135,6 +177,12 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         let i = floor(tt);
         let f = clamp((tt - i - 0.5) * (scale / per) + 0.5, vec2(0.0), vec2(1.0));
         col = textureSampleLevel(tex, samp, (i + 0.5 + f) / texels, 0.0);
+    } else {
+        // View › Pixel Art Preview: the one stored texel under the pixel centre, from the full-resolution level, never
+        // an average of several (#9831).
+        let texels = vec2<f32>(textureDimensions(tex, 0));
+        let i = clamp(floor(t * texels / size), vec2(0.0), texels - 1.0);
+        col = textureLoad(tex, vec2<i32>(i), 0);
     }
     if (view.f.w > 0.0 && col.a > 0.0) {
         // View › 32-bit Preview Options: exposure and gamma in linear light on the sRGB-encoded

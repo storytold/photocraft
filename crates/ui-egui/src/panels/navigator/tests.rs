@@ -18,6 +18,7 @@ fn whole_app(animated_zoom: bool) -> Harness<'static, Box<PhotocraftApp>> {
         let mut session = photocraft_engine::Session::new();
         session.edit_prefs(|p| p.general.auto_show_home_screen = false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        app.use_en_us_number_region();
         app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
         app.run("prefs.set", json!({"values": {"general.animatedZoom": animated_zoom}})).unwrap();
         crate::panel_docking::show_panel(&mut app, "navigator", Some(true)).unwrap();

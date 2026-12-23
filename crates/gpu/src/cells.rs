@@ -106,7 +106,7 @@ impl Compositor {
             views.push((tex, mask));
             maps.push(p.map.and_then(|m| {
                 let f = plan.fx.get(m.fx)?;
-                let key = (f.layer.id, paged.get(m.fx).copied().unwrap_or(false).then_some(cell));
+                let key = f.key(paged.get(m.fx).copied().unwrap_or(false).then_some(cell));
                 let e = self.fx.get(&key)?;
                 if m.item == plan::SHAPE_MAP {
                     return Some((e.shape.view.clone(), e.region));

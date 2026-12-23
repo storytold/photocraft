@@ -40,7 +40,7 @@ fn rows(h: &H) -> Vec<(String, Option<Toggled>)> {
 
 fn assert_bucket_group(h: &H) {
     let rows = rows(h);
-    assert_eq!(rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Gradient Tool", "Paint Bucket Tool"]);
+    assert_eq!(rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Gradient Tool", "Paint Bucket Tool", "Outline Fill Tool"]);
     assert_eq!(rows.iter().filter(|(_, on)| *on == Some(Toggled::True)).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Paint Bucket Tool"]);
 }
 

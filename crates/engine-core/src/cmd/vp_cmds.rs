@@ -413,4 +413,30 @@ mod tests {
         assert_eq!(r["planes"].as_array().unwrap().len(), 2);
         assert!(r["dabs"].as_u64().unwrap() >= 1, "{r}");
     }
+
+    /// A paste moved off its plane, with two planes drawn on their own (#25016): far placements and the widest paste
+    /// finish, and a paste wholly off its plane leaves the layer's pixels as they were.
+    #[test]
+    fn a_paste_off_its_plane_finishes_and_paints_nothing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
+        // The white background is the pasted image; it lands on a new, empty layer.
+        let background = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let layer = s.active().unwrap().active_layer.unwrap();
+        let pixels = |s: &Session| s.active().unwrap().doc.layer(layer).and_then(Layer::surface).unwrap().read_region(Rect::new(0, 0, 200, 160));
+        let planes = json!([{"corners": [[15, 20], [90, 30], [90, 130], [15, 140]]}, {"corners": [[110, 30], [185, 20], [185, 140], [110, 130]]}]);
+        let before = pixels(&s);
+        for (at, width) in [([2.0, 2.0], 0.5), ([-1.0, 2.0], 10.0), ([1e9, -1e9], 10.0), ([f64::MAX, f64::MIN], 0.01)] {
+            let paste = json!([{"plane": 1, "layer": background.0, "at": at, "width": width}]);
+            let r = s.execute(VP, json!({"planes": planes, "paste": paste}));
+            if at == [2.0, 2.0] {
+                assert!(r.is_ok(), "{r:?}");
+                assert!(pixels(&s) == before, "a paste wholly off its plane paints nothing");
+            }
+        }
+        let on = json!([{"plane": 1, "layer": background.0, "at": [0.25, 0.25], "width": 0.5}]);
+        s.execute(VP, json!({"planes": planes, "paste": on})).unwrap();
+        assert!(pixels(&s) != before, "a paste on its plane paints");
+    }
 }

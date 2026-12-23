@@ -92,10 +92,8 @@ pub(crate) fn starts_rtl(text: &str) -> bool {
             | '\u{61F}'
             | '\u{66D}'
             | '\u{6D4}'
-            | '\u{6DD}'
             | '\u{70F}'
             | '\u{700}'..='\u{70D}'
-            | '\u{7F7}'..='\u{7F9}'
             | '\u{830}'..='\u{83E}' => return true,
             c if c.is_alphabetic() => {
                 let c = c as u32;

@@ -73,6 +73,9 @@ pub(crate) struct TypeState {
     /// The text editor last shown over the open edit: the keypad Enter commits only while it has the keyboard
     /// (`editing::keypad_enter_commits`, #15084).
     pub(super) editor: Option<egui::Id>,
+    /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
+    /// took this run, and the notice for languages without a dictionary.
+    pub(super) spell: super::spell_underline::SpellState,
 }
 
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
@@ -761,6 +764,11 @@ impl CanvasTool for TypeTool<'_> {
         draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::BLACK)));
     }
 
+    /// With no text being edited `press_at` leaves a ⌘ press to the Move stand-in, so ⌘ shows its pointer too (#28294).
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        cx.mods.cmd && self.scope.with_app(|app| app.ui.text_edit.is_none())
+    }
+
     /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The
     /// Horizontal Type tool's I-beam sits in a dotted box where a click starts new text, and is plain over type a click
     /// would edit (#12060). The type transform's box (the move cursor in its move reach just outside the text being
@@ -808,6 +816,10 @@ mod mask_active_layer_style_tests;
 #[cfg(test)]
 #[path = "new_text_active_style_tests.rs"]
 mod new_text_active_style_tests;
+
+#[cfg(test)]
+#[path = "new_text_default_type_styles_tests.rs"]
+mod new_text_default_type_styles_tests;
 
 #[cfg(test)]
 #[path = "new_text_topmost_selected_tests.rs"]

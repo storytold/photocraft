@@ -35,11 +35,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     super::agents::sync_agent_link(app, ctx);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
-    if let Some(gpu) = app.gpu.as_ref()
-        && app.prefs_rt.gpu_style != Some(style)
-    {
-        gpu.set_style(style);
-        app.prefs_rt.gpu_style = Some(style);
+    if let Some(gpu) = app.gpu.as_ref() {
+        if app.prefs_rt.gpu_style != Some(style) {
+            gpu.set_style(style);
+            app.prefs_rt.gpu_style = Some(style);
+        }
+        gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
@@ -83,8 +84,9 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
+        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
         app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
+        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
     }
     result.next_deadline
@@ -141,8 +143,9 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
+        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
         app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
+        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
     }
     saved(app);
@@ -189,6 +192,7 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     "Updated {n} linked smart objects changed on disk",
                 );
             }
+            crate::notices::io_result_warnings(app, &r, tl!("Updated linked smart objects changed on disk"));
         }
         Some(Err(e)) => app.ui.status = e.to_string(),
         None => {}

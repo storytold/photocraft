@@ -55,6 +55,7 @@ command.list
 document.pixel
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
+layer.newAdjustmentLayer.grain
 layer.newAdjustmentLayer.levels
 image.adjustments.levels
 layer.newAdjustmentLayer.curves
@@ -107,6 +108,7 @@ layer.newFilterLayer.other.maximum
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
@@ -307,6 +309,7 @@ layer.combineShapes.subtractFrontShape
 layer.combineShapes.intersectShapeAreas
 layer.combineShapes.excludeOverlappingShapes
 layer.combineShapes.mergeShapeComponents
+shape.roundCorners
 select.convertToShape
 layer.vectorMask.info
 path.moveAnchors
@@ -394,6 +397,7 @@ paint.magicEraser
 paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
+brush.presets.exportAbr
 gradient.presets.importGrd
 gradient.presets.exportGrd
 style.presets.importAsl
@@ -476,6 +480,7 @@ select.sky
 select.isolateLayers
 select.transformSelection
 paint.bucket
+paint.outlineFill
 paint.gradient
 edit.stroke
 edit.transform.rotate180
@@ -575,6 +580,10 @@ type.convertToShape
 type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
+type.togglePointParagraph
+type.dynamicText.block
+type.dynamicText.off
+type.dynamicText.set
 type.warpText
 type.attachToPath
 type.setPathPlacement
@@ -687,6 +696,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetOnQuit
 prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface

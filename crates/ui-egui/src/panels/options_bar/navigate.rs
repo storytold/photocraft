@@ -1,7 +1,9 @@
 //! The options bar's members of the Move, Eyedropper, Zoom, Rotate View and Hand tools.
 
+use craft::behavior::IconId;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::canvas::{NavigateBar, NavigationOptions};
-use craft::ui::contract::{Bind, Entry, Show as _, bind_tracked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
 
@@ -21,12 +23,25 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
 
 /// Auto-Select, its target, Show Transform Controls, then the align strip.
 fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let compact = app.session.prefs().workspace.narrow_options_bar();
     let (auto_select, target, transform) = bind_tracked!(app.ui.tool_options => move_auto_select, move_target, move_show_transform);
-    check(ui, tl!("Auto-Select:"), auto_select);
+    if compact {
+        ToggleButton::new(tl!("Auto-Select:"), auto_select).icon(IconId::new("layers")).icon_only().tooltip(tl!("Auto-Select:")).show(ui);
+    } else {
+        check(ui, tl!("Auto-Select:"), auto_select);
+    }
     let targets = [Entry::new("group".to_owned(), tl!("Group").to_owned()), Entry::new("layer".to_owned(), tl!("Layer").to_owned())];
     Select::new(tl!("Auto-Select:").to_owned(), target, &targets).show(ui);
     Divider::vertical().show(ui);
-    check(ui, tl!("Show Transform Controls"), transform);
+    if compact {
+        ToggleButton::new(tl!("Show Transform Controls"), transform)
+            .icon(IconId::new("bounding_box"))
+            .icon_only()
+            .tooltip(tl!("Show Transform Controls"))
+            .show(ui);
+    } else {
+        check(ui, tl!("Show Transform Controls"), transform);
+    }
     Divider::vertical().show(ui);
     crate::align_bar::show(app, ui);
 }

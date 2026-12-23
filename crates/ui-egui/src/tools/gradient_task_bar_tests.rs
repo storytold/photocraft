@@ -1,23 +1,29 @@
 //! A gradient fill layer's contextual task bar through the real canvas, its widgets and the gradient commands.
 
 use craft::behavior::kurbo::Point;
+use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::Toggled;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_doc::{Fill, GradientStyle, LayerContent, LayerId};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
+use crate::panels::preset_panels::new_gradient_preset;
 use crate::state::Tool;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const WINDOW: egui::Vec2 = egui::vec2(1200.0, 900.0);
+/// The gap from the gradient control's lowest point to the bar's top edge: about 30 px, as measured in the reference.
+const REFERENCE_GAP: std::ops::RangeInclusive<f32> = 25.0..=35.0;
 
-/// An 800 x 600 document with an empty pixel layer made a red to blue Gradient Fill layer by a Gradient drag from `from`
-/// to `to`, selected, at 100 % with `tool`.
-fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerId) {
+/// An app with an 800 x 600 document whose empty pixel layer was made a red to blue Gradient Fill layer by a Gradient drag
+/// from `from` to `to`, selected, with `tool`.
+fn app_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -27,6 +33,12 @@ fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerI
     app.sync_views();
     app.ui.extras.rulers = false;
     app.ui.tool = tool;
+    (app, LayerId(id))
+}
+
+/// The canvas of [`app_with`]'s app at 100 %, without the rest of the window: a dialog opens but is not drawn.
+fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerId) {
+    let (app, id) = app_with(tool, from, to);
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(WINDOW).build_app(
         |ui, app: &mut PhotocraftApp| {
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
@@ -39,7 +51,7 @@ fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerI
     v.center = [400.0, 300.0];
     v.clear_pending();
     h.run_steps(4);
-    (h, LayerId(id))
+    (h, id)
 }
 
 fn harness(tool: Tool) -> (AppHarness, LayerId) {
@@ -164,8 +176,8 @@ fn the_bar_hangs_centred_close_under_the_gradient_line() {
         let (mid, lowest) = ((a.x + b.x) / 2.0, a.y.max(b.y));
         let centre = (rect[0] + rect[2]) / 2.0;
         assert!((centre - mid).abs() < 2.0, "{from:?}-{to:?}: centred on the line: bar centre {centre} vs line middle {mid}");
-        assert!(rect[1] > lowest, "{from:?}-{to:?}: below the line: bar top {} vs line bottom {lowest}", rect[1]);
-        assert!(rect[1] - lowest < 50.0, "{from:?}-{to:?}: close under the line: {}", rect[1] - lowest);
+        let gap = rect[1] - lowest;
+        assert!(REFERENCE_GAP.contains(&gap), "{from:?}-{to:?}: about 30 px under the line: {gap}");
     }
 }
 
@@ -187,7 +199,7 @@ fn radial_hangs_the_bar_under_the_circle_kept_inside_the_view() {
     h.run_steps(3);
     let rect = bar(&h).expect("the bar shows");
     let (centre, bottom) = (screen(&h, 400.0, 200.0), screen(&h, 400.0, 300.0).y);
-    assert!(rect[1] > bottom && rect[1] - bottom < 50.0, "close under the circle's bottom {bottom}: {rect:?}");
+    assert!(REFERENCE_GAP.contains(&(rect[1] - bottom)), "about 30 px under the circle's bottom {bottom}: {rect:?}");
     assert!(((rect[0] + rect[2]) / 2.0 - centre.x).abs() < 2.0, "centred on the circle's centre {}: {rect:?}", centre.x);
 }
 
@@ -278,25 +290,105 @@ fn properties_shows_the_properties_panel_without_a_history_step() {
     assert_eq!(history(&h), before, "no history step");
 }
 
-#[test]
-fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
-    use photocraft_engine::presets::PresetsExt as _;
-    use photocraft_engine::presets::gradients::StopColor;
-    let (mut h, _) = harness(Tool::Gradient);
-    let count = |h: &AppHarness| h.state().session.presets().gradients.iter().map(|group| group.items.len()).sum::<usize>();
-    let before = count(&h);
-    h.get_by_label("Gradient presets").click();
-    h.run_steps(3);
+fn preset_count(h: &AppHarness) -> usize {
+    h.state().session.presets().gradients.iter().map(|group| group.items.len()).sum()
+}
+
+/// The open Gradient Name dialog.
+fn name_dialog(h: &AppHarness) -> Option<DialogId> {
+    let dialogs = &h.state().framework.dialogs;
+    dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|d| d.key().is_some_and(new_gradient_preset::owns)))
+}
+
+/// Presses the open picker's New button; the name its dialog starts with.
+fn press_new(h: &mut AppHarness) -> (DialogId, String) {
     h.get_by_label("New Gradient Preset…").click();
     h.run_steps(4);
-    assert_eq!(count(&h), before + 1, "one new preset");
+    let id = name_dialog(h).expect("New opens the name dialog");
+    let name = crate::new_layer_ui::testing::fields(h.state(), id).text("name").expect("a Name field").to_owned();
+    (id, name)
+}
+
+#[test]
+fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
+    use photocraft_engine::presets::gradients::StopColor;
+    // The whole window, which draws the dialog. The Move tool's options bar has no gradient controls of its own.
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app_with(Tool::Move, [200.0, 300.0], [600.0, 300.0]).0);
+    let before = preset_count(&h);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    press_new(&mut h);
+    // The pre-filled name is selected: typing replaces it, and Enter is OK.
+    h.event(egui::Event::Text("Mine".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(name_dialog(&h).is_none(), "OK closes the dialog");
+    assert_eq!(preset_count(&h), before + 1, "one new preset");
     let presets = &h.state().session.presets().gradients;
-    let added = presets.iter().flat_map(|group| &group.items).find(|preset| preset.name.starts_with("Custom")).expect("the new preset");
+    let added = presets.iter().flat_map(|group| &group.items).find(|preset| preset.name == "Mine").expect("the preset under the typed name");
     // The layer's red and blue as they are, not stops that follow the foreground and background colours.
     let colors: Vec<StopColor> = added.stops.iter().map(|(_, c)| *c).collect();
     assert!(colors.iter().all(|c| matches!(c, StopColor::Rgb(_))), "plain colours: {colors:?}");
     assert!(matches!(colors.first(), Some(StopColor::Rgb(rgb)) if rgb[0] > 0.9 && rgb[2] < 0.1), "starts red: {colors:?}");
     assert!(matches!(colors.last(), Some(StopColor::Rgb(rgb)) if rgb[2] > 0.9 && rgb[0] < 0.1), "ends blue: {colors:?}");
+    // The new preset is the ringed one: the next name starts from it.
+    assert_eq!(press_new(&mut h).1, "Mine", "the picker is back with the new preset ringed");
+}
+
+#[test]
+fn cancel_on_the_pickers_new_name_dialog_adds_no_preset_and_no_history_step() {
+    let (mut h, _) = harness(Tool::Gradient);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    click_at(&mut h, "Black, White");
+    let (before, steps) = (preset_count(&h), history(&h));
+    let (dialog, name) = press_new(&mut h);
+    assert_eq!(name, "Black, White", "the current gradient's name is filled in");
+    assert_eq!(preset_count(&h), before, "nothing is added while the dialog is open");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog).unwrap();
+    h.run_steps(4);
+    assert!(name_dialog(&h).is_none(), "Cancel closes the dialog");
+    assert_eq!((preset_count(&h), history(&h)), (before, steps), "Cancel adds no preset and no history step");
+}
+
+/// The single shapes of `shape`, out of its groups.
+fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+        single => out.push(single),
+    }
+}
+
+/// Reverse has no "on" look: its state is in the swatch and on the canvas, and in the accessibility tree.
+#[test]
+fn reverse_is_drawn_the_same_on_and_off_and_reports_its_state() {
+    let (mut h, id) = harness(Tool::Gradient);
+    let look = |h: &AppHarness| {
+        let button = h.get_by_label("Reverse");
+        let (rect, on) = (button.rect(), button.accesskit_node().toggled());
+        let mut shapes = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| flatten(&clipped.shape, &mut shapes));
+        let drawn: Vec<String> = shapes
+            .into_iter()
+            .filter(|shape| {
+                let bounds = shape.visual_bounding_rect();
+                bounds.is_positive() && rect.expand(2.0).contains_rect(bounds)
+            })
+            .map(|shape| format!("{shape:?}"))
+            .collect();
+        (drawn, on)
+    };
+    let (off, state) = look(&h);
+    assert!(!off.is_empty(), "the button is drawn");
+    assert_eq!(state, Some(Toggled::False));
+    h.state_mut().run("gradient.fill.set", json!({"layer": id.0, "reverse": true})).unwrap();
+    h.run_steps(4);
+    let (on, state) = look(&h);
+    assert_eq!(state, Some(Toggled::True), "the state stays in the accessibility tree");
+    assert_eq!(on, off, "the button looks the same");
 }
 
 /// A legacy gradient lives in a subgroup, so its picker row key is qualified; picking it in a fill layer's picker
@@ -325,7 +417,10 @@ fn a_legacy_subgroup_gradient_picked_for_a_fill_layer_applies_its_stops() {
     assert_ne!(a, b, "the legacy gradient's stops replaced the red to blue ones");
 
     // New takes the ringed legacy gradient's bare name for the new preset; the legacy one keeps its own.
-    h.get_by_label("New Gradient Preset…").click();
+    let (dialog, name) = press_new(&mut h);
+    assert_eq!(name, "Warm Spectrum", "the bare name, not the row key");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
     h.run_steps(4);
     let presets = &h.state().session.presets().gradients;
     let names: Vec<&str> = presets.iter().flat_map(|group| &group.items).map(|preset| preset.name.as_str()).collect();
@@ -333,4 +428,44 @@ fn a_legacy_subgroup_gradient_picked_for_a_fill_layer_applies_its_stops() {
     assert!(names.iter().any(|name| name.starts_with("Warm Spectrum")), "the new preset is named after the ringed one: {names:?}");
     let legacy = presets.iter().flat_map(|group| &group.subgroups).flat_map(|sub| &sub.items).filter(|p| p.name == "Warm Spectrum").count();
     assert_eq!(legacy, 1, "the legacy Warm Spectrum keeps its name");
+}
+
+#[test]
+fn fill_picker_rename_and_delete_keep_the_qualified_ring() {
+    use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    let (mut h, _) = harness(Tool::Gradient);
+    let top = GradientPreset::new("Shared", &["000000", "ffffff"]);
+    let legacy = GradientPreset::new("Shared", &["ff0000", "0000ff"]);
+    let mut group = Group::new("User", vec![top.clone()]);
+    group.subgroups = vec![Group::new("Legacy", vec![legacy])];
+    h.state_mut().session.presets_mut().gradients = vec![group];
+    h.run_steps(3);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    h.query_all_by_label("Legacy").next().expect("subgroup").click();
+    h.run_steps(3);
+    let folder = h.query_all_by_label("Legacy").next().unwrap().rect();
+    h.query_all_by_label("Shared")
+        .filter(|node| node.rect().top() > folder.top())
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("subgroup preset")
+        .click();
+    h.run_steps(3);
+    let choose = |h: &mut AppHarness, label: &str| {
+        h.get_by_label("Gradient Options").click();
+        h.run_steps(3);
+        h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), egui::accesskit::Role::MenuItem)).expect("gear action").click();
+        h.run_steps(4);
+    };
+    choose(&mut h, "Rename Gradient…");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Renamed".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().session.presets().gradients[0].subgroups[0].items[0].name, "Renamed");
+    choose(&mut h, "Delete Gradient…");
+    let groups = &h.state().session.presets().gradients;
+    assert_eq!(groups[0].items[0], top);
+    assert!(groups[0].subgroups[0].items.is_empty());
 }

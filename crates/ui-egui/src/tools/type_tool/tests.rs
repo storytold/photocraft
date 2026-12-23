@@ -321,14 +321,9 @@ fn text_reading_the_provisional_name_does_not_rename_the_layer_mid_edit() {
     assert_eq!(name(&app), "Goodbye", "and from then on the name follows the text");
 }
 
-/// The first commit's rename goes through `type.edit` with `name`, and a Lock All that reaches
-/// the layer after typing (a lock command does not commit an open session first) refuses that
-/// rename. This pins that the refusal is not silent: `PhotocraftApp::run`'s shell reports every
-/// failed command in the status bar, so the call site may ignore its error. The lock guard
-/// itself stands - committing the open session before the lock is the design item there, not
-/// renaming across the guard - so the layer keeps its provisional Layer N name.
+/// A direct command does not take the Layers panel's UI path around the engine's Type lock guard.
 #[test]
-fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
+fn direct_lock_command_keeps_the_engine_type_edit_lock_guard() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     insert(&mut app, "Hi");
@@ -336,11 +331,35 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     commit(&mut app);
-    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Layer 1", "the lock guard stands: the rename is refused");
-    assert!(app.ui.status_error, "and the refusal reaches the status bar, not just the ignored call result");
-    assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
+    assert_eq!(name_of(&app, id), "Layer 1", "a direct engine lock does not run the panel-only commit");
+    assert!(app.session.active().unwrap().doc.layer(id).unwrap().locks.all, "the requested lock still applies");
+    assert!(app.ui.status_error, "the engine refuses the type edit on the locked layer");
+    assert!(app.ui.status.contains("locked"), "the existing engine lock message is retained: {}", app.ui.status);
 }
 
+/// A deliberate generic-looking name is kept through later text edits, independently of panel locking.
+#[test]
+fn a_manual_generic_layer_name_remains_deliberate_after_text_edits() {
+    let mut app = app();
+    let id = stacked_variant(&mut app, "Before");
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Layer 1"})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "After"})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the explicit generic label is not inferred to be automatic");
+}
+
+/// After a committed Type session is unlocked, the automatically derived layer name follows text edits.
+#[test]
+fn type_name_follows_later_edits_after_unlock() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    commit(&mut app);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+    assert_eq!(name_of(&app, id), "Again", "after unlocking, the committed automatic name follows later text edits");
+}
 /// The layer's name in the active document.
 fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
     app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
@@ -595,6 +614,37 @@ fn warped_selection_highlights_a_line_break_and_an_empty_line() {
         assert_eq!(break_only, 1, "warp {warp}: a selected break is highlighted");
         assert_eq!(empty_line, 1, "warp {warp}: a selected empty line is highlighted");
     }
+}
+
+/// #19136: with `lowerHalf` the break sliver of a lower line is shown or hidden by the lower run's one lap,
+/// not the first line's. Right-aligned type ends every line at x 0; a closed path just longer than the
+/// first line leaves no room after that line's end, while the short second line has room past its end.
+#[test]
+fn a_lower_half_line_break_is_highlighted_by_its_own_run() {
+    let square = |app: &mut PhotocraftApp, side: f64| {
+        let (a, b) = (20.0, 20.0 + side);
+        let path = json!({"subpaths": [{"closed": true, "knots": [[a, a], [b, a], [b, b], [a, b]]}]});
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+    };
+    let mut app = app();
+    // A path far longer than the text, to measure the right-aligned lines.
+    square(&mut app, 1000.0);
+    let id =
+        LayerId(app.run("type.create", json!({"text": "MMMMMM\nAB\nC", "size": 40, "x": 50, "y": 100, "align": "right"})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    let (l, _, _) = layout(&mut app, id).unwrap();
+    let first = &l.lines[0];
+    assert!(first.x1.abs() < 1e-3 && l.lines[1].x1.abs() < 1e-3, "right-aligned lines end at x 0: {:?}", l.lines);
+    let (width, height) = (f64::from(first.x1 - first.x0), f64::from(first.ascent + first.descent));
+    // Room for the first line and a quarter of a break sliver past its end.
+    app.run("type.detachFromPath", json!({})).unwrap();
+    square(&mut app, (width + height / 16.0) / 4.0);
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    app.run("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    let mut host = LayerHost::new(&mut app, id);
+    // The first line's own break is past the path's end; the second line's break is well inside its run.
+    assert_eq!(host.selection_quads(6..7).len(), 0, "the first line's break has no room on the upper run");
+    assert_eq!(host.selection_quads(9..10).len(), 1, "the second line's break shows on the lower run");
 }
 
 /// A pasted CRLF is stored as one line break, so the editor's count and the caret stop at the end of what was

@@ -369,6 +369,43 @@ fn close_alerts(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 #[test]
+fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    let mut gesture = |from: (f64, f64), to: (f64, f64), mods, label, expected: &[[f64; 2]]| {
+        let st = app.session.active().unwrap();
+        let before = st.color_samplers.clone();
+        let past = st.history.past_len();
+        down(&mut app, from.0, from.1, mods);
+        mv(&mut app, to.0, to.1, mods);
+        up(&mut app, to.0, to.1);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.color_samplers, expected);
+        assert_eq!(st.history.past_len(), past + 1);
+        assert_eq!(st.history.undo_label(), Some(label));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, before);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, expected);
+    };
+
+    let a = (25.0, 30.0);
+    let b = (60.0, 40.0);
+    let regular = egui::Modifiers::NONE;
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, a, regular, "Drag Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, b, regular, "Drag Color Sampler", &[[60.5, 40.5]]);
+    gesture(b, b, egui::Modifiers::ALT, "Delete Color Sampler", &[]);
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+
+    let past = app.session.active().unwrap().history.past_len();
+    down(&mut app, -5.0, 30.0, regular);
+    up(&mut app, -5.0, 30.0);
+    assert_eq!(app.session.active().unwrap().history.past_len(), past, "pasteboard click adds no step");
+}
+
+#[test]
 fn placing_color_sampler_reveals_closed_info_panel() {
     let (mut app, _) = app();
     app.ui.tool = Tool::ColorSampler;
@@ -587,4 +624,25 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+#[test]
+fn ruler_drag_commits_line_and_shows_live_preview() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::Ruler;
+    assert!(ruler(&app).is_none(), "starts with no ruler line");
+
+    down(&mut app, 20.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 80.0, 50.0, egui::Modifiers::NONE);
+    // Mid-drag: the live draft is visible to the Info panel without committing an engine step yet.
+    assert!(ruler(&app).is_none(), "mid-drag does not commit to the document yet");
+    let live = crate::panels::info::ruler_rows(&app).expect("Info panel shows live ruler readings while dragging");
+    assert_eq!(live.point, [20.0, 30.0]);
+    assert_eq!(live.size, Some([60.0, 20.0]));
+
+    up(&mut app, 120.0, 30.0);
+    let committed = ruler(&app).expect("releasing a Ruler drag commits the line to the document");
+    assert_eq!(committed.start, [20.0, 30.0]);
+    assert_eq!(committed.end, [120.0, 30.0]);
+    assert_eq!(committed.protractor, None);
 }

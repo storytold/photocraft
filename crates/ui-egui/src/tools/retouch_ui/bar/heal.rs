@@ -2,9 +2,9 @@
 //! Healing Brush. Also holds the cells the toning and selection families share.
 
 use craft::behavior::{IconId, Value};
-use craft::ui::buttons::{Button, IconButton, PopupMark};
+use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -14,7 +14,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::style::TypeRole;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::presets::PresetsExt;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::PhotocraftApp;
 use crate::option_cells::{hint, number};
@@ -80,7 +80,7 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     // While strokes wait for the bar's answer the box cannot be switched (#12545); the other two
     // boxes keep today's behaviour.
     let waiting = super::strokes_wait(app);
-    // Add to / Subtract from brushed area first, right after the tool preset picker, as the
+    // Add to / Subtract from brushed area first, the bar's first control (it shows no tool preset picker), as the
     // reference's pair of brush icons (#12543). The segment's words are its hover tooltip and its
     // accessible name; Add is picked by default and after Reset Tool.
     let modes = [
@@ -88,6 +88,24 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
         Entry::new(true, tl!("Subtract from brushed area").to_owned()).icon(IconId::new("minus")),
     ];
     Segmented::new(tl!("Brushed area").to_owned(), bind_tracked!(app.ui.tool_options => remove_subtract), &modes).show(ui);
+    // A plain Size field and the Pressure for size toggle on the tool's own brush, in place of the brush preset field
+    // (#12547): whole pixels 1-5000, a one-slider popup, the range alert for a value past them.
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    let mut size = brush.size;
+    let size_out = number(tl!("Size:"), Bind::bound(&mut size), 1.0..=5000.0).whole().popup_slider().tooltip(tl!("Set the brush size")).show(ui);
+    let mut key = size_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    brush.size = size;
+    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
+        .icon(IconId::new("target"))
+        .icon_only()
+        .tooltip(tl!("Always use pressure for size").to_owned())
+        .show(ui);
+    if let Some(on) = pressure.value().copied() {
+        brush.pressure_size = on;
+        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+    }
+    crate::brush_panel::commit_keyed(app, &before, &brush, key);
     Divider::vertical().show(ui);
     generative_mode(ui, app);
     let (sample_all, after_each, new_layer) = bind_tracked!(app.ui.tool_options => sample_all.remove, remove_after_each_stroke, remove_new_layer);
@@ -95,6 +113,10 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     check(ui, tl!("Sample all layers"), sample_all, true, Some(tl!("Sample content from all visible layers")));
     check(ui, tl!("Remove after each stroke"), after_each, !waiting, Some(tl!("Remove area after a single stroke")));
     check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));
+    // The framework would write "5,000"; the reference writes "5000".
+    if size_out.out_of_range.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!("An integer between 1 and 5000 is required. Closest value inserted."));
+    }
     Divider::vertical().show(ui);
     overlay_gear(app, ui)
 }
@@ -335,10 +357,50 @@ fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     alert
 }
 
+/// The Healing Brush's options: its Source pair and pattern swatch (#12104), then the cells it
+/// shares with the Clone Stamp.
+pub(super) fn healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+    healing_source_cells(ui, app);
+    clone(ui, app)
+}
+
+/// The Healing Brush's Source pair: the Sampled · Pattern segmented control and the pattern
+/// swatch after it (#12104). The swatch is greyed and empty while Source reads Sampled, as
+/// measured. The pattern is the tool's own option, which Reset Tool keeps while it puts Source
+/// back to Sampled; a pick also makes it the library's current pattern, as the Patch's picker
+/// does, without touching a selected Pattern Fill layer.
+fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let sources = string_entries(&[("sampled", tl!("Sampled")), ("pattern", tl!("Pattern"))]);
+    Field::new(tl!("Source")).side(SideLabel::new().tooltip(tl!("Choose where the healing texture comes from"))).sizing(Sizing::Content).show(ui, |ui, _| {
+        Segmented::new(tl!("Source"), bind_tracked!(app.ui.tool_options => healing_source), &sources).show(ui);
+    });
+    let on_pattern = app.ui.tool_options.healing_source == "pattern";
+    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone()).unwrap_or_default();
+    // The tool's last pick while the library still has it; else the library's current pattern.
+    let own = &app.ui.tool_options.healing_pattern;
+    let shown = if app.session.patterns.items.iter().any(|p| &p.id == own) { own.clone() } else { held.clone() };
+    let face = if on_pattern { shown.clone() } else { String::new() };
+    let tip = on_pattern.then(|| tl!("Choose the pattern to heal with").to_owned());
+    let picked = ui.add_enabled_ui(on_pattern, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip)).inner;
+    if !on_pattern {
+        return;
+    }
+    let chosen = picked.unwrap_or(shown);
+    if chosen.is_empty() || app.ui.tool_options.healing_pattern == chosen {
+        return;
+    }
+    app.ui.tool_options.healing_pattern = chosen.clone();
+    if chosen != held {
+        let _ = app.run("pattern.presets.select", json!({"pattern": chosen, "applyToLayer": false}));
+    }
+}
+
 /// The options of Clone Stamp and Healing Brush. In an Indexed Color document the Clone Stamp's
 /// Sample greys at Current Layer and keeps the stored choice for other documents (#12613).
 pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let source_unset = app.session.presets().clone.active().source.is_none();
+    // A Healing stroke from a pattern needs no source point, so it gets no hint (#12104).
+    let pattern_source = app.ui.tool == Tool::Healing && app.ui.tool_options.healing_source == "pattern";
+    let source_unset = app.session.presets().clone.active().source.is_none() && !pattern_source;
     let clone_stamp = app.ui.tool == Tool::CloneStamp;
     let indexed = crate::retouch_ui::clone_stamp_indexed(app);
     {
@@ -353,7 +415,19 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         let sample = if indexed { Bind::bound(&mut greyed) } else { clone_sample };
         choose(ui, tl!("Sample"), sample, &samples, !indexed, clone_stamp.then(|| tl!("Choose which layers to sample")));
     }
-    let alert = if app.ui.tool == Tool::Healing { healing_brush_controls(ui, app) } else { None };
+    let alert = if app.ui.tool == Tool::Healing {
+        let enabled = matches!(app.ui.tool_options.clone_sample.as_str(), "currentAndBelow" | "all");
+        let ignore_adjustments = bind_tracked!(app.ui.tool_options => healing_ignore_adjustments);
+        ToggleButton::new(tl!("Ignore adjustment layers"), ignore_adjustments)
+            .icon(IconId::new("ban"))
+            .icon_only()
+            .enabled(enabled)
+            .tooltip(tl!("Turn on to ignore adjustment layers when healing").to_owned())
+            .show(ui);
+        healing_brush_controls(ui, app)
+    } else {
+        None
+    };
     if source_unset {
         Divider::vertical().show(ui);
         hint(ui, crate::i18n::fmt(tl!("{key}-click to set the source"), &[("key", &crate::shortcuts::pretty("Alt"))]));

@@ -214,11 +214,13 @@ fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect
     }
     let Some(surf) = rendered.or_else(|| layer.surface()) else { return Ok(()) };
     let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
-    // The pixels the patch would change: selected ones, moved to where they repair. Read from the surface itself,
-    // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
-    // bounding rectangle, whose unselected pixels the patch leaves alone (CodeRabbit on #16178).
+    // First preserve the existing check for pixels at the repaired location. Destination mode also copies from the
+    // selection, so an empty translated target is allowed when the selected source has pixels (#24835).
     let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
-    let empty = !changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    let has_target = changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    let has_destination_source =
+        dst_shift != (0, 0) && !has_target && changes_a_pixel(surf, sel, area.intersect(&st.doc.bounds()), (0, 0), a, EMPTY_CHECK_BAND_ROWS);
+    let empty = !has_target && !has_destination_source;
     if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
 }
 
@@ -313,7 +315,7 @@ fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan>
 /// with the pattern from `texture` in place, the membrane solved `step` times coarser (1 = exact).
 /// Returns the damaged rectangle.
 fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, step: usize) -> Rect {
-    let Plan { canvas, area, dst_shift, src_shift, .. } = *plan;
+    let Plan { canvas, area, dst_shift, src_shift, destination, .. } = *plan;
     // The repaired area plus a two-pixel ring: the ring is the Dirichlet boundary of the solve. It is
     // clipped to where both the repaired and the sampled pixels lie on the canvas, so a patch at the
     // canvas edge sees a free (Neumann) boundary there instead of the empty pixels beyond it.
@@ -333,7 +335,18 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     // Selection coverage moved to the repaired place.
     let cov = coverage(sel, g.translate(-dst_shift.0, -dst_shift.1));
     let mask: Vec<bool> = cov.iter().map(|c| *c > 0.0).collect();
-    let healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    let mut healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    if destination && let Some(alpha) = photocraft_paint::retouch::alpha_index(&fmt) {
+        // A positive-alpha donor must survive an entirely transparent Destination. The clone
+        // solve also cancels its colour against the transparent boundary, so restore the donor's
+        // full pixel there. Keep the existing solved result everywhere else.
+        let n = fmt.channels();
+        for (((out, sample), target), selected) in healed.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)).zip(dst.data.chunks_exact(n)).zip(&mask) {
+            if *selected && target[alpha] <= 0.0 && sample[alpha] > 0.0 {
+                out.copy_from_slice(sample);
+            }
+        }
+    }
     apply_coverage(surf, g, &cov, 1.0, None, lock, &healed, BlendMode::Normal)
 }
 

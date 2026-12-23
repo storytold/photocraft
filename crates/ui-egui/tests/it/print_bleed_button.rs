@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::{Value, json};
 
-use super::super::custom_paper_tests::{app_with_document, click, fields, harness, set_fields};
+use super::super::custom_paper_tests::{app_with_document_in_en_us, click, fields, harness, set_fields};
 use super::BleedDialog;
 use crate::PhotocraftApp;
 
@@ -19,7 +19,7 @@ fn print_dialog_of(width: u32, height: u32) -> (H, DialogId) {
 
 /// The Print dialog over the new document `document`, with `settings` set as its fields.
 fn print_dialog_with(document: Value, settings: Value) -> (H, DialogId) {
-    let (mut app, id) = app_with_document(document, None);
+    let (mut app, id) = app_with_document_in_en_us(document, None);
     set_fields(&mut app, id, settings);
     (harness(app), id)
 }

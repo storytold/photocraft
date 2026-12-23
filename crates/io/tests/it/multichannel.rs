@@ -304,3 +304,19 @@ fn legacy_unknown_display_space_uses_matching_alternate_id() {
     assert!(rgb[0] <= 3.0 && (rgb[1] - 157.0).abs() <= 3.0 && (rgb[2] - 165.0).abs() <= 3.0, "{rgb:?}");
     assert!(doc.channels[1].spot.is_none());
 }
+
+#[test]
+fn multichannel_preserves_macroman_resource_header_names() {
+    let mut f = file(8);
+    let mut resource = ImageResource::new(4001, vec![1, 2, 3]);
+    let name = b"Caf\x8e \xc3\xa9";
+    resource.name = name.to_vec();
+    f.resources.push(resource);
+    let doc = import("multi.psd", &f.to_bytes().unwrap()).unwrap().document;
+    let (back, reopened) = roundtrip(&doc);
+    let resource = back.resource(4001).unwrap();
+    assert_eq!(resource.name.as_slice(), name);
+    assert_eq!(resource.data, [1, 2, 3]);
+    let kept = reopened.metadata.psd_resources.iter().find(|(id, _, _)| *id == 4001).unwrap();
+    assert_eq!(kept.1, craft_psd::resources::decode_resource_name(name));
+}

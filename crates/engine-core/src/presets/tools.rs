@@ -517,6 +517,11 @@ fn is_stored_color(value: &Value) -> bool {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
+    let defer_brush = match p.get("deferBrush") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`deferBrush` must be true or false")),
+    };
     let t = s
         .presets()
         .tool_presets
@@ -534,8 +539,35 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
-    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()) {
+    // The desktop shell can hand over the destination tool's typed brush and apply the
+    // preset brush after switching tools. Headless callers have no shell, so a deferred
+    // request without that handoff still applies the brush here.
+    let mut apply_brush = true;
+    if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
+        let staged = s.take_tool_preset_brush_base(name);
+        if staged.is_some() || p.get("brushBase").is_some() {
+            apply_brush = false;
+            let base = match staged {
+                Some(base) => base,
+                None => match p.get("brushBase") {
+                    Some(value) => serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone())
+                        .map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?,
+                    None => (*s.tools.brush).clone(),
+                },
+            };
+            let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+            crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
+            s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        }
+    }
+    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| apply_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
+        // A tool preset stores brush settings, not a library-preset selection. Do not let a later
+        // unnamed Update Brush save these settings over the previously selected library preset.
+        s.tools.current_preset = None;
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
+        s.tools.brush_changed();
     }
     if t.options.get("foreground").is_some() {
         // The preset's colour is a new pick: the model a former foreground was picked in goes with it.
@@ -543,6 +575,44 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.tools.foreground = foreground;
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
+}
+
+/// `brushBase` is a transient desktop preflight input, not part of the recorded preset choice.
+pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
+    if id == "tool.presets.select"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("brushBase");
+    }
+}
+
+impl Session {
+    /// Stage the desktop's typed destination brush for the immediately following deferred select.
+    pub fn stage_tool_preset_brush_base(&mut self, preset: &str, base: photocraft_paint::BrushSettings) -> bool {
+        if self.staged_tool_preset_brush_base.is_some() {
+            return false;
+        }
+        self.staged_tool_preset_brush_base = Some((preset.to_owned(), base));
+        true
+    }
+
+    /// Clear an unused staged brush if selection fails before consuming the handoff.
+    pub fn clear_staged_tool_preset_brush_base(&mut self, preset: &str) {
+        if self.staged_tool_preset_brush_base.as_ref().is_some_and(|(name, _)| name == preset) {
+            self.staged_tool_preset_brush_base = None;
+        }
+    }
+
+    fn take_tool_preset_brush_base(&mut self, preset: &str) -> Option<photocraft_paint::BrushSettings> {
+        match self.staged_tool_preset_brush_base.take() {
+            Some((name, base)) if name == preset => Some(base),
+            Some(staged) => {
+                self.staged_tool_preset_brush_base = Some(staged);
+                None
+            }
+            None => None,
+        }
+    }
 }
 
 /// Empty is a real tool-preset identity. Whitespace-only keys must not alias it; non-empty keys keep their existing parsing.
@@ -683,6 +753,7 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -752,9 +823,9 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
 }
 
 /// Convert All to Brush Presets: one brush preset per brush-tool preset, in the Tool Presets
-/// order and with their names, appended in a new group at the end of the brush list. The tool
-/// presets stay. Brush preset names stay unique across the library (agents and the preset store
-/// address brush presets by name), so a name already taken gets ` 2`, ` 3`…
+/// order and with exactly their names, appended in a new group at the end of the brush list. The
+/// tool presets stay. A brush preset that already has the name stays too (#20690): brush presets may
+/// share a name, and the commands tell them apart by occurrence.
 ///
 /// `remove` then deletes the converted tool presets, and only those (#19840). With no tool preset to convert it is
 /// refused with [`NOTHING_TO_CONVERT`] and changes nothing; the command itself stays enabled, as in the reference.
@@ -770,13 +841,15 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, NOTHING_TO_CONVERT));
     }
     let group = super::unique_name_by(CONVERTED_GROUP, |g| s.tools.presets.iter().any(|p| p.group == g));
-    let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
-    let mut made = Vec::with_capacity(sources.len());
+    let mut made: Vec<photocraft_paint::BrushPreset> = Vec::with_capacity(sources.len());
     for t in &sources {
-        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
-        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
-        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
-        taken.insert(name.to_lowercase());
+        let name = if t.name.is_empty() {
+            // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a
+            // name, numbered when a brush preset has it.
+            fitting_name(t.tool.trim(), |n| s.tools.presets.iter().chain(&made).any(|p| p.name.eq_ignore_ascii_case(n)))
+        } else {
+            t.name.chars().take(crate::brush_preset_cmds::MAX_NAME).collect()
+        };
         made.push(converted(s, t, name, &group, CMD)?);
     }
     let names: Vec<String> = made.iter().map(|p| p.name.clone()).collect();
@@ -806,8 +879,8 @@ pub fn converts_to_brush_preset(tool: &str) -> bool {
 }
 
 /// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
-/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
-/// brush and the foreground stay as they were.
+/// when the name is taken, unlike Convert All, which keeps it) at the end of the brush presets. The tool preset, the
+/// current brush and the foreground stay as they were.
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convert";
     let name = req_str(p, "preset", CMD)?;
@@ -882,7 +955,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -942,7 +1015,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already (an unnamed one gets its tool's name, numbered when a brush preset has it); the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
             enabled: always,
             run: convert_all,
             journal: true,

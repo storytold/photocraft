@@ -1,6 +1,6 @@
 //! #20560, #20831: the marquee and lasso selection menus keep Stroke on a Levels adjustment layer
 //! (its mask the target), as measured in #19571, and the engine runs what the menu offers. A pixel
-//! layer locked on its own gets no Content-Aware Fill row, and no fill from any output.
+//! layer locked on its own keeps its Content-Aware Fill row (#23469), and takes no fill from any output.
 
 use photocraft_doc::LayerId;
 use serde_json::json;
@@ -45,25 +45,29 @@ fn read(app: &PhotocraftApp, layer: LayerId, mask: bool) -> Vec<[f32; 4]> {
     px
 }
 
-/// #20831: a layer locked on its own (Lock All or lock pixels) takes no Content-Aware Fill at all.
-/// The selection menu row and the Edit menu item are greyed, and every output — Current Layer, New
-/// Layer and Duplicate Layer — is refused, adding no layer and leaving the pixels as they were, as
-/// the reference application refuses all three.
+/// #23469: on a layer locked on its own (Lock All or lock pixels) the selection menu row and the Edit
+/// menu item stay enabled and open the workspace, whose OK then says the layer is locked. #20831:
+/// every output — Current Layer, New Layer and Duplicate Layer — is refused, adding no layer and
+/// leaving the pixels as they were. All as measured in the reference application.
 #[test]
-fn a_locked_pixel_layer_gets_no_content_aware_fill() {
+fn a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill() {
     for lock in ["all", "pixels"] {
         for tool in [Tool::RectMarquee, Tool::Lasso] {
             let (mut app, _) = document();
             app.run("layer.lockLayers", json!({lock: true})).unwrap();
             open_menu(&mut app, tool);
-            assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill is greyed");
+            assert!(offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill stays enabled");
             assert!(!offered(&app, "edit.deleteAndFillSelection"), "{lock} {tool:?}: Delete and Fill Selection fills in place, so stays greyed");
-            assert!(!crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item is greyed");
+            assert!(crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item stays enabled");
 
-            // Choosing the greyed row opens no workspace.
+            // Choosing the row opens the workspace; its OK is refused and says why.
             let ctx = app.ctx().clone();
             choose(&mut app, &ctx, "edit.contentAwareFill");
-            assert!(app.caf.is_none(), "{lock} {tool:?}: the workspace stays closed");
+            assert!(app.caf.is_some(), "{lock} {tool:?}: the workspace opens: {}", app.ui.status);
+            let steps = app.session.active().unwrap().history.past_len();
+            let refusal = crate::control::dialogs::workspace_ui(&mut app, &ctx, "edit.contentAwareFill", &json!({"commit": true})).unwrap_err();
+            assert!(refusal.contains("locked"), "{lock} {tool:?}: OK says the layer is locked: {refusal}");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock} {tool:?}: the refused OK adds no step");
         }
         // What automation gets: every output is refused, and the locked layer keeps its pixels.
         let (mut app, pixels) = document();
@@ -98,6 +102,30 @@ fn a_layer_locked_by_its_group_gets_no_new_layer_inside_the_group() {
         assert!(app.ui.status_error && app.ui.status.contains("group is locked"), "{lock}: the status explains: {}", app.ui.status);
         assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock}: no layer is added to the locked group");
         assert_eq!(read(&app, pixels, false), before, "{lock}: and the layer is unchanged");
+    }
+}
+
+/// #20772: in a locked group no output can run (the lock covers the layer, and a new layer would
+/// land in the group), so the row is greyed. A layer locked on its own keeps the row
+/// (`a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill`).
+#[test]
+fn content_aware_fill_is_offered_only_when_an_output_can_run() {
+    for lock in ["all", "pixels"] {
+        for tool in [Tool::RectMarquee, Tool::Lasso] {
+            let (mut app, pixels) = document();
+            app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+            app.run("layer.lockLayers", json!({lock: true})).unwrap();
+            app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+            let before = read(&app, pixels, false);
+            let layers = app.session.active().unwrap().doc.walk().len();
+            open_menu(&mut app, tool);
+            let refusals: Vec<String> =
+                ["new", "current", "duplicate"].iter().filter_map(|output| app.run("edit.contentAwareFill", json!({"output": output})).err()).collect();
+            assert_eq!(refusals.len(), 3, "{lock} {tool:?}: no output runs in a locked group");
+            assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: so the row is greyed");
+            assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock} {tool:?}: no layer is added");
+            assert_eq!(read(&app, pixels, false), before, "{lock} {tool:?}: and the layer is unchanged");
+        }
     }
 }
 

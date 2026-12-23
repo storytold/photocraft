@@ -248,4 +248,8 @@ fn right_to_left_punctuation_starts_a_right_to_left_paragraph() {
         assert!(crate::digits::starts_rtl(&format!("{c}abc")), "{c:?}");
     }
     assert!(!crate::digits::starts_rtl("!abc"));
+    // NKo symbols and punctuation are neutral, the end of ayah an Arabic number: neither decides.
+    for c in ['\u{7F7}', '\u{7F8}', '\u{7F9}', '\u{6DD}'] {
+        assert!(!crate::digits::starts_rtl(&format!("{c}abc")), "{c:?}");
+    }
 }

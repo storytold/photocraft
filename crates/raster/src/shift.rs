@@ -227,6 +227,7 @@ impl TranslateSteps {
             format: src.format,
             default_pixel: src.default_pixel.clone(),
             tiles: Default::default(),
+            shift: None,
         };
         Self {
             sources: tiles.len(),
@@ -286,6 +287,7 @@ impl TranslateSteps {
                         format: self.src.format,
                         default_pixel: self.src.default_pixel.clone(),
                         tiles: Default::default(),
+                        shift: None,
                     },
                 ));
             }

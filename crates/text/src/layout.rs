@@ -13,6 +13,8 @@
 //! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
 //! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
+//!
+//! **Dynamic Text** in its Block layout sizes every line to span its box (`block`).
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -25,16 +27,20 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
-mod lines;
+pub(crate) mod block;
+pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
 mod shaping;
 mod style;
+mod type_box;
 mod vertical;
 
 #[cfg(test)]
 pub(crate) use area::AREA_PASSES;
-pub use navigate::{byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary};
+pub use navigate::{
+    byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary,
+};
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
@@ -149,7 +155,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
-    /// Resolved character styles (one per run of the layer).
+    /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
+    /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
     /// Byte offset in the layer text where each run of [`Self::styles`] starts.
     pub run_starts: Vec<usize>,
@@ -157,6 +164,9 @@ pub struct TextLayout {
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
     pub vertical: bool,
+    /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
+    /// ordinary type.
+    pub(crate) fitted: Vec<f32>,
 }
 
 impl TextLayout {
@@ -218,7 +228,12 @@ impl TextLayout {
                     0.0
                 }
             };
-            d(a.1).total_cmp(&d(b.1))
+            // A large fitted line reaches into the small one below it: the line whose middle is
+            // nearer, for its height, takes a point both cover.
+            let off = |l: &LineInfo| {
+                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+            };
+            d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })
     }
 
@@ -256,6 +271,14 @@ impl TextLayout {
         self.caret_with_shift(offset, self.caret_shift(offset))
     }
 
+    /// The line [`Self::caret_with_shift`] puts the caret at `offset` on (`None` without lines).
+    pub fn caret_line(&self, offset: usize) -> Option<usize> {
+        if let Some(c) = self.clusters.iter().find(|c| c.range.start == offset && self.lines.get(c.line).is_some()) {
+            return Some(c.line);
+        }
+        (!self.lines.is_empty()).then(|| self.lines.iter().position(|l| offset >= l.range.start && offset <= l.range.end).unwrap_or(self.lines.len() - 1))
+    }
+
     /// Caret geometry with the typing style's baseline shift in line-space pixels.
     pub fn caret_with_shift(&self, offset: usize, shift: f32) -> (f32, f32, f32) {
         let span = |l: &LineInfo| (l.baseline - shift - l.ascent, l.baseline - shift + l.descent);
@@ -288,26 +311,38 @@ impl TextLayout {
 
     /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
     /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
-    fn run_shift(&self, run: usize) -> f32 {
+    pub(crate) fn run_shift(&self, run: usize) -> f32 {
         let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
         if px.is_finite() { px } else { 0.0 }
     }
 
     /// The baseline shift of the caret at byte `offset`: that of the character before it, whose
-    /// style text typed there takes (of the first character at the start).
+    /// style text typed there takes (of the first character at the start). At the start of a fitted
+    /// line that character is drawn at another line's size, so the line's own first one counts.
     pub fn caret_shift(&self, offset: usize) -> f32 {
-        self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+        self.run_shift(self.caret_run(offset, false))
+    }
+
+    /// The run whose size the caret at byte `offset` has: `upstream` of a soft wrap it is at the end of the line above.
+    fn caret_run(&self, offset: usize, upstream: bool) -> usize {
+        let own_line = !upstream && !self.fitted.is_empty() && self.lines.iter().any(|l| l.range.start == offset);
+        run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) })
     }
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
-    /// Superscript and subscript come from the character the new text inherits from.
-    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+    /// Superscript and subscript come from the character the new text inherits from. `upstream` is for a caret shown
+    /// at the end of the line a soft wrap ends.
+    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        // The settings are the layer's; a fitted line draws them at its own scale.
+        let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let scale = fitted(self.caret_run(offset, upstream));
         let script = self.styles.get(run).map_or(0.0, |st| {
-            // Layout styles already have their superscript or subscript size reduction.
-            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+            // Layout styles already have their superscript or subscript size reduction and their own line's scale.
+            let size = size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE / fitted(run));
+            style::script_shift(st.baseline, size * scale)
         });
-        let px = (shift_pt + script) * self.px_per_pt;
+        let px = (shift_pt * scale + script) * self.px_per_pt;
         if px.is_finite() { px } else { 0.0 }
     }
 
@@ -343,6 +378,9 @@ impl Layouter {
 
     /// Lays out text runs into positioned glyphs, shaped lines, and decoration rectangles at target DPI.
     pub fn layout(&mut self, fonts: &mut FontDb, t: &TextLayer, dpi: f32) -> TextLayout {
+        if let Some(block) = self.layout_block(fonts, t, dpi) {
+            return block;
+        }
         let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
         let runs = t.char_runs();
         let paras = t.paragraph_runs();

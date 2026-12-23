@@ -6,9 +6,12 @@
 //!
 //! The active document's linked files are compared by size and modification time with what they
 //! were when last seen; the layers of a file whose stamp moved are re-rendered from it, one
-//! Update Modified Content undo step per file. The desktop app takes the stamps every two seconds
-//! and when its window comes back to the front, on a worker thread so a file on a slow network
-//! share never holds up the interface ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
+//! [`UPDATE_SMART_OBJECTS`] undo step per file for every layer that shows it, as the reference
+//! app names it (Update Modified Content run from the menu keeps its own state name, Update
+//! Modified Smart Object). The desktop app
+//! takes the stamps every two seconds and when its window comes back to the front, on a worker
+//! thread so a file on a slow network share never holds up the interface
+//! ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
 //! `layer.smartObjects.updateChanged` takes them on the spot (CLI, agents).
 //!
 //! Stamps are kept per document: one in the background is looked at when it comes to the front.
@@ -33,6 +36,10 @@ use photocraft_doc::{Document, LayerContent, LayerId, SmartSource};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+
+/// History label of the update a changed linked file makes by itself (the menu's Update Modified
+/// Content adds "Update Modified Smart Object").
+pub const UPDATE_SMART_OBJECTS: &str = "Update Smart Objects";
 
 pub use crate::state::{LinkScan, Stamp};
 
@@ -255,7 +262,8 @@ fn note_missing_links(s: &mut Session, doc: u64, now: &[(String, Vec<u64>, Optio
 }
 
 /// Compare the stamps of document `doc`'s linked files with the ones last seen and update the
-/// layers of the changed ones. Returns `{updated: [layer ids]}`.
+/// layers of the changed ones. Returns `{updated: [layer ids]}`, plus `warnings` for copies drawn
+/// without a PSD warp that could not be read.
 fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Option<Stamp>)>) -> Result<Value> {
     // The document went to the back meanwhile: it's looked at when it's in front again.
     if s.active().map(|d| d.doc.id.0) != Some(doc) {
@@ -296,6 +304,7 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
         }
     }
     let mut updated = Vec::new();
+    let mut warnings = Vec::new();
     for (path, ids) in changed {
         // A preserved id can repeat in a file: only a layer the changed file is the source
         // of follows it, never another layer that borrowed the id.
@@ -310,24 +319,30 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
         if ids.is_empty() {
             continue;
         }
-        let r = s.edit("Update Modified Content", |d, _| {
+        let r = s.edit(UPDATE_SMART_OBJECTS, |d, _| {
+            let mut notes = Vec::new();
             for id in &ids {
+                // Read before the re-render, which draws a copy with an unreadable PSD warp flat (#10518).
+                let note = crate::smart_cmds::unreadable_warp_note(d, LayerId(*id))?;
                 if !crate::smart_cmds::refresh_modified(d, LayerId(*id))? {
                     return Err(EngineError::Other(format!("{path} can't be read")));
                 }
+                notes.extend(note);
             }
-            Ok(())
+            Ok(notes)
         });
         // Not readable (still being written, or not a format smart objects read): the edit left
         // nothing behind, and the file is tried again once it changes again, not on every look.
-        if r.is_ok() {
+        if let Ok(notes) = r {
             updated.extend(ids);
+            warnings.extend(notes);
         }
     }
     if let Some(index) = s.active_index() {
         note_out_of_date(s, index);
     }
-    Ok(json!({"updated": updated}))
+    // `warnings` is only there when a copy was drawn without its warp.
+    if warnings.is_empty() { Ok(json!({"updated": updated})) } else { Ok(json!({"updated": updated, "warnings": warnings})) }
 }
 
 #[cfg(test)]
@@ -401,7 +416,7 @@ mod tests {
         save(&path, &png(10, 10, "#0000ff"));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": [id]}));
         assert!(is(centre(&s), BLUE), "{:?}", centre(&s));
-        // An Update Modified Content step: undoing it is respected until the file changes again.
+        // An Update Smart Objects step: undoing it is respected until the file changes again.
         assert!(s.undo());
         assert!(is(centre(&s), RED));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));

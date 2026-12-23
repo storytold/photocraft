@@ -195,7 +195,10 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         crate::channel_cmds::fix_view(st);
     }
     // The eyes, target and `all_inks` above are set after the edit, so redo needs them kept too.
-    crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before);
+    let after = s.active().map(|st| Box::new(st.channel_view.clone()));
+    if let Some(after) = after {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 
@@ -232,7 +235,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         return Err(EngineError::NoDocument);
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
-    let how = s.edit("Mode Change", |doc, active| {
+    let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a

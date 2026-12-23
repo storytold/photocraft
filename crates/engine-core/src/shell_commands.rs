@@ -9,6 +9,8 @@
 pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("layer.selectUnderCursor", "Select Layer Under Cursor", &[], None),
     ("ui.symmetryTransform", "Transform Symmetry", &[], None),
+    // The update check's outcome, for CLI and MCP clients that start a check with `help.checkForUpdates` (#15469).
+    ("updates.status", "Update Status", &[], None),
     // Right-click the options bar's tool icon (#2825); `tool.resetAll` asks first.
     ("tool.reset", "Reset Tool", &[], None),
     ("tool.resetAll", "Reset All Tools", &[], None),
@@ -128,6 +130,7 @@ pub const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("tools.select.magicEraser", "Magic Eraser Tool", Some("E")),
     ("tools.select.gradient", "Gradient Tool", Some("G")),
     ("tools.select.paintBucket", "Paint Bucket Tool", Some("G")),
+    ("tools.select.outlineFill", "Outline Fill Tool", Some("G")),
     ("tools.select.type", "Horizontal Type Tool", Some("T")),
     ("tools.select.verticalType", "Vertical Type Tool", Some("T")),
     ("tools.select.horizontalTypeMask", "Horizontal Type Mask Tool", Some("T")),

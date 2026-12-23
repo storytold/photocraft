@@ -1151,10 +1151,10 @@ fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed:
     }
     let source_name = file_name.unwrap_or(name);
     let wanted = format!("Couldn't open {source_name}: PSD: unsupported file version 0");
+    // #23908: this failure belongs to a set whose next member is still waiting at its memory
+    // prompt, so it joins the set's grouped alert at batch end instead of showing a modal now.
     let errors: Vec<_> = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).collect();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].fields.as_ref().unwrap()["message"], wanted);
-    let error_id = errors[0].id;
+    assert!(errors.is_empty(), "the failed member waits in its set's group: {errors:?}");
     assert_eq!(app.ui.status, wanted);
     assert_eq!(app.ui.status.matches(source_name).count(), 1);
     if name != source_name {
@@ -1172,14 +1172,18 @@ fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed:
     assert_eq!(app.jobs.batches.len(), 1, "the waiting successor still owns this batch");
     let next = alerts::prompt_tagged::<MemoryTag>(&app).unwrap();
     crate::open_prompt::advance_memory(&mut app);
-    assert_eq!(app.framework.dialogs.open_dialogs().len(), 2, "neither the alert nor the successor prompt is duplicated");
-    assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": error_id.value()}))["ok"], true);
-    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
-    assert_eq!(app.framework.dialogs.open_dialogs()[0].id, next);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1, "the successor prompt is not duplicated and no alert is open yet");
+    // Cancelling the successor finishes the set: its one grouped alert names the failed member.
     assert_eq!(call(&mut app, "ui.dialog.cancel", json!({"dialog": next.value()}))["ok"], true);
     assert!(app.session.take_pending_preflight(second).is_none());
-    assert!(app.framework.dialogs.open_dialogs().is_empty());
     assert!(app.held_memory_prompts.is_empty());
     assert!(app.prompt_order.is_empty());
     assert!(app.jobs.batches.is_empty());
+    let errors: Vec<_> = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).collect();
+    assert_eq!(errors.len(), 1, "one grouped alert for the set: {errors:?}");
+    assert_eq!(errors[0].fields.as_ref().unwrap()["message"], wanted);
+    let error_id = errors[0].id;
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1, "only the grouped alert is open");
+    assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": error_id.value()}))["ok"], true);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
 }

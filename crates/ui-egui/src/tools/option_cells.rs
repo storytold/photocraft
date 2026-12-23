@@ -187,6 +187,9 @@ impl<'a> NumberCell<'a> {
             }
             if let Some(unit) = unit.clone() {
                 field = field.unit(unit);
+            } else if let Some(kind) = unit_kind {
+                // A kind without a drawn symbol shows the kind's own unit, as the Healing Brush's Roundness does.
+                field = field.unit_kind(kind);
             }
             if popup_slider {
                 field = field.popup_slider(range.clone());

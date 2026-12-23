@@ -224,3 +224,24 @@ fn resetting_transform_records_the_size_it_rerendered_before_the_next_update() {
     assert_eq!(updated.transform, transform);
     assert_eq!(updated.cache.as_ref().unwrap().content_bounds(), bounds);
 }
+
+#[test]
+fn edited_link_without_stored_dimensions_keeps_its_opening_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.png");
+    write_png(&path, Size::new(100, 60), Rect::new(0, 0, 100, 60), [1.0, 0.0, 0.0, 1.0]);
+    let (mut s, id) = place(&path, 100);
+    s.edit("legacy link", |doc, _| {
+        super::smart_mut(doc, id)?.source_size = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer":id.0})).unwrap();
+    std::fs::remove_file(path).unwrap();
+    s.execute("image.imageSize", json!({"percent":200})).unwrap();
+    for _ in 0..2 {
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        let sm = super::smart(&s.documents()[0].doc, id).unwrap();
+        assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), BEFORE);
+    }
+}
