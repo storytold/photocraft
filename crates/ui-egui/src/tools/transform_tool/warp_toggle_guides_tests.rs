@@ -82,3 +82,18 @@ fn edit_transform_greys_it_with_no_warp_open() {
     begin(&mut app, &ctx).unwrap();
     assert!(!enabled(&app), "greyed in the box's own modes");
 }
+
+#[test]
+fn edit_transform_greys_it_in_warp_over_type() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Hello"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    assert!(session_warp(&app).on_type, "Warp is open over type");
+    assert!(!enabled(&app), "greyed: type has no grid");
+    let before = show(&app);
+    assert!(toggle(&mut app).is_err(), "refused, not a silent change of the saved mode");
+    assert_eq!(show(&app), before);
+}

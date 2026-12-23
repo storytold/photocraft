@@ -654,7 +654,7 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
                 | TransformChoice::RemoveWarpSplit
                 | TransformChoice::ToggleGuides),
             ) => {
-                // The session greys Remove Warp Split and Toggle Guides always; Edit › Transform's rules decide.
+                // The session greys Remove Warp Split always; Edit › Transform's rules decide it and Toggle Guides.
                 let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
                 entry.enabled(enabled)
             }
