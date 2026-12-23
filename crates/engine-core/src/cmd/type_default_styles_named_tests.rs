@@ -250,6 +250,28 @@ fn undoing_an_action_keeps_the_styles_loaded_in_it() {
     assert_eq!((text(&s).as_str(), doc(&s).text_styles.character.len()), ("One", 1));
 }
 
+/// An action that ends with the document it started from, apart from the loaded styles, does not make the unsaved
+/// styles count as saved: closing still asks to save.
+#[test]
+fn an_action_that_loads_styles_leaves_a_saved_document_modified() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = saved();
+    new_doc(&mut s);
+    let id = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    assert!(!st.is_dirty());
+    let steps = vec![
+        ActionStep::new("type.edit", json!({"layer": id.0, "text": "One"})),
+        ActionStep::new("type.edit", json!({"layer": id.0, "text": "Abc"})),
+        ActionStep::new(LOAD, json!({})),
+    ];
+    s.actions_mut().list.push(Action::new("Load", steps)).unwrap();
+    s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert_eq!(doc(&s).text_styles.character.len(), 1);
+    assert!(s.active().unwrap().is_dirty(), "the loaded styles are not on disk");
+}
+
 /// A state without a free style id refuses the whole load.
 #[test]
 fn a_load_that_cannot_reach_every_state_changes_nothing() {

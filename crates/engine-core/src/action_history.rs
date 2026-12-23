@@ -106,12 +106,16 @@ pub(crate) fn documents(s: &Session, id: DocId) -> impl Iterator<Item = &Arc<Doc
 }
 
 /// Swaps each document of [`documents`] that `replacement` gives another for, as
-/// [`photocraft_ops::History::replace_documents`] does for the history itself.
+/// [`photocraft_ops::History::replace_documents`] does for the history itself. A replaced boundary document no longer
+/// counts as the saved one.
 pub(crate) fn replace_documents(s: &mut Session, id: DocId, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
     let Some(group) = &mut s.action_history else { return };
     for before in group.before.iter_mut().filter(|before| before.id == id) {
         if let Some(new) = replacement(&before.doc) {
             before.doc = new;
+            // The file on disk still has the document as it was, so the rewritten boundary is not what was saved: the
+            // action finishing with a document equal to it must not mark the document saved.
+            before.clean = false;
         }
         before.saved.history.replace_documents(&replacement);
     }
