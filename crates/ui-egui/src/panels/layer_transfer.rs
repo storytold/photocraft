@@ -125,7 +125,9 @@ fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
     let st = app.session.active()?;
     let canvas = CanvasHost::primary(app, app.session.active_index()?).canvas_id();
-    let plain = app.ui.transform.is_none()
+    // The Background is copied only from the document it was grabbed in, also when another one became active meanwhile.
+    let plain = d.background.is_none_or(|(doc, _)| doc == st.doc.id)
+        && app.ui.transform.is_none()
         && craft::ui::canvas_controls::reading::running(ctx, canvas).is_none()
         && ((st.doc.selection.is_none() && st.floating.is_none()) || d.moves_selection);
     plain.then_some(d.start)
@@ -267,7 +269,7 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         let Some(grab) = move_drag(app, ctx) else { return false };
         let Some(drag) = layer_drag(app) else { return false };
         // Auto-Select's marquee may have cleared the selection of a lone Background: the drag still holds it (#27054).
-        let Some(active) = drag.background.or_else(|| app.session.active()?.active_layer) else { return false };
+        let Some(active) = drag.background.map(|(_, layer)| layer).or_else(|| app.session.active()?.active_layer) else { return false };
         if app.session.active_index() == Some(index) {
             return false;
         }

@@ -36,8 +36,9 @@ enum Kind {
     Marquee,
     /// The press met a locked layer: nothing moves, and the first drag shows the message.
     Refused,
-    /// The press met one locked layer whose drag runs to the release (`move_lock::released_drag`, #19855): nothing
-    /// moves, the drag shows where the box would snap (with a gesture), and the release shows the message.
+    /// The press met one locked layer whose drag runs to the release (`move_lock::released_drag`, #19855), or a
+    /// lone Background whose drag can reach another document (#27054): nothing moves, the drag shows where the box would snap
+    /// (with a gesture), and the release shows the message.
     LockedDrag,
     /// A single Background can show an offset and offer conversion on release without moving.
     Background(crate::move_lock::BackgroundTarget),
@@ -75,8 +76,9 @@ struct Run {
     unsnapped: bool,
     /// The boards outlined in the Smart Guides colour while a dragged board lines up with another (#25459).
     boards: Vec<[f64; 4]>,
-    /// The lone Background under the press: it stays put here, but a release over another document copies it (#27054).
-    background: Option<photocraft_doc::LayerId>,
+    /// The lone Background under the press, with its document: it stays put here, but a release over another
+    /// document copies it (#27054).
+    background: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
 }
 
 impl Run {
@@ -119,8 +121,9 @@ pub(crate) struct MoveLayerDrag {
     pub floating_before: Option<Floating>,
     /// The drag moves the selected pixels (they float with it), not whole layers.
     pub moves_selection: bool,
-    /// The lone Background the drag copies to another document, whatever the press did to the layer selection.
-    pub background: Option<photocraft_doc::LayerId>,
+    /// The lone Background the drag copies to another document, with its own document, whatever the press
+    /// did to the layer selection.
+    pub background: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
     /// What that Background's drag opens when it comes back to its own document (`None`: nothing).
     pub locked: Option<LockedRelease>,
 }
@@ -466,7 +469,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
 
 /// The document's only layer when it is the selected Background and the Move tool pressed it at `p`: its drag can copy
 /// it to another document (#27054).
-fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<photocraft_doc::LayerId> {
+fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<(photocraft_doc::DocId, photocraft_doc::LayerId)> {
     let st = app.session.active()?;
     let [layer] = st.doc.layers.as_slice() else { return None };
     (app.ui.tool == Tool::Move
@@ -478,7 +481,7 @@ fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<photo
         && st.doc.quick_mask.is_none()
         && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
         && inside_document(app, p))
-    .then_some(layer.id)
+    .then_some((st.doc.id, layer.id))
 }
 
 /// How far apart two coordinates may be and still line up exactly: the moved box sits on whole pixels.
