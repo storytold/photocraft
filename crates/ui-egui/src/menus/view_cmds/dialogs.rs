@@ -491,7 +491,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let st = app.session.active()?;
             let layer = st.active_layer?;
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
-            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2))])
+            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
@@ -2977,3 +2977,7 @@ mod export_data_sets_folder_tests;
 #[cfg(test)]
 #[path = "batch_sticky_settings_tests.rs"]
 mod batch_sticky_settings_tests;
+
+#[cfg(test)]
+#[path = "interpret_footage_opening_tests.rs"]
+mod interpret_footage_opening_tests;
