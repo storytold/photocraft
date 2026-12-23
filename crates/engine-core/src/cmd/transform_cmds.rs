@@ -1599,14 +1599,14 @@ fn transform_doc(
     let sampling = LayerInterpolation::free_transform(doc, requested, default);
     let sel = doc.selection.clone();
     let carries = lone || carries_selection(doc, ids);
-    // The selection outline moves too: price it before anything is built.
-    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
-        check_budget(sel.content_bounds(), h, "selection", sel.format())?;
-    }
     // One offset for all the box moves, so nothing drifts apart: with any layer that keeps the fraction, all do.
     let as_pixels = lone || ids.iter().filter_map(|id| doc.layer(*id)).all(moves_as_pixels);
     let moved = if as_pixels { whole_pixel_move(h, affine) } else { None };
     let (h, affine) = moved.as_ref().map_or((h, affine), |(h, a)| (h, Some(*a)));
+    // The selection outline moves too: price it, with the map that moves it, before anything is built.
+    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
+        check_budget(sel.content_bounds(), h, "selection", sel.format())?;
+    }
     if lone {
         // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself.
         if !h.is_identity() {
