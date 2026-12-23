@@ -119,6 +119,24 @@ fn redo_into_quick_mask_leaves_the_tools_mask_flag_as_entering_does() {
     assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::Composite, true));
 }
 
+/// With Quick Mask on, a step that brings the layer mask or a saved channel back as the target still tells the tools.
+#[test]
+fn undo_and_redo_within_quick_mask_tell_the_tools_which_mask_is_the_target() {
+    let mut s = session();
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert!(s.tools.mask_targeted);
+    s.execute("channel.duplicate", json!({"channel": "Saved"})).unwrap();
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::Alpha(2), false), "the copy is painted on");
+    assert!(s.undo());
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::LayerMask, true));
+    s.execute("channel.target", json!({"channel": "Saved"})).unwrap();
+    s.execute("channel.duplicate", json!({"channel": "Saved"})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert!(s.undo());
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::Alpha(1), false));
+}
+
 #[test]
 fn two_copies_with_one_coalesce_key_are_one_state_and_undo_brings_the_earlier_channel_back() {
     let mut s = session();
