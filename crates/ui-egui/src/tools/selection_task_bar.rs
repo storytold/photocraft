@@ -8,7 +8,7 @@
 //! 3. Invert selection (Select › Inverse);
 //! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
 //! 5. Fill (Edit › Fill…);
-//! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
+//! 6. New adjustment layer: brings the Adjustments panel to the front (`window.panel.adjustments`, shown);
 //! 7. the ••• menu (the bar's: Hide, Pin and Reset);
 //! 8. Deselect (Select › Deselect).
 //!
@@ -37,6 +37,9 @@ const MODIFY: [(&str, &str); 7] = [
     ("Feather Selection…", "select.modify.feather"),
     ("Select and Mask…", "select.selectAndMask"),
 ];
+
+/// New adjustment layer's command. The bar runs it with `show`, so a panel already in front stays open.
+const ADJUSTMENTS_PANEL: &str = "window.panel.adjustments";
 
 /// The bar shows: Window › Contextual Task Bar ticked, no dialog, the chrome not hidden by Tab, no Free Transform
 /// box, not the Crop tool, no text edit, and no other bar that has the canvas.
@@ -116,11 +119,6 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.enter_task_bar_context(TaskBarContext::Selection { doc, bounds: [b.x0, b.y0, b.x1, b.y1] });
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
     let modify: Vec<Entry<&'static str>> = MODIFY.iter().map(|(label, id)| Entry::new(*id, tl!(label).to_string()).enabled(enabled(id))).collect();
-    let adjustments: Vec<Entry<&'static str>> = crate::menu_catalog::CATALOG
-        .iter()
-        .filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"])
-        .map(|(_, label, _, id)| if *id == "---" { Entry::separator() } else { Entry::new(*id, tl!(label).to_string()).enabled(enabled(id)) })
-        .collect();
     let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
     let mut place = app.ui.panels.task_bar;
     let mask = mask && one_unlocked_layer(app);
@@ -137,8 +135,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 picked = Some(id);
             }
         }
-        let menu = IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).popup(PopupKind::Menu).show(ui);
-        picked = Menu::new(tl!("New adjustment layer").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &adjustments).picked.or(picked);
+        if IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).show(ui).clicked() {
+            picked = Some(ADJUSTMENTS_PANEL);
+        }
         cx.more_menu(ui);
         if Button::new(tl!("Deselect")).enabled(deselect).show(ui).clicked() {
             picked = Some("select.deselect");
@@ -154,7 +153,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
     if let Some(id) = shown.inner.flatten() {
         let ctx = ui.ctx().clone();
-        if let Err(e) = crate::menus::invoke(app, &ctx, id, json!({})) {
+        let params = if id == ADJUSTMENTS_PANEL { json!({"show": true}) } else { json!({}) };
+        if let Err(e) = crate::menus::invoke(app, &ctx, id, params) {
             crate::notices::error(app, e);
         }
     }
