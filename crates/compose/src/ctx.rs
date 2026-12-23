@@ -334,7 +334,7 @@ where
     // A projected render works within a memory limit: one build at a time, so what it needs does
     // not depend on the number of cores.
     #[cfg(not(target_arch = "wasm32"))]
-    if todo.len() > 1 && alloc.render_mode().is_none() {
+    if todo.len() > 1 && alloc.render_mode().is_none() && super::multithreaded() {
         use rayon::prelude::*;
         return todo.par_iter().try_for_each(build);
     }

@@ -1,0 +1,111 @@
+//! #25961: with multithreaded compositing off the CPU compositor stays on the calling thread, and
+//! the pixels are the same as with it on.
+use super::*;
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Adjustment, Effect, FxCommon, Shadow};
+use photocraft_geom::Size;
+use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
+
+/// The switch is process-wide: one test at a time, and on again afterwards.
+struct Switch(#[allow(dead_code)] MutexGuard<'static, ()>);
+static SWITCH: Mutex<()> = Mutex::new(());
+impl Switch {
+    fn hold() -> Self {
+        Self(SWITCH.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+impl Drop for Switch {
+    fn drop(&mut self) {
+        set_multithreaded(true);
+    }
+}
+
+/// Several tiles in both directions, two layers with effect maps, an adjustment on top.
+fn stack(mode: ColorMode, depth: SampleType) -> Document {
+    let mut d = Document::new("t", Size::new(700, 600), mode, depth);
+    let format = d.pixel_format();
+    let layer = |name: &str, rect: Rect, rgba: [f32; 4], shadow: bool| {
+        let mut l = Layer::raster(name, format);
+        if let Some(s) = l.surface_mut() {
+            s.fill_rect(rect, &photocraft_raster::from_rgba(&format, rgba));
+        }
+        if shadow {
+            let common = FxCommon { opacity: 0.7, ..FxCommon::default() };
+            l.effects.items.push(Effect::DropShadow(Shadow { common, color: Color::rgb(0.1, 0.0, 0.2), distance: 9.0, size: 24.0, ..Shadow::default() }));
+        }
+        l
+    };
+    let mut half = layer("half", Rect::new(200, 150, 690, 590), [0.2, 0.7, 0.4, 0.6], true);
+    half.blend = BlendMode::Multiply;
+    d.layers = vec![
+        layer("base", Rect::new(0, 0, 700, 600), [0.8, 0.6, 0.3, 1.0], false),
+        layer("box", Rect::new(40, 30, 500, 420), [0.9, 0.1, 0.2, 0.8], true),
+        half,
+        Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)),
+    ];
+    d
+}
+
+/// Records the threads that ask for a buffer: every tile and effect map does.
+#[derive(Default)]
+struct Threads(Mutex<HashSet<ThreadId>>);
+impl Threads {
+    fn note(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(std::thread::current().id());
+    }
+}
+impl BufferAlloc for Threads {
+    type Error = std::convert::Infallible;
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
+        self.note();
+        InfallibleBufferAlloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error> {
+        self.note();
+        BufferAlloc::clone(&InfallibleBufferAlloc, buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        self.note();
+        InfallibleBufferAlloc.scalar_filled(rect, value)
+    }
+}
+
+fn threads_used(d: &Document) -> HashSet<ThreadId> {
+    purge_effect_cache();
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(d);
+    let cx = Ctx::for_doc(d, &patterns);
+    let threads = Threads::default();
+    let Ok(_) = render::render_tiled_with_alloc(d, d.bounds(), RENDER_TILE, &cx, None, &threads);
+    threads.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[test]
+fn off_composites_on_the_calling_thread_alone() {
+    let _switch = Switch::hold();
+    let d = stack(ColorMode::Rgb, SampleType::U8);
+    let caller = HashSet::from([std::thread::current().id()]);
+    assert_ne!(threads_used(&d), caller, "on: the tiles go to the worker threads");
+    set_multithreaded(false);
+    assert_eq!(threads_used(&d), caller, "off: nothing leaves the calling thread");
+}
+
+#[test]
+fn off_gives_the_same_pixels_bit_for_bit() {
+    let _switch = Switch::hold();
+    let bits = |b: &Buffer| -> Vec<[u32; 4]> { b.px.iter().map(|p| p.map(f32::to_bits)).collect() };
+    for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
+        for depth in [SampleType::U8, SampleType::U16] {
+            let d = stack(mode, depth);
+            let draw = |on: bool| {
+                set_multithreaded(on);
+                purge_effect_cache();
+                let whole = render(&d, d.bounds());
+                let small = render_reduced_by(&d, d.bounds(), 3);
+                (bits(&whole), whole.to_rgba8().pixels, bits(&small), cmyk::render_display(&d, d.bounds()).map(|b| bits(&b)))
+            };
+            assert!(draw(true) == draw(false), "{mode:?} {depth:?}: the pixels differ");
+        }
+    }
+}

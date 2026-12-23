@@ -39,13 +39,7 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
             }
         };
         let rows = (w * bpp).max(1);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            chunk.par_chunks_mut(rows).zip(y..end).for_each(fill);
-        }
-        #[cfg(target_arch = "wasm32")]
-        chunk.chunks_mut(rows).zip(y..end).for_each(fill);
+        super::par::for_each_chunk(&mut chunk, rows, |i, row| fill((row, y + i as i32)));
         out.write_interleaved(Rect::new(x0, y, x1, end), &chunk);
         y = end;
     }

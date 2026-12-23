@@ -23,6 +23,7 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
     (Role::SpinButton, "Effect cache mb"),
     (Role::ComboBox, "Rendering Mode"),
+    (Role::CheckBox, "Multithreaded compositing"),
     (Role::CheckBox, "Foreground composite caching"),
     (Role::Button, "Web / UI Design"),
     (Role::Button, "Default / Photos"),
