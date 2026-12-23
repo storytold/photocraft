@@ -131,6 +131,22 @@ fn transform_again_is_refused_on_a_hidden_or_locked_smart_object() {
     assert!(err.contains("locked"), "{err}");
 }
 
+/// #28115: a hidden layer's masks, vector mask and colour channels are its own, so naming one is refused like its pixels.
+#[test]
+fn a_target_that_belongs_to_a_hidden_pixel_layer_is_refused() {
+    let (mut s, layer) = session();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+    for target in [json!("pixels"), json!("mask"), json!("vectorMask"), json!({"color": 0}), json!({"colors": [0]})] {
+        let err = refused(&mut s, "edit.transform.flipHorizontal", json!({"target": target}), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{target}: {err}");
+    }
+    // An alpha channel is the document's.
+    s.execute("edit.transform.flipHorizontal", json!({"target": {"channel": 0}})).unwrap();
+}
+
 /// #28115: Edit › Transform is greyed on a hidden pixel layer too, and Warp is refused with the rest.
 #[test]
 fn a_hidden_pixel_layer_is_not_turned_or_warped() {

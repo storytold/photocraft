@@ -169,6 +169,10 @@ fn a_flip_that_names_an_alpha_channel_runs_over_a_hidden_layer() {
     let flip = |target: Value| json!({"id": "edit.transform.flipHorizontal", "params": {"target": target}});
     control(&mut app, "ui.menu.invoke", flip(json!({"channel": 0}))).unwrap();
     assert_eq!(history_len(&app), steps + 1, "the alpha channel turned");
+    // A colour channel picked in the Channels panel is the hidden layer's own.
+    app.run("channel.target", json!({"channel": {"color": 0}})).unwrap();
+    assert!(!in_menu(&app, "edit.transform.flipHorizontal"), "greyed with a colour channel targeted");
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
     let err = control(&mut app, "ui.menu.invoke", flip(json!("pixels"))).expect_err("the hidden layer's pixels");
     assert!(err.contains("hidden"), "{err}");
     assert_eq!(history_len(&app), steps + 1, "the hidden layer did not");
