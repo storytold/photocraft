@@ -450,6 +450,21 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 5, 50, 45), "the mask");
 }
 
+/// A layer whose default pixel is opaque has pixels where it stores no tile, so its selected area is not empty (#27188).
+#[test]
+fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
+    let (mut s, id) = session();
+    s.edit("opaque default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some());
+}
+
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the
 /// selection's strength at each edge pixel is that pixel's alpha (its marching ants run along the
 /// edge's 50 % line, and Quick Mask shows the edge partly selected), and a feathered selection

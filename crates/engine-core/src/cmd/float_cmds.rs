@@ -45,6 +45,8 @@ pub struct CutParts {
     outline: Option<Surface>,
     /// The pieces are the layer's mask (`"target":"mask"`), not its pixels.
     mask: bool,
+    /// The selection covers no pixel of the layer, only transparency.
+    empty: bool,
 }
 
 impl CutParts {
@@ -104,13 +106,10 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        Ok(Self { layer, rest, piece, piece_bounds, outline, mask })
-    }
-
-    /// The selection covers no pixel of the layer: only transparency was cut. Never for a mask, which has a value
-    /// everywhere.
-    fn is_empty(&self) -> bool {
-        !self.mask && self.outline.is_none()
+        // A mask has a value everywhere, a Multichannel document's pixels are its inks, and a layer whose default pixel
+        // is not clear has pixels where it stores no tile: none of them is empty for want of an outline.
+        let empty = !mask && outline.is_none() && base.default_is_clear() && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 
     /// The selection the moved pixels take, where they were cut (`None`: the selection stays).
@@ -424,7 +423,7 @@ fn float(s: &mut Session, p: &Value) -> Result<Value> {
         let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
         let parts = CutParts::new(&st.doc, layer, copy, background, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask)?;
         // Nothing floats, so the selection stays and no step is recorded, as the reference application does (#27188).
-        if parts.is_empty() {
+        if parts.empty {
             return Err(EngineError::Other(EMPTY_AREA_ERROR.into()));
         }
         st.floating = Some(Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), moved: false, step_name });
