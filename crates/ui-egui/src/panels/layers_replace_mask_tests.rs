@@ -2,8 +2,8 @@
 //! "Replace Layer Mask?" with Yes (the default), No and an unticked "Don't show again", as in the
 //! reference application, instead of refusing the drop. Yes moves (with Alt copies) the mask in one
 //! undo step, No changes nothing, a ticked "Don't show again" replaces at once next time. Adjustment
-//! layers and groups ask too (#27085). A drop on the mask's own layer or on the Background is still
-//! refused.
+//! layers, groups and artboards ask too (#27085). A drop on the mask's own layer or on the Background
+//! is still refused.
 
 use craft::layers::ui::tree::LayerPart;
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
@@ -184,21 +184,23 @@ fn a_drop_on_a_layer_without_a_mask_still_moves_without_asking() {
     assert_eq!(steps(&h), n + 1);
 }
 
-/// [`masked_pair`] with a masked adjustment layer "Tone" and a masked group "Folder" on top.
-fn masked_adjustment_and_group() -> Session {
+/// [`masked_pair`] with a masked adjustment layer "Tone", a masked group "Folder" and a masked artboard "Board".
+fn masked_kinds() -> Session {
     let mut s = masked_pair();
     s.execute("layer.newAdjustmentLayer.brightnessContrast", json!({"name": "Tone", "brightness": 12})).unwrap();
     s.execute("layer.new.group", json!({"name": "Folder"})).unwrap();
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Board", "rect": [70, 0, 32, 24]})).unwrap();
+    s.execute("layer.layerMask.hideAll", json!({})).unwrap();
     s
 }
 
-/// #27085: an adjustment layer and a group that have a mask ask like every other layer.
+/// #27085: an adjustment layer, a group and an artboard that have a mask ask like every other layer.
 #[test]
-fn a_masked_adjustment_layer_and_a_masked_group_ask_and_replace_in_one_undo_step() {
-    for to in ["Tone", "Folder"] {
+fn a_masked_adjustment_layer_group_and_artboard_ask_and_replace_in_one_undo_step() {
+    for to in ["Tone", "Folder", "Board"] {
         for mods in [Modifiers::NONE, Modifiers::ALT] {
-            let mut h = harness(masked_adjustment_and_group());
+            let mut h = harness(masked_kinds());
             let (source, target, n) = (mask(&h, "Source"), mask(&h, to), steps(&h));
             assert!(target.is_some() && target != source, "{to} has its own mask");
 
@@ -221,13 +223,13 @@ fn a_masked_adjustment_layer_and_a_masked_group_ask_and_replace_in_one_undo_step
 }
 
 #[test]
-fn dont_show_again_counts_for_adjustment_layers_and_groups() {
-    let mut h = harness(masked_adjustment_and_group());
+fn dont_show_again_counts_for_adjustment_layers_groups_and_artboards() {
+    let mut h = harness(masked_kinds());
     let source = mask(&h, "Source");
     drag_mask(&mut h, "Source", "Target", Modifiers::ALT);
     let id = question(&h).expect("the question");
     answer_default(&mut h, id, true);
-    for to in ["Tone", "Folder"] {
+    for to in ["Tone", "Folder", "Board"] {
         let n = steps(&h);
         drag_mask(&mut h, "Source", to, Modifiers::ALT);
         assert!(question(&h).is_none(), "{to}: no question");
@@ -238,9 +240,9 @@ fn dont_show_again_counts_for_adjustment_layers_and_groups() {
 
 #[test]
 fn the_own_layer_and_the_background_still_refuse() {
-    let mut h = harness(masked_adjustment_and_group());
+    let mut h = harness(masked_kinds());
     let background = h.state().session.active().unwrap().doc.layers[0].name.clone();
-    let snapshot = |h: &H| ["Source", "Target", "Tone", "Folder", background.as_str()].map(|name| mask(h, name));
+    let snapshot = |h: &H| ["Source", "Target", "Tone", "Folder", "Board", background.as_str()].map(|name| mask(h, name));
     let (before, n) = (snapshot(&h), steps(&h));
     for (from, to) in [("Source", "Source"), ("Tone", "Tone"), ("Source", background.as_str())] {
         drag_mask(&mut h, from, to, Modifiers::NONE);

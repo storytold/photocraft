@@ -2,7 +2,8 @@
 //! mask asks "Replace Layer Mask?" first, as in Photoshop (#16787): Yes (the default) moves the mask
 //! there, or copies it with Alt, replacing the mask in one undo step; No changes nothing. A ticked
 //! "Don't show again" (kept with the other dialog preferences under [`PREF`]) makes later drops
-//! replace without asking. Every kind of layer asks, groups and adjustment layers too (#27085).
+//! replace without asking. Every kind of layer asks, also groups, artboards and adjustment layers
+//! (#27085).
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{Layer, LayerId};
