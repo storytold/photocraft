@@ -244,7 +244,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     match event {
         LayersEvent::Select(select) => {
             // Before the select, so a click on a mask thumbnail targets its mask from the composite.
-            if click_targets_composite(st, &select.change) {
+            if select.click && click_targets_composite(st, &select.change) {
                 actions.push(("channel.target".into(), json!({"channel": "composite"})));
             }
             match &select.row {
@@ -479,7 +479,9 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
 
 /// Whether a click that makes this selection takes the target off a single colour or alpha channel, so the next edit
 /// reaches the whole layer (#29031). The same selection again leaves an alpha channel, but keeps a colour channel.
-/// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured).
+/// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured). The caller
+/// asks only for a primary-button click: keys, a right-click, a marquee and the filter bar keep the channel (not
+/// measured).
 fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     if st.doc.quick_mask.is_some() || st.doc.mode == photocraft_color::ColorMode::Multichannel {
