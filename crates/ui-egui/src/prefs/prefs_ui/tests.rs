@@ -512,7 +512,10 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     // The shared group's theme list shows the suite's names and reveals the star on the hovered row.
     h.get_by_label("Pro Light Gray").hover();
     h.run_steps(2);
-    h.get_by_label("Add to Favorites").click();
+    // A star that isn't shown keeps its accessibility node: the one on the hovered row is meant.
+    let row = h.get_by_label("Pro Light Gray").rect().y_range();
+    let star = h.query_all_by_label("Add to Favorites").find(|star| row.contains(star.rect().center().y));
+    star.expect("the hovered row has a star").click();
     h.run_steps(2);
     // The window has no Apply button (#17014): apply as the control channel does and keep it open.
     apply_window(h.state_mut()).unwrap();
