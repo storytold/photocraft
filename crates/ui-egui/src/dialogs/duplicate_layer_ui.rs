@@ -65,6 +65,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // title is the menu item's name without its ellipsis (#16349).
     let (title, name) = if selected.len() > 1 {
         (tl!("Duplicate Layers"), None)
+    } else if layer.artboard().is_some() {
+        // An artboard is a group too, so it is asked for first.
+        (tl!("Duplicate Artboard"), Some(st.doc.copy_name(&layer.name)))
     } else if layer.is_group() {
         (tl!("Duplicate Group"), Some(st.doc.copy_name(&layer.name)))
     } else {
@@ -75,11 +78,12 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The document the Artboard row was last filled for: picking another one shows its artboards and preselection.
     let boards_for = std::sync::Mutex::new(String::new());
     options.push(("new".to_string(), Label::from(tl!("New"))));
-    // Another document or New proposes the layer's own name; the source document, "<name> copy" again (#14604).
-    // A group's naming is not measured and stays as it was (CodeRabbit on #16090).
-    let names = name.clone().filter(|_| !layer.is_group()).map(|copy| (copy, layer.name.clone()));
+    // Another document or New proposes the layer's or group's own name; the source document, "<name> copy" again
+    // (#14604, #27856).
+    let names = name.clone().map(|copy| (copy, layer.name.clone()));
     // The "Duplicate:" row names the active layer; it is empty with several layers selected (#14602).
     let duplicating = if selected.len() > 1 { String::new() } else { layer.name.clone() };
+    let background = st.doc.is_background(layer.id).then(|| layer.name.clone());
     let shown_for = std::sync::Mutex::new(source.to_string());
     // The proposal the As: field currently holds: only an untouched one is replaced when the destination changes.
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
@@ -95,10 +99,14 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
             let mut shown = shown_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = proposal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A name the user typed is theirs: keep it across destination changes (CodeRabbit on #16090). Seen in every
+            // pass, so a typed name that later reads like the proposal is no untouched one either (#27859).
+            if fields.text("name").is_some_and(|now| !now.is_empty() && now != *last) {
+                last.clear();
+            }
             if let Some(chosen) = chosen.filter(|chosen| *chosen != *shown) {
                 let proposed = if chosen == source.to_string() { copy } else { plain };
-                let mut last = proposal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A name the user typed is theirs: keep it across destination changes (CodeRabbit on #16090).
                 if fields.text("name").is_none_or(|now| now.is_empty() || now == *last) {
                     fields.set("name", FieldValue::Text(proposed.clone()));
                     *last = proposed.clone();
@@ -108,7 +116,14 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         }
         let mut rows = vec![Param::read_only_text("duplicating", tl!("Duplicate:"), duplicating.clone())];
         match &name {
-            Some(name) => rows.push(Param::new("name", tl!("As:"), ParamKind::text(name.clone()))),
+            Some(name) => {
+                let row = Param::new("name", tl!("As:"), ParamKind::text(name.clone()));
+                // A Background stays the Background of a new document, under its own name (#28113).
+                rows.push(match &background {
+                    Some(own) if fields.text("document") == Some("new") => row.disabled_value(FieldValue::Text(own.clone())).disabled(),
+                    _ => row,
+                });
+            }
             // Several layers keep their names: As: is shown greyed and empty, under a key OK does not read (#14602).
             None => rows.push(Param::new("asSeveral", tl!("As:"), ParamKind::text("")).disabled().not_remembered()),
         }
@@ -258,10 +273,10 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
         Some(name) if !name.is_empty() => {
             params.insert("name".into(), json!(name));
         }
-        // An empty As: another document or New takes the layer's own name, as the dialog proposes for them (#14604).
-        // A group keeps its previous behaviour (CodeRabbit on #16090).
+        // An empty As: another document or New takes the layer's or group's own name, as the dialog proposes for them
+        // (#14604, #27856).
         Some(_) if !matches!(destination, Destination::Document(d) if d == index) => {
-            if let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).filter(|l| !l.is_group()) {
+            if let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) {
                 params.insert("name".into(), json!(layer.name));
             }
         }
@@ -271,6 +286,12 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
         Destination::New => {
             if let Some(doc_name) = fields.text("documentName").filter(|n| !n.is_empty()) {
                 params.insert("documentName".into(), json!(doc_name));
+            }
+            // As: is greyed for a Background: its own name goes along, not one typed for another destination (#28113).
+            if let Some(name) = params.get_mut("name")
+                && let Some(own) = app.session.active().and_then(|st| st.doc.background().filter(|l| st.active_layer == Some(l.id)))
+            {
+                *name = json!(own.name);
             }
             params.insert("document".into(), json!("new"));
             app.run_command("layer.duplicate", Value::Object(params))
