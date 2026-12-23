@@ -12,7 +12,7 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("document.redo", "edit.redo", ""),
     ("document.new", "file.new", ""),
     ("document.info", "document.inspect", ""),
-    ("select.ellipse", "select.rect", r#"{"ellipse":true}"#),
+    ("select.ellipse", "select.rect", r#""ellipse":true with x, y, width and height"#),
 ];
 
 /// At most this many suggestions per error.
@@ -70,7 +70,7 @@ pub fn did_you_mean(names: &[&str]) -> String {
 /// The hint appended to "unknown command `id`": registered ids close to `id`, or `""`.
 pub fn unknown_command_hint(id: &str) -> String {
     if let Some((_, to, params)) = ALIASES.iter().find(|(from, ..)| *from == id).filter(|(.., params)| !params.is_empty()) {
-        return format!("{} It makes that with {params}", did_you_mean(&[to]));
+        return format!("{} Give it {params}", did_you_mean(&[to]));
     }
     let mut names: Vec<&str> = ALIASES.iter().filter(|(from, ..)| *from == id).map(|(_, to, _)| *to).collect();
     for n in near_matches(id, commands::command_specs().iter().map(|s| s.id)) {
@@ -139,7 +139,10 @@ mod tests {
     #[test]
     fn expected_names_point_at_the_command_that_does_it() {
         crate::install().unwrap();
-        assert_eq!(unknown("select.ellipse"), r#"unknown command `select.ellipse`; did you mean `select.rect`? It makes that with {"ellipse":true}"#);
+        assert_eq!(
+            unknown("select.ellipse"),
+            r#"unknown command `select.ellipse`; did you mean `select.rect`? Give it "ellipse":true with x, y, width and height"#
+        );
         assert!(unknown("document.new").contains("`file.new`"), "{}", unknown("document.new"));
         assert!(unknown("document.info").contains("`document.inspect`"), "{}", unknown("document.info"));
         for (from, to, _) in ALIASES {
