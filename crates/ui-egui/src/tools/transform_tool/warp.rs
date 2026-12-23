@@ -44,10 +44,12 @@ impl GridSelection {
 }
 
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer, the box it was entered from and how far the arrow keys moved it (`warp` is without that move).
+/// a type layer, whether it replaces a stored warp, the box it was entered from and how far the arrow keys moved it
+/// (`warp` is without that move). Over a stored warp that opened flat ([`SessionWarp::flat_over_stored`]) any other warp
+/// is an edit, also a flat one; the opening warp itself, as a cancelled drag puts back, is none.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let nudged = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or(Vec2::ZERO, |w| w.nudged);
-    set_warp_moved(app, warp, nudged);
+    write_warp(app, warp, nudged, false);
 }
 
 /// How far the arrow keys moved the session's warp.
@@ -55,12 +57,26 @@ fn moved(app: &PhotocraftApp) -> Vec2 {
     app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or(Vec2::ZERO, |w| w.moved)
 }
 
-/// [`set_warp`] with the whole move of the arrow keys.
-pub(super) fn set_warp_moved(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2) {
+/// [`set_warp`] for Reset, which takes the arrow keys' move back too: an edit also when the warp opened with the very grid
+/// Reset gives, and it stays one through later warps, such as a cancelled drag's.
+pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
+    write_warp(app, warp, Vec2::ZERO, true);
+}
+
+/// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys.
+fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool) {
     let now = app.nudge_bundle.now;
-    let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
+    let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
+    let opened_flat = current.and_then(|w| w.flat_over_stored.clone());
+    let replaces_stored = match &opened_flat {
+        Some(opening) => reset || *opening != warp,
+        None => current.is_some_and(|w| w.replaces_stored),
+    };
+    let flat_over_stored = opened_flat.filter(|_| !reset);
+    let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
+    let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad()).moved_by(nudged);
+        let warp = warp.entered_from(t.changed_quad()).moved_by(nudged);
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
