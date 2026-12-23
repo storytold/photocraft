@@ -1150,9 +1150,9 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
             return b0 - o;
         }
         // Centred as measured: right or down it ends on the last whole pixel before the centre, left or up on the
-        // centre (a half rounded down).
+        // centre (a half rounded down). One pixel on a board one pixel wide or high would end beside it: it stays on.
         let twice = (b0 + b1) - (p0 + p1);
-        if twice > 0 { (twice - 1).div_euclid(2) } else { twice.div_euclid(2) }
+        if twice > 0 { (twice - 1).div_euclid(2).max(b0 - p1 + 1) } else { twice.div_euclid(2) }
     });
     let fits = |v: i32, d: i64| i32::try_from(i64::from(v) + d).is_ok();
     let (Ok(sx), Ok(sy), true) = (i32::try_from(dx), i32::try_from(dy), fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy))
