@@ -510,8 +510,8 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
-    // Window › Workspace's reset entry names the workspace it resets, as the switcher's does (#27190). The command lists
-    // keep "Reset Workspace".
+    // Window › Workspace's reset entry names the built-in workspace it resets, as the switcher's does (#27190). A saved
+    // workspace's name in it was not measured, so it and the command lists keep "Reset Workspace".
     if let Some(label) = crate::workspace_ui::reset_label(&app.workspaces.set)
         && let Some(item) = find(&mut rows, "workspace.reset")
     {
@@ -719,7 +719,7 @@ fn build(app: &PhotocraftApp) -> Built {
         } else if row.command.id == "workspace.reset"
             && let Some(name) = crate::workspace_ui::reset_name(&app.workspaces.set)
         {
-            // The name comes from the workspace, not from the label: a workspace called "Workspace" reads like the command.
+            // The built-in workspace's name is translated here, in the language the menu is built in.
             translated_reset_label(lang, name)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)

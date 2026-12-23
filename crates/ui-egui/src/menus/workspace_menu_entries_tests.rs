@@ -67,13 +67,14 @@ fn the_reset_entry_names_the_active_workspace() {
     assert_eq!(reset(&app), "Reset Essentials", "without the default mark");
 }
 
-/// A saved workspace stays below the whole built-in list and is named in the reset entry as in the switcher.
+/// A saved workspace stays below the whole built-in list; how its name reads in the reset entry was not measured, so
+/// the entry keeps "Reset Workspace".
 #[test]
 fn a_saved_workspace_follows_the_built_in_ones() {
     let mut app = new_app();
     crate::workspace_ui::save(&mut app, "My Layout").unwrap();
     let labels: Vec<String> = entries(&app).into_iter().map(|(_, label)| label).collect();
-    assert_eq!(labels[4..10], ["Photography", "Pixel Art", "---", "My Layout", "---", "Reset My Layout"]);
+    assert_eq!(labels[4..10], ["Photography", "Pixel Art", "---", "My Layout", "---", "Reset Workspace"]);
 }
 
 /// The Keyboard Shortcuts and Menus lists name commands, not the state of the window.
@@ -95,9 +96,24 @@ fn the_reset_entry_is_translated_around_the_name() {
     assert_eq!(translated_menu_label(fr, "workspace.reset", "Reset Workspace"), "Réinitialiser l'espace de travail");
 }
 
-/// A saved workspace called "Workspace" is a name like any other, not the generic command label.
+/// The built-in workspace's name is translated when the menu is built, in the language it is built in.
+#[test]
+fn the_built_in_name_in_the_reset_entry_is_translated() {
+    let fr = crate::i18n::fixture_lang("fr", "\tReset {}\tRéinitialiser {}\n\tPainting\tPeinture\n");
+    assert_eq!(state::translated_reset_label(fr, "Painting"), "Réinitialiser Peinture");
+}
+
+/// A name "Workspace" is a name like any other, not the generic command label.
 #[test]
 fn a_workspace_named_workspace_is_translated_around_its_name() {
     let fr = crate::i18n::fixture_lang("fr", "@id\tworkspace.reset\tRéinitialiser l'espace de travail\n\tReset {}\tRéinitialiser {}\n");
     assert_eq!(state::translated_reset_label(fr, "Workspace"), "Réinitialiser Workspace");
+}
+
+/// A saved workspace called "Workspace" gets the generic command label like any saved workspace.
+#[test]
+fn a_saved_workspace_named_workspace_keeps_the_generic_reset_label() {
+    let mut app = new_app();
+    crate::workspace_ui::save(&mut app, "Workspace").unwrap();
+    assert_eq!(reset(&app), "Reset Workspace");
 }

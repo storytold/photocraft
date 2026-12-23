@@ -568,11 +568,10 @@ pub(crate) fn reveal_label() -> &'static str {
     }
 }
 
-/// Window › Workspace's reset entry for the workspace `name`: the switcher's text around the name, not the command id's
-/// Reset Workspace (#27190). The name is passed apart from the label, so a workspace called "Workspace" is told from the
-/// generic command label.
+/// Window › Workspace's reset entry for the built-in workspace with the English `name`: the switcher's text around the
+/// name, both translated, not the command id's Reset Workspace (#27190).
 pub(super) fn translated_reset_label(lang: crate::i18n::Lang, name: &str) -> String {
-    crate::i18n::tr(lang, "Reset {}").replacen("{}", name, 1)
+    crate::i18n::tr(lang, "Reset {}").replacen("{}", crate::i18n::tr(lang, name), 1)
 }
 
 /// Translate the fixed command label and substitute the currently configured export format.
