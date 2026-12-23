@@ -107,9 +107,11 @@ fn ok_stores_the_changed_disks_and_the_start_goes_on() {
 #[test]
 fn cancel_stays_cancel_while_alt_is_held() {
     let (mut h, _) = launch(Some(true));
-    h.input_mut().modifiers = egui::Modifiers { ctrl: true, command: true, alt: true, ..Default::default() };
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::ALT));
     h.run_steps(3);
-    assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_some());
+    assert!(h.query_by_label("Reset").is_none(), "Alt does not turn Cancel into Reset");
+    click(&mut h, Role::Button, "Cancel");
+    assert!(!open(&h));
 }
 
 #[test]
