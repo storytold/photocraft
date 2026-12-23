@@ -129,13 +129,14 @@ const COMPLETE_SHEET: [&str; 16] = [
 /// The attributes the character style of the named `sheet` sets: those its data holds. `None` for
 /// a sheet that does not say: a complete one of an earlier version, and one without the `Parent`
 /// PhotoCraft writes (what a foreign sheet means by an entry equal to the normal sheet's isn't known).
-fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
+/// The mode of a leading comes from the normal sheet's data, `base`, where the sheet leaves it out.
+fn set_attrs(sheet: &E, base: Option<&E>, fonts: &[String], k: f32) -> Option<StyleAttrs> {
     let data = sheet.get("StyleSheetData").filter(|_| sheet.get("Parent").is_some())?;
     let E::Dict(entries) = data else { return None };
     if COMPLETE_SHEET.iter().all(|key| data.get(key).is_some()) {
         return None;
     }
-    let read = char_attrs(&char_style(&[], data, fonts, k));
+    let read = char_attrs(&char_style(&[base], data, fonts, k));
     let defaults = char_attrs(&CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() });
     let mut set = StyleAttrs::new();
     let mut take = |attr: &str| {
@@ -179,7 +180,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let name = s.get("Name").and_then(E::as_str).unwrap_or("").to_string();
         let data = s.get("StyleSheetData").unwrap_or(&empty);
         out.char_sheets.push((i, name, char_style(&[base_data], data, &fonts, k)));
-        out.char_attrs.push(set_attrs(s, &fonts, k));
+        out.char_attrs.push(set_attrs(s, base_data, &fonts, k));
     }
     for (i, s) in pset.iter().enumerate() {
         if i == normal_p {
