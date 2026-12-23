@@ -114,8 +114,8 @@ pub(crate) fn command_params(s: &Session, id: &str, p: &Value) -> Result<Value> 
                 && p.get("layers").is_none_or(Value::is_null)
                 && s.active().is_some_and(|st| st.channel_view.target == ChannelTarget::VectorMask)));
     if !vector {
-        // Resolve the Smart Objects alias before checking the number of layers.
-        // An omitted or null target always means the object, whatever the panel shows.
+        // For Smart Objects Warp, an omitted or null target always means the object,
+        // whatever the Channels panel shows.
         let resolved = params_with_default(s, p, id == "layer.smartObjects.warp")?;
         // Presets need the original target for the history label before resolving the frame.
         return if matches!(id, "edit.transform" | "edit.transform.warp" | "layer.smartObjects.warp") { transform_target(s, resolved) } else { Ok(resolved) };

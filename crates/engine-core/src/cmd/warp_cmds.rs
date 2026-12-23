@@ -36,8 +36,13 @@ pub(crate) fn one_warp_target(s: &Session, cmd: &str, params: &Value) -> std::re
     let doc = &st.doc;
     let id = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
     let layer = doc.layer(id).ok_or("no such layer")?;
-    if cmd == "layer.smartObjects.warp" && !matches!(layer.content, LayerContent::Smart(_)) {
-        return Err("the active layer is not a smart object".into());
+    // The Smart Objects command edits only the active or named object, even
+    // when other layers are selected or linked to it.
+    if cmd == "layer.smartObjects.warp" {
+        return match &layer.content {
+            LayerContent::Smart(_) => Ok(()),
+            _ => Err("the active layer is not a smart object".into()),
+        };
     }
     // An isolated plane is one surface even when the host has linked partners.
     if crate::channel_transform::isolated_job(cmd, params) {

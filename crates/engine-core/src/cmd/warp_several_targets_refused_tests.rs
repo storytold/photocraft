@@ -5,6 +5,7 @@
 use super::*;
 
 const WARP: &str = "edit.transform.warp";
+const SMART: &str = "layer.smartObjects.warp";
 
 fn arc() -> Value {
     json!({"style": "arc", "bend": 50})
@@ -227,8 +228,7 @@ fn linked_mask_flip_uses_the_centre_of_all_layers_that_move() {
 }
 
 #[test]
-fn smart_object_warp_refuses_a_carried_mask_with_other_layers_but_accepts_an_isolated_one() {
-    const SMART: &str = "layer.smartObjects.warp";
+fn smart_object_warp_edits_only_the_object_or_its_isolated_mask_with_other_layers() {
     for linked in [false, true] {
         let (mut s, [a, b, _]) = three_layers();
         select(&mut s, &[b]);
@@ -249,15 +249,31 @@ fn smart_object_warp_refuses_a_carried_mask_with_other_layers_but_accepts_an_iso
         let params = json!({"target":"mask","style":"arc","bend":50});
         let before = doc(&s).clone();
         let steps = states(&s);
-        for id in [WARP, SMART] {
-            assert!(!s.is_enabled_with(id, &params));
-            assert!(s.execute(id, params.clone()).is_err());
-            assert_eq!(doc(&s), &before);
-            assert_eq!(states(&s), steps);
-        }
-        for whole in [arc(), json!({"style":"arc","target":null}), json!({"style":"arc","target":"pixels"}), json!({"style":"arc","target":"filterMask"})] {
-            assert!(!s.is_enabled_with(SMART, &whole));
-            assert!(s.execute(SMART, whole).is_err());
+        assert!(!s.is_enabled_with(WARP, &params));
+        assert_refused(&mut s, params.clone(), "Edit Warp would carry the other layer");
+        assert!(s.is_enabled(SMART));
+        let raster = json!({"layer":a.0,"style":"arc","bend":30});
+        assert!(!s.is_enabled_with(SMART, &raster));
+        assert!(s.execute(SMART, raster).is_err());
+        assert_eq!(doc(&s), &before);
+        assert_eq!(states(&s), steps);
+        let selected = s.active().unwrap().selected_layers().to_vec();
+        for whole in [
+            arc(),
+            params.clone(),
+            json!({"layer":smart.0,"style":"arc","bend":30}),
+            json!({"style":"arc","bend":50,"target":null}),
+            json!({"style":"arc","bend":50,"target":"pixels"}),
+            json!({"style":"arc","bend":50,"target":"filterMask"}),
+        ] {
+            assert!(s.is_enabled_with(SMART, &whole), "{whole}");
+            s.execute(SMART, whole).unwrap();
+            assert!(matches!(&doc(&s).layer(smart).unwrap().content, LayerContent::Smart(sm) if sm.warp.is_some()));
+            assert_ne!(doc(&s).layer(smart).unwrap().mask, before.layer(smart).unwrap().mask);
+            assert_eq!(doc(&s).layer(a), before.layer(a));
+            assert_eq!(s.active().unwrap().selected_layers(), selected);
+            assert_eq!(states(&s), steps + 1);
+            assert!(s.undo());
             assert_eq!(doc(&s), &before);
             assert_eq!(states(&s), steps);
         }
@@ -274,7 +290,7 @@ fn smart_object_warp_refuses_a_carried_mask_with_other_layers_but_accepts_an_iso
 
 #[test]
 fn warp_preflight_checks_the_named_masks_link_group_in_both_directions() {
-    for command in [WARP, "layer.smartObjects.warp"] {
+    for command in [WARP, SMART] {
         let (mut s, [a, b, partner]) = three_layers();
         let as_smart = |s: &mut Session, id| {
             select(s, &[id]);
@@ -286,7 +302,8 @@ fn warp_preflight_checks_the_named_masks_link_group_in_both_directions() {
         let single = as_smart(&mut s, a);
         let linked = as_smart(&mut s, b);
         link(&mut s, &[linked, partner]);
-        for (active, named, allowed) in [(single, linked, false), (linked, single, true)] {
+        for (active, named) in [(single, linked), (linked, single)] {
+            let allowed = command == SMART || named == single;
             select(&mut s, &[active]);
             let params = json!({"layer":named.0,"target":"mask","style":"arc","bend":50});
             let before = doc(&s).clone();
@@ -298,6 +315,7 @@ fn warp_preflight_checks_the_named_masks_link_group_in_both_directions() {
             assert_eq!(doc(&s).layer(active), before.layer(active));
             assert_eq!(doc(&s).layer(partner), before.layer(partner));
             assert_eq!(doc(&s).layer(named) != before.layer(named), allowed);
+            assert!(matches!(&doc(&s).layer(named).unwrap().content, LayerContent::Smart(sm) if sm.warp.is_some() == allowed));
             assert_eq!(states(&s), steps + usize::from(allowed));
         }
     }
