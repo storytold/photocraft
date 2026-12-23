@@ -375,16 +375,41 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 const KEPT_ENTRIES: usize = 1000;
 const KEPT_POINTS: usize = 50_000;
 
-/// Drops the `points` of old painting strokes from the journal, which otherwise grows by about
+/// How many points a painting stroke's params hold: in `points`, and in each of the `strokes` a
+/// queued removal brings, which are point lists or objects with `points`.
+fn stroke_points(params: &Value) -> usize {
+    let list = |v: &Value| v.as_array().map_or(0, Vec::len);
+    let queued = params.get("strokes").and_then(Value::as_array).into_iter().flatten();
+    params.get("points").map_or(0, list) + queued.map(|stroke| list(stroke.get("points").unwrap_or(stroke))).sum::<usize>()
+}
+
+/// Drops what [`stroke_points`] counts and leaves the other settings.
+fn drop_stroke_points(params: &mut Value) {
+    if let Some(points) = params.get_mut("points") {
+        *points = Value::Null;
+    }
+    for stroke in params.get_mut("strokes").and_then(Value::as_array_mut).into_iter().flatten() {
+        if stroke.is_array() {
+            *stroke = Value::Null;
+        } else if let Some(points) = stroke.get_mut("points") {
+            *points = Value::Null;
+        }
+    }
+}
+
+/// Drops the points of old painting strokes from the journal, which otherwise grows by about
 /// 450 bytes for each pen sample until the app quits. The entries stay, so journal indices keep
 /// their meaning. Nothing reads those points again: a recording copies strokes only with Allow
 /// Tool Recording on, and the History Log writes them only in Detailed, so both keep them all.
 pub(crate) fn compact_strokes(s: &mut Session) {
+    // Nested commands and rollbacks cut the journal, perhaps below the mark. The entries since
+    // then are new, and the newest one is never compacted: the mark can't be past it.
+    s.recording.compacted = s.recording.compacted.min(s.journal.len().saturating_sub(1));
     let log = &s.prefs().history_log;
     if s.recording.record_tools || (log.enabled && log.detail == crate::prefs::LogDetail::Detailed) {
         return;
     }
-    let points = |(id, p): &(String, Value)| if tool_stroke(id) { p.get("points").and_then(Value::as_array).map_or(0, Vec::len) } else { 0 };
+    let points = |(id, p): &(String, Value)| if tool_stroke(id) { stroke_points(p) } else { 0 };
     let mut kept = 0usize;
     let older = s.journal.iter().rev().take(KEPT_ENTRIES).take_while(|entry| {
         // The newest entry stays whole, whatever its size.
@@ -393,13 +418,11 @@ pub(crate) fn compact_strokes(s: &mut Session) {
         first || kept <= KEPT_POINTS
     });
     let end = s.journal.len() - older.count();
-    // Entries before the mark are compacted already. A rollback can have cut the journal below it.
+    // Entries before the mark are compacted already.
     let start = s.recording.compacted.min(end);
     for (id, params) in &mut s.journal[start..end] {
-        if tool_stroke(id)
-            && let Some(points) = params.get_mut("points")
-        {
-            *points = Value::Null;
+        if tool_stroke(id) {
+            drop_stroke_points(params);
         }
     }
     s.recording.compacted = end;
