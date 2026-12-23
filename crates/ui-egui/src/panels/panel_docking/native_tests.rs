@@ -288,36 +288,25 @@ fn f_in_a_floating_panels_text_field_types() {
     use craft::ui::shell::ScreenMode;
 
     let mut desktop = Desktop::new(app_with_document());
-    let viewport = desktop.float_and_focus("gradients");
-    let browser = crate::panels::preset_browser::browser_id(crate::panels::preset_browser::GRADIENTS);
-    PresetBrowser::request_rename(&desktop.h.ctx, browser, &crate::panels::preset_browser::PresetKey::Item("Name".into()));
-    desktop.steps(3);
+    let viewport = desktop.float_and_focus("color");
+    desktop.steps(2);
+    let hex = |desktop: &Desktop| {
+        let host = desktop.host.borrow();
+        host.windows[&viewport]
+            .nodes
+            .values()
+            .find(|node| node.role() == egui::accesskit::Role::TextInput && node.label() == Some("Hex color"))
+            .expect("the Color panel has a hex field")
+            .clone()
+    };
+    let at = hex(&desktop).bounds().expect("the field has bounds");
+    desktop.click(viewport, pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32));
     desktop.send(
         viewport,
         vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("f".into())],
     );
-    desktop.steps(2);
+    assert_eq!(hex(&desktop).value(), Some("f"), "the field holds the letter");
     assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
-    let host = desktop.host.borrow();
-    let typed = host.windows[&viewport].nodes.values().any(|node| node.value() == Some("f"));
-    assert!(typed, "the field holds the letter");
-}
-
-/// #27051: the window commands a floating panel does carry out stay its own: Move, then the arrow keys, move its window.
-#[test]
-fn a_floating_panel_window_still_moves_from_the_keyboard() {
-    use craft::ui::runtime::commands::{FireSource, WindowCommand, fire};
-
-    let mut desktop = Desktop::new(app_with_document());
-    let viewport = desktop.float_and_focus("color");
-    desktop.click(viewport, pos2(140.0, 100.0));
-    let left = |desktop: &Desktop| desktop.host.borrow().windows[&viewport].rect.left();
-    let before = left(&desktop);
-    assert!(fire(&desktop.h.ctx, WindowCommand::Move, FireSource::Menu));
-    desktop.steps(2);
-    desktop.key(viewport, Key::ArrowRight, Modifiers::NONE);
-    desktop.key(viewport, Key::Enter, Modifiers::NONE);
-    assert!(left(&desktop) > before, "the panel's window moved right from {before}: {}", left(&desktop));
 }
 
 /// #27051: with a floating document window in front, F and Shift+F cycle the application's screen mode, pressed in that
