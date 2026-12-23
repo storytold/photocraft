@@ -1111,17 +1111,18 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         // Create Work Path ends a running text edit first (#28145): the layer stays type, so nothing else would end the
-        // edit. A Type Mask edit stays open, since its commit deletes the layer the path is made from.
-        "type.createWorkPath" if crate::type_tool::active_edit(app).is_some_and(|edit| !edit.mask) => {
+        // edit. An edit whose commit takes its layer away stays open, since the path is made from that layer.
+        "type.createWorkPath" if crate::type_tool::active_edit(app).is_some() && !crate::type_tool::commit_removes_layer(app) => {
             let mut params = if params.is_null() { json!({}) } else { params.clone() };
-            // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited layer first:
-            // the command then refuses instead of outlining the neighbour.
-            if let Some(edited) = app.ui.text_edit.as_ref().map(|edit| edit.layer)
-                && params.get("layer").is_none()
+            // Ending the edit deletes a new layer left empty and selects a neighbour, and names a new layer after its
+            // text. So the layer is looked up first: the command then refuses instead of outlining the neighbour, and
+            // finds a layer given by its old name. Params the engine refuses leave the edit open.
+            if params.is_object()
+                && let Ok(layer) = photocraft_engine::commands::layer_param(&app.session, &params)
             {
-                params["layer"] = json!(edited);
+                params["layer"] = json!(layer.0);
+                crate::type_tool::commit(app);
             }
-            crate::type_tool::commit(app);
             Some(app.run(id, params))
         }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
