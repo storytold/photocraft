@@ -1178,7 +1178,10 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let name_layer =
                 target.part.is_none() && !target.on_selection && !short_background && !crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group);
             if let Some(entries) = simplified_row(tree, target, id) {
-                return commands(entries, false, Some(l)).into_iter().map(|entry| shortcut_row(app, entry)).collect();
+                let mut out = commands(entries, false, Some(l));
+                // The panel's Color submenu follows, set off as in the reference.
+                out.push(Entry::separator());
+                return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
             let mut out = commands(
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),

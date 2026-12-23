@@ -111,7 +111,10 @@ fn runs(app: &PhotocraftApp, id: &str) -> bool {
 #[test]
 fn a_pixel_layers_row_and_the_flyout_list_the_short_block_by_default() {
     let app = app();
-    assert_eq!(row_labels(&app, false), short_block());
+    let labels = row_labels(&app, false);
+    let (last, block) = labels.split_last().unwrap();
+    assert_eq!(block, short_block());
+    assert_eq!(*last, None, "a separator sets the panel's colour submenu off");
     let color = tree(&app).label_color_menu_title(&target(active(&app), false));
     assert_eq!(color.map(|l| l.as_str().to_string()).as_deref(), Some("Color"), "the colour submenu's title in the short menu");
 
