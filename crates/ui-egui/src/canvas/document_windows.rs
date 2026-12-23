@@ -1650,6 +1650,11 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
+/// The pass (of the main window) in which a key made its sampled window's document active.
+fn sampled_key_pass_key() -> egui::Id {
+    egui::Id::unique("floating document window sampled key pass")
+}
+
 /// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
 /// view (#16897). A press on the main window's canvas counts either button too.
 fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
@@ -1717,6 +1722,18 @@ pub(super) fn document_window_canvas(
         // Holding a modifier clears `scoped` without any key pressed, so inside the main window the mark alone
         // promotes nothing: it takes keyed input or a press in this canvas.
         let marked = deferred.is_some_and(|pending| pending.window == window && pending.viewport != egui::ViewportId::ROOT);
+        // A key in this pass came before any press in it, so it belongs to the sampled window's document, whichever
+        // window draws first: a modifier-click on this one must not make it active before that key runs. Either that
+        // window already took the key in this pass, or its mark still waits for this one's turn.
+        let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        let key_is_sampled_windows = ui.ctx().data(|d| d.get_temp::<u64>(sampled_key_pass_key())) == Some(pass)
+            || deferred.is_some_and(|pending| {
+                pending.window != window
+                    && pending.viewport == egui::ViewportId::ROOT
+                    && ui.ctx().viewport_id() == egui::ViewportId::ROOT
+                    && ui.input(|i| i.viewport().focused) != Some(false)
+                    && craft::ui::runtime::keys::keyed(ui.ctx())
+            });
         // By view: a press on the active document's other view (New Window, #16893) makes that view the front one
         // before its tools run, as a press on another document's window does.
         if active_key(app) != Some(key)
@@ -1728,7 +1745,12 @@ pub(super) fn document_window_canvas(
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.
             activate_view(app, key);
-            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+            ui.ctx().data_mut(|d| {
+                d.remove::<DeferredActivation>(deferred_activation_key());
+                if keyed && deferred.is_some_and(|pending| pending.viewport == egui::ViewportId::ROOT) {
+                    d.insert_temp(sampled_key_pass_key(), pass);
+                }
+            });
             focused = true;
         }
         let document = app.session.documents().get(doc).map(|state| state.doc.id);
@@ -1738,6 +1760,7 @@ pub(super) fn document_window_canvas(
             canvas_view(app, ui, host, rect, view, focused)
         };
         if focus_only
+            && !key_is_sampled_windows
             && matches!(canvas.press.phase, craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. } if start.button == craft::behavior::PointerButton::Primary)
         {
             // The pressed window's view becomes its document's front view, as every other activation of a view does.

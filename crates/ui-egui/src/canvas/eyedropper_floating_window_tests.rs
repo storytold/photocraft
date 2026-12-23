@@ -537,6 +537,32 @@ fn a_middle_press_in_the_sampled_fallback_layer_window_keeps_the_next_key_in_it(
 }
 
 #[test]
+fn a_modifier_click_on_the_other_fallback_layer_window_in_the_keys_pass_leaves_the_key_with_the_sampled_one() {
+    // A is sampled while B is active; the key comes before B's Ctrl-click in the same input, whichever window draws first.
+    for a_drawn_first in [true, false] {
+        let mut desktop = Desktop::fallback();
+        desktop.h.state_mut().run("document.activate", json!({"document":1})).unwrap();
+        if !a_drawn_first {
+            desktop.h.state_mut().ui.document_windows.floating.swap(0, 1);
+        }
+        desktop.steps(3);
+        let sample = desktop.at(false, [150.0, 150.0]);
+        desktop.click_inside_main(sample);
+        assert_eq!(desktop.h.state().session.active_index(), Some(1), "sampling A leaves B active");
+        let on_b = desktop.at(true, [150.0, 150.0]);
+        let before = contents(&desktop);
+        desktop.inside_main(Event::PointerMoved(on_b));
+        desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        for pressed in [true, false] {
+            desktop.inside_main(Event::PointerButton { pos: on_b, button: PointerButton::Primary, pressed, modifiers: Modifiers::CTRL });
+        }
+        desktop.steps(4);
+        assert!(untouched(&desktop, &before, 1), "the key came before the click on B (A drawn first: {a_drawn_first})");
+        assert!(!untouched(&desktop, &before, 0), "the key edits the sampled A (A drawn first: {a_drawn_first})");
+    }
+}
+
+#[test]
 fn a_press_while_the_active_document_shows_full_screen_keeps_the_next_key_in_it() {
     let mut desktop = Desktop::fallback();
     desktop.sample_b_inside_main();
