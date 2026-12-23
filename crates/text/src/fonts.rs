@@ -1013,13 +1013,16 @@ impl FontDb {
         if let Some(&draws) = self.draws_cache.get(&key) {
             return draws;
         }
-        let draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        let mut draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        if !draws && self.ask_font_service() {
+            draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        }
         self.draws_cache.insert(key, draws);
         draws
     }
 
     fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
-        let faces = self.faces(family);
+        let faces = self.known_faces(family);
         if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
             return true;
         }
