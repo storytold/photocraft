@@ -277,6 +277,20 @@ fn warp_layer(
     result
 }
 
+/// The errors [`warp_layer_inner`] gives for `l` and the layers under it, in its order, for the ones that depend on
+/// the layer alone: a lock (`locks` as [`crate::transform_cmds::transform_locks`] gives them, `selected` where a
+/// selection limits `l` itself) and a generative layer. Nothing is changed.
+fn refuse_locked_or_generative(locks: Locks, l: &Layer, selected: bool) -> Result<()> {
+    if crate::transform_cmds::locks_refuse(locks, l, selected) {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    match &l.content {
+        LayerContent::Group(g) => g.children.iter().try_for_each(|c| refuse_locked_or_generative(c.locks.union(locks), c, false)),
+        LayerContent::Raster(_) if l.generative.is_some() => Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
+        _ => Ok(()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn warp_layer_inner(
     lift: Option<Lift<'_>>,
@@ -338,6 +352,8 @@ fn warp_layer_inner(
                 m.surface = warp_mesh_gray_checked(&m.surface, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled)?;
             }
         }
+        // Only the shown pixels would warp, and they must stay one of the layer's variations.
+        LayerContent::Raster(_) if l.generative.is_some() => return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
         _ => {
             if let Some(surf) = l.surface_mut() {
                 // The hard outline is measured on 8 and 16 bit RGB; 32 bit and other modes keep
@@ -600,6 +616,14 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // An untouched cylinder (Warp mode, then Enter) stays as it is, with no history step.
     if p.get("mesh").is_none() && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| is_stored_cylinder(l, &w)) {
         return Ok(json!({"layer": id.0, "changed": false}));
+    }
+    // Refused here, before a job starts, so dispatch can put back the floating selection it dropped: a worker's
+    // refusal comes after dispatch has returned. `warp_layer_inner` still checks, on the document the worker has.
+    if let Some(st) = s.active() {
+        let l = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        // The Background's position lock never counts: it becomes a normal layer, or only its selected pixels move.
+        let locks = crate::transform_cmds::transform_locks(l, crate::transform_cmds::group_locks(&st.doc, id), st.doc.is_background(id));
+        refuse_locked_or_generative(locks, l, st.doc.selection.is_some() && !l.is_group())?;
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
     // Preferences › General › Image Interpolation at Nearest Neighbor turns off the antialiasing of
@@ -994,3 +1018,7 @@ mod warp_several_targets_refused_tests;
 #[cfg(test)]
 #[path = "warp_mixed_targets_refused_tests.rs"]
 mod warp_mixed_targets_refused_tests;
+
+#[cfg(test)]
+#[path = "warp_generative_refused_tests.rs"]
+mod warp_generative_refused_tests;
