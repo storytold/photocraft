@@ -582,6 +582,9 @@ type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
 type.togglePointParagraph
+type.dynamicText.block
+type.dynamicText.off
+type.dynamicText.set
 type.warpText
 type.attachToPath
 type.setPathPlacement
