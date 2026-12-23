@@ -278,7 +278,12 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 /// How far beyond an edit's damage rect the composite can change: layer effects (shadows, glows,
 /// strokes, …) on the edited layer and on the groups around it reach that far, and so does a
 /// feathered layer mask: its blur carries a dab painted into the mask past the dab's rect (#11351).
+/// The spatial adjustment layers (Clarity and Dehaze) above it reach their summed reach further.
 pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
+    effects_only_reach(layers).saturating_add(photocraft_compose::spatial_reach_in(layers))
+}
+
+fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     layers
         .iter()
         .filter(|l| l.visible)
@@ -287,7 +292,7 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
             let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
                 .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
-                LayerContent::Group(g) => effect_reach(&g.children),
+                LayerContent::Group(g) => effects_only_reach(&g.children),
                 _ => 0,
             };
             own.saturating_add(inner)
