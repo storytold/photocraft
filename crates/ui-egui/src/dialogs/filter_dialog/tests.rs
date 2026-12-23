@@ -1516,8 +1516,8 @@ fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
     let layer = st.active_layer.unwrap();
     let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
     // Pointillize alone allows 3 (9 / 3 = its minimum), which 20 px cells do not divide.
-    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4), 2);
-    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1), 1);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 2);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1, true), 1);
 }
 
 /// #27718: an edit to a Smart Filter is planned with the settings it leaves, not with the ones it replaces.
@@ -1533,12 +1533,12 @@ fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
     let layer = st.active_layer.unwrap();
     let edit = |params: Value| json!({"layer": layer.0, "index": 0, "params": params});
     // 20 px cells would have capped the factor at 2; 18 px cells allow 3.
-    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"cellSize": 18})), 4), 3);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"cellSize": 18})), 4, true), 3);
     // An edit of another setting merges into the stored size, which stays; a replacing edit has none.
-    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"seed": 5})), 4), 4);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"seed": 5})), 4, true), 4);
     let mut replacing = edit(json!({"seed": 5}));
     replacing["replace"] = json!(true);
-    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4), 4);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4, true), 4);
 }
 
 /// #27718: a stored size out of 3 to 300 previews as the size OK runs.
@@ -1552,6 +1552,32 @@ fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
         p["cellSize"].as_f64().unwrap()
     };
     assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
+}
+
+/// #27718: where a full-size preview freezes the page (the web build), a Crystallize size with no divisor above 1
+/// keeps the reduced factor; one with a divisor still previews exactly.
+#[test]
+fn an_inline_preview_never_falls_back_to_full_size_for_a_prime_crystallize_size() {
+    let crystallize = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4, exact);
+    assert_eq!((crystallize(293.0, true), crystallize(10.6, true)), (1, 1), "exact: no divisor above 1");
+    // 10.6 runs as 11, and its minimum caps the factor at 3 (11 / 3 stays above 3 px).
+    assert_eq!((crystallize(293.0, false), crystallize(10.6, false)), (4, 3));
+    assert_eq!((crystallize(18.0, false), crystallize(20.0, false), crystallize(2.0, false)), (3, 4, 1));
+    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 293.0}), 4), 1);
+
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 293})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize lowers the factor to 3, which 293 does not divide either.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, false), 3);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 1);
 }
 
 #[test]

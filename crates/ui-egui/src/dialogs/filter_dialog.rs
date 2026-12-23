@@ -202,6 +202,13 @@ fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    planned_factor(command, params, k, true)
+}
+
+/// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
+/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// they scale, instead of falling back to the full-size copy (#27718).
+fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
     // the document's other filter layers in document pixels: full resolution.
     if command == photocraft_engine::filter_layer::SET {
@@ -243,7 +250,11 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
     match params.get("cellSize").and_then(Value::as_f64) {
         Some(v) if command == "filter.pixelate.crystallize" && !v.is_nan() => {
             let cell = crystallize_cell(v) as u32;
-            (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
+            match (1..=k).rev().find(|d| cell.is_multiple_of(*d)) {
+                Some(d) if d > 1 || exact_cells => d,
+                // No divisor above 1 (a prime size): an approximate reduced preview, not the full-size one.
+                _ => k,
+            }
         }
         Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
             let cell = v.round().min(f64::from(u32::MAX)) as u32;
@@ -2526,10 +2537,11 @@ fn is_smart_edit(command: &str) -> bool {
     matches!(command, "layer.smartFilter.setParams" | "layer.smartFilter.blendingOptions")
 }
 
-/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview.
-pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32) -> u32 {
+/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview. `exact_cells` is
+/// false where a full-size preview freezes the page (the web build): see [`planned_factor`].
+pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     if !is_smart_edit(command) {
-        return preview_factor(command, params, k);
+        return planned_factor(command, params, k, exact_cells);
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
@@ -2557,8 +2569,8 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     let mut factor = k;
     loop {
         let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
-            Some((index, merged)) if *index == i => preview_factor(&f.command, merged, k),
-            _ => preview_factor(&f.command, &f.params, k),
+            Some((index, merged)) if *index == i => planned_factor(&f.command, merged, k, exact_cells),
+            _ => planned_factor(&f.command, &f.params, k, exact_cells),
         });
         if next >= factor {
             return factor;
