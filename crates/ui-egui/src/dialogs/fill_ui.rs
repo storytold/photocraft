@@ -273,9 +273,9 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Opens Fill on `contents`, a [`CONTENTS`] key, for the selection bar's fill menu (#29038): Color Adaptation on, Script
-/// off, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill remembered. The colour and the pattern
-/// stay the last used ones, and OK remembers the choices as for Edit › Fill. `color` also opens the Color Picker over
-/// the dialog, as choosing Color… in its list does; its Cancel leaves Fill open.
+/// off, Normal, 100 % and Preserve Transparency off (on where a transparency lock forces it), whatever an earlier Fill
+/// remembered. The colour and the pattern stay the last used ones, and OK remembers the choices as for Edit › Fill.
+/// `color` also opens the Color Picker over the dialog, as choosing Color… in its list does; its Cancel leaves Fill open.
 pub(crate) fn open_on(app: &mut PhotocraftApp, contents: &'static str) -> DialogId {
     let preserve = forced_preserve(app, &fill_target(app)).unwrap_or(false);
     let id = open(app);
