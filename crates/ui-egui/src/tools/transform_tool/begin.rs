@@ -1102,7 +1102,9 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    // Only an untouched box edits the stored warp.
+    let stored = app.session.active().filter(|_| untouched);
+    let existing = stored.and_then(|d| photocraft_engine::warp_cmds::smart_warp_to_edit(&d.doc, d.doc.layer(LayerId(layer))?));
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {

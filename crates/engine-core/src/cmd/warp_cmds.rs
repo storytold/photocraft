@@ -124,6 +124,45 @@ fn preset_through(w: &Warp, h: &Homography, b: [f64; 4]) -> Option<Warp> {
     Some(Warp { bounds: b, mesh: None, values: Vec::new(), ..w.clone() })
 }
 
+/// The stored warp of the smart object `layer` as Warp mode edits it: over an upright document box, sending each
+/// document point where the picture shows it. Under an upright placement that is [`smart_warp_doc_space`]. Under a
+/// rotated, flipped, skewed or distorted one that mesh lies along the turned object, and over its upright box it would
+/// turn the picture a second time (#27072), so the warp is fitted over the placed contents' box instead: the reverse of
+/// what a commit stores ([`placed_warp`]). A grid left plain comes back with its own points.
+pub fn smart_warp_to_edit(doc: &Document, layer: &Layer) -> Option<Warp> {
+    let shown = smart_warp_doc_space(layer)?;
+    let LayerContent::Smart(sm) = &layer.content else { return None };
+    let place = crate::smart_cmds::placement(sm);
+    if keeps_upright(&place) {
+        return Some(shown);
+    }
+    let w = sm.warp.as_ref()?;
+    let read = || {
+        let inv = place.inverse()?;
+        let c = crate::smart_cmds::source_box(doc, sm).unwrap_or(w.bounds);
+        // Whole pixels, as the box a first warp opens on.
+        let b = hull(box_corners(c).map(|p| hom_apply(&place, p)));
+        let b = [(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()];
+        fit_through(w, &inv, &place, b, &Homography::IDENTITY, 1)
+    };
+    Some(read().unwrap_or(shown))
+}
+
+fn box_corners(b: [f64; 4]) -> [[f64; 2]; 4] {
+    [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+}
+
+fn hull(points: [[f64; 2]; 4]) -> [f64; 4] {
+    points.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+}
+
+/// Whether the placement `h` only scales and moves, without a flip: an upright box then stays one, corner for corner.
+fn keeps_upright(h: &Homography) -> bool {
+    let m = h.0;
+    let small = |v: f64| v.abs() <= 1e-9 * (m[0].abs() + m[4].abs());
+    m[8] != 0.0 && small(m[1]) && small(m[3]) && m[6] == 0.0 && m[7] == 0.0 && m[0] / m[8] > 0.0 && m[4] / m[8] > 0.0
+}
+
 /// Parses the warp params: a full `"warp"` object, or `"style"` (+ `"bend"`, `"hDistort"`,
 /// `"vDistort"`, `"vertical"`; `"values"` for a cylinder), `"mesh"` and `"grid"` over `rect`.
 pub fn warp_from_params(cmd: &str, p: &Value, rect: [f64; 4]) -> Result<Warp> {
@@ -211,17 +250,22 @@ pub(crate) fn cylinder_in_source(w: &Warp, inv: &Homography, sb: [f64; 4]) -> Op
     Some(Warp::custom(mesh, sb))
 }
 
-/// Whether `w` is exactly what Warp mode shows for `layer`'s stored cylinder
-/// ([`smart_warp_doc_space`]): the same cylinder over the same box, or its mesh (what a rotated
-/// placement shows, and what Warp mode showed before it had a cylinder editor), so committing it
-/// untouched changes nothing. Stored as a custom warp instead, the cylinder would be lost, as a
-/// PSD keeps it only as `warpCylinder` (#4112).
-fn is_stored_cylinder(layer: &Layer, w: &Warp) -> bool {
+/// Whether `w` is exactly what Warp mode shows for `layer`'s stored warp ([`smart_warp_to_edit`]), so committing it
+/// untouched changes nothing. Of a stored cylinder: the same cylinder over the same box, or its mesh (what a rotated
+/// placement shows, and what Warp mode showed before it had a cylinder editor); stored as a custom warp instead, the
+/// cylinder would be lost, as a PSD keeps it only as `warpCylinder` (#4112). Of any warp under a placement that isn't
+/// upright: the mesh fitted for editing, which stored again would replace the warp with a fit of its fit (#27072).
+fn is_stored_warp(doc: &Document, layer: &Layer, w: &Warp) -> bool {
     let LayerContent::Smart(sm) = &layer.content else { return false };
-    if sm.warp.as_ref().is_none_or(|s| s.style != WarpStyle::Cylinder) {
-        return false;
+    let Some(stored) = sm.warp.as_ref() else { return false };
+    if stored.style == WarpStyle::Cylinder && smart_warp_doc_space(layer).is_some_and(|shown| same_warp(&shown, w)) {
+        return true;
     }
-    let Some(shown) = smart_warp_doc_space(layer) else { return false };
+    !keeps_upright(&crate::smart_cmds::placement(sm)) && smart_warp_to_edit(doc, layer).is_some_and(|shown| same_warp(&shown, w))
+}
+
+/// Whether `w` is the warp `shown`, a cylinder or a mesh, up to rounding.
+fn same_warp(shown: &Warp, w: &Warp) -> bool {
     let Some(o) = shown.mesh.as_ref() else { return false };
     let tol = 1e-6 * (1.0 + o.points.iter().flatten().chain(&shown.bounds).fold(0.0f64, |a, v| a.max(v.abs())));
     let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol);
@@ -467,9 +511,16 @@ fn content_frame_warp(mesh: &BezierMesh, c: [f64; 4], b: [f64; 4]) -> Option<War
 /// warp `w` sends the point it is placed at, expressed back in source space. Storing the mesh over
 /// the bounding box of the skewed warp box instead would cancel the placement (#10325).
 fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
+    fit_through(w, place, inv, sb, place, 4)
+}
+
+/// The mesh over the box `sb` that sends each of its points `x` to `inv(w(place(x)))`, with `inv` the inverse of
+/// `place`: `w` seen from the other side of `place`. `doc` takes the mesh's output to the document, where its error is
+/// measured. The fit takes at least `least` patches each way.
+fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc: &Homography, least: usize) -> Option<Warp> {
     let (m, b) = (w.to_mesh(1, 1), w.bounds);
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-    if !(bw > 0.0 && bh > 0.0) {
+    if !(bw > 0.0 && bh > 0.0 && sb[2] > sb[0] && sb[3] > sb[1]) {
         return None;
     }
     let at = |u: f64, v: f64| hom_apply(place, [sb[0] + u * (sb[2] - sb[0]), sb[1] + v * (sb[3] - sb[1])]);
@@ -500,7 +551,7 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
             if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
                 continue;
             }
-            let (want, got) = (eval_extended(&m, s, t), hom_apply(place, mesh.eval(u, v)));
+            let (want, got) = (hom_apply(doc, f(u, v)), hom_apply(doc, mesh.eval(u, v)));
             let d = (want[0] - got[0]).hypot(want[1] - got[1]);
             let d = if d.is_nan() { f64::INFINITY } else { d };
             worst = worst.max(d);
@@ -525,12 +576,12 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
             consider(&mut best, mesh, e);
         }
     }
-    // Then patches, from as many as the warp's own mesh (at least 4) up to 64, until the fit is
+    // Then patches, from as many as the warp's own mesh (at least 4; from `least` when that is fewer) up to 64, until the fit is
     // within `PLACED_FIT_TOLERANCE`; the best fit is kept if none gets there. A seam of the
     // warp that crosses the patches at an angle (a rotated placement) puts the error in the
     // patches it crosses, so the knots go where the error is, as well as spread evenly.
     let n0 = m.us.len().max(m.vs.len()).saturating_sub(1).clamp(4, 64);
-    let mut n = n0;
+    let mut n = if least < 4 { least.max(1) } else { n0 };
     while best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
         let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
         let mesh = BezierMesh::fit(&f, knots.clone(), knots);
@@ -541,7 +592,7 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
         if n >= 64 {
             break;
         }
-        n = (n * 2).min(64);
+        n = if n < 4 { n + 1 } else { (n * 2).min(64) };
     }
     if best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
         let knots: Vec<f64> = (0..=n0).map(|i| i as f64 / n0 as f64).collect();
@@ -747,8 +798,8 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if w.is_identity() && !is_smart {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
-    // An untouched cylinder (Warp mode, then Enter) stays as it is, with no history step.
-    if p.get("mesh").is_none() && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| is_stored_cylinder(l, &w)) {
+    // An untouched stored warp (Warp mode, then Enter) stays as it is, with no history step.
+    if p.get("mesh").is_none() && s.active().is_some_and(|d| d.doc.layer(id).is_some_and(|l| is_stored_warp(&d.doc, l, &w))) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
