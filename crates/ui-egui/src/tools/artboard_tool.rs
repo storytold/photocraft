@@ -270,7 +270,7 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
 ///
 /// The overlay reports the offset only when it changes, so the canvas keeps the last one for the passes in between.
 fn show_move_distance(ui: &egui::Ui, events: &[ArtboardEvent], dragging: bool) {
-    let key = ui.id().with("artboard-move-distance");
+    let key = ui.scope_id().with("artboard-move-distance");
     if !dragging {
         ui.data_mut(|data| data.remove::<DocVec>(key));
         return;
