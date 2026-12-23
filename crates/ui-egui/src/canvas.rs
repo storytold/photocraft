@@ -152,9 +152,9 @@ pub struct CanvasCache {
     pub on_gpu: bool,
 }
 
-/// Photoshop-style zoom label: "33.3", "100", "12.5".
-pub fn fmt_zoom(pct: f32) -> String {
-    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { format!("{pct:.1}") }
+/// Zoom label: "100", or one decimal with the number region's separator ("33.3", "33,3").
+pub fn fmt_zoom(i18n: &craft::i18n::I18n, pct: f32) -> String {
+    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { i18n.format().number_ungrouped(f64::from(pct), 1) }
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {

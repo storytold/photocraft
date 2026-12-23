@@ -133,6 +133,7 @@ impl Drop for ResetFormat {
 /// (its codec takes the decimal symbol then) with the other symbol as the thousands mark.
 #[test]
 fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
+    let _shared = crate::i18n::lock_shared_number_format();
     let _reset = ResetFormat;
     for locale in ["en-US", "de-DE"] {
         crate::i18n::framework_i18n().set_format(craft::i18n::Format::from_tag(locale));
