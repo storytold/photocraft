@@ -42,6 +42,7 @@ pub mod guide_select;
 mod guide_snap_distance_tests;
 #[cfg(test)]
 mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;

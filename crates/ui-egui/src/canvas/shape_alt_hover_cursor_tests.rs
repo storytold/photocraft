@@ -6,9 +6,13 @@ use craft::color_ui::ui::SampleSize;
 use craft::draw::ui::VectorMode;
 use egui::Modifiers;
 use egui_kittest::Harness;
+use photocraft_doc::Document;
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::hover_sample::eyedropper_finds_color;
+use crate::canvas::sampling::eyedropper_color;
 use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
@@ -65,4 +69,63 @@ fn over_transparency_the_pointer_follows_the_sample_box_and_edits() {
     assert_ne!(pointer(&mut h, 100.0, Modifiers::ALT), own, "the box holds paint now");
     h.state_mut().ui.tool_options.eyedropper.size = SampleSize::Point;
     assert_eq!(pointer(&mut h, 100.0, Modifiers::ALT), own, "a Point Sample still finds nothing");
+}
+
+/// A `side` × `side` transparent document with `paint` filled red.
+fn painted(side: u32, paint: Option<Rect>) -> Document {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": side, "height": side, "background": "transparent"})).unwrap();
+    let st = app.session.active().unwrap();
+    let (mut doc, layer) = ((*st.doc).clone(), st.active_layer.unwrap());
+    if let Some(paint) = paint {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(paint, &[1.0, 0.0, 0.0, 1.0]);
+    }
+    doc
+}
+
+#[test]
+fn hovering_finds_a_colour_exactly_where_the_press_does() {
+    let side = 1200;
+    let all = Rect::new(0, 0, side, side);
+    let speck = Rect::new(600, 600, 601, 601);
+    let patch = Rect::new(560, 560, 640, 640);
+    let far = Rect::new(900, 900, 1000, 1000);
+    for (paint, size, zoom, finds) in [
+        (all, SampleSize::Avg101, 0.1, true),
+        (patch, SampleSize::Avg101, 0.1, true),
+        (far, SampleSize::Avg101, 0.1, true),
+        (speck, SampleSize::Avg101, 0.1, false),
+        (speck, SampleSize::Avg31, 1.0, false),
+        (speck, SampleSize::Avg3, 1.0, true),
+        (speck, SampleSize::Point, 1.0, true),
+        (far, SampleSize::Point, 0.1, false),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.add_document(painted(side as u32, Some(paint)), None);
+        app.sync_views();
+        app.ui.views[0].zoom = zoom;
+        app.ui.tool_options.eyedropper.size = size;
+        let at = [600.5, 600.5];
+        assert_eq!(eyedropper_color(&mut app, at).is_some(), finds, "the press: {paint:?} {size:?} at {zoom}");
+        assert_eq!(eyedropper_finds_color(&mut app, at), finds, "the hover: {paint:?} {size:?} at {zoom}");
+    }
+}
+
+/// A saved copy opened after its original closed can have the same document id, revision and layer id.
+#[test]
+fn a_reopened_document_does_not_get_the_closed_ones_answer() {
+    let blank = painted(100, None);
+    let mut copy = blank.clone();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(blank, None);
+    app.sync_views();
+    let state = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.id, st.revision, st.active_layer)).unwrap();
+    let first = state(&app);
+    copy.layer_mut(first.2.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 100, 100), &[1.0, 0.0, 0.0, 1.0]);
+    assert!(!eyedropper_finds_color(&mut app, [50.5, 50.5]), "the blank document");
+    drop(app.session.close(0));
+    app.session.add_document(copy, None);
+    app.sync_views();
+    assert_eq!(state(&app), first, "the copy looks like the closed document");
+    assert!(eyedropper_finds_color(&mut app, [50.5, 50.5]), "the painted copy");
 }
