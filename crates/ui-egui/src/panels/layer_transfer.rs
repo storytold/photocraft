@@ -38,6 +38,8 @@ struct Transfer {
     prepared_target: Option<(DocId, DropTarget)>,
     /// A lone Background's drag: what a release back in its own document opens, as if it had never left (#27054).
     locked: Option<LockedRelease>,
+    /// The layer is the lone Background of its document: [`drop`] copies it only while it still is (#27054).
+    background: bool,
 }
 
 pub(super) fn key() -> egui::Id {
@@ -86,12 +88,13 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     })
 }
 
 /// Starts a Move-tool transfer of `layers` from the active document; `grab` is the document point
-/// the drag grabbed.
-fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], locked: Option<LockedRelease>) -> bool {
+/// the drag grabbed. `background`: they are the lone Background.
+fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], locked: Option<LockedRelease>, background: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
     // Several selected layers move whole; the engine's selected-pixel copy intentionally accepts
     // exactly one raster layer.
@@ -104,6 +107,7 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
         selection_only,
         prepared_target: None,
         locked,
+        background,
     };
     ctx.data_mut(|d| d.insert_temp(key(), t));
     true
@@ -275,9 +279,7 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         }
         // An edit since the press (a control request, say) may have added layers or changed the Background: the grabbed
         // layer is copied only while it is still the document's only layer. Checked first, so the drag stays a move.
-        if drag.background.is_some()
-            && !app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [only] if only.id == active && st.doc.is_background(active)))
-        {
+        if drag.background.is_some() && !app.session.active().is_some_and(|st| is_lone_background(&st.doc, active)) {
             return false;
         }
         let previous = drag.floating_before;
@@ -323,11 +325,16 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
                 _ => vec![active],
             }
         };
-        if !begin(app, ctx, layers, grab, drag.locked) {
+        if !begin(app, ctx, layers, grab, drag.locked, drag.background.is_some()) {
             return false;
         }
     }
     true
+}
+
+/// `layer` is the document's only layer and its Background.
+fn is_lone_background(doc: &photocraft_doc::Document, layer: LayerId) -> bool {
+    matches!(doc.layers.as_slice(), [only] if only.id == layer) && doc.is_background(layer)
 }
 
 pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
@@ -572,6 +579,8 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
         }
         app.jobs.focus = None;
         match locked {
+            // Converted to an ordinary layer since the press: it is no longer locked.
+            LockedRelease::Alert if !app.session.active().is_some_and(|st| t.layers.iter().all(|id| st.doc.is_background(LayerId(*id)))) => {}
             LockedRelease::Offer(target) if crate::move_lock::background_target(app) == Some(target) => {
                 crate::dialogs::move_background_prompt::open(app, target);
             }
@@ -580,6 +589,10 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
                 crate::move_lock::prompt(app);
             }
         }
+        return;
+    }
+    // An edit since the transfer began may have added layers or changed the Background, as before it (`arm_move_transfer`).
+    if t.background && !t.layers.iter().all(|id| is_lone_background(&docs[src].doc, LayerId(*id))) {
         return;
     }
     if dest == src

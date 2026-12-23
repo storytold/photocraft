@@ -807,7 +807,11 @@ impl CanvasTool for MoveRun<'_> {
         if run.kind == Kind::LockedDrag {
             // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
             // alert closes.
-            if run.moved {
+            // A lone Background converted to an ordinary layer since the press is no longer locked.
+            let unlocked = run
+                .background
+                .is_some_and(|(doc, layer)| !self.scope.with_app(|app| app.session.documents().iter().any(|d| d.doc.id == doc && d.doc.is_background(layer))));
+            if run.moved && !unlocked {
                 let id = self.scope.with_app(crate::move_lock::prompt);
                 cx.add_snapped(run.lines.iter().copied());
                 let canvas = self.scope.with_app(|app| canvas_of(app, self.host));

@@ -379,7 +379,7 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
     h.run_steps(2);
     // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
-    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], None));
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], None, false));
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }
@@ -775,6 +775,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -794,6 +795,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
@@ -898,6 +900,7 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -921,6 +924,7 @@ fn tab_drop_preserves_position_on_same_size_documents() {
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -946,6 +950,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
         selection_only: false,
         prepared_target: None,
         locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -1043,6 +1048,7 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
                 selection_only: false,
                 prepared_target: None,
                 locked: None,
+                background: false,
             },
         );
     });
@@ -1256,6 +1262,22 @@ fn a_lone_background_that_visits_another_tab_and_comes_back_still_asks() {
         assert_eq!(h.state().session.active_index(), Some(0), "{case}: the source is shown");
         assert_eq!(*docs[0].doc, *before, "{case}: the source is unchanged");
         assert_eq!(docs[1].doc.layers.len(), 1, "{case}: nothing is copied");
+    }
+}
+
+/// An edit while the button is held, after the transfer began, ends what the drag may do with the Background.
+#[test]
+fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked() {
+    use crate::canvas::tools::move_tool::LockedRelease;
+    for (edit, dest) in [("layer.new.layer", 1), ("layer.new.layerFromBackground", 1), ("layer.new.layerFromBackground", 0)] {
+        let mut h = flat_harness("rgb", 16, false);
+        let ctx = h.ctx.clone();
+        let background = h.state().session.documents()[0].doc.layers[0].id;
+        assert!(super::begin(h.state(), &ctx, vec![background], [9.0, 11.0], Some(LockedRelease::Alert), true));
+        h.state_mut().run(edit, json!({})).unwrap();
+        super::drop(h.state_mut(), &ctx, dest, super::DropTarget::Tab, false);
+        assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
+        assert!(!h.state().dialog_open(), "{edit} to {dest}: no stale lock alert");
     }
 }
 
