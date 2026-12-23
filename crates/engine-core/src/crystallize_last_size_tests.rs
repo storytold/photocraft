@@ -122,9 +122,40 @@ fn a_size_used_inside_a_play_or_a_conditional_is_the_last_size() {
             assert!(s.journal[from..].iter().any(|(id, _)| id == command));
             assert!(!s.journal[from..].iter().any(|(id, _)| id == CRYSTALLIZE));
         }
-        assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(31.0), "{command}");
+        // Read, not run: a run of its own would be the last one from here on.
+        assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(31)), "{command}");
         // Another Play in between, without a Crystallize, does not forget it.
         run(&mut s, "actions.play", json!({"action": "Other"}));
         assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(31.0), "{command}, then another Play");
+    }
+}
+
+/// Typing that is taken back or put back in another document moves the Conditional's entry in the journal.
+#[test]
+fn the_size_of_a_conditional_outlives_typing_steps_in_another_document() {
+    let mut s = session();
+    let title = s.execute("type.create", json!({"x": 5, "y": 40, "text": "Hi", "size": 20})).unwrap()["layer"].clone();
+    // Not the entry of a new text, which its keystrokes would fold into.
+    s.execute("layer.setProps", json!({"layer": title, "name": "Title"})).unwrap();
+    // The first change opens the typing session, and a step takes back the second.
+    for (at, typed) in [(2, "!"), (3, "?")] {
+        s.execute("type.edit", json!({"layer": title, "replace": {"start": at, "end": at, "text": typed}, "coalesce": "type-1"})).unwrap();
+    }
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.actions_mut().list.push(Action::new("Cells", vec![ActionStep::new(CRYSTALLIZE, json!({"cellSize": 31}))])).unwrap();
+    s.actions_mut().list.push(Action::new("Other", vec![ActionStep::new("filter.pixelate.mosaic", json!({"cellSize": 4}))])).unwrap();
+    s.execute(CRYSTALLIZE, json!({"cellSize": 7})).unwrap();
+    s.execute("actions.conditional", json!({"if": "always", "then": "Cells"})).unwrap();
+    for direction in ["back", "forward"] {
+        assert!(s.set_active(0));
+        let journal = s.journal.len();
+        let reply = s.execute("type.editStep", json!({"session": "type-1", "direction": direction})).unwrap();
+        assert_eq!(reply["stepped"], true, "{direction}");
+        assert_ne!(s.journal.len(), journal, "{direction}: the change's own entry went out or came back");
+        assert!(s.set_active(1));
+        assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(31)), "{direction}");
+        // A Conditional that ran another filter does not forget it either.
+        s.execute("actions.conditional", json!({"if": "always", "then": "Other"})).unwrap();
+        assert_eq!(crate::filters::last_param(&s, CRYSTALLIZE, "cellSize"), Some(json!(31)), "{direction}, then another filter");
     }
 }

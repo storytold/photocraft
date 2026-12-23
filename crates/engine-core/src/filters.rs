@@ -767,7 +767,7 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
 pub(crate) struct Folded {
     /// The journal index of the entry that replaced the runs, and a copy of it: the record counts only while that entry
     /// is still there.
-    at: usize,
+    pub(crate) at: usize,
     outer: (String, Value),
     runs: Vec<(String, Value)>,
 }
