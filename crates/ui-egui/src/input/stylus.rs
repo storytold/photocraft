@@ -36,6 +36,8 @@
 //! Automation simulates a pen with `ui.pointer` events carrying `pressure`, `tiltX`, `tiltY`
 //! and `rotation`.
 
+pub(crate) mod touch_drawing;
+
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
 
@@ -138,6 +140,11 @@ impl StylusFeed {
     pub fn get(&self) -> Option<PenSample> {
         self.0.current().map(PenSample::of_pointer)
     }
+
+    /// Whether the pen touches the tablet.
+    fn pen_down(&self) -> bool {
+        self.get().is_some_and(|pen| pen.pressure > 0.0)
+    }
 }
 
 fn feed_id() -> egui::Id {
@@ -165,10 +172,10 @@ pub struct Stylus {
     time_ms: f64,
     /// The highest pen pressure (before the curve) since the drag began, for a tap's one dab.
     peak: f32,
-    /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
-    pub(crate) pen_contacts: PenContacts,
     /// Pen presses made with the barrel button become right presses (`pen_barrel`).
     pub(crate) barrel: crate::pen_barrel::BarrelRightClick,
+    /// Preferences › Tools › Disable Touch Drawing: whose press the canvas gets.
+    pub(crate) touch_drawing: touch_drawing::TouchWindows,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
@@ -182,13 +189,13 @@ pub struct Stylus {
 
 impl Default for Stylus {
     fn default() -> Self {
-        Self::over(StylusFeed::default())
+        Self::over(StylusFeed::default(), Default::default())
     }
 }
 
 impl Stylus {
-    /// The stylus state of an app whose platform writes the pen into `feed`.
-    pub(crate) fn over(feed: StylusFeed) -> Self {
+    /// The stylus state of an app whose platform writes the pen into `feed`; `touch_drawing` follows its windows' touches.
+    pub(crate) fn over(feed: StylusFeed, touch_drawing: touch_drawing::TouchWindows) -> Self {
         Self {
             feed,
             use_pressure: true,
@@ -199,8 +206,8 @@ impl Stylus {
             pose: None,
             time_ms: 0.0,
             peak: 0.0,
-            pen_contacts: PenContacts::default(),
             barrel: Default::default(),
+            touch_drawing,
             stroke: Vec::new(),
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
@@ -441,39 +448,53 @@ const CONTACTS: usize = 16;
 
 impl PenContacts {
     /// Follow a frame's touch events. True when a pen contact was down at any point of the frame.
+    #[cfg(test)]
     pub(crate) fn observe(&mut self, events: &[egui::Event]) -> bool {
-        let pressed = |f: &Option<f32>| f.is_some_and(|f| f > 0.0);
-        let mut pen = self.down.iter().any(|(_, p)| *p);
+        let mut pen = self.pen_down();
         for e in events {
-            let egui::Event::Touch { id, phase, force, .. } = e else { continue };
-            match phase {
-                egui::TouchPhase::Start => {
-                    let is_pen = self.hovering.contains(id) || pressed(force);
-                    self.down.retain(|(c, _)| c != id);
-                    if self.down.len() >= CONTACTS {
-                        self.down.remove(0);
-                    }
-                    self.down.push((*id, is_pen));
-                    pen |= is_pen;
-                }
-                egui::TouchPhase::Move => match self.down.iter_mut().find(|(c, _)| c == id) {
-                    Some(c) if pressed(force) => {
-                        c.1 = true;
-                        pen = true;
-                    }
-                    Some(_) => {}
-                    None if !self.hovering.contains(id) => {
-                        if self.hovering.len() >= CONTACTS {
-                            self.hovering.remove(0);
-                        }
-                        self.hovering.push(*id);
-                    }
-                    None => {}
-                },
-                egui::TouchPhase::End | egui::TouchPhase::Cancel => self.down.retain(|(c, _)| c != id),
-            }
+            self.follow(e, None);
+            pen |= self.pen_down();
         }
         pen
+    }
+
+    /// Whether contact `id` is a pen's, `None` when it is not down.
+    fn is_pen(&self, id: egui::TouchId) -> Option<bool> {
+        self.down.iter().find(|(c, _)| *c == id).map(|(_, pen)| *pen)
+    }
+
+    /// Whether a pen contact is down.
+    fn pen_down(&self) -> bool {
+        self.down.iter().any(|(_, pen)| *pen)
+    }
+
+    /// Follow one touch event. `known` are the ids the platform read as a pen's from the device itself: a contact is a
+    /// pen exactly when it is one of them, whatever force it reports (a touch screen without a force sensor can report
+    /// a constant one). Without them (`None`) a hover or a force tells the pen.
+    fn follow(&mut self, event: &egui::Event, known: Option<&[egui::TouchId]>) {
+        let egui::Event::Touch { id, phase, force, .. } = event else { return };
+        let pressed = force.is_some_and(|f| f > 0.0);
+        match phase {
+            egui::TouchPhase::Start => {
+                let is_pen = known.map_or_else(|| self.hovering.contains(id) || pressed, |known| known.contains(id));
+                self.down.retain(|(c, _)| c != id);
+                if self.down.len() >= CONTACTS {
+                    self.down.remove(0);
+                }
+                self.down.push((*id, is_pen));
+            }
+            egui::TouchPhase::Move => match self.down.iter_mut().find(|(c, _)| c == id) {
+                Some(c) => c.1 |= known.map_or(pressed, |known| known.contains(id)),
+                None if known.is_none() && !self.hovering.contains(id) => {
+                    if self.hovering.len() >= CONTACTS {
+                        self.hovering.remove(0);
+                    }
+                    self.hovering.push(*id);
+                }
+                None => {}
+            },
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => self.down.retain(|(c, _)| c != id),
+        }
     }
 }
 

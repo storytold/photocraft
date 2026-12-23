@@ -27,6 +27,7 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::CheckBox, "Double Click Layer Mask Launches Select and Mask Workspace"),
     (Role::ComboBox, "Right click with painting tools"),
     (Role::CheckBox, "Use tablet pressure"),
+    (Role::CheckBox, "Disable touch drawing"),
     (Role::CheckBox, "Use Paintbrush Tip to Erase While Using a Stylus Eraser"),
     #[cfg(target_os = "windows")]
     (Role::CheckBox, "Use WinTab"),

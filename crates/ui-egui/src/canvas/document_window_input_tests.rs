@@ -461,3 +461,37 @@ fn enter_opens_the_gradient_picker_in_the_window() {
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
     });
 }
+
+/// eframe gives the app's own input hook the main window's input only, so Disable Touch Drawing follows this one's apart.
+#[test]
+fn disable_touch_drawing_holds_in_a_document_window() {
+    const PEN: u64 = 7;
+    const FINGER: u64 = 20;
+    in_each_window(Tool::Brush, |d| {
+        d.h.state_mut().services.pen_touches = Some(Box::new(|| vec![egui::TouchId(PEN)]));
+        d.h.state_mut().run("prefs.set", json!({"path": "tools.disableTouchDrawing", "value": true})).unwrap();
+        let (from, to) = (d.at(20.0, 20.0), d.at(120.0, 90.0));
+        let revision = |d: &Desktop| d.app().session.documents()[0].revision;
+        let contact = |d: &mut Desktop, id: u64| {
+            let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: Some(0.5) };
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            d.send(vec![touch(egui::TouchPhase::Start, from), Event::PointerMoved(from), button(from, true)]);
+            for t in [0.3, 0.6, 1.0] {
+                let pos = from + (to - from) * t;
+                d.send(vec![touch(egui::TouchPhase::Move, pos), Event::PointerMoved(pos)]);
+            }
+            d.send(vec![touch(egui::TouchPhase::End, to), button(to, false), Event::PointerGone]);
+            d.steps(3);
+        };
+        let before = revision(d);
+        contact(d, FINGER);
+        assert_eq!(revision(d), before, "a finger does not paint");
+        contact(d, PEN);
+        let drawn = revision(d);
+        assert_ne!(drawn, before, "the pen does");
+        contact(d, FINGER);
+        assert_eq!(revision(d), drawn, "nor does a finger after it");
+        d.drag(from, to);
+        assert_ne!(revision(d), drawn, "the mouse does");
+    });
+}

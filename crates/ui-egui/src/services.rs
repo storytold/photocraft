@@ -593,6 +593,9 @@ pub type PenBarrelFn = Box<dyn FnMut() -> crate::pen_barrel::BarrelInput>;
 /// Which end of the pen is in use, `Some(true)` = eraser, `None` = no pen ([`Services::pen_end`]).
 pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
 
+/// The touch ids that were a pen's since the last call, from the device's own type ([`Services::pen_touches`]).
+pub type PenTouchesFn = Box<dyn Fn() -> Vec<egui::TouchId> + Send + Sync>;
+
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
 
@@ -785,6 +788,9 @@ pub struct Services {
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
+    /// Which touch contacts are a pen's, where the platform reads the device's type (Windows). Called once per frame.
+    /// `None` elsewhere: a pen is then told from a finger by its hover and its force.
+    pub pen_touches: Option<PenTouchesFn>,
     /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
     /// `craft_tablet::wintab`) or the Wayland pointer reader (`craft_tablet::spawn_wayland_pointer`).
     pub tablet_poll: Option<TabletPollFn>,
