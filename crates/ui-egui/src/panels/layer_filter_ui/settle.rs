@@ -3,7 +3,7 @@
 //! [`settle`] looks once a frame and after each control request, so the rule holds whatever ran. It acts only on a layer
 //! that was not selected and hidden before: one a `layer.select` picked while the filter hid it stays selected.
 //! The Selected type (Isolate Layers) is left out: there the reference application keeps a new layer, a copy, a group and a
-//! canvas pick selected.
+//! canvas pick selected. So is the Objects type, which never changes the selection.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -45,9 +45,10 @@ struct Seen {
     hidden: Vec<LayerId>,
 }
 
-/// Whether `filter` deselects what it hides.
+/// Whether `filter` deselects what it hides: not the Selected type, nor the Objects type, which never changes the
+/// selection (`LayerFilter::deselect_hidden`).
 fn deselects(filter: &LayerFilter) -> bool {
-    filter.active() && filter.by != FilterBy::Selected
+    filter.active() && !matches!(filter.by, FilterBy::Selected | FilterBy::Objects)
 }
 
 /// The document and layer selection a command starts with, for [`after_command`].
@@ -87,13 +88,17 @@ pub(crate) fn before_command(app: &PhotocraftApp, id: &str, params: &Value) -> O
 }
 
 /// Note a command that changed the layer selection. `layer.select` names its layers, so it may pick a hidden one; a
-/// hidden layer that was selected already and that it does not name is no pick.
+/// hidden layer that was selected already and that it does not name is no pick. Another command keeps the picks that are
+/// still selected after it, and makes no new one.
 pub(crate) fn after_command(app: &mut PhotocraftApp, before: Option<Before>, ok: bool) {
     let Some(Before { doc, selected, pick }) = before else { return };
     let Some(st) = app.session.active().filter(|st| st.doc.id == doc) else { return };
     let Some(pick) = pick else {
         if st.selected_layers() != selected {
-            app.layer_filter_settled.pending.insert(doc, Pending { changed: true, picked: Vec::new() });
+            // A hidden layer an earlier `layer.select` picked stays picked while it stays selected.
+            let pending = app.layer_filter_settled.pending.entry(doc).or_default();
+            pending.changed = true;
+            pending.picked.retain(|layer| st.selected_layers().contains(layer));
         }
         return;
     };

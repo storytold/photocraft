@@ -243,6 +243,19 @@ fn a_picked_hidden_layer_stays_when_another_hidden_one_is_deselected() {
     assert_eq!(selected(h.state()), ["Top"]);
 }
 
+/// A command that widens the selection keeps the hidden layer an earlier `layer.select` picked, and drops the others.
+#[test]
+fn a_picked_hidden_layer_stays_when_a_later_command_selects_more_layers() {
+    let mut h = window("SO", smart());
+    let top = layer_id(h.state(), "Top").0;
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    h.state_mut().run("select.allLayers", json!({})).unwrap();
+    assert!(selected(h.state()).len() > 2, "{:?}", selected(h.state()));
+    h.run_steps(4);
+    let now = selected(h.state());
+    assert!(now.contains(&"Top".to_string()) && !now.contains(&"Bottom".to_string()), "{now:?}");
+}
+
 /// An automation policy that refuses the deselection leaves the layer selected; the next change without it deselects it.
 #[test]
 fn a_refused_deselection_is_tried_again_at_the_next_change() {
@@ -305,4 +318,28 @@ fn a_new_layer_stays_selected_while_layers_are_isolated() {
     h.state_mut().run("layer.new.layer", json!({"name": "Made"})).unwrap();
     h.run_steps(4);
     assert_eq!(selected(h.state()), ["Made"]);
+}
+
+/// The Objects type never changes the selection: a new layer and a pick on the canvas that the filter does not list stay
+/// selected, with no refusal message.
+#[test]
+fn nothing_is_deselected_under_the_objects_type() {
+    use craft::layers::ui::filter::FilterBy;
+
+    let mut h = window("Bottom", pixel());
+    h.state_mut().ui.layer_filter = super::tests::filter(FilterBy::Objects, |f| f.name = "Bottom".into());
+    h.run_steps(4);
+    h.state_mut().run("layer.new.layer", json!({"name": "Made"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Made"]);
+
+    let at = testing::to_screen(h.state(), [350.0, 150.0]);
+    h.hover_at(at);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let picked = crate::menus::invoke(h.state_mut(), &ctx, "layer.selectUnderCursor", Value::Null).unwrap();
+    assert_eq!(picked["layer"], layer_id(h.state(), "SO").0, "the pointer is over SO");
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["SO"]);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }
