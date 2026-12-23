@@ -82,6 +82,8 @@ pub mod generative_cmds;
 pub mod gradient_fill_cmds;
 #[cfg(test)]
 mod gradient_fill_convert_empty_tests;
+#[cfg(test)]
+mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
