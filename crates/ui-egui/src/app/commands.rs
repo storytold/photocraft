@@ -291,9 +291,20 @@ impl PhotocraftApp {
             self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
         }
         let language = self.session.prefs().interface.language.clone();
+        // All Layers takes the layers the Layers panel lists, however it runs (#27747).
+        let all_layers = id == "select.allLayers";
+        if all_layers {
+            // An action step before this one may have made another document active without a sync in between.
+            crate::layer_filter_ui::per_document::follow_document(self);
+            self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
+        }
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if all_layers {
+            // A refused command did not take them; the next one is not limited by them.
+            self.session.listed_layers = None;
+        }
         if r.is_ok()
             && let Some((tip, name, occurrence)) = previous_tip
         {
@@ -694,8 +705,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {
@@ -812,6 +824,16 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
+        let over_extras = on && !self.ui.view.extras;
+        self.ui.document_show.grid_over_extras = over_extras;
+        self.ui.document_show.defaults.grid_over_extras = over_extras;
+    }
+
+    /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
+    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {

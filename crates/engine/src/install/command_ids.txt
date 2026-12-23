@@ -108,6 +108,7 @@ layer.newFilterLayer.other.maximum
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
@@ -580,6 +581,9 @@ type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
 type.togglePointParagraph
+type.dynamicText.block
+type.dynamicText.off
+type.dynamicText.set
 type.warpText
 type.attachToPath
 type.setPathPlacement
