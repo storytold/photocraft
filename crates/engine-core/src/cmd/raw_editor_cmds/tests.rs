@@ -9,7 +9,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn with_editor(path: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     let editor = path.to_string();
     s.edit_prefs(|p| p.raw_defaults.external_editor = editor);
     s
@@ -52,7 +52,7 @@ fn commands_follow_each_editors_manual() {
 
 #[test]
 fn bad_params_and_settings_are_errors() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     // No editor set.
     assert!(s.execute(EDIT, json!({"path": "/p/a.cr2", "dryRun": true})).is_err());
     let mut s2 = with_editor("/bin/sh");
@@ -93,7 +93,7 @@ fn stand_in_darktable(dir: &Path) -> PathBuf {
 fn develop_opens_what_the_editor_writes() {
     let dir = tmp("develop");
     let tif = dir.join("made.tif");
-    let mut src = Session::new();
+    let mut src = crate::session();
     src.execute("file.new", json!({"width": 6, "height": 4, "background": "#336699"})).unwrap();
     crate::file_cmds::save_doc(&src.active().unwrap().doc, &tif.to_string_lossy(), None).unwrap();
     // Arguments after the raw: output, options. Records them, then writes the output.
