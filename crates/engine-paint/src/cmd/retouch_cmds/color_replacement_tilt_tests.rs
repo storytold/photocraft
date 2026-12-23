@@ -35,9 +35,11 @@ fn a_stroke_too_large_once_stretched_is_refused_live_as_at_the_commit() {
         let mut live = crate::brush_cmds::live_color_replacement(&s, &p(json!([[1000, 1000, 1.0, tilt, 0]]))).unwrap();
         let next = StrokePoint { tilt_x: tilt, ..StrokePoint::new(end, end, 1.0) };
         assert_eq!(live.push(&[next]).is_ok(), fits, "live to {end}, tilt {tilt}");
-        // The commit's own check, without the dense working copy a fitting stroke this large needs.
-        let points = vec![StrokePoint { tilt_x: tilt, ..StrokePoint::new(1000.0, 1000.0, 1.0) }, next];
-        let stroke = Stroke { brush: BrushSettings::clone(&s.tools.brush), points };
-        assert_eq!(reject_huge_extent("t", &stroke, 0, MAX_STROKE_PIXELS).is_ok(), fits, "commit to {end}, tilt {tilt}");
+        // A fitting commit this large needs a dense working copy, so only the refusal runs here.
+        if !fits {
+            let whole = p(json!([[1000, 1000, 1.0, tilt, 0], [end, end, 1.0, tilt, 0]]));
+            let err = s.execute("paint.colorReplacement", whole).unwrap_err().to_string();
+            assert!(err.contains("stroke too large"), "{err}");
+        }
     }
 }
