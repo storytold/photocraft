@@ -26,7 +26,7 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     if !b.size.is_finite() || b.size <= 0.0 || !b.angle.is_finite() || !b.roundness.is_finite() {
         return None;
     }
-    let ro = b.roundness.clamp(0.0, 1.0).max(0.5 / (b.size / 2.0)).min(1.0);
+    let ro = effective_roundness(b);
     let (sn, cs) = b.angle.to_radians().sin_cos();
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
     match &*b.tip {
@@ -54,18 +54,34 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     }
 }
 
-/// The bitmap whose cursor may need a hotspot correction. An even axis is already aligned,
-/// but each odd axis needs its own half-pixel shift (#19337). The cursor cache uses this
-/// same check before looking up the paint target.
-pub fn sampled_cursor_source(b: &BrushSettings) -> Option<&GrayTile> {
-    b.tip.bitmap().filter(|t| t.is_valid() && (!t.width.is_multiple_of(2) || !t.height.is_multiple_of(2)))
+/// The roundness a tip is drawn with: its short axis stays at least a pixel, so it grows as the
+/// brush shrinks. The cursor cache keys on this, not on the raw setting.
+pub fn effective_roundness(b: &BrushSettings) -> f32 {
+    b.roundness.clamp(0.0, 1.0).max(0.5 / (b.size / 2.0)).min(1.0)
 }
 
-/// Translation from the source-index contour to the renderer's hotspot in radius units.
-/// Only static binary tips on U8/U16 native or enlarged paint paths use the correction.
-/// The caller caches this with the outline; a cache miss can classify the source once, but never
-/// prepares a full mip pyramid merely to display a cursor.
-pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
+/// The brush size when it is a fraction of a pixel off a whole one and below the bitmap's side:
+/// such a tip can be painted at another size than the setting ([`sampled_cursor_size`]). A 1x1
+/// bitmap has no reduced levels, so it is painted at the size as set.
+pub fn fractional_reduced_size(b: &BrushSettings) -> Option<f32> {
+    let t = b.tip.bitmap().filter(|t| t.is_valid())?;
+    let side = t.width.max(t.height);
+    (side > 1 && b.size.is_finite() && b.size > 0.0 && b.size.fract() != 0.0 && b.size < side as f32).then_some(b.size)
+}
+
+/// The bitmap whose cursor may need a correction: an even axis is already aligned, but each odd
+/// axis needs its own half-pixel shift (#19337), and a fractional reduced size its whole-pixel
+/// diameter (#19087). The cursor cache uses this same check before looking up the paint target.
+pub fn sampled_cursor_source(b: &BrushSettings) -> Option<&GrayTile> {
+    let odd = |t: &&GrayTile| !t.width.is_multiple_of(2) || !t.height.is_multiple_of(2);
+    b.tip.bitmap().filter(|t| t.is_valid() && (odd(t) || fractional_reduced_size(b).is_some()))
+}
+
+/// The cursor's bitmap when the stroke renderer paints it with the measured mapping: only static
+/// binary tips on U8/U16 paint paths, at any size. The caller caches what it derives from this; a
+/// cache miss can classify the source once, but never prepares a full mip pyramid merely to
+/// display a cursor.
+fn measured_cursor_source(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<&GrayTile> {
     let t = sampled_cursor_source(b)?;
     if !b.size.is_finite() || b.size <= 0.0 {
         return None;
@@ -74,21 +90,35 @@ pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color:
     if !pixel_hotspot {
         return None;
     }
-    let b = b.bounded_for_render();
-    let mut d = crate::Dab::round(photocraft_geom::Point::new(0.0, 0.0), b.size / 2.0, 1.0);
-    d.angle = b.angle.to_radians();
-    d.roundness = b.roundness.clamp(0.01, 1.0);
-    d.flip_x = b.flip_x;
-    d.flip_y = b.flip_y;
+    let bounded = b.bounded_for_render();
+    let mut d = crate::Dab::round(photocraft_geom::Point::new(0.0, 0.0), bounded.size / 2.0, 1.0);
+    d.angle = bounded.angle.to_radians();
+    d.roundness = bounded.roundness.clamp(0.01, 1.0);
+    d.flip_x = bounded.flip_x;
+    d.flip_y = bounded.flip_y;
     // Check inexpensive eligibility before classifying source pixels. This preserves the other
     // paths without a scan, and reuses an existing mip classification when one is already cached.
-    if !crate::render::sampled_pixel_hotspot_applies(&b, true, Some((t.width as usize, t.height as usize)), &d, false, pixel_hotspot) {
+    if !crate::render::sampled_dab_measured(&bounded, true, &d, false, pixel_hotspot) {
         return None;
     }
     let binary = crate::mip_cache::cached_tip_binary(t).unwrap_or_else(|| t.data.iter().all(|value| *value == 0 || *value == u16::MAX));
-    if !binary {
-        return None;
+    binary.then_some(t)
+}
+
+/// The diameter the cursor shows: the brush size, or the whole-pixel size a reduced tip is painted
+/// at where the renderer rounds it (#19087).
+pub fn sampled_cursor_size(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> f32 {
+    match fractional_reduced_size(b) {
+        Some(size) if measured_cursor_source(b, format).is_some() => crate::reduced_tip::whole_size(size),
+        _ => b.size,
     }
+}
+
+/// Translation from the source-index contour to the renderer's hotspot in radius units, for the
+/// tips of [`measured_cursor_source`]. Tips below their defined size are painted on the same
+/// hotspot (#19087), so it does not depend on the size.
+pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
+    let t = measured_cursor_source(b, format)?;
     let (w, h) = (t.width as f32, t.height as f32);
     let (hx, hy) = crate::render::sampled_pixel_hotspot(w, h);
     // trace() uses texel INDEX centres. Convert them to the sampler's EDGE-space before
