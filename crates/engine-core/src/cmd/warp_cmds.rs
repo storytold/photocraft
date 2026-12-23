@@ -590,6 +590,17 @@ fn same_type_warp(a: Option<&photocraft_doc::text::TextWarp>, b: Option<&photocr
         && photocraft_doc::text::TextWarp { values: b.values.clone(), ..a.clone() } == *b
 }
 
+/// Refuses a layer whose position is locked, by its own locks or those it inherits from its groups.
+fn refuse_locked(s: &Session, id: LayerId) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let locks = l.locks.union(crate::transform_cmds::group_locks(doc, id));
+    if locks.position || locks.all {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    Ok(())
+}
+
 /// Warp on a type layer sets its Warp Text style: one history step, and the type stays editable.
 fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &str) -> Result<Value> {
     let tw = if w.style == WarpStyle::Cylinder { Some(type_cylinder(s, cmd, id, w)?) } else { type_warp(cmd, w)? };
@@ -598,6 +609,7 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &st
     if unchanged {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
+    refuse_locked(s, id)?;
     // A Cylinder's values can reach far past the type: one too large to draw is refused, not stored blank.
     let mut drawn = None;
     if tw.as_ref().is_some_and(photocraft_text::warp::is_cylinder)
@@ -610,13 +622,8 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &st
         drawn = Some(t);
     }
     s.edit(label, |doc, _| {
-        let group = crate::transform_cmds::group_locks(doc, id);
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let locks = l.locks.union(group);
-        if locks.position || locks.all {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-        }
         let LayerContent::Text(t) = &mut l.content else { return Err(EngineError::Other("not a type layer".into())) };
         if let Some(drawn) = drawn {
             *t = drawn;

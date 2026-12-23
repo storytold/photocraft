@@ -1047,7 +1047,11 @@ fn builder(
             }
             listed.1.clone()
         };
-        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let params = match key.as_str() {
+            "edit.colorSettings" => color_settings_greying(&params, fields),
+            warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
+            _ => params,
+        };
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)

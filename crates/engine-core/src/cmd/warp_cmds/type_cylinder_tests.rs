@@ -100,6 +100,24 @@ fn a_cylinder_that_cannot_bend_the_type_is_refused() {
     }
 }
 
+/// The lock is what stops the warp, so it is what the error names, also for a cylinder too large to draw.
+#[test]
+fn a_locked_type_layer_reports_the_lock_before_the_cylinders_size() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    s.edit("lock", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().locks.position = true;
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for values in [over(doc_box(&s), 0.5), [0.0, 1e5, 1e5, 0.0, 0.5, 0.5, 0.9]] {
+        let err = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values})).unwrap_err().to_string();
+        assert!(err.contains("is locked"), "{err}");
+        assert!(text(&s).warp.is_none());
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+    }
+}
+
 /// Warp Text can keep a layer's cylinder but not make one.
 #[test]
 fn warp_text_keeps_a_cylinder_and_makes_none() {

@@ -3,7 +3,7 @@
 //! Flag · Wave · Fish · Rise ― Fisheye · Inflate · Squeeze · Twist.
 
 use craft::ui::contract::MemoProps;
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::UiTokens;
@@ -14,6 +14,7 @@ use crate::PhotocraftApp;
 
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
+const UNUSED_BY_CYLINDER: [&str; 4] = ["orientation", "bend", "horizontalDistortion", "verticalDistortion"];
 
 /// The style each group of the menu starts with, after None. Cylinder is listed only for a layer that has one.
 const GROUP_STARTS: [WarpStyle; 5] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye, WarpStyle::Cylinder];
@@ -89,6 +90,14 @@ impl Glyph for StyleGlyph {
             painter.add(Shape::line(line.into_iter().map(at).collect(), stroke));
         }
     }
+}
+
+/// Greys the rows a Cylinder doesn't use while it is the picked style: Warp Text only keeps the layer's own (#28577).
+pub(super) fn cylinder_greying(params: Vec<Param>, fields: &DialogFields) -> Vec<Param> {
+    if fields.text(KEY) != Some("cylinder") {
+        return params;
+    }
+    params.into_iter().map(|p| if UNUSED_BY_CYLINDER.contains(&p.key.as_str()) { p.disabled() } else { p }).collect()
 }
 
 /// The Style row with an icon beside each option and a separator before each group. Cylinder is an option only for

@@ -3,6 +3,7 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -160,6 +161,38 @@ fn a_cylinder_survives_the_dialog_unchanged() {
     confirm(h.state_mut(), id);
     assert!(before.is_some());
     assert_eq!(warp(h.state()), before);
+}
+
+/// The labels of the dialog's value controls that take input, and of those greyed.
+fn live_and_greyed(h: &Harness<'_, Box<PhotocraftApp>>) -> (Vec<String>, Vec<String>) {
+    let (mut live, mut greyed) = (Vec::new(), Vec::new());
+    for role in [Role::ComboBox, Role::RadioButton, Role::Slider, Role::SpinButton] {
+        for node in h.query_all_by_role(role) {
+            let node = node.accesskit_node();
+            let list = if node.is_disabled() { &mut greyed } else { &mut live };
+            list.push(node.label().unwrap_or_default());
+        }
+    }
+    (live, greyed)
+}
+
+/// Warp Text keeps a Cylinder as it is, so only the style takes input until another one is picked.
+#[test]
+fn a_cylinder_greys_the_values_it_does_not_use() {
+    let mut app = app_with_type();
+    app.run("edit.transform.warp", json!({"style": "cylinder", "values": [20, 135, 200, 60, 0.5, 0.5, 0.9]})).unwrap();
+    let (id, _) = open(&mut app);
+    let mut h = harness(app);
+    let (live, greyed) = live_and_greyed(&h);
+    assert_eq!(live.len(), 1, "only the style: {live:?}");
+    assert!(greyed.len() >= 4, "orientation, bend and both distortions: {greyed:?}");
+    set(h.state_mut(), id, "style", json!("arc"));
+    h.run_steps(2);
+    let (live, greyed) = live_and_greyed(&h);
+    assert!(greyed.is_empty() && live.len() > 4, "live {live:?}, greyed {greyed:?}");
+    set(h.state_mut(), id, "style", json!("cylinder"));
+    h.run_steps(2);
+    assert_eq!(live_and_greyed(&h).0.len(), 1);
 }
 
 /// A PSD can carry a style without a short id: the dialog shows None with the layer's values.
