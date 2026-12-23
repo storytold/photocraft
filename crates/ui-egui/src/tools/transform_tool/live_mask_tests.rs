@@ -49,6 +49,47 @@ fn a_lone_mask_of_a_layer_that_is_not_drawn_keeps_the_grey_preview() {
     }
 }
 
+/// #29102 review: a mask disabled, or its layer hidden, while the box is open changes nothing in the
+/// picture, so the grey values show over the document as it is now; undone, the live frame returns.
+#[test]
+fn a_lone_mask_that_stops_showing_while_its_box_is_open_falls_back_to_grey() {
+    for (moved, hide_layer) in [(false, false), (true, false), (true, true)] {
+        let mut app = masked_app(false);
+        app.ui.mask_target = true;
+        begin(&mut app, &gpu_ctx()).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        if moved {
+            move_box(&mut app, 6.0, 0.0);
+        }
+        let (before, _) = crate::canvas::display_doc(&mut app, 0);
+        assert!(live_mask_drawn(&app));
+        let set = |app: &mut PhotocraftApp, on: bool| {
+            app.session
+                .edit("Toggle", |doc, _| {
+                    let l = doc.layer_mut(layer).unwrap();
+                    if hide_layer {
+                        l.visible = on;
+                    } else {
+                        l.mask.as_mut().unwrap().enabled = on;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        };
+        let picture = |d: &Document| photocraft_compose::render(d, d.bounds()).px.clone();
+
+        set(&mut app, false);
+        let (shown, _) = crate::canvas::display_doc(&mut app, 0);
+        assert!(!live_mask_drawn(&app), "the grey values show");
+        assert!(picture(&shown) == picture(&app.session.active().unwrap().doc), "the document as it is now");
+
+        set(&mut app, true);
+        let (again, _) = crate::canvas::display_doc(&mut app, 0);
+        assert!(live_mask_drawn(&app), "live again");
+        assert!(picture(&again) == picture(&before), "the frame from before");
+    }
+}
+
 /// #9650: the canvas shows the layer masked by the mask where the box puts it, rebuilt only
 /// when the box changes, and recomposites only where the mask moves.
 #[test]

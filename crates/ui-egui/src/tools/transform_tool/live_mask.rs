@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use super::preview::{PendingPreview, builds_off_thread};
+use super::preview::{PendingPreview, builds_off_thread, mask_shows};
 use super::{Arc, DocId, Document, Homography, Interpolation, LayerContent, LayerId, PhotocraftApp, json, preview_key};
 
 /// Preview keys of the live frames: `LIVE_MASK_BASE | id`.
@@ -51,10 +51,19 @@ impl LiveMask {
 /// The document to show while a lone layer mask's box is open, built again only when the box or the
 /// Nearest Neighbor choice changes. `None` for other sessions, or when the frame can't be built (past
 /// the transform budget, a degenerate box, a large mask without workers): the canvas then shows the mask vacated under its grey values.
+/// A mask disabled, or its layer hidden, while the box is open changes nothing in the picture: the
+/// document as it is now shows under the grey values.
 pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let frame = app.frame;
     app.transform_preview.as_mut()?.live_mask.as_mut()?.drawn = frame;
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
+    let st = app.session.documents().iter().find(|st| st.doc.id == pv.doc.id)?;
+    if !mask_shows(&st.doc, LayerId(t.layer)) {
+        let now = (st.doc.clone(), pv.key());
+        let live = app.transform_preview.as_mut()?.live_mask.as_mut()?;
+        (live.built, live.shown, live.running) = (None, None, None);
+        return Some(now);
+    }
     let live = pv.live_mask.as_ref()?;
     let want = (t.quad_array(), t.session.interpolation() == Interpolation::NearestNeighbor);
     // The frame for this box is shown, or one is on its way: the latest box follows when it lands.
@@ -65,7 +74,6 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     // An untouched box commits nothing. Laying the values back over the vacated mask would not give
     // the mask itself where the selection is partial, so its own values show.
     if t.untouched() {
-        let st = app.session.documents().iter().find(|st| st.doc.id == pv.doc.id && st.revision == live.revision)?;
         let whole = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
         show(app, want, Some(whole));
         return app.transform_preview.as_ref()?.live_mask.as_ref()?.shown.clone();

@@ -470,6 +470,11 @@ fn layer_drawn(doc: &Document, layer: LayerId) -> bool {
     true
 }
 
+/// Whether the layer's mask changes the picture: not a disabled one, nor one of a layer that isn't drawn.
+pub(super) fn mask_shows(doc: &Document, layer: LayerId) -> bool {
+    doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled) && layer_drawn(doc, layer)
+}
+
 pub(super) fn prepare_lone(
     doc: &Document,
     surf: &photocraft_raster::Surface,
@@ -493,9 +498,8 @@ pub(super) fn prepare_lone(
     let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
     let mut pd = doc.clone();
-    // Alpha channels, the Quick Mask, disabled masks and masks of layers that aren't drawn change
-    // nothing in the picture: they keep the grey preview.
-    let shows_through_layer = *target == json!("mask") && doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled) && layer_drawn(doc, layer);
+    // Alpha channels and the Quick Mask change nothing in the picture: they keep the grey preview.
+    let shows_through_layer = *target == json!("mask") && mask_shows(doc, layer);
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
         *s = rest;
