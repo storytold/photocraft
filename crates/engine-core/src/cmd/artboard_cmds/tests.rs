@@ -566,6 +566,24 @@ fn layer_via_copy_lands_an_artboard_beside_the_original() {
     }
 }
 
+/// Layer via Copy of a board past the canvas origin (as a PSD can hold one) shifts the document to
+/// show it; the Color Samplers shift with it, as they do for Duplicate Layer.
+#[test]
+fn layer_via_copy_of_a_board_past_the_origin_moves_the_color_samplers_with_the_document() {
+    let mut s = session(8);
+    let gid = board_with_square(&mut s);
+    s.edit("past the origin", |doc, _| {
+        doc.layer_mut(gid).and_then(|l| l.artboard_mut()).unwrap().rect = Rect::new(-20, 0, 20, 40);
+        Ok(())
+    })
+    .unwrap();
+    // Placed directly, since the Color Sampler commands live in photocraft-engine-paint.
+    s.active_mut().unwrap().color_samplers.push([10.5, 10.5]);
+    s.execute("layer.new.layerViaCopy", json!({})).unwrap();
+    assert_eq!(board_rect(&s, gid.0), Rect::new(0, 0, 40, 40), "the document shifted right 20");
+    assert_eq!(s.active().unwrap().color_samplers, [[30.5, 10.5]]);
+}
+
 #[test]
 fn layer_via_copy_keeps_a_layer_on_its_artboard_in_place() {
     let mut s = session(8);

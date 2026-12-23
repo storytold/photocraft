@@ -11,7 +11,7 @@
 
 use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::adjust::{
     CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
     curve_map_outputs,
@@ -1216,8 +1216,9 @@ fn levels_gamma_domain(c: &LevelsChannel, sample: f32) -> Option<(f32, f32, f32)
 /// clipped channel still gets a finite neutralizing gamma. Targets at or outside
 /// `[out_black, out_white]` cannot be reached by gamma and leave `c.gamma` unchanged; genuine
 /// neutral endpoint picks are reset to unit gamma by the caller. Degenerate input or output ranges
-/// leave `c` unchanged.
-fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
+/// leave `c` unchanged. A 32-bit document (`depth`) renders the plain power curve at every gamma
+/// ([`photocraft_compose::adjust::levels_float`]), without the toe.
+fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32, depth: SampleType) {
     let Some((range, span, raw_u)) = levels_gamma_domain(c, sample) else {
         return;
     };
@@ -1229,8 +1230,9 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
         return;
     }
     let gamma = if raw_u > 0.0 && raw_u < 1.0 {
-        if t <= raw_u {
-            // At or below gamma 1.0, `levels_gamma` is the exact power curve `u^(1/gamma)`.
+        if t <= raw_u || depth == SampleType::F32 {
+            // At or below gamma 1.0 `levels_gamma` is the exact power curve `u^(1/gamma)`, and in a
+            // 32-bit document every gamma is.
             raw_u.ln() / t.ln()
         } else {
             // Above gamma 1.0, bisect `levels_gamma` (monotone in gamma) to include the shadow toe.
@@ -1265,8 +1267,15 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
 /// the sample's luma after the existing black/white endpoints, removing the cast while keeping
 /// its brightness. A new white point clears those channel gammas and keeps the composite.
-/// Grayscale picks move only the composite input.
+/// Grayscale picks move only the composite input. For an 8- or 16-bit document; see
+/// [`levels_eyedropper_at_depth`].
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    levels_eyedropper_at_depth(base, picker, sample, mode, SampleType::U8)
+}
+
+/// [`levels_eyedropper`] for a document of `depth`: the gamma Set Neutral Gray Point solves follows
+/// the curve Levels renders with at that depth.
+pub fn levels_eyedropper_at_depth(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, depth: SampleType) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode)?;
     let mut adjustment = from_params("levels", base, None, mode)?;
@@ -1330,7 +1339,7 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
                 }
             } else {
                 for (c, v) in per_channel.iter_mut().zip(sample) {
-                    set_levels_gamma(c, v, target);
+                    set_levels_gamma(c, v, target, depth);
                 }
             }
         }
@@ -1339,10 +1348,22 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
 }
 
 /// The eyedropper of adjustment `kind` ("levels" or "curves"): [`levels_eyedropper`] or
-/// [`curves_eyedropper`].
+/// [`curves_eyedropper`]. For an 8- or 16-bit document; see [`adjustment_eyedropper_at_depth`].
 pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    adjustment_eyedropper_at_depth(kind, base, picker, sample, mode, SampleType::U8)
+}
+
+/// [`adjustment_eyedropper`] for a document of `depth` (see [`levels_eyedropper_at_depth`]).
+pub fn adjustment_eyedropper_at_depth(
+    kind: &str,
+    base: &Value,
+    picker: CurvesEyedropper,
+    sample: [f32; 3],
+    mode: ColorMode,
+    depth: SampleType,
+) -> Result<Adjustment> {
     match kind {
-        "levels" => levels_eyedropper(base, picker, sample, mode),
+        "levels" => levels_eyedropper_at_depth(base, picker, sample, mode, depth),
         "curves" => curves_eyedropper(base, picker, sample, mode),
         _ => Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves only")),
     }
@@ -1409,7 +1430,7 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     if let Some(o) = base.as_object_mut() {
         o.remove("eyedropper");
     }
-    adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper_at_depth(kind, &base, picker, sample, d.doc.mode, d.doc.depth).map(Some)
 }
 
 /// The Image > Adjustments picker: a mask/alpha/Quick Mask is sampled directly in gray levels,
@@ -1468,7 +1489,7 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     }
     let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_command_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
-    adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper_at_depth(kind, &to_params(&current), picker, sample, d.doc.mode, d.doc.depth).map(Some)
 }
 
 const EYEDROPPER: &str = "eyedropper";

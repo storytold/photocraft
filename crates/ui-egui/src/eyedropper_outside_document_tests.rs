@@ -124,17 +124,21 @@ fn drag_to_the_scroll_bar(app: &mut PhotocraftApp, mods: Modifiers) -> egui::Pos
     view.rect.right_center() - egui::vec2(3.0, 0.0)
 }
 
+/// With View › Pattern Preview too: its copies of the document cover the pasteboard, not the scroll bars.
 #[test]
 fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_there() {
-    let mut app = app();
-    let bar = drag_to_the_scroll_bar(&mut app, Modifiers::NONE);
-    assert_eq!(foreground(&app), RED, "the press samples the image");
-    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-    move_screen(&mut app, bar, Modifiers::NONE);
-    assert_eq!(foreground(&app), [123, 83, 83], "the drag follows the window's colour under the pointer");
-    window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
-    release_screen(&mut app, bar, Modifiers::NONE);
-    assert_eq!(foreground(&app), [10, 200, 30], "the release point wins");
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.view.pattern_preview = pattern_preview;
+        let bar = drag_to_the_scroll_bar(&mut app, Modifiers::NONE);
+        assert_eq!(foreground(&app), RED, "the press samples the image");
+        window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
+        move_screen(&mut app, bar, Modifiers::NONE);
+        assert_eq!(foreground(&app), [123, 83, 83], "the drag follows the window's colour under the pointer, Pattern Preview {pattern_preview}");
+        window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
+        release_screen(&mut app, bar, Modifiers::NONE);
+        assert_eq!(foreground(&app), [10, 200, 30], "the release point wins, Pattern Preview {pattern_preview}");
+    }
 }
 
 /// Alt outside the document is not measured: an Alt drag outside the image area keeps today's behaviour.

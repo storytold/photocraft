@@ -317,11 +317,10 @@ fn probe_large_shape_draws(
     paints: &photocraft_compose::shape_paint::ShapePaints,
     format: photocraft_doc::PixelFormat,
 ) -> bool {
-    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
-    let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
+    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one the document holds is always probed.
     // A stroke without width or opacity draws nothing, whatever it is painted with.
-    let with_pattern =
-        part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && patterned(&s.paint));
+    let with_pattern = part.fill.as_ref().is_some_and(|f| paints.paints_pattern(f))
+        || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && paints.paints_pattern(&s.paint));
     if !(with_pattern || photocraft_vector::shape_may_draw(part, format.sample)) {
         return false;
     }
@@ -917,6 +916,18 @@ mod tests {
         .unwrap();
         let unseen_stroke = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
         assert_eq!(unseen_stroke, json!([max_feathered]), "an invisible patterned stroke triggers no reach fallback");
+        // Nor does an opaque stroke whose pattern the document doesn't hold: it paints nothing.
+        s.edit("missing pattern stroke", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(clear_id)).map(|l| &mut l.content)
+                && let Some(stroke) = &mut sh.stroke
+            {
+                stroke.opacity = 1.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let missing_pattern = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
+        assert_eq!(missing_pattern, json!([max_feathered]), "a stroke with a missing pattern triggers no reach fallback");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through

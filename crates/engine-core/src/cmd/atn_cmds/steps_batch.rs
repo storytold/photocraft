@@ -45,7 +45,7 @@ fn naming_from(rules: &Descriptor) -> Option<Value> {
     let mut p = json!({"namingComponents":components});
     if let Some(start) = rules.get("Strt") {
         let D::Integer(start) = start else { return None };
-        if *start < 1 {
+        if *start < 0 {
             return None;
         }
         p["startingSerial"] = json!(start);
@@ -90,9 +90,6 @@ fn naming_to(p: &Value) -> Option<Descriptor> {
     let mut d = desc("fileNamingRules").with("fileNamingComponents", D::List(items));
     if let Some(start) = p.get("startingSerial") {
         let start = i32::try_from(start.as_u64()?).ok()?;
-        if start < 1 {
-            return None;
-        }
         d = d.with("Strt", D::Integer(start));
     }
     if let Some(flags) = p.get("compatibility") {

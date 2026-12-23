@@ -440,6 +440,21 @@ fn batch_cs6_plural_naming_item_class_imports_and_saves() {
     assert_eq!(load(&with_items("fileNamingRule")).actions[0].steps[0].command, PHOTOSHOP_STEP);
 }
 
+/// Starting Serial # 0 is a valid Batch setting, so its step is written and read as a native one.
+#[test]
+fn batch_starting_serial_zero_round_trips() {
+    let mut p = batch_case();
+    p.as_object_mut().unwrap().remove("__atnBatch");
+    p["startingSerial"] = json!(0);
+    let a = Action::new("Driver", vec![ActionStep::new("file.automate.batch", p)]);
+    let (bytes, skipped) = export("S", &[&a], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let loaded = import(&bytes).unwrap();
+    assert!(loaded.unsupported.is_empty());
+    assert_eq!(loaded.actions[0].steps[0].command, "file.automate.batch");
+    assert_eq!(loaded.actions[0].steps[0].params["startingSerial"], 0);
+}
+
 /// Batch's Open binding round-trips, but richer Open descriptors must remain whole.
 #[test]
 fn batch_override_open_and_unrepresented_open_settings_round_trip() {

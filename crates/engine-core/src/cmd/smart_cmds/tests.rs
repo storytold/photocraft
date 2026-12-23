@@ -2376,6 +2376,29 @@ fn set_params_replace_drops_the_keys_it_leaves_out() {
     assert_eq!(params(&s), json!({"monochrome": false, "gray": [30, 30, 40, 0]}));
 }
 
+/// A Color Lookup file named next to the document is found there when `replace` checks the new
+/// settings, as the render finds it, and the path is stored as it was given.
+#[test]
+fn set_params_replace_finds_a_lookup_file_next_to_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("look.cube"), format!("LUT_3D_SIZE 2\n{}", "1 1 1\n".repeat(8))).unwrap();
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.active_mut().unwrap().path = Some(dir.path().join("art.pcraft").to_string_lossy().into_owned());
+    s.execute("image.adjustments.colorLookup", json!({"lut": "none"})).unwrap();
+    let before = flat(&s);
+
+    let edit = json!({"file": "look.cube", "dither": false});
+    s.execute("layer.smartFilter.setParams", json!({"params": edit, "replace": true})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params, edit, "the path stays as given");
+    assert!(max_diff(&flat(&s), &before) > 0.1, "the look renders");
+
+    let missing = json!({"params": {"file": "missing.cube"}, "replace": true});
+    assert!(s.execute("layer.smartFilter.setParams", missing).is_err());
+    assert_eq!(active_smart(&s).smart_filters[0].params, edit);
+}
+
 /// `replace` also holds for Shape Blur, whose settings otherwise merge before its shape resolves.
 #[test]
 fn set_params_replace_drops_a_shape_blur_radius_it_leaves_out() {

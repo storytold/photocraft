@@ -26,15 +26,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let (w, h) = (px("width", 1920), px("height", 1080));
                 let mode = color_mode(p.get("mode").and_then(Value::as_str).unwrap_or("rgb")).unwrap_or(ColorMode::Rgb);
-                let spec = p.get("profile").and_then(Value::as_str).unwrap_or("working");
-                // Check the selected mode before reading a desktop preference's ICC path.
-                // Built-in working spaces remain available, including in recorded actions.
-                if (s.authorize.is_some() || crate::jobs::authorization_installed()) && s.color().working_reads_file(Some(spec), mode) {
-                    return Err(EngineError::BadParams {
-                        cmd: "file.new".into(),
-                        msg: "the working profile uses ambient filesystem paths; pass an explicit built-in `profile` or `none`".into(),
-                    });
-                }
+                // The default working space is left out for an automation caller when it is an ICC file
+                // of the desktop's: the document is untagged and the result says so.
+                let mut warnings = Vec::new();
+                let spec = match p.get("profile").and_then(Value::as_str) {
+                    Some(profile) => profile,
+                    None if crate::document_preset_cmds::working_profile_withheld(s, None, mode) => {
+                        warnings.push(
+                            "the document has no colour profile: the working profile uses ambient filesystem paths; pass a built-in `profile` to tag it".into(),
+                        );
+                        "none"
+                    }
+                    None => "working",
+                };
                 // A 1-bit Bitmap document is stored as 8-bit gray, like a converted Bitmap image.
                 let depth = sample_type(p.get("depth").and_then(Value::as_u64).unwrap_or(8)).filter(|_| mode != ColorMode::Bitmap).unwrap_or(SampleType::U8);
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("Untitled").to_string();
@@ -80,7 +84,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(st) = s.active_mut() {
                     st.history.set_current_label("New");
                 }
-                Ok(json!({ "document": i }))
+                Ok(crate::adjust_params::with_warnings(json!({ "document": i }), warnings))
             }
         ),
     ]

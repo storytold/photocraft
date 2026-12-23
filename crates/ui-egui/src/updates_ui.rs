@@ -514,6 +514,7 @@ mod tests {
         assert!(!app.ui.updates_open);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn paths() -> (tempfile::TempDir, craft::update::Paths) {
         let dir = tempfile::tempdir().unwrap();
         let paths = craft::update::Paths::under(dir.path());

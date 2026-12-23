@@ -822,8 +822,10 @@ impl Ctx<'_> {
         }
         let mask = l.mask.take();
         // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
+        // Files that old hold no shape stroke; a stroked shape's pixels hold its stroke, past the path the mask is made from.
         let bounds = Rect::new(rec.rect.left, rec.rect.top, rec.rect.right, rec.rect.bottom);
-        if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
+        if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), stroke: None, .. }), Some(mask)) =
+            (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
             && let Err(error) = clip_to_rendered_mask(cache, bounds, &mask.surface)
         {
             self.allocation_failed(format!("layer \"{}\": {error}", l.name));

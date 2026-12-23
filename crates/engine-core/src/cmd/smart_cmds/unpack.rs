@@ -121,8 +121,13 @@ pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
     if warped(sm) {
         return false;
     }
+    let framed = super::contents::placed_frame(sm).is_some();
+    // Only a stored frame can restate the transform: without one, an untransformed object is not read.
+    if !framed && !transformed(sm) {
+        return false;
+    }
     let Some((name, bytes)) = super::source_bytes(&doc.metadata, &sm.source) else { return false };
-    if super::contents::placed_frame(sm).is_some() {
+    if framed {
         // Restate against the same decoded canvas `place` uses, not a fractional preview frame.
         let Ok(src) = decode_source(&name, &bytes) else { return false };
         transformed(&restated_for(sm, src.bounds()))

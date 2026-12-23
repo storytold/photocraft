@@ -16,9 +16,10 @@
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
 //! layers agree (Panorama). With Seamless Tones and Colors the layers' own pixels take the
 //! tones of a merged picture (no layer is added): the panorama blended with Laplacian
-//! pyramids so transitions are invisible, the stack fused on the Laplacian pyramid, each
-//! coefficient from the layer sharpest at that scale ([`pyramid::fuse_stack`]; `haloControl`
-//! keeps a bright object's defocused glow out of the coarse levels).
+//! pyramids, the stack fused on the Laplacian pyramid, each coefficient from the layer sharpest
+//! at that scale ([`pyramid::fuse_stack`]; `haloControl` keeps a bright object's defocused glow
+//! out of the coarse levels). Each layer is shifted as a whole, part of the way
+//! (`BLEND_PULL_SHARE`): a difference in exposure gets smaller at the seam, not invisible.
 //! Stack Images can also add a hidden Depth layer, the layer each pixel is sharpest in by depth
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
@@ -633,11 +634,12 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 /// layer moves half of the way. Two exposures are meant to be pulled toward each other, not made
 /// equal: a layer's own mean is also the true brightness of its part of the scene (a sky is
 /// brighter than a shaded floor), so closing the whole gap would flatten that tonal difference.
-/// Half leaves the seam's correction to the mask blend, narrows the gap visibly, and keeps a gap
-/// that the two layers' different content can justify.
+/// Half narrows the gap visibly and keeps a gap that the two layers' different content can
+/// justify; the masks are hard at the seam, so what is left of it shows there too.
 const BLEND_PULL_SHARE: f64 = 0.5;
 
-/// (#14210): each colour channel is shifted by a share (`BLEND_PULL_SHARE`) of the difference
+/// Moves a layer's own pixels toward the merged picture (#14210): each colour channel is shifted
+/// by a share (`BLEND_PULL_SHARE`) of the difference
 /// between the merged picture's mean and the layer's mean, over the pixels where the layer is the
 /// one shown (mask weight over a half). That is the exposure and colour correction the merged
 /// picture already carries, kept on the layer itself and applied in part, so that two layers end
@@ -664,12 +666,12 @@ fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alp
     if shift.iter().all(|d| d.abs() < 1e-4) {
         return false;
     }
-    let top = if fmt.sample == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
+    let float = fmt.sample == photocraft_color::SampleType::F32;
     for (i, a) in alpha.iter().enumerate() {
         if *a > 0.0 {
             let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
-            // Integer samples end at 1; a 32-bit sample above 1 is a highlight the layer holds and keeps.
-            let moved = |k: usize| (c[k] + shift[k]).clamp(0.0, top);
+            // Integer samples stay in 0..=1; a 32-bit sample outside it is scene data the layer keeps.
+            let moved = |k: usize| if float { c[k] + shift[k] } else { (c[k] + shift[k]).clamp(0.0, 1.0) };
             let shifted = [moved(0), moved(1), moved(2), c[3]];
             photocraft_raster::from_rgba_into(fmt, shifted, &mut layer[i * n..(i + 1) * n]);
         }

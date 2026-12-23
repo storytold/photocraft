@@ -394,8 +394,15 @@ impl PhotocraftApp {
         // greys them while a Free Transform box is open rather than committing the box and
         // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
         // the clipboard keeps what it held. Committing first would put the transform in History
-        // for a command the user did not ask to run.
+        // for a command the user did not ask to run. Automation and an action's step hear that
+        // nothing was copied: they see no greyed menu item, and their next Paste would read what
+        // the clipboard held before.
         if self.ui.transform.is_some() && transform_tool::reads_the_pixels(id) {
+            let by_hand =
+                !self.automation_input && !self.programmatic_playback && !self.control_invoked && self.session.authorize.is_none() && self.run_depth == 1;
+            if !by_hand {
+                return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+            }
             return Ok(Value::Null);
         }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does

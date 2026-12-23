@@ -264,6 +264,27 @@ fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
     }
 }
 
+/// A control request sees no greyed menu item: it is refused, not told that something was copied.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_control_request_to_copy_while_the_box_is_open_is_refused() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    let ctx = h.ctx.clone();
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        for method in ["engine.execute", "ui.menu.invoke"] {
+            let (request, _receiver) = crate::control::ControlRequest::new(method, json!({"command": id}));
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+                panic!("{method} {id}: expected an immediate reply")
+            };
+            assert_eq!(reply["ok"], false, "{method} {id}: {reply}");
+            assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{method} {id}: {reply}");
+        }
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
+    }
+}
+
 /// Once the box is committed, a copy holds the pixels as the box left them.
 #[test]
 fn a_copy_after_the_commit_holds_the_scaled_pixels() {

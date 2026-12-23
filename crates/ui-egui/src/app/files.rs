@@ -25,6 +25,8 @@ impl PhotocraftApp {
         let evicted: Vec<String> = if r.len() > cap { r[cap..].to_vec() } else { Vec::new() };
         r.truncate(cap);
         *self.ui.recent_files = r.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prefs_rt.recent_files.note_pushed();
         self.session.prefs.edit(|p| {
             let times = &mut p.file_handling.recent_opened;
             times.retain(|listed, _| r.contains(listed));

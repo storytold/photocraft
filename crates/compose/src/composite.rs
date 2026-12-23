@@ -712,11 +712,10 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
         layer,
         &content,
         backdrop,
-        (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
+        (&maps, vstroke, (adjustment_quantum(cx.depth), cx.mode), Some(cx.canvas)),
         (effects_frames(layer, cx.canvas), cx.canvas),
         cx.patterns,
         alloc,
-        cx.mode,
     )?;
     if let Some((_, mask)) = parts {
         recycle_mask(mask);
@@ -895,11 +894,10 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             layer,
             &content,
             &mut opaque,
-            (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
+            (&maps, vstroke, (adjustment_quantum(cx.depth), cx.mode), Some(cx.canvas)),
             (effects_frames(layer, cx.canvas), cx.canvas),
             cx.patterns,
             alloc,
-            cx.mode,
         )?;
         if let Some((_, mask)) = parts {
             recycle_mask(mask);

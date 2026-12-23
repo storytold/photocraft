@@ -321,7 +321,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
     for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for target in [0.0f32, 0.5, 1.0] {
             let mut ch = LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.0, out_white: 1.0 };
-            set_levels_gamma(&mut ch, sample, target);
+            set_levels_gamma(&mut ch, sample, target, SampleType::U8);
             assert_eq!(ch.gamma, 1.75, "non-finite sample {sample} with target {target} changed gamma");
         }
         assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [sample, 0.5, 0.5], ColorMode::Rgb).is_err());
@@ -335,7 +335,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
         LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.5, out_white: 0.5 + 1e-7 },
     ];
     for mut ch in degenerate_channels {
-        set_levels_gamma(&mut ch, 0.5, 0.5);
+        set_levels_gamma(&mut ch, 0.5, 0.5, SampleType::U8);
         assert_eq!(ch.gamma, 1.75, "degenerate channel {ch:?} changed gamma");
     }
 
@@ -351,4 +351,24 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
     assert!((per_channel[0].gamma - 2.0).abs() < 1e-3, "degenerate red changed gamma to {}", per_channel[0].gamma);
     assert_eq!(per_channel[1].gamma, 1.0);
     assert_eq!(per_channel[2].gamma, 1.0);
+}
+
+/// Levels renders a 32-bit document with the plain power curve, an 8-bit one with the shadow toe:
+/// the pick solves the curve its document renders with, so a dark channel lands on the target.
+#[test]
+fn a_gray_pick_solves_the_curve_the_documents_depth_renders_with() {
+    let sample = [0.01f32; 3];
+    let pick = json!({
+        "red": {"inWhite": 255}, "green": {"inWhite": 20}, "blue": {"inWhite": 10},
+        "eyedropper": {"point": "gray", "color": sample},
+    });
+    for depth in [8, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4, "depth": depth})).unwrap();
+        let gray = eyedropper_from_params(&s, "levels", &pick).unwrap().unwrap();
+        let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+        let render = if depth == 32 { photocraft_compose::adjust::levels_float } else { photocraft_compose::adjust::levels };
+        let [r, g, b] = [0, 1, 2].map(|i| render(&per_channel[i], sample[i]));
+        assert!((r - g).abs() < 1e-3 && (g - b).abs() < 1e-3, "{depth} bits: rendered {r}, {g}, {b}");
+    }
 }

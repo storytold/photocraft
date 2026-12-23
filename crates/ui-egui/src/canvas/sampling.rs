@@ -228,7 +228,12 @@ pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source:
 /// Whether document point `at` lies off the active document's image, on the pasteboard around it. Never with
 /// Pattern Preview on: the copies of the document cover the pasteboard.
 pub fn off_image(app: &PhotocraftApp, at: [f64; 2]) -> bool {
-    let at = pattern_wrapped(app, at);
+    off_document(app, pattern_wrapped(app, at))
+}
+
+/// Whether document point `at` lies off the active document itself, also where Pattern Preview shows a copy of it:
+/// outside the image area (the scroll bars, another panel) no copy is drawn.
+pub fn off_document(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     at.iter().all(|v| v.is_finite()) && !((0.0..w).contains(&at[0]) && (0.0..h).contains(&at[1]))

@@ -1,6 +1,6 @@
 use super::optimizer::{WebOutput, optimize_for_output, quick_export_xmp, web_document, web_exif, web_warnings};
 use super::settings::WebSettings;
-use super::{EngineError, Result, Session, Value, bad, join, json, other, stem, write_file};
+use super::{EngineError, Result, Session, Value, bad, join, json, other, write_file};
 
 // ---------- Export Preferences / Quick Export ----------
 
@@ -206,7 +206,9 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = match (path, dir) {
         (Some(v), _) => v,
         (None, Some(dir)) => {
-            let target = join(&dir, &format!("{}.{fmt}", stem(&d.doc.name)));
+            // Named as in the assets folder: only a saved document's name has an extension to cut.
+            let name = d.path.as_deref().map_or_else(|| crate::file_cmds::sanitize(&d.doc.name), host_stem);
+            let target = join(&dir, &format!("{name}.{fmt}"));
             // A name the user didn't type never replaces the document's own file (#6599).
             if d.path.as_deref().is_some_and(|own| crate::file_cmds::same_file(&target, own)) {
                 return Err(bad(cmd, format!("the export would replace the document's own file {target}; give a `path`")));

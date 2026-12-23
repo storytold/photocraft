@@ -1173,21 +1173,26 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.to_rgba8()))
 }
 
-/// Whether `dib` can carry transparency: a 32-bit V4/V5 payload, or a V3 BI_BITFIELDS one, with an
-/// alpha mask, or a plain 32-bit BI_RGB one whose reserved byte holds alpha. Reads the header and, for the latter, the
-/// reserved bytes; nothing is decoded.
+/// Whether `dib` can carry transparency: a 32-bit V4/V5 payload, or a 16- or 32-bit BI_BITFIELDS one
+/// with a V3 or later header, with an alpha mask, or a plain 32-bit BI_RGB one whose reserved byte holds alpha. Reads
+/// the header and, for the latter, the reserved bytes; nothing is decoded.
 #[cfg(any(target_os = "windows", test))]
 fn dib_can_carry_alpha(dib: &[u8]) -> bool {
     let Some(layout) = dib_layout(dib) else { return false };
-    if layout.bit_count != 32 {
-        return false;
-    }
-    // The masks of a V3 header (56 bytes) count only with BI_BITFIELDS; V4/V5 ones are honoured
-    // with BI_RGB too (see `image_from_cf_dib`).
-    if matches!(layout.header_size, 108 | 124) || (layout.header_size == 56 && layout.compression == BI_BITFIELDS) {
+    // The masks count with BI_BITFIELDS; those of a 32-bit V4/V5 header are honoured with BI_RGB
+    // too (see `image_from_cf_dib`).
+    let masks_count = match layout.header_size {
+        56 => layout.compression == BI_BITFIELDS,
+        108 | 124 => layout.compression == BI_BITFIELDS || layout.bit_count == 32,
+        _ => false,
+    };
+    if masks_count {
         return dib.get(52..56).is_some_and(|mask| mask != [0; 4]);
     }
-    layout.compression == BI_RGB && layout.header_size == DIB_INFO_HEADER_SIZE && dib_reserved_byte_is_alpha(dib, &layout) == Some(true)
+    layout.bit_count == 32
+        && layout.compression == BI_RGB
+        && layout.header_size == DIB_INFO_HEADER_SIZE
+        && dib_reserved_byte_is_alpha(dib, &layout) == Some(true)
 }
 
 /// `image_from_cf_dib` of `dib`; with `alpha_only`, `None` for a payload that cannot carry

@@ -1,6 +1,7 @@
 //! Named New Document configurations. The existing preferences services persist these with the
 //! other presets; selecting one only returns settings, and document creation stays in `file.new`.
 
+use crate::color_cmds::ColorExt;
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use photocraft_color::{ColorMode, SampleType};
@@ -62,6 +63,13 @@ pub(crate) fn background_color(p: &Value, fallback: [f32; 4], cmd: &str) -> Resu
     Ok([c[0], c[1], c[2], 1.0])
 }
 
+/// Whether `file.new` with `profile` (`None` when it is left out) would read a working space's ICC
+/// file for an automation caller, whose directory capabilities don't cover that path. Built-in
+/// working spaces remain available, including in recorded actions.
+pub(crate) fn working_profile_withheld(s: &Session, profile: Option<&str>, mode: ColorMode) -> bool {
+    (s.authorize.is_some() || crate::jobs::authorization_installed()) && s.color().working_reads_file(profile, mode)
+}
+
 /// Validate creation before dispatch can commit a floating selection or add a document.
 /// Missing fields (including a null params object) keep the command's documented defaults.
 pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
@@ -108,6 +116,13 @@ pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
     // A Bitmap pixel is black or white; Photoshop offers no Transparent background for it (#14030).
     if mode == ColorMode::Bitmap && p.get("background").and_then(Value::as_str) == Some("transparent") {
         return Err(bad(cmd, "a Bitmap document can't have a transparent background"));
+    }
+    // Only a working space asked for by name is refused: without a `profile` the document is made
+    // untagged, with a warning.
+    if let Some(profile) = p.get("profile").and_then(Value::as_str)
+        && working_profile_withheld(s, Some(profile), mode)
+    {
+        return Err(bad(cmd, "the working profile uses ambient filesystem paths; pass an explicit built-in `profile` or `none`"));
     }
     Ok(())
 }

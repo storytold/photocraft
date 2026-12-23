@@ -2031,9 +2031,10 @@ fn absolute_paths_are_checked_against_the_authority_s_own_root() {
     assert!(none.read(&target.to_string_lossy()).is_err());
 }
 
-/// A desktop's configured ICC path is outside the caller's directory capabilities.
+/// A desktop's configured ICC path is outside the caller's directory capabilities: naming the
+/// working space is refused, and leaving the profile out makes an untagged document that says so.
 #[test]
-fn new_document_implicit_profile_is_refused_by_desktop_automation() {
+fn new_document_never_reads_a_working_profile_file_for_desktop_automation() {
     use photocraft_engine::{
         Session,
         actions_cmds::{Action, ActionsExt},
@@ -2057,12 +2058,9 @@ fn new_document_implicit_profile_is_refused_by_desktop_automation() {
     let before = session.active().unwrap().doc.id;
     session.authorize = Some(authorize_desktop_engine_step);
 
-    for profile in [None, Some(json!("working")), Some(Value::Null), Some(json!(42))] {
-        let expected = if profile.as_ref().is_none_or(Value::is_string) { "ambient filesystem paths" } else { "profile" };
-        let mut params = json!({"width": 2, "height": 2});
-        if let Some(profile) = profile {
-            params["profile"] = profile;
-        }
+    for profile in [json!("working"), Value::Null, json!(42)] {
+        let expected = if profile.is_string() { "ambient filesystem paths" } else { "profile" };
+        let params = json!({"width": 2, "height": 2, "profile": profile});
         let denied = session.execute("file.new", params.clone()).unwrap_err();
         assert!(denied.to_string().contains(expected), "{denied}");
         assert_eq!(session.active().unwrap().doc.id, before);
@@ -2074,6 +2072,16 @@ fn new_document_implicit_profile_is_refused_by_desktop_automation() {
         assert!(playback["failed"]["error"].as_str().unwrap().contains(expected));
         assert_eq!(session.active().unwrap().doc.id, before);
     }
+    // Without a profile the document is made, untagged, directly and in playback.
+    let made = session.execute("file.new", json!({"width": 2, "height": 2})).unwrap();
+    assert!(session.active().unwrap().doc.icc_profile.is_none());
+    assert!(made["warnings"][0].as_str().unwrap().contains("ambient filesystem paths"), "{made}");
+    let untagged = session.active().unwrap().doc.id;
+    session.actions_mut().list = Default::default();
+    session.actions_mut().list.push(Action::new("Create", vec![("file.new".to_owned(), json!({"width": 2, "height": 2})).into()])).unwrap();
+    assert_eq!(session.execute("actions.play", json!({"action": "Create"})).unwrap()["ran"], 1);
+    assert_ne!(session.active().unwrap().doc.id, untagged);
+    assert!(session.active().unwrap().doc.icc_profile.is_none());
     // Explicit built-ins and the opt-out don't read the configured path.
     for profile in ["srgb", "none"] {
         session.execute("file.new", json!({"width": 2, "height": 2, "profile": profile})).unwrap();

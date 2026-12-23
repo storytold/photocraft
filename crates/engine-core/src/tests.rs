@@ -202,6 +202,38 @@ fn file_new_tags_the_document_with_the_chosen_profile() {
     }
 }
 
+/// An automation caller naming a working space that is an ICC file is refused before the open
+/// document's floating selection drops; leaving `profile` out makes an untagged document instead.
+#[test]
+fn file_new_with_a_withheld_working_profile_keeps_the_floating_piece() {
+    use crate::color_cmds::ColorExt;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    s.color_mut().settings.working_rgb = "/outside/working.icc".into();
+    s.authorize = Some(|_, _| Ok(()));
+    let steps = s.active().unwrap().history.past_len();
+
+    let e = s.execute("file.new", json!({"width": 4, "height": 4, "profile": "working"})).unwrap_err().to_string();
+    assert!(e.contains("working profile"), "{e}");
+    assert_eq!(s.documents().len(), 1);
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    let r = s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    assert_eq!(s.documents().len(), 2);
+    assert!(s.active().unwrap().doc.icc_profile.is_none());
+    assert_eq!(r["warnings"].as_array().map(Vec::len), Some(1), "{r}");
+}
+
 #[test]
 fn file_new_variants() {
     let mut s = crate::session();

@@ -452,7 +452,7 @@ impl<'a> PcEyedropper<'a> {
 /// only, and not for a pick from a targeted layer mask nor a drag off an inactive document's image (#17719), which
 /// both keep picking nothing, as the sample function does inside the image area.
 fn measures_window(app: &PhotocraftApp, at: [f64; 2], source: SampleSource) -> bool {
-    sampling::off_image(app, at) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
+    sampling::off_document(app, at) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
 }
 
 /// The colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`.

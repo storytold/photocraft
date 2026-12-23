@@ -1875,11 +1875,11 @@ fn equalize_on_a_channel_counts_the_tiles_it_writes() {
 #[test]
 fn an_explicit_channel_is_charged_at_its_own_depth() {
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
-    let canvas = photocraft_geom::Rect::new(0, 0, 40000, 40000);
+    // A sixth of the budget in pixels, on 32-bit targets too: the 4-byte read and one-byte tiles
+    // take five sixths of it, the read and 4-byte tiles eight.
+    let side = i32::try_from((crate::allocation::MAX_DENSE_BYTES / 6).isqrt()).unwrap();
+    let canvas = photocraft_geom::Rect::new(0, 0, side, side);
     let gray = |sample| PixelFormat::new(ColorMode::Grayscale, sample, false);
-    assert!(super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::U8), "Equalize").is_ok(), "6.4 GB read + 1.6 GB of 8-bit tiles fit");
-    assert!(
-        super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::F32), "Equalize").is_err(),
-        "6.4 GB read + 6.4 GB of 32-bit tiles don't"
-    );
+    assert!(super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::U8), "Equalize").is_ok(), "the read and 8-bit tiles fit");
+    assert!(super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::F32), "Equalize").is_err(), "the read and 32-bit tiles don't");
 }

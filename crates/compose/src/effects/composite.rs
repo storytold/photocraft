@@ -385,6 +385,9 @@ pub fn stroke_overprint_shown(layer: &Layer, st: &photocraft_doc::StrokeFx, doc_
 /// backdrop the issue measured (its document is opaque everywhere under the stroke's band).
 const OPAQUE_EPS: f32 = 1.0e-6;
 
+/// The document's [`crate::adjustment_quantum`] and its colour mode, which the stroke Overprint rule reads.
+type DepthMode = (Option<f32>, photocraft_color::ColorMode);
+
 /// Composites `content` (the layer's own pixels over `big`, alpha already
 /// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
 /// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
@@ -404,10 +407,9 @@ pub fn composite_with_effects(
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
     // The same frames a document render uses ([`crate::effects_frames`]).
     let frames = ((layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds)), canvas);
-    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, quantum), doc_mode);
+    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, (quantum, doc_mode)));
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn composite_with_effects_prepared(
     layer: &Layer,
     content: &Buffer,
@@ -415,31 +417,28 @@ pub(crate) fn composite_with_effects_prepared(
     maps: &FxMaps,
     frames: ((Rect, Rect), Rect),
     patterns: &PreparedPatterns<'_>,
-    (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
-    doc_mode: photocraft_color::ColorMode,
+    (vstroke, depth_mode): (Option<VectorStroke<'_>>, DepthMode),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum, None), frames, patterns, &InfallibleBufferAlloc, doc_mode) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, depth_mode, None), frames, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
 }
 
 /// `frames` are the layer's effects frame and its Gradient Overlay box
-/// ([`crate::effects_frames`]).
-#[allow(clippy::too_many_arguments)]
+/// ([`crate::effects_frames`]), and the canvas.
 pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
-    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>, Option<Rect>),
+    prepared: (&FxMaps, Option<VectorStroke<'_>>, DepthMode, Option<Rect>),
     frames: ((Rect, Rect), Rect),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
-    doc_mode: photocraft_color::ColorMode,
 ) -> Result<(), A::Error> {
-    let (maps, vstroke, quantum, canvas) = prepared;
+    let (maps, vstroke, depth_mode, canvas) = prepared;
     let fx = alloc.effects(layer.id).unwrap_or(&layer.effects);
-    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), quantum, doc_mode);
+    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), depth_mode);
     pass.canvas = canvas;
     let big = pass.big;
     let shape = pass.effect_shape(content);
@@ -484,7 +483,7 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
         pass.paint_interior(&mut lay, &shape);
         pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
     }
-    pass.paint_inside_strokes_with(&mut lay, (&mut work, content), &shape, &strokes, &fields, premerge, alloc)?;
+    pass.paint_inside_strokes_with(&mut lay, (&mut work, content, premerge), &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
     // The shape's own alpha. A premerged layer already holds the backdrop, so its final merge
     // mixes `work` towards `lay` by the shape's coverage instead of compositing over `work` again
@@ -609,7 +608,6 @@ struct EffectPass<'a> {
 }
 
 impl<'a> EffectPass<'a> {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         (layer, effects): (&'a Layer, &'a photocraft_doc::Effects),
         maps: &'a FxMaps,
@@ -617,8 +615,7 @@ impl<'a> EffectPass<'a> {
         ((sb, gb), canvas): ((Rect, Rect), Rect),
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
-        quantum: Option<f32>,
-        doc_mode: photocraft_color::ColorMode,
+        (quantum, doc_mode): DepthMode,
     ) -> Self {
         Self {
             layer,
@@ -872,21 +869,19 @@ impl<'a> EffectPass<'a> {
     /// [`stroke_overprint_shown`] and [`OPAQUE_EPS`] hold the configurations the issue measured;
     /// every other pixel of the band keeps today's behaviour ([`EffectPass::paint_band_today`]).
     ///
-    /// `under` is the backdrop under the layer (`work`) and the layer's own `content`;
-    /// `premerge` is [`crate::premerges_layer`]: where it holds, `work` already lies in `lay` and
-    /// a replacement reveals the backdrop the premerged layer carries.
-    #[allow(clippy::too_many_arguments)]
+    /// `under` is the backdrop under the layer (`work`), the layer's own `content` and
+    /// [`crate::premerges_layer`]: where it holds, `work` already lies in `lay` and a replacement
+    /// reveals the backdrop the premerged layer carries.
     fn paint_inside_strokes_with<A: BufferAlloc>(
         &self,
         lay: &mut Buffer,
-        under: (&mut Buffer, &Buffer),
+        under: (&mut Buffer, &Buffer, bool),
         shape: &Map,
         strokes: &[&photocraft_doc::StrokeFx],
         fields: &StrokeFields,
-        premerge: bool,
         alloc: &A,
     ) -> Result<(), A::Error> {
-        let (work, content) = under;
+        let (work, content, premerge) = under;
         // A fill layer (or a group holding one) renders on past the canvas, where its effect shape
         // (the maps' shape, which the distance field is built from) has ended (#16209): its inside
         // strokes stay within that shape, so the fill past the canvas keeps its colour.
@@ -1489,7 +1484,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, None, photocraft_color::ColorMode::Rgb);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1531,7 +1526,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, None, photocraft_color::ColorMode::Rgb);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

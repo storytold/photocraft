@@ -151,22 +151,26 @@ fn a_focus_stack_moves_the_means_by_a_few_levels_at_most() {
 }
 
 /// Review of #21151: the correction is not the place to clip a 32-bit highlight. A sample above 1 on a source layer,
-/// away from the overlap, stays above 1.
+/// away from the overlap, stays above 1, and one below 0 stays below 0.
 #[test]
-fn seamless_tones_does_not_clip_a_32_bit_highlight() {
+fn seamless_tones_does_not_clip_32_bit_samples_outside_0_to_1() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H, "background": "transparent", "depth": 32})).unwrap();
     let left = scene_layer(&mut s, "Left", 0, 240, 1.0);
     let right = scene_layer(&mut s, "Right", 160, W, 0.7);
-    s.edit("highlight", |doc, _| {
-        doc.layer_mut(left).unwrap().surface_mut().unwrap().fill_rect(Rect::new(30, 120, 31, 121), &[4.0, 4.0, 4.0, 1.0]);
+    s.edit("out of range", |doc, _| {
+        let surf = doc.layer_mut(left).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(30, 120, 31, 121), &[4.0, 4.0, 4.0, 1.0]);
+        surf.fill_rect(Rect::new(40, 120, 41, 121), &[-0.5, -0.5, -0.5, 1.0]);
         Ok(())
     })
     .unwrap();
     select(&mut s, &[left, right]);
     s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
-    let peak = s.active().unwrap().doc.layer(left).unwrap().surface().unwrap().pixel(30, 120)[0];
+    let sample = |x| s.active().unwrap().doc.layer(left).unwrap().surface().unwrap().pixel(x, 120)[0];
+    let (peak, low) = (sample(30), sample(40));
     assert!(peak > 1.0, "the highlight stays above 1: {peak}");
+    assert!(low < 0.0, "the sample below 0 stays below 0: {low}");
 }
 
 /// Review of #21151: a pixel-locked layer keeps its pixels (and the reply says so) while the other layer is still

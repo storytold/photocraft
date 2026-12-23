@@ -139,12 +139,13 @@ pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<
 
 /// [`misspellings_for_layer`] without the words `skip` leaves out.
 pub fn misspellings_for_layer_with(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize, skip: Skip) -> Vec<LocalizedMisspelling> {
+    let user = user_index(user);
     let mut out = Vec::new();
     for (a, b, tag) in examined_words(layer, skip) {
         let Some(language) = Language::from_tag(tag.as_deref()) else { continue };
         let word = &layer.text[a..b];
         let dictionary = language.dictionary();
-        if !dictionary.check(word, user) {
+        if !dictionary.check_indexed(word, &user) {
             out.push(LocalizedMisspelling {
                 misspelling: Misspelling { start: a, end: b, word: word.to_string() },
                 language,
@@ -475,19 +476,18 @@ impl Dictionary {
 
     /// Whether `word` is spelled correctly (also accepting `user` words, compared without case).
     pub fn check(&self, word: &str, user: &HashSet<String>) -> bool {
+        self.check_indexed(word, &user_index(user))
+    }
+
+    /// [`check`](Self::check) with `user` from [`user_index`], made once for all the words of a text.
+    fn check_indexed(&self, word: &str, user: &HashSet<String>) -> bool {
         let w = normalize(word);
         let w = stem(&w);
         if is_exempt(w) {
             return true;
         }
         let lower = lower_nfc(w);
-        // User words arrive lowercased but in whatever normalisation form they were typed
-        // or pasted in — composed, decomposed, or mixed. The set is the caller's, so it
-        // cannot be normalised once at construction; compare canonically instead. The scan
-        // runs only when a stored word is non-ASCII (a canonically equivalent form of an
-        // ASCII word, e.g. U+212A KELVIN SIGN for `k`, is non-ASCII even when the checked
-        // word is not), over a user dictionary that is normally a handful of words.
-        if user.contains(&*lower) || user.iter().any(|u| !u.is_ascii() && u.to_lowercase().nfc().eq(lower.chars())) {
+        if user.contains(&*lower) {
             return true;
         }
         let Some(forms) = self.by_lower.get(&*lower) else {
@@ -583,9 +583,10 @@ impl Dictionary {
 
     /// Misspelled words of `text` in order.
     pub fn misspellings(&self, text: &str, user: &HashSet<String>) -> Vec<Misspelling> {
+        let user = user_index(user);
         words(text)
             .into_iter()
-            .filter(|(a, b)| !self.check(&text[*a..*b], user))
+            .filter(|(a, b)| !self.check_indexed(&text[*a..*b], &user))
             .map(|(a, b)| Misspelling { start: a, end: b, word: text[a..b].to_string() })
             .collect()
     }
@@ -613,6 +614,18 @@ fn lower_nfc(w: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(w.to_lowercase().nfc().collect())
     }
+}
+
+/// `user` with its words also in the form a check looks up ([`lower_nfc`]). User words arrive
+/// lowercased but in whatever normalisation form they were typed or pasted in: composed,
+/// decomposed, or mixed. A set of ASCII words has nothing to add and is borrowed as it is (a
+/// word equivalent to an ASCII one, e.g. with U+212A KELVIN SIGN for `k`, is not ASCII).
+fn user_index(user: &HashSet<String>) -> Cow<'_, HashSet<String>> {
+    if user.iter().all(|u| u.is_ascii()) {
+        return Cow::Borrowed(user);
+    }
+    let composed = user.iter().filter(|u| !u.is_ascii()).map(|u| lower_nfc(u).into_owned());
+    Cow::Owned(user.iter().cloned().chain(composed).collect())
 }
 
 /// `w` (already normalized) without a possessive ending and outer apostrophes: the form a check looks up.
@@ -863,7 +876,11 @@ mod tests {
             let user: HashSet<String> = [stored.to_string()].into();
             assert!(Dictionary::from_list("").check("résumé", &user), "{stored:?}");
             assert!(Dictionary::from_list("").check("re\u{301}sume\u{301}", &user), "{stored:?}");
+            assert!(Dictionary::from_list("").misspellings("résumé RE\u{301}SUMÉ", &user).is_empty(), "{stored:?}");
         }
+        // Words that are all ASCII need no second form: the set is used as it is.
+        let ascii: HashSet<String> = ["photocraft".to_string()].into();
+        assert!(matches!(user_index(&ascii), Cow::Borrowed(_)));
         // Multi-stage composition: Vietnamese ế is e + circumflex + acute.
         let v = Dictionary::from_list("tiếng\n");
         assert!(v.check("tie\u{302}\u{301}ng", &none()));

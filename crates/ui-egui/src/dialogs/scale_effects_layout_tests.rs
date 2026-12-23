@@ -33,6 +33,7 @@ fn dialog(command: &str) -> AppHarness {
 
 /// Shows the open dialog through the app's dialog runner.
 fn open_dialog(mut app: Box<PhotocraftApp>, command: &str) -> (AppHarness, DialogId) {
+    app.use_en_us_number_region_in_raw_ui();
     let id = super::filter_dialog::open(&mut app, command).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())

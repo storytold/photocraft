@@ -39,9 +39,12 @@ pub struct SliceUi {
     /// one that began the gesture: a preview never applies to another document (#23875 review).
     #[serde(skip)]
     pub preview: Option<(photocraft_doc::DocId, usize, DocRect)>,
-    /// The primary press owns the gesture until release, even if Ctrl or Command changes.
+    /// The primary press owns the gesture until its release is handled, even if Ctrl or Command changes.
     #[serde(skip)]
     pub press_command: Option<bool>,
+    /// The first pass that saw that press's button up.
+    #[serde(skip)]
+    pub press_up: Option<u64>,
     /// The open Slice Options dialog and the slice it is for.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget)>,
@@ -173,16 +176,28 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 // ---------- the tool ----------
 
 /// Ctrl (Command on macOS) swaps just the canvas tools. Keep the overlay's picks and the
-/// tool's cursor and presses in the same mode through the release pass.
+/// tool's cursor and presses in the same mode through the pass after the button came up: a button
+/// that comes up in the pass that starts the drag reports its release in the next one. Only for
+/// the canvas that takes the gestures: another view's pointer must not end its press.
 fn canvas_mode(app: &mut PhotocraftApp, ctx: &egui::Context) -> SliceMode {
     let frame = craft::ui::runtime::pointer::frame(ctx);
-    let command = &mut app.ui.slices.press_command;
+    let slices = &mut app.ui.slices;
     if frame.press.is_some_and(|press| press.button == PointerButton::Primary) {
-        *command = Some(frame.press_mods.unwrap_or(frame.mods).cmd);
-    } else if !frame.buttons.contains(Buttons::PRIMARY) && frame.release != Some(PointerButton::Primary) {
-        *command = None;
+        slices.press_command = Some(frame.press_mods.unwrap_or(frame.mods).cmd);
+        slices.press_up = None;
+    } else if slices.press_command.is_some() && !frame.buttons.contains(Buttons::PRIMARY) {
+        let pass = ctx.cumulative_pass_nr();
+        let up = *slices.press_up.get_or_insert(pass);
+        if pass.wrapping_sub(up) > 1 {
+            slices.press_command = None;
+            slices.press_up = None;
+        } else {
+            // The keys held now decide again once the gesture is over.
+            ctx.request_repaint();
+        }
     }
-    if (app.ui.tool == Tool::SliceSelect) != command.unwrap_or(frame.mods.cmd) { SliceMode::Select } else { SliceMode::Slice }
+    let command = slices.press_command.unwrap_or(frame.mods.cmd);
+    if (app.ui.tool == Tool::SliceSelect) != command { SliceMode::Select } else { SliceMode::Slice }
 }
 
 /// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
@@ -229,14 +244,14 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let own = app.session.active_index() == Some(idx);
     let tool = app.ui.tool;
     let tool_on = own && is_slice_tool(tool);
-    let pick = tool_on && canvas_mode(app, ui.ctx()) == SliceMode::Select;
+    let pick = tool_on && interactive && canvas_mode(app, ui.ctx()) == SliceMode::Select;
     let has_slices = !doc.slices.is_empty();
     let items = items_of(&doc, app.ui.slices.preview.filter(|(doc_id, _, _)| own && *doc_id == id).map(|(_, n, rect)| (n, rect)));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(interactive && pick)
+        .pick(pick)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)

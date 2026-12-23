@@ -974,6 +974,7 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
     }
     if !has_sel && !cut {
         // No selection: Layer via Copy duplicates the whole layer (Photoshop).
+        let mut shift = (0, 0);
         let nid = s.edit("Layer Via Copy", |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
@@ -983,10 +984,11 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
             // A lone copy joins its original's link group, as in the reference application (#11217).
             crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
             // An artboard's copy goes beside it, as Duplicate Layer's does (#11347).
-            crate::artboard_cmds::place_copy(doc, nid)?;
+            shift = crate::artboard_cmds::place_copy(doc, nid)?;
             *active = Some(nid);
             Ok(nid)
         })?;
+        crate::artboard_cmds::follow_shift(s, shift);
         return Ok(json!({"layer": nid.0}));
     }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;

@@ -136,3 +136,21 @@ fn unsaved_documents_with_a_dot_or_a_slash_in_the_name_export_to_different_files
         assert_eq!(a.parent(), Some(Path::new("/home/test/Documents-assets")), "{a:?} stays in the assets folder");
     }
 }
+
+/// `dir` names the file as the assets folder does: an unsaved document's whole name, cleaned, so
+/// "v1.6" does not replace "v1.5", and a saved one's file name without its extension.
+#[test]
+fn a_dir_export_keeps_an_unsaved_documents_dotted_name() {
+    let dir = scratch("dotted");
+    for name in ["Poster v1.5", "Poster v1.6", "a/b"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 6, "name": name})).unwrap();
+        s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png"})).unwrap();
+        s.execute("file.export.quickExport", json!({"dir": dir.to_string_lossy()})).unwrap();
+    }
+    let mut s = session(&dir.join("photo.v2.psd"), "ask", "png");
+    s.execute("file.export.quickExport", json!({"dir": dir.to_string_lossy()})).unwrap();
+    for file in ["Poster v1.5.png", "Poster v1.6.png", "a_b.png", "photo.v2.png"] {
+        assert!(dir.join(file).is_file(), "{file}");
+    }
+}

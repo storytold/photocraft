@@ -1165,6 +1165,18 @@ fn windows_cf_dib_alpha_only_read_skips_payloads_that_cannot_carry_transparency(
     assert_eq!(image_from_cf_dib_if(&v3, true), Some((1, 1, vec![255, 0, 0, 128])));
     v3[52..56].copy_from_slice(&[0; 4]);
     assert_eq!(image_from_cf_dib_if(&v3, true), None);
+
+    // And a 16-bit one: 4 bits a channel, a half-transparent red pixel and the row padding.
+    let mut argb4 = v3[..56].to_vec();
+    argb4[14..16].copy_from_slice(&16u16.to_le_bytes());
+    for (at, mask) in [(40, 0x0f00u32), (44, 0x00f0), (48, 0x000f), (52, 0xf000)] {
+        argb4[at..at + 4].copy_from_slice(&mask.to_le_bytes());
+    }
+    argb4.extend_from_slice(&[0x00, 0x8f, 0, 0]);
+    let (_, _, rgba) = image_from_cf_dib_if(&argb4, true).expect("a 16-bit payload with an alpha mask is decoded");
+    assert!(rgba[0] == 255 && (1..255).contains(&rgba[3]), "{rgba:?}");
+    argb4[52..56].copy_from_slice(&[0; 4]);
+    assert_eq!(image_from_cf_dib_if(&argb4, true), None);
 }
 
 #[test]

@@ -303,7 +303,12 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if replace {
             // The settings stand alone, so they must read as this filter's: a key left out takes its
             // default, a wrong type or out-of-range value is refused before the filter is changed.
-            validate_replacement(CMD, &f.command, &f.params, edited_params.as_ref().unwrap_or(&new), mode)?;
+            let settings = edited_params.as_ref().unwrap_or(&new);
+            // The check reads a Color Lookup's `file`, so the settings are authorized before it.
+            if let Some(gate) = authorize {
+                gate(&f.command, settings)?;
+            }
+            validate_replacement(CMD, &f.command, &f.params, settings, mode)?;
         }
         if let Some(params) = edited_params {
             f.params = params;
@@ -353,7 +358,10 @@ fn validate_replacement(cmd: &str, command: &str, old: &Value, new: &Value, mode
                 crate::filters::validate_params(command, new)?;
                 crate::adjust_cmds::validate_replace_color_smart(new)
             }
-            _ => crate::adjust_params::from_params(kind, new, None, mode).map(drop),
+            _ => {
+                let new = crate::adjust_cmds::with_stored_lookup_file(kind, new)?;
+                crate::adjust_params::from_params(kind, &new, None, mode).map(drop)
+            }
         };
     }
     // The same range and type checks a fresh run of the filter gets: `params_for` defaults or clamps

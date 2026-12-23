@@ -995,22 +995,25 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 // ---------- commands ----------
 
+/// `p` of adjustment `kind` as its smart filter renders it: a Color Lookup's `file` is a path stored
+/// in the document, followed only as `doc_path` allows. Other params stay as they are.
+pub(crate) fn with_stored_lookup_file<'a>(kind: &str, p: &'a Value) -> Result<std::borrow::Cow<'a, Value>> {
+    let Some(file) = p.get("file").and_then(Value::as_str).filter(|f| kind == "colorLookup" && !f.is_empty()) else {
+        return Ok(std::borrow::Cow::Borrowed(p));
+    };
+    let path = crate::doc_path::resolve(file).map_err(|why| crate::doc_path::refusal("Color Lookup file", file, why))?;
+    let path = path.to_str().ok_or_else(|| bad("colorLookup", format!("can't read {file}")))?;
+    let mut q = p.clone();
+    q["file"] = json!(path);
+    Ok(std::borrow::Cow::Owned(q))
+}
+
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
 pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
-    // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
-    // as `doc_path` allows, else the filter can't run (like a missing file).
-    let resolved;
-    let p = match p.get("file").and_then(Value::as_str).filter(|f| kind == "colorLookup" && !f.is_empty()) {
-        Some(file) => {
-            let mut q = p.clone();
-            let Some(path) = crate::doc_path::resolve(file).ok().and_then(|p| p.to_str().map(str::to_owned)) else { return Ok(None) };
-            q["file"] = json!(path);
-            resolved = q;
-            &resolved
-        }
-        None => p,
-    };
+    // A Color Lookup filter whose stored `file` is not followed can't run, like one whose file is missing.
+    let Ok(p) = with_stored_lookup_file(kind, p) else { return Ok(None) };
+    let p: &Value = &p;
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };

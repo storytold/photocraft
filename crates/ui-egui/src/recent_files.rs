@@ -18,6 +18,15 @@ pub(crate) struct Runtime {
     next_check: Option<Instant>,
     /// Filesystem each recent file was on when a sweep in this session last found it.
     volumes: Volumes,
+    /// A file was opened or saved since the running sweep began: what it found missing may be back.
+    outdated: bool,
+}
+
+impl Runtime {
+    /// A recent file was opened or saved, which leaves the list as it was when the file is its first entry already.
+    pub(crate) fn note_pushed(&mut self) {
+        self.outdated = true;
+    }
 }
 
 /// One background check of the recent list.
@@ -70,8 +79,9 @@ fn sweep(paths: &[String], known: &Volumes) -> Sweep {
                 // Permission and transient I/O errors do not prove a file was deleted. NotFound
                 // proves it only when the file's volume is still there. A parent that is gone is an
                 // unplugged drive or share; a parent on another filesystem than the one the file was
-                // last seen on is a mount-point directory exposed after unmounting.
-                let deleted = err.kind() == std::io::ErrorKind::NotFound && volume_is_present(p, recorded);
+                // last seen on is a mount-point directory exposed after unmounting. A link that is still
+                // there while its target is not may point to an offline volume.
+                let deleted = err.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(p).is_err() && volume_is_present(p, recorded);
                 if deleted {
                     missing.push(path.clone());
                 }
@@ -82,7 +92,7 @@ fn sweep(paths: &[String], known: &Volumes) -> Sweep {
 }
 
 fn apply(app: &mut PhotocraftApp, checked: &[String], missing: &[String]) {
-    if *app.ui.recent_files != checked {
+    if app.prefs_rt.recent_files.outdated || *app.ui.recent_files != checked {
         return;
     }
     for path in missing {
@@ -119,6 +129,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     ctx.request_repaint_after(Duration::from_secs(30));
+    rt.outdated = false;
     let paths = rt.checked.clone();
     let known = rt.volumes.clone();
     let (tx, rx) = mpsc::channel();
@@ -191,6 +202,46 @@ mod tests {
         let before = (*app.ui.recent_files).clone();
         apply(&mut app, &checked, &checked);
         assert_eq!(*app.ui.recent_files, before);
+    }
+
+    /// Saving the first entry again leaves the list as it was, so the list alone cannot tell the check is old.
+    #[test]
+    fn a_file_saved_during_a_check_stays_listed() {
+        let dir = temp_dir("saved");
+        let kept = dir.join("kept.png");
+        std::fs::write(&kept, b"present").unwrap();
+        let saved = dir.join("saved.psd").to_string_lossy().to_string();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent(&saved);
+        tick(&mut app, &egui::Context::default());
+        let (checked, rx) = app.prefs_rt.recent_files.pending.take().unwrap();
+        let result = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(result.missing, vec![saved.clone()]);
+        app.push_recent(&saved);
+        finish(&mut app, &checked, result);
+        assert_eq!(*app.ui.recent_files, vec![saved]);
+        // The next check starts after the save, so what it finds missing goes.
+        sweep_now(&mut app);
+        assert!(app.ui.recent_files.is_empty());
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_offline_target_is_kept() {
+        let dir = temp_dir("link");
+        let link = dir.join("link.psd");
+        std::os::unix::fs::symlink(dir.join("offline").join("target.psd"), &link).unwrap();
+        let path = link.to_string_lossy().to_string();
+        assert!(sweep(std::slice::from_ref(&path), &Volumes::new()).missing.is_empty(), "the link is still there");
+        // Something else in the folder, so the folder counts as a real one once the link is gone.
+        let kept = dir.join("kept.png");
+        std::fs::write(&kept, b"present").unwrap();
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(sweep(std::slice::from_ref(&path), &Volumes::new()).missing, vec![path]);
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -39,6 +39,21 @@ fn parameter_edits_reject_outside_images_and_luts_without_changing_the_document(
     }
 }
 
+/// Replacing a filter's settings checks them by reading the LUT they name: an outside path is
+/// refused before that read. A missing file shows it, since reading it fails with another error.
+#[test]
+fn replacing_parameters_refuses_an_outside_lut_before_it_is_read() {
+    let f = Fixture::new();
+    let (mut h, layer) = f.setup(true);
+    let doc = h.session.active().unwrap().doc.clone();
+    for name in ["missing.cube", "white.cube"] {
+        let edit = json!({"layer": layer.0, "params": path_params(true, &f.outside(name)), "replace": true});
+        assert_denied(h.session.execute("layer.smartFilter.setParams", edit.clone()));
+        assert_denied(h.handle("engine.execute", json!({"command": "layer.smartFilter.setParams", "params": edit})));
+        assert!(Arc::ptr_eq(&doc, &h.session.active().unwrap().doc));
+    }
+}
+
 #[test]
 fn action_playback_cannot_hide_a_smart_filter_path_edit() {
     let f = Fixture::new();

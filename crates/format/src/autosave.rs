@@ -129,6 +129,8 @@ impl Drop for SignalOnDrop {
 #[must_use = "dropping it detaches the cleanup; `join` waits for it"]
 pub struct Cleanup {
     state: CleanupState,
+    /// Read by [`RecoveryStore`] only, which the web build does not have.
+    #[cfg(not(target_arch = "wasm32"))]
     completion: Arc<Completion>,
 }
 
@@ -315,12 +317,20 @@ impl Autosaver {
             let _signal = SignalOnDrop(completion2);
             finish_discard(&earlier2, &worker2, &dir2, &key2)
         }) {
-            Ok(h) => Cleanup { state: CleanupState::Running(h), completion },
+            Ok(h) => Cleanup {
+                state: CleanupState::Running(h),
+                #[cfg(not(target_arch = "wasm32"))]
+                completion,
+            },
             // No thread to do it on: wait here, as `discard` does.
             Err(_) => {
                 let r = finish_discard(&earlier, &worker, &dir, &key);
                 completion.mark_done();
-                Cleanup { state: CleanupState::Done(r), completion }
+                Cleanup {
+                    state: CleanupState::Done(r),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    completion,
+                }
             }
         }
     }
@@ -639,6 +649,9 @@ pub struct RecoveryStore {
     /// [`wait_for_cleanups`](Self::wait_for_cleanups), [`flush`](Self::flush), store drop, and a
     /// retry after worker-spawn failure all remain ordered after them.
     cleaning: HashMap<String, Vec<Cleanup>>,
+    /// The documents whose entries `cleaning` holds, with the entry's key: a [`discard`](Self::discard)
+    /// of one of them waits for the removal under way.
+    closed: Vec<(u64, String)>,
     /// A failed background removal that [`flush`](Self::flush) waited for, kept until the next
     /// `discard_deferred` or `wait_for_cleanups` reports it.
     kept_failure: Option<FormatError>,
@@ -662,7 +675,16 @@ impl RecoveryStore {
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), cleaning: HashMap::new(), kept_failure: None, committed_metadata }
+        RecoveryStore {
+            dir,
+            session,
+            savers: HashMap::new(),
+            adopted: HashMap::new(),
+            cleaning: HashMap::new(),
+            closed: Vec::new(),
+            kept_failure: None,
+            committed_metadata,
+        }
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
@@ -763,9 +785,16 @@ impl RecoveryStore {
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
         let saver = self.savers.remove(&doc_id);
         let adopted_key = self.adopted.remove(&doc_id);
+        let mut keys: Vec<String> = saver.as_ref().map(|s| s.key.clone()).into_iter().chain(adopted_key.clone()).collect();
+        self.closed.retain(|(id, key)| {
+            if *id == doc_id {
+                keys.push(key.clone());
+            }
+            *id != doc_id
+        });
         let mut clean = Ok(());
-        for key in [saver.as_ref().map(|s| s.key.as_str()), adopted_key.as_deref()].into_iter().flatten() {
-            if let Some(cs) = self.cleaning.remove(key) {
+        for key in keys {
+            if let Some(cs) = self.cleaning.remove(&key) {
                 clean = clean.and(cs.into_iter().map(Cleanup::join).fold(Ok(()), Result::and));
             }
         }
@@ -797,11 +826,15 @@ impl RecoveryStore {
             (Some(key), Some((own, _))) if key == own => Ok(()),
             // A removal of this entry is already running and ends with removing it, after the
             // last write of its writer; removing here could race that writer's recreation of it.
-            (Some(key), _) if self.cleaning.get(key).is_some_and(|cs| !cs.is_empty()) => Ok(()),
+            (Some(key), _) if self.cleaning.get(key).is_some_and(|cs| !cs.is_empty()) => {
+                self.closed.push((doc_id, key.clone()));
+                Ok(())
+            }
             (Some(key), _) => remove_entry(&self.dir, key),
             (None, _) => Ok(()),
         };
         if let Some((key, cleanup)) = own_key {
+            self.closed.push((doc_id, key.clone()));
             self.cleaning.entry(key).or_default().push(cleanup);
         }
         // The removal asked for here comes first; an earlier failure is kept for the next call.
@@ -818,6 +851,7 @@ impl RecoveryStore {
     /// the first failure is returned.
     pub fn wait_for_cleanups(&mut self) -> Result<()> {
         let kept = self.kept_failure.take().map_or(Ok(()), Err);
+        self.closed.clear();
         let joined = self.cleaning.drain().flat_map(|(_, cs)| cs).map(Cleanup::join).fold(Ok(()), Result::and);
         kept.and(joined)
     }
@@ -838,6 +872,7 @@ impl RecoveryStore {
             *cs = pending;
             !cs.is_empty()
         });
+        self.closed.retain(|(_, key)| self.cleaning.contains_key(key));
         kept.and(done.into_iter().map(Cleanup::join).fold(Ok(()), Result::and))
     }
 }
@@ -1286,6 +1321,35 @@ mod tests {
         assert!(list_recovery(&dir).is_empty(), "the obsolete entry is removed once the write is done");
         assert!(!dir.join("doc-slow.pcraft").exists() && !dir.join("doc-slow.json").exists());
         drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `discard` of a document whose removal runs in the background already waits for that removal: when it returns,
+    /// the entry is gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discarding_a_document_again_waits_for_its_background_removal() {
+        let dir = scratch_dir("again");
+        let gate = Gate::new();
+        let mut store = RecoveryStore::new(&dir);
+        let saver = Autosaver::with_writer(&dir, "doc-again", Vec::new(), gate.writer());
+        saver.request(snapshot(), 1, None, SaveOptions::default());
+        store.savers.insert(1, saver);
+        gate.wait_started(1);
+        let mut store = discard_off_thread(&gate, store, 1);
+
+        let (tx, rx) = mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            let r = store.discard(1);
+            let _ = tx.send(r.is_ok());
+            store
+        });
+        let early = rx.recv_timeout(std::time::Duration::from_millis(50));
+        gate.release();
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout), "discard returned while the removal was still running");
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(true));
+        assert!(list_recovery(&dir).is_empty() && !dir.join("doc-again.pcraft").exists());
+        drop(closer.join().unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
