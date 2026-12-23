@@ -466,7 +466,9 @@ pub fn check_locks(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<
     let mut copy = doc.clone();
     crate::extra_cmds::background_to_layer(&mut copy, id);
     let locks = copy.effective_locks(id);
-    if locks.all || locks.position || (is_color(p) && locks.pixels) {
+    let color = is_color(p);
+    let linked_mask = doc.layer(id).and_then(|layer| layer.mask.as_ref()).is_some_and(|mask| mask.linked);
+    if locks.all || (locks.position && (color || linked_mask)) || (color && locks.pixels) {
         return Err(bad("the target layer is locked"));
     }
     Ok(())

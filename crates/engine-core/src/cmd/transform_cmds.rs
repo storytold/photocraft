@@ -102,10 +102,12 @@ pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Res
     if !layer.visible {
         return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
     }
-    // The pixel mask and smart object respect position locks. A vector mask keeps its
-    // path workflow, and a missing mask reports the command's own error.
-    let checks_position_lock = p["target"] != "vectorMask" && lone_target(&st.doc, Some(layer.id), &p).is_ok();
-    if checks_position_lock && locked_for_transform(&st.doc, layer.id) {
+    let locked = if p["target"] == "mask" {
+        lone_target(&st.doc, Some(layer.id), &p).is_ok() && crate::channel_transform::check_locks(&st.doc, Some(layer.id), &p).is_err()
+    } else {
+        p["target"] != "vectorMask" && locked_for_transform(&st.doc, layer.id)
+    };
+    if locked {
         return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
     }
     Ok(())
@@ -190,7 +192,43 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
 /// frame) for what was not measured: several lines, vertical, warped, rotated or skewed type, and
 /// a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
-    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    rounded_point_box(point_type_box(doc, layer)?)
+}
+
+/// What Move can reuse across repaints. Only a measured text box is independent
+/// of the layer's current rendered pixels.
+#[derive(Clone, Copy)]
+pub enum PointTypeFrame {
+    Measured(Rect),
+    Ink,
+}
+
+/// Defer while the font scan or a render owns the engine. For unsupported
+/// layouts remember to read the ink bounds, even when the ink is still empty.
+pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<PointTypeFrame> {
+    let Some(t) = plain_point_type(layer) else { return Some(PointTypeFrame::Ink) };
+    let mut engine = match photocraft_text::try_shared()?.try_lock() {
+        Ok(engine) => engine,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let layout = point_layout_for_policy(&mut engine, t, doc.resolution_dpi, glyph_protection)?;
+    drop(engine);
+    Some(measured_point_box(t, layout).and_then(rounded_point_box).map_or(PointTypeFrame::Ink, PointTypeFrame::Measured))
+}
+
+// At startup the font scan can finish before the preference worker runs.
+// Check under the layout lock so the measurement matches the caller's cache key.
+fn point_layout_for_policy(
+    engine: &mut photocraft_text::TextEngine,
+    text: &photocraft_doc::TextLayer,
+    dpi: f32,
+    glyph_protection: bool,
+) -> Option<photocraft_text::TextLayout> {
+    (engine.fonts.missing_glyph_protection() == glyph_protection).then(|| engine.layout(text, dpi))
+}
+
+fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
     // Tiny type still gets a box a pixel wide and high.
     let (left, top) = (x0.round(), y0.round());
     let r = [left, top, x1.round().max(left + 1.0), y1.round().max(top + 1.0)];
@@ -203,8 +241,14 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
 
 /// [`point_type_frame`] before it is rounded to whole pixels: `[x0, y0, x1, y1]`.
 fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
+    let t = plain_point_type(layer)?;
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    measured_point_box(t, layout)
+}
+
+fn plain_point_type(layer: &Layer) -> Option<&photocraft_doc::TextLayer> {
     let LayerContent::Text(t) = &layer.content else { return None };
-    let [a, b, c, d, e, f] = t.transform.m;
+    let [a, b, c, d, _, _] = t.transform.m;
     let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
     let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
     let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
@@ -212,10 +256,11 @@ fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
         && t.warp.is_none()
         && layer.frame.is_none()
         && (upright || quarter_turn);
-    if !plain || t.text.is_empty() {
-        return None;
-    }
-    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    (plain && !t.text.is_empty()).then_some(t)
+}
+
+fn measured_point_box(t: &photocraft_doc::TextLayer, layout: photocraft_text::TextLayout) -> Option<[f64; 4]> {
+    let [a, b, c, d, e, f] = t.transform.m;
     let [x0, y0, x1, y1] = layout.type_box()?.map(f64::from);
     // Two opposite corners fix the box: the matrix keeps its sides on the axes.
     let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
@@ -459,7 +504,7 @@ fn covered_value(under: f32, over: f32, coverage: f32) -> f32 {
 }
 
 /// The surface Free Transform moves by itself when the params target one (`"target"`): an
-/// layer mask, an alpha channel or the Quick Mask. Explicit mask targeting isolates even a
+/// raster layer mask, an alpha channel or the Quick Mask. Explicit mask targeting isolates even a
 /// linked mask; an ordinary layer transform still carries its linked masks.
 pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
     use crate::channel_cmds::Target;
@@ -486,21 +531,18 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
     Ok(surface)
 }
 
-/// [`lone_target`], mutably.
-pub fn lone_target_mut<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Value) -> Result<Option<&'a mut Surface>> {
-    if lone_target(doc, layer, p)?.is_none() {
-        return Ok(None);
-    }
-    crate::channel_cmds::target_surface(doc, layer, p).map(|(s, _)| Some(s))
-}
-
 /// The frame Free Transform starts from on a lone target: its painted content (the whole canvas
-/// when nothing is painted), within the selection.
+/// when nothing is painted), within the selection. A selection over nothing but default-valued pixels
+/// still moves them, so it frames what it selects of the canvas.
 pub fn target_bounds(doc: &Document, surf: &Surface) -> Rect {
     let content = surf.content_bounds();
     let content = if content.is_empty() { doc.bounds() } else { content };
     match &doc.selection {
-        Some(sel) => content.intersect(&sel.content_bounds()),
+        Some(sel) => {
+            let selected = sel.content_bounds();
+            let painted = content.intersect(&selected);
+            if painted.is_empty() { doc.bounds().intersect(&selected) } else { painted }
+        }
         None => content,
     }
 }
@@ -517,8 +559,8 @@ pub(crate) fn group_locks(doc: &Document, id: LayerId) -> Locks {
 }
 
 /// The locks a transform of `l` meets: its own and `group`'s (those it inherits). The Background's
-/// position lock doesn't count: Photoshop turns it into a normal layer first.
-fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
+/// position lock doesn't count: it becomes a normal layer first, or only its selected pixels move.
+pub(crate) fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
     let mut own = l.locks;
     if background {
         own.position = false;
@@ -527,16 +569,34 @@ fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
     own.union(group)
 }
 
+/// Do `locks` stop a transform or warp of `l`? Lock all always does. A pixel layer that a selection limits
+/// (`selected`) keeps its place and gets its pixels changed, so there Lock image pixels stops it and Lock
+/// position doesn't; everything else moves whole, so Lock position does (#28136, measured). A selection on a
+/// fill or adjustment layer wasn't measured and counts as moving whole. A linked vector mask has no selected
+/// part: its path moves whole whatever is selected, so a layer that has one doesn't keep its place and Lock
+/// position stops it as well (a pixel layer with one is stopped by either lock).
+pub(crate) fn locks_refuse(locks: Locks, l: &Layer, selected: bool) -> bool {
+    let part = selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l);
+    let path_moves = l.vector_mask.as_ref().is_some_and(|vm| vm.linked);
+    locks.all || (part && locks.pixels) || ((!part || path_moves) && locks.position)
+}
+
 /// Would a transform of the layer `id` be refused because it, a group around it, or (for a group)
-/// a layer inside it is locked in place? The same rule [`transform_layer`] applies at commit, so
-/// Free Transform can refuse before its box opens, as Photoshop does.
+/// a layer inside it is locked ([`locks_refuse`])? The same rule [`transform_layer`] applies at commit,
+/// so Free Transform can refuse before its box opens, as Photoshop does.
 pub fn locked_for_transform(doc: &Document, id: LayerId) -> bool {
+    locked_moving(doc, id, doc.selection.is_some())
+}
+
+/// [`locked_for_transform`], where `selected` says whether a selection limits the layer itself.
+fn locked_moving(doc: &Document, id: LayerId, selected: bool) -> bool {
     let Some(l) = doc.layer(id) else { return false };
     // An explicit stack rather than recursion: documents can nest deeply.
     let mut stack = vec![(l, group_locks(doc, id), doc.is_background(id))];
     while let Some((l, group, background)) = stack.pop() {
         let locks = transform_locks(l, group, background);
-        if locks.position || locks.all {
+        // What is inside a group moves whole: only the layer itself is limited by the selection.
+        if locks_refuse(locks, l, selected && l.id == id) {
             return true;
         }
         if let LayerContent::Group(g) = &l.content {
@@ -762,13 +822,13 @@ fn check_output_budget_with_limit(w: u64, ht: u64, what: &str, format: PixelForm
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(lift: Option<Lift<'_>>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
     // An explicit stack rather than recursion: documents can nest deeply.
-    let mut stack = vec![(l, doc_sel)];
-    while let Some((l, sel)) = stack.pop() {
+    let mut stack = vec![(l, lift)];
+    while let Some((l, lift)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
             LayerContent::Text(t) => {
@@ -798,10 +858,10 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
             }
             _ => {
                 if let Some(surf) = l.surface() {
-                    // With a selection only the lifted pixels are warped (`split_selected`), unless
+                    // With a selection only the lifted pixels are warped (`Lift::split`), unless
                     // the layer moves whole (a generative layer).
-                    let src = match sel.filter(|_| !moves_whole(l)) {
-                        Some(sel) => surf.content_bounds().intersect(&sel.content_bounds()),
+                    let src = match lift.filter(|_| !moves_whole(l)) {
+                        Some(lift) => lift.area(surf),
                         None => surf.content_bounds(),
                     };
                     check_budget(src, h, &format!("layer \"{}\"", l.name), surf.format())?;
@@ -816,8 +876,8 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
             && m.linked
         {
             // With a selection only its region of the mask moves (`warp_gray_selected`).
-            let src = match sel.filter(|_| !moves_whole(l)) {
-                Some(sel) => sel.content_bounds(),
+            let src = match lift.filter(|_| !moves_whole(l)) {
+                Some(lift) => lift.sel.content_bounds(),
                 None => m.surface.content_bounds(),
             };
             check_budget(src, h, "layer mask", m.surface.format())?;
@@ -851,8 +911,9 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h, None)?;
-    apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
+    let lift = doc_sel.map(Lift::of);
+    check_layer_budget(lift, l, h, None)?;
+    apply_transform(lift, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
 /// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
@@ -882,7 +943,7 @@ impl LayerInterpolation {
 }
 
 fn apply_transform(
-    doc_sel: Option<&Surface>,
+    lift: Option<Lift<'_>>,
     group: Locks,
     l: &mut Layer,
     h: &Homography,
@@ -891,8 +952,8 @@ fn apply_transform(
     ctl: &Interrupt,
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
-    let locks = transform_locks(l, group, false);
-    if locks.position || locks.all {
+    let locks = transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
+    if locks_refuse(locks, l, lift.is_some()) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     if h.is_identity() {
@@ -905,7 +966,7 @@ fn apply_transform(
     }
     // With a selection only the selected pixels move, and so only the same region of a linked
     // mask (#205). Groups, type, shapes, smart objects and generative layers move whole.
-    let mask_sel = doc_sel.filter(|_| !moves_whole(l));
+    let lift = lift.filter(|_| !moves_whole(l));
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model (as `transform_layer_geometry` does).
     l.fill_cache = None;
@@ -977,12 +1038,12 @@ fn apply_transform(
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
                 let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-                // `mask_sel`: the selection, unless the layer moves whole (a generative layer).
-                *surf = match mask_sel {
+                // `lift`: the selection, unless the layer moves whole (a generative layer).
+                *surf = match lift {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
-                    Some(sel) => {
-                        let (lifted, mut rest) = split_selected(surf, sel)?;
+                    Some(lift) => {
+                        let (lifted, mut rest) = lift.split(surf)?;
                         let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?;
                         composite_over(&mut rest, &moved);
                         rest.prune();
@@ -996,8 +1057,8 @@ fn apply_transform(
     if let Some(m) = l.mask.as_mut()
         && m.linked
     {
-        m.surface = match mask_sel {
-            Some(sel) => warp_gray_selected_with(&m.surface, sel, h, interp.pixels, ctl)?,
+        m.surface = match lift {
+            Some(lift) => warp_gray_selected_with(&m.surface, lift.sel, h, interp.pixels, ctl)?,
             None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas, ctl)?,
         };
     }
@@ -1024,13 +1085,81 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
     .ok_or(EngineError::Cancelled)
 }
 
+/// The selected pixels a transform or warp moves out of a pixel layer.
+#[derive(Clone, Copy)]
+pub(crate) struct Lift<'a> {
+    pub(crate) sel: &'a Surface,
+    /// What the area left behind takes on the Background ([`Vacated::of`]); elsewhere it is transparent.
+    pub(crate) fill: Option<Vacated>,
+}
+
+impl<'a> Lift<'a> {
+    pub(crate) fn of(sel: &'a Surface) -> Self {
+        Self { sel, fill: None }
+    }
+
+    /// Where the pixels [`Lift::split`] takes out of `surf` can lie.
+    fn area(&self, surf: &Surface) -> Rect {
+        match self.fill {
+            Some(fill) => fill.area(surf, self.sel),
+            None => surf.content_bounds().intersect(&self.sel.content_bounds()),
+        }
+    }
+
+    /// The layer split by this selection ([`split_selected`], [`Vacated::split`]).
+    pub(crate) fn split(&self, surf: &Surface) -> Result<(Surface, Surface)> {
+        match self.fill {
+            Some(fill) => fill.split(surf, self.sel),
+            None => split_selected(surf, self.sel),
+        }
+    }
+}
+
+/// The background colour that a transform or warp of a selected part of the Background leaves behind. The
+/// Background can't hold transparency and stays the Background, as when the Move tool cuts it (#28099).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vacated {
+    color: [f32; 4],
+    canvas: Rect,
+}
+
+impl Vacated {
+    /// `None` for any layer but the Background, and without a selection: the whole Background becomes a
+    /// normal layer first.
+    pub fn of(doc: &Document, id: LayerId, background: [f32; 4]) -> Option<Self> {
+        let part = doc.selection.is_some() && doc.is_background(id) && doc.layer(id).is_some_and(|l| !moves_whole(l));
+        part.then_some(Self { color: [background[0], background[1], background[2], 1.0], canvas: doc.bounds() })
+    }
+
+    /// The selected part of the Background. Without an alpha channel, black pixels are the surface's default and
+    /// not in its content bounds, but they show and move: the whole canvas counts.
+    fn area(&self, surf: &Surface, sel: &Surface) -> Rect {
+        sel.content_bounds().intersect(&self.canvas.union(&surf.content_bounds()))
+    }
+
+    /// [`split_selected`], the area the selected pixels leave filled with the colour.
+    pub fn split(&self, surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
+        let area = self.area(surf, sel);
+        let (lifted, _) = split_area(surf, sel, area)?;
+        // Over the layer's own pixels, not over what the lift left: at a soft edge the colour covers its share
+        // of an opaque pixel, which stays opaque.
+        let mut rest = surf.try_convert(lifted.format())?;
+        crate::pixels::try_fill_surface(&mut rest, area, self.color, Some(sel), false)?;
+        Ok((lifted, rest))
+    }
+}
+
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
 pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
+    split_area(surf, sel, surf.content_bounds())
+}
+
+/// [`split_selected`] for the pixels of `src`; the others stay as they are.
+fn split_area(surf: &Surface, sel: &Surface, src: Rect) -> Result<(Surface, Surface)> {
     let fmt = surf.format();
     let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
     let mut lifted = Surface::new(with_alpha);
     let mut rest = surf.try_convert(with_alpha)?;
-    let src = surf.content_bounds();
     if src.is_empty() {
         return Ok((lifted, rest));
     }
@@ -1481,7 +1610,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(planes) = &planes {
                     validate_planes(doc, planes, &h)?;
                 }
-                transform_doc(doc, id, &ids, planes.as_deref(), &h, affine, (interp, default), ctl)
+                transform_doc(doc, id, &ids, planes.as_deref(), &h, affine, (interp, default), background, ctl)
             })
         },
         move |()| json!({"rect": rect, "layers": layers}),
@@ -1552,6 +1681,7 @@ fn transform_doc(
     h: &Homography,
     affine: Option<Affine>,
     (requested, default): (Option<Interp>, Interp),
+    background: [f32; 4],
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, requested, default);
@@ -1600,19 +1730,24 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h, redraw)?;
+        let fill = Vacated::of(doc, id, background);
+        check_layer_budget(layer_sel(l).map(|sel| Lift { sel, fill }), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
-        // Photoshop turns the Background into a normal layer before transforming it.
-        crate::extra_cmds::background_to_layer(doc, id);
+        // The whole Background becomes a normal layer before it transforms; a selected part of it moves
+        // over the background colour and leaves it the Background.
+        let fill = Vacated::of(doc, id, background);
+        if fill.is_none() {
+            crate::extra_cmds::background_to_layer(doc, id);
+        }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let doc_sel = layer_sel(l);
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
-        apply_transform(doc_sel, group, l, h, affine, sampling, ctl)?;
+        apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, sampling, ctl)?;
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
@@ -1647,6 +1782,10 @@ pub fn specs() -> Vec<CommandSpec> {
 mod painted_bounds;
 
 #[cfg(test)]
+#[path = "transform_background_selection_tests.rs"]
+mod transform_background_selection_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1654,6 +1793,10 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_selection_lock_tests.rs"]
+mod transform_selection_lock_tests;
 
 #[cfg(test)]
 #[path = "transform_cmds/transform_interpolation_tests.rs"]

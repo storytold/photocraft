@@ -322,7 +322,7 @@ fn apply_blend_if_with<A: BufferAlloc>(layer: &Layer, before: &Buffer, out: &mut
     let nested = BLEND_IF_GROUPS.with(std::cell::Cell::get);
     let own = if let LayerContent::Adjustment(adj) = &layer.content {
         let mut result = alloc.clone(before)?;
-        cx.apply_adjustment(adj, &mut result);
+        cx.apply_layer_adjustment(layer.id, adj, &mut result);
         Some(result)
     } else if is_group && nested >= MAX_BLEND_IF_GROUP_DEPTH {
         None
@@ -581,7 +581,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         // them, each placed over the original backdrop) is added to the
         // pass-through result. Exact when the children blend Normal, close
         // otherwise (matches psd-tools clipping-mask3/4/5).
-        if has_clipped && let (Some(before), Some(iso)) = (before, render_content_with(layer, rect, cx, alloc)?) {
+        if has_clipped && let (Some(before), Some(iso)) = (before, super::ctx::isolated_haze_pass(layer.id, || render_content_with(layer, rect, cx, alloc))?) {
             let mut clipped_iso = alloc.clone(&iso)?;
             advanced::composite_clipped_with(clipped, &mut clipped_iso, cx, alloc)?;
             let mut without = alloc.clone(&before)?;
@@ -620,7 +620,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         }
         let mut adjusted = alloc.filled(rect, [0.0; 4])?;
         adjusted.px.copy_from_slice(&backdrop.px);
-        cx.apply_adjustment(adj, &mut adjusted);
+        cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
         return blend_adjusted_with(layer, clipped, adjusted, mv, backdrop, cx, alloc);
     }
 
@@ -844,7 +844,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
     }
     if let LayerContent::Adjustment(adj) = &layer.content {
         let mut adjusted = alloc.clone(base)?;
-        cx.apply_adjustment(adj, &mut adjusted);
+        cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
         let mv = mask_vals(layer, rect, cx);
         for (i, p) in base.px.iter_mut().enumerate() {
             let k = layer.opacity * layer.fill_opacity * mask_k(&mv, i);
