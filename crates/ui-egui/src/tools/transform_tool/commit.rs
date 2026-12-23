@@ -460,7 +460,7 @@ fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
-fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
 }
@@ -548,7 +548,8 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         let elsewhere = app.session.active().is_none_or(|st| st.doc.id != pv.doc.id);
         pv.committing = None;
         keep_open(app, t, Some(pv), msg.clone());
-        if failed_preview || elsewhere || switched_away(app) {
+        let kept = elsewhere && !failed_preview && crate::discard_ui::keep_refused_box(app);
+        if !kept && (failed_preview || elsewhere || switched_away(app)) {
             cancel(app);
         }
         let ctx = app.ctx().clone();
@@ -604,7 +605,7 @@ fn end_left_box(app: &mut PhotocraftApp) {
         return;
     }
     let Some(st) = app.session.active() else { return cancel(app) };
-    if waits_for_prompt(app) {
+    if waits_for_prompt(app) || crate::discard_ui::keeps_open_box(app) {
         return;
     }
 
@@ -640,7 +641,8 @@ fn end_left_box(app: &mut PhotocraftApp) {
 
 /// Another document became active while the box was open (a tab, File › New or Open, a dropped
 /// file): the box applies in its own document, as switching tools does, so a placed file stays
-/// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
+/// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would;
+/// a refused one waits when an unsaved-changes prompt switched the document.
 /// A commit still running in the background ends the session when it lands (`on_job_event`). `true` when the box was
 /// applied, or is being applied.
 fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) -> bool {
@@ -660,7 +662,7 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) -> bool {
     app.session.set_active(index);
     commit(app);
     let applied = app.ui.transform.is_none() || committing(app).is_some();
-    if !applied {
+    if !applied && !crate::discard_ui::keep_refused_box(app) {
         cancel(app);
     }
     if let Some(current) = current {
