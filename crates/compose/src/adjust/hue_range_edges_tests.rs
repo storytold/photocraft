@@ -88,6 +88,22 @@ fn a_steep_fade_is_not_taken_for_a_hard_edge() {
     assert!(at > -0.5, "{at}");
 }
 
+/// A hard edge whose inner slider sits on it jumps to less than 1 (the fade past it has begun by
+/// then), so no sample is ever fully in. The hues just inside the edge still take that weight.
+#[test]
+fn a_hard_edge_that_jumps_to_less_than_one_stays_sharp() {
+    // (bounds, a hue just inside the edge): 345/345/345/15 starts at 345.85, 315/345/345/345 ends at 345.08.
+    for (bounds, inside) in [([345.0, 345.0, 345.0, 15.0], 345.86f32), ([315.0, 345.0, 345.0, 345.0], 345.07)] {
+        let mut ranges = HueRange::defaults();
+        ranges[0] = HueRange { hue: 0.0, saturation: -100.0, lightness: 0.0, bounds };
+        let want = ranges[0].weight_8bit(inside);
+        assert!(want > 0.9 && want < 1.0, "{bounds:?}: {want}");
+        let table = hue_range_tables(&ranges, Some(SampleType::U8));
+        let at = lut(&table[1], inside / 360.0);
+        assert!((at + want).abs() < 0.01, "{bounds:?}: hue {inside} is {want} in the range but changes by {at}");
+    }
+}
+
 /// A hard-edged range can be narrower than a step of the tables and lie between two samples (a
 /// dragged handle makes one). The hues it takes in full are still changed in full.
 #[test]

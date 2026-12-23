@@ -9,9 +9,10 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 /// amounts gave -3. The sum is stored as the one saturation with that factor.
 ///
 /// At 8 bits the ranges take the reference's measured edges ([`HueRange::weight_8bit`]) and a hard
-/// edge takes in the table step it falls in, so the lookup's interpolation doesn't fade the hues
-/// just inside it: hue 15.06 is fully in 345/345/15/15 (#14744). Other depths were not measured and
-/// keep the sliders' ramp.
+/// edge takes in the table step it falls in, at the weight just inside the edge, so the lookup's
+/// interpolation doesn't fade the hues just inside it: hue 15.06 is fully in 345/345/15/15 (#14744),
+/// and 345.85 is at 0.97 in 345/345/345/15, where the inner sliders meet. Other depths were not
+/// measured and keep the sliders' ramp.
 ///
 /// At 32 bits the saturations add as amounts, as before: that depth scales a range's saturation
 /// in its own steps ([`hdr_saturation_factor`]), and no reference image shows how overlapping
@@ -23,10 +24,29 @@ pub fn hue_range_tables(ranges: &[HueRange; 6], depth: Option<SampleType>) -> [V
             return r.weight(deg);
         }
         let [a, b, c, d] = r.bounds;
-        let hard_edge = (a == b && r.weight_8bit(deg + step) == 1.0) || (c == d && r.weight_8bit(deg - step) == 1.0);
+        // A hard edge is a jump from 0 to the weight just inside it, which is 1 unless the inner
+        // sliders meet the edge (345/345/345/15 jumps to 0.97). The sample just outside it, within
+        // one step, takes that weight, so the lookup's interpolation doesn't fade the hues inside.
+        let across = |toward: f32| {
+            let (mut outside, mut inside) = (deg, deg + toward);
+            for _ in 0..24 {
+                let mid = (outside + inside) / 2.0;
+                if r.weight_8bit(mid) > 0.0 { inside = mid } else { outside = mid }
+            }
+            r.weight_8bit(inside)
+        };
+        let w = r.weight_8bit(deg);
+        if w == 0.0 {
+            if a == b && r.weight_8bit(deg + step) > 0.0 {
+                return across(step);
+            }
+            if c == d && r.weight_8bit(deg - step) > 0.0 {
+                return across(-step);
+            }
+        }
         // A range narrower than a step can lie between two samples: both take it, or it does nothing.
         let around = |middle: f32| (middle - deg + 180.0).rem_euclid(360.0) - 180.0;
-        if hard_edge || r.hard_middle_8bit().is_some_and(|m| around(m).abs() < step) { 1.0 } else { r.weight_8bit(deg) }
+        if r.hard_middle_8bit().is_some_and(|m| around(m).abs() < step) { 1.0 } else { w }
     };
     // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
     // inverse, which the compositor reads back. It depends only on the range's own setting and
