@@ -630,10 +630,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
-            ChannelTarget::Alpha(i) => {
-                v.color_hidden = vec![true; colors];
-                v.alpha_visible = (0..n).map(|c| c == i).collect();
-            }
+            ChannelTarget::Alpha(i) => v.target_alpha_alone(i, n, colors),
         }
         fix_view_now(st);
     }
