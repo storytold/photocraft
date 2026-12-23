@@ -7,7 +7,7 @@
 //! #12681's per-stroke limit and the epic's tone-curve items are not in `main` yet, so this document
 //! would not give those numbers. What is pinned is the order - held longer is strictly lighter with
 //! the toggle on, and a held pointer changes nothing after the first dab with it off - and that
-//! Burn's and Sponge's bars do not get the toggle (Burn's is #12665).
+//! the Sponge's bar does not get the toggle (Burn's is #12665, `burn_airbrush_bar_tests`).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, PointerButton, Pos2, vec2};
@@ -62,12 +62,10 @@ fn the_dodge_bar_shows_airbrush_between_exposure_and_angle() {
 }
 
 #[test]
-fn the_burn_and_sponge_bars_have_no_airbrush_toggle() {
-    // Burn's own toggle is #12665, and the Sponge bar is its own: neither shows this one.
-    for tool in [Tool::Burn, Tool::Sponge] {
-        let h = bar(tool);
-        assert!(h.query_all_by_label(AIRBRUSH).next().is_none(), "{tool:?} shows no Airbrush toggle");
-    }
+fn the_sponge_bar_has_no_airbrush_toggle() {
+    // The Sponge bar is its own and does not show this one.
+    let h = bar(Tool::Sponge);
+    assert!(h.query_all_by_label(AIRBRUSH).next().is_none(), "Sponge shows no Airbrush toggle");
 }
 
 #[test]
@@ -218,7 +216,7 @@ fn no_other_live_preview_repeats_a_held_pointer() {
     // The same live-stroke type backs the Color Replacement and Background Eraser previews and the
     // other retouching tools: none of them asks the canvas to repeat a held point, whichever
     // Build-up its brush has. (The impressionist Pattern Stamp preview is pinned at the engine end,
-    // where its live stroke is built: `only_dodge_asks_the_canvas_to_repeat_a_held_point`.)
+    // where its live stroke is built: `only_dodge_and_burn_ask_the_canvas_to_repeat_a_held_point`.)
     for tool in [Tool::Dodge, Tool::Blur, Tool::Smudge, Tool::ColorReplacement, Tool::BackgroundEraser] {
         let mut h = canvas(tool, true);
         let p = screen(&h, 100.0, 60.0);

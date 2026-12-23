@@ -97,14 +97,14 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Paste Special"], "Paste Outside", None, "edit.pasteSpecial.pasteOutside"),
     (&["Edit"], "Clear", None, "edit.clear"),
     (&["Edit"], "---", None, "---"),
-    (&["Edit"], "Search…", Some("Cmd+F"), "edit.search"),
-    (&["Edit"], "---", None, "---"),
+    (&["Edit"], "Search", Some("Cmd+F"), "edit.search"),
     (&["Edit"], "Check Spelling…", None, "edit.checkSpelling"),
     (&["Edit"], "Find and Replace Text…", None, "edit.findAndReplaceText"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Fill…", Some("Shift+F5"), "edit.fill"),
     (&["Edit"], "Stroke…", None, "edit.stroke"),
     (&["Edit"], "Content-Aware Fill…", None, "edit.contentAwareFill"),
+    (&["Edit"], "AI Fill…", None, "edit.generativeFill"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Content-Aware Scale", Some("Cmd+Alt+Shift+C"), "edit.contentAwareScale"),
     (&["Edit"], "Puppet Warp", None, "edit.puppetWarp"),
@@ -156,6 +156,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
     (&["Edit"], "Menus…", Some("Cmd+Alt+Shift+M"), "edit.menus"),
     (&["Edit"], "Toolbar…", None, "edit.toolbar"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Edit"], "---", None, "---"),
     (&["Edit", "Preferences"], "General…", Some("Cmd+K"), "edit.preferences.general"),
     (&["Edit", "Preferences"], "---", None, "---"),
@@ -178,7 +179,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
-    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),
@@ -313,7 +313,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Fill Layer"], "Gradient…", None, "layer.newFillLayer.gradient"),
     (&["Layer", "New Fill Layer"], "Pattern…", None, "layer.newFillLayer.pattern"),
     // The reference application's four groups (#17622). Brightness/Contrast… holds Light…'s place until a
-    // Light kind exists; Clarity and dehaze… and Grain… have no command yet and render greyed.
+    // Light kind exists.
     (&["Layer", "New Adjustment Layer"], "Brightness/Contrast…", None, "layer.newAdjustmentLayer.brightnessContrast"),
     (&["Layer", "New Adjustment Layer"], "Color and vibrance…", None, "layer.newAdjustmentLayer.vibrance"),
     (&["Layer", "New Adjustment Layer"], "Clarity and dehaze…", None, "layer.newAdjustmentLayer.clarityDehaze"),
@@ -566,6 +566,10 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     // One Type-menu slot whose label follows the active type layer (#18338). Both engine convert
     // ids stay registered for automation; the shortcuts list shows this one toggle name.
     (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
+    (&["Type", "Convert to Dynamic Text"], "Block", None, "type.dynamicText.block"),
+    (&["Type", "Convert to Dynamic Text"], "Circle", None, "type.dynamicText.circle"),
+    (&["Type", "Convert to Dynamic Text"], "Arch", None, "type.dynamicText.arch"),
+    (&["Type", "Convert to Dynamic Text"], "Bow", None, "type.dynamicText.bow"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
     (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),
@@ -836,6 +840,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "---", None, "---"),
     (&["Window"], "Actions", Some("Alt+F9"), "window.panel.actions"),
     (&["Window"], "Adjustments", None, "window.panel.adjustments"),
+    (&["Window"], "Agent", None, "window.panel.agent"),
     (&["Window"], "Brush Settings", Some("F5"), "window.panel.brushSettings"),
     (&["Window"], "Brushes", None, "window.panel.brushes"),
     (&["Window"], "Channels", None, "window.panel.channels"),
@@ -897,3 +902,11 @@ mod type_menu_groups_tests;
 #[cfg(test)]
 #[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
 mod convert_to_frame_entry_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/customize_save_formats_position_tests.rs"]
+mod customize_save_formats_position_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "edit_menu_search_entry_tests.rs"]
+mod edit_menu_search_entry_tests;

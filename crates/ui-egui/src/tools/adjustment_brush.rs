@@ -29,6 +29,7 @@ fn stored_kind(app: &PhotocraftApp) -> &'static str {
 pub fn kind(app: &PhotocraftApp) -> &'static str {
     let stored = stored_kind(app);
     match app.session.active() {
+        Some(_) if ab::offered_now(&app.session, stored) => stored,
         Some(st) => ab::offered_kind(stored, st.doc.mode, st.doc.depth),
         None => stored,
     }
@@ -53,7 +54,9 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
         return;
     }
     app.ui.tool_options.adjustment_brush_followed = active;
-    if let Some(k) = ab::active_kind(&app.session) {
+    // Light is the one kind that may be unusable here: a Brightness/Contrast layer without a mask in 8 or 16 bit
+    // RGB can't be painted and Light can't make a layer there, so the chosen adjustment stays.
+    if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
 }
@@ -168,7 +171,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
     }
     follow_active_layer(app);
     if unavailable_kind(app).is_some() {
-        crate::dialogs::alerts::alert(app, tl!("The selected adjustment is unavailable in this image mode."));
+        crate::dialogs::alerts::alert(
+            app,
+            tl!("Could not complete your request because the tool has an unavailable adjustment type selected for the current image mode."),
+        );
         return true;
     }
     let choose = app.ui.tool_options.adjustment_brush_choose_object;
@@ -224,11 +230,19 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
     true
 }
 
+/// Whether the dropdown offers `kind`: in the active document, else as in an 8 bit RGB one.
+fn offered(app: &PhotocraftApp, kind: &str) -> bool {
+    match app.session.active() {
+        Some(_) => ab::offered_now(&app.session, kind),
+        None => ab::enabled_in(kind, photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8),
+    }
+}
+
 /// The Adjustment dropdown's rows: the entries in their groups, those the document can't take greyed.
-fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleType) -> Vec<Entry<&'static str>> {
+fn kind_entries(app: &PhotocraftApp) -> Vec<Entry<&'static str>> {
     let mut rows = Vec::new();
     for e in ENTRIES.iter() {
-        rows.push(Entry::new(e.kind, tl!(e.label).to_owned()).enabled(ab::enabled_in(e.kind, mode, depth)));
+        rows.push(Entry::new(e.kind, tl!(e.label).to_owned()).enabled(offered(app, e.kind)));
         if e.separator_after {
             rows.push(Entry::separator());
         }
@@ -239,10 +253,9 @@ fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleTy
 /// The Adjustment dropdown named `name`, over the tool's kind: the options bar's and the task bar's.
 /// Choosing an entry is no history state; a greyed entry can't be picked.
 fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str, selected: &'static str) {
-    let (mode, depth) = app.session.active().map_or((photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8), |st| (st.doc.mode, st.doc.depth));
-    let entries = kind_entries(mode, depth);
+    let entries = kind_entries(app);
     let picked = Select::new(name.to_owned(), Bind::given(selected), &entries).show(ui).events.committed().copied();
-    if let Some(k) = picked.filter(|k| ab::enabled_in(k, mode, depth)) {
+    if let Some(k) = picked.filter(|k| offered(app, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
 }
@@ -266,7 +279,8 @@ pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
 /// object" and the brush size, then the ⋯ menu. All three are the options bar's own state, so a
 /// change in one bar shows in the other. Returns whether it showed.
 pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !task_bar_eligible(app) {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    if !task_bar_eligible(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
     let Some(st) = app.session.active() else { return false };

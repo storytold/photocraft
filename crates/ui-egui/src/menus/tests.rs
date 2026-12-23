@@ -19,14 +19,25 @@ fn live_lookup_finds_engine_and_shell_commands() {
     }
 }
 
-/// The Appearance menu's current choice. `ThemeMenu` keeps it private; its `Debug` text names it.
-fn current_choice(app: &PhotocraftApp) -> String {
-    let text = format!("{:?}", crate::prefs_ui::theme_menu(app));
-    text.split("current: ").nth(1).unwrap_or_default().to_string()
+/// The checked radio rows of the Appearance menu, its submenus' included, as their choices.
+fn checked_appearance_rows(app: &PhotocraftApp) -> Vec<ThemeChoice> {
+    fn walk(node: &craft::menu::Node, out: &mut Vec<ThemeChoice>) {
+        match node {
+            craft::menu::Node::Item(item) if item.kind == craft::menu::ItemKind::Radio(true) => {
+                out.extend(ThemeChoice::from_command(&item.command));
+            }
+            craft::menu::Node::Submenu { children, .. } => children.iter().for_each(|child| walk(child, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&crate::prefs_ui::theme_submenu(app, &craft::menu::ThemeLabels::default()), &mut out);
+    out
 }
 
 #[test]
 fn sync_with_system_menu_keeps_saved_slots_and_its_checkmark() {
+    use craft::theme::ModeChoice;
     use photocraft_engine::prefs::AppearanceMode;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let ctx = app.ctx().clone();
@@ -35,12 +46,54 @@ fn sync_with_system_menu_keeps_saved_slots_and_its_checkmark() {
     assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
     assert_eq!(app.session.prefs().interface.dark_theme, "craft.studio");
     assert_eq!(app.session.prefs().interface.light_theme, "craft.classic");
-    assert!(current_choice(&app).starts_with("System"), "the system row is the checked radio");
+    let checked = checked_appearance_rows(&app);
+    assert!(checked.contains(&ThemeChoice::Mode(ModeChoice::System)), "the system row is the checked mode radio: {checked:?}");
+    assert!(!checked.contains(&ThemeChoice::Mode(ModeChoice::Dark)), "{checked:?}");
 
-    let studio = ThemeChoice::theme(craft::theme::ThemeId::parse("craft.studio").unwrap(), true).command();
-    invoke(&mut app, &ctx, &studio.id, studio.params.clone()).unwrap();
+    let studio = ThemeChoice::theme(craft::theme::ThemeId::parse("craft.studio").unwrap(), true);
+    assert!(checked.contains(&studio), "the saved dark slot stays checked under Sync: {checked:?}");
+    let command = studio.command();
+    invoke(&mut app, &ctx, &command.id, command.params.clone()).unwrap();
     assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Dark);
-    assert!(current_choice(&app).starts_with("Theme"), "picking a theme leaves Auto: {}", current_choice(&app));
+    let checked = checked_appearance_rows(&app);
+    assert!(checked.contains(&ThemeChoice::Mode(ModeChoice::Dark)), "picking a theme leaves Auto: {checked:?}");
+    assert!(!checked.contains(&ThemeChoice::Mode(ModeChoice::System)), "{checked:?}");
+}
+
+/// The Appearance menu's Light and Dark rows fix the mode as the preferences hold it, Import Theme… is greyed and
+/// refused (PhotoCraft has no theme import), and Appearance Settings… opens Preferences.
+#[test]
+fn appearance_mode_import_and_settings_rows_do_what_they_say() {
+    use craft::theme::ModeChoice;
+    use photocraft_engine::prefs::AppearanceMode;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    for (mode, saved) in [(ModeChoice::Light, AppearanceMode::Light), (ModeChoice::Dark, AppearanceMode::Dark), (ModeChoice::System, AppearanceMode::Auto)] {
+        let command = ThemeChoice::Mode(mode).command();
+        invoke(&mut app, &ctx, &command.id, command.params.clone()).unwrap();
+        assert_eq!(app.session.prefs().interface.appearance_mode, saved, "{mode:?}");
+        assert!(checked_appearance_rows(&app).contains(&ThemeChoice::Mode(mode)), "{mode:?} is the checked mode");
+    }
+
+    let import = ThemeChoice::Import.command();
+    let before = app.session.prefs().interface.clone();
+    assert!(invoke(&mut app, &ctx, &import.id, import.params.clone()).is_err(), "an import that can't run is refused");
+    assert_eq!(app.session.prefs().interface, before);
+    let craft::menu::Node::Submenu { children, .. } = crate::prefs_ui::theme_submenu(&app, &craft::menu::ThemeLabels::default()) else {
+        panic!("the Appearance submenu")
+    };
+    let row = |command: &craft::keymap::CommandRef| {
+        children.iter().find_map(|node| match node {
+            craft::menu::Node::Item(item) if item.command == *command => Some(item.enabled),
+            _ => None,
+        })
+    };
+    assert_eq!(row(&import), Some(false), "Import Theme… is greyed");
+    let settings = ThemeChoice::Settings.command();
+    assert_eq!(row(&settings), Some(true));
+
+    let reply = invoke(&mut app, &ctx, &settings.id, settings.params.clone()).unwrap();
+    assert!(reply.get("dialog").is_some(), "Appearance Settings… opens Preferences: {reply}");
 }
 
 /// What a case expects of one menu row.

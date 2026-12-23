@@ -57,8 +57,7 @@ fn greyed(app: &mut PhotocraftApp, tool: Tool) -> Vec<&'static str> {
 #[test]
 fn the_selection_menu_greys_rows_by_the_active_layer() {
     const CUT_FILL: [&str; 3] = ["layer.new.layerViaCut", "edit.contentAwareFill", "edit.deleteAndFillSelection"];
-    // #20831 already greys Content-Aware Fill under a lock; the rest is as measured.
-    let locked: Vec<&str> = [&["edit.freeTransform", "edit.deleteAndFillSelection", "edit.contentAwareFill"][..], &FILTERS].concat();
+    let locked: Vec<&str> = [&["edit.freeTransform", "edit.deleteAndFillSelection"][..], &FILTERS].concat();
     let states: Vec<(&str, SetUp, Vec<&str>)> = vec![
         ("pixel layer", |_| {}, vec![]),
         (

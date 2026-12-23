@@ -31,7 +31,9 @@ pub(super) fn can_fade(s: &Session) -> std::result::Result<(), String> {
 
 /// The state before the faded step, which Fade blends back towards, while the history holds it.
 pub(super) fn before_state(st: &crate::DocState, f: &FadeSource) -> Option<std::sync::Arc<Document>> {
-    let i = st.history.row_of(f.before?)?;
+    // No past row was left to name the state before the step (History States = 1): the document kept from its record.
+    let Some(before) = f.before else { return f.before_doc.clone() };
+    let i = st.history.row_of(before)?;
     if i < st.history.past_len() { st.history.state(i) } else { None }
 }
 

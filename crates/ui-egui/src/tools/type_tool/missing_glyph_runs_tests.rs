@@ -12,6 +12,10 @@ use super::super::{commit, commit_tests, host::LayerHost, text_layer, values};
 const MISSING: &str = "\u{250}"; // Bundled Inter covers this letter, JetBrains Mono does not.
 
 fn fixture() -> (Box<PhotocraftApp>, LayerId) {
+    // The fallback is looked up only once the font scan is done (`photocraft_text::try_shared`).
+    // Under `cargo test` the scan runs on a background thread and may not be done when the
+    // typing starts (nextest skips it), so wait for it.
+    let _ = photocraft_text::shared();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.run("type.create", json!({"text": "x", "font": MONO_FAMILY, "size": 18})).unwrap();

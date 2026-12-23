@@ -31,7 +31,7 @@ fn active_name(app: &PhotocraftApp) -> String {
 }
 
 #[test]
-fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
+fn the_submenu_has_the_four_measured_groups_all_enabled() {
     let app = app();
     let rows = entries(&app);
     let mut groups: Vec<Vec<&str>> = vec![Vec::new()];
@@ -53,9 +53,8 @@ fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
     assert!(!rows.iter().any(|(label, ..)| label == "Vibrance…"), "Vibrance… is now Color and vibrance…: {rows:?}");
 
     for (label, id, enabled) in rows.iter().filter(|(label, ..)| label != "---") {
-        let missing = matches!(label.as_str(), "Clarity and dehaze…" | "Grain…");
-        assert_eq!(*enabled, !missing, "{label} ({id}) is greyed only while its kind does not exist");
-        assert_eq!(photocraft_engine::commands::find(id).is_some(), !missing, "{label} ({id})");
+        assert!(*enabled, "{label} ({id}) is enabled");
+        assert!(photocraft_engine::commands::find(id).is_some(), "{label} ({id})");
     }
 }
 

@@ -112,6 +112,19 @@ fn scale_150_samples_at_pixel_indices() {
     check("scale 150 column", 1.5, (0.0, 0.0), true, &[(14, K), (1, [0, 85, 0]), (14, G), (1, [0, 170, 0]), (14, K), (1, [0, 85, 0]), (6, G)]);
 }
 
+/// A bilinear edge transition spans one texel, so higher magnification can mix several document
+/// pixels. The wrap at x = 130 for Scale 325 ends in pure red on that pixel's integer index.
+#[test]
+fn scale_325_keeps_a_wider_transition_aligned_to_pixel_indices() {
+    let row = read(&shape_doc(3.25, (0.0, 0.0)), 124, 150, 12, false);
+    assert_eq!(row.first(), Some(&G));
+    assert_eq!(row.last(), Some(&R));
+    let mixed = row.iter().filter(|p| p[0] > 0 && p[1] > 0).count();
+    assert!(mixed > 1, "magnification can produce multiple mixed pixels: {row:?}");
+    assert!(row[5][0] > 0 && row[5][1] > 0, "the pixel immediately before the wrap is mixed: {row:?}");
+    assert_eq!(row[6], R, "the texel at the wrap is pure at its scaled index");
+}
+
 /// Done when: a whole-pixel phase moves the Scale 200 tile without adding mixed pixels.
 #[test]
 fn scale_200_with_phase_keeps_one_mixed_pixel_per_edge() {
@@ -153,6 +166,25 @@ fn whole_pixel_phases_at_100_and_50_percent_are_unchanged() {
         // Row y 80 crosses the white marker at 100 % and its 2 x 2 block at 50 %.
         let marker: Vec<[u8; 3]> = (100..140).map(|x| expect(x, 80)).collect();
         assert_runs(&format!("scale {scale} phase {phase:?} marker row"), &read(&d, 100, 80, marker.len(), false), &marker);
+    }
+}
+
+/// A reduced overlay keeps the pixel-centre sampling and fractional phase shared with Pattern Fill.
+#[test]
+fn minified_overlays_keep_fractional_phase() {
+    for (scale, phase) in [(0.5, (0.5, -0.5)), (0.75, (-0.25, 1.5))] {
+        let pattern = quadrants();
+        let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale, angle: 0.0, link: false, phase };
+        let reference = doc_with(Layer::new("Pattern Fill", LayerContent::Fill(fill)), pattern);
+        let overlay = shape_doc(scale, phase);
+        let rounded = shape_doc(scale, (phase.0.round(), phase.1.round()));
+        let mut differs_from_rounded = false;
+        for (x, y, column) in [(100, 150, false), (110, 75, true), (100, 80, false)] {
+            let want = read(&reference, x, y, 40, column);
+            assert_runs(&format!("scale {scale} phase {phase:?}"), &read(&overlay, x, y, want.len(), column), &want);
+            differs_from_rounded |= want != read(&rounded, x, y, want.len(), column);
+        }
+        assert!(differs_from_rounded, "scale {scale} phase {phase:?}: rounding must be visible");
     }
 }
 
