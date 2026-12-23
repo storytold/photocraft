@@ -83,7 +83,7 @@ fn number(value: &Value) -> f64 {
 #[test]
 fn the_preference_picks_the_dialog_file_new_opens() {
     let mut h = harness(false);
-    assert_eq!(h.state_mut().run("prefs.get", json!({"path": PREF})).unwrap()["value"], json!(false), "off by default");
+    assert_eq!(h.state_mut().run("prefs.get", json!({"path": PREF})).unwrap(), json!(false), "off by default");
     tap(&mut h, Key::N, Modifiers::COMMAND);
     h.run_steps(6);
     assert!(!classic(&h), "off: Ctrl+N opens the New Document dialog");

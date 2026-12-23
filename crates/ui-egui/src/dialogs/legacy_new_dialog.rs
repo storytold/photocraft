@@ -20,7 +20,7 @@ use craft::ui::pickers::{Select, UnitSelect};
 use craft::ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft::ui::runtime::requests::{ColorRequest, HostAnswer};
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::text::{RangeAlert, TextField};
+use craft::ui::text::{RangeAlert, TextField, TextWords};
 use photocraft_engine::prefs::Unit;
 use serde_json::{Value, json};
 
@@ -102,12 +102,22 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             dialog.requests.answer_color(key, color);
         }
         if let Some((alert, env)) = alert {
-            let _ = super::alerts::show(app, Alert::range(tl!("New"), &alert, &env));
+            let _ = super::alerts::show(app, range_alert(&alert, &env));
         }
     }
     if let Some(DialogResult::Ok(options)) = app.framework.dialogs.take::<LegacyNew>() {
         new_doc_ui::create(app, &options);
     }
+}
+
+/// The alert of a number typed past its range. Whole pixels read without digit groups ("between 1 and 300000").
+fn range_alert(alert: &RangeAlert, env: &Env) -> Alert<'static> {
+    if !alert.whole {
+        return Alert::range(tl!("New"), alert, env);
+    }
+    let end = |n: f64| env.units().number_ungrouped(n, 0..=0);
+    let (low, high) = (end(*alert.range.start()), end(*alert.range.end()));
+    Alert::new(tl!("New"), env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string())
 }
 
 /// The Document Type list's choices.
@@ -516,7 +526,7 @@ impl StackDialog for LegacyNew {
             .extra_buttons([greyed(tl!("Save Preset...")), greyed(tl!("Delete Preset..."))])
             .footer_extra(|ui| {
                 Text::new(tl!("Image Size:").to_owned()).show(ui);
-                Text::new(Env::of(ui).units().file_size(readout.get())).show(ui);
+                Text::new(crate::chrome_ui::fmt_bytes(readout.get())).show(ui);
             })
             .show(ui, |ui, cx, form| {
                 let before = form.clone();
@@ -736,7 +746,8 @@ enum Side {
 enum Background {
     White,
     Black,
-    BackgroundColor,
+    /// The app's background colour.
+    AppColor,
     Transparent,
     Other,
 }
@@ -788,7 +799,7 @@ fn color_rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup
     let mut backgrounds = vec![
         Entry::new(Background::White, words.white.clone()),
         Entry::new(Background::Black, words.black.clone()),
-        Entry::new(Background::BackgroundColor, words.background_color.clone()),
+        Entry::new(Background::AppColor, words.background_color.clone()),
         Entry::new(Background::Transparent, words.transparent.clone()),
         Entry::new(Background::Other, Label::from(tl!("Other..."))),
     ];
@@ -797,7 +808,7 @@ fn color_rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup
     }
     let (current, rgb) = match options.background {
         BackgroundContents::Black => (Background::Black, Some([0.0; 3])),
-        BackgroundContents::BackgroundColor => (Background::BackgroundColor, Some(setup.background)),
+        BackgroundContents::BackgroundColor => (Background::AppColor, Some(setup.background)),
         BackgroundContents::Transparent => (Background::Transparent, None),
         BackgroundContents::Custom(color) => (Background::Other, Some(color)),
         _ => (Background::White, Some([1.0; 3])),
@@ -809,7 +820,7 @@ fn color_rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup
             match shown.value().copied() {
                 Some(Background::White) => options.background = BackgroundContents::White,
                 Some(Background::Black) => options.background = BackgroundContents::Black,
-                Some(Background::BackgroundColor) => options.background = BackgroundContents::BackgroundColor,
+                Some(Background::AppColor) => options.background = BackgroundContents::BackgroundColor,
                 Some(Background::Transparent) => options.background = BackgroundContents::Transparent,
                 Some(Background::Other) => ask = true,
                 None => {}
