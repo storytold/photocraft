@@ -204,8 +204,9 @@ pub fn installed() -> Vec<InstalledProfile> {
 }
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
-/// entry. The same bytes are not written twice. A file that does not parse, or is not an RGB,
-/// CMYK or Gray input, display, output or colour-space profile, is refused and nothing is written.
+/// entry. Bytes already in one of the [`profile_dirs`] are not written again. A file that does
+/// not parse, or is not an RGB, CMYK or Gray input, display, output or colour-space profile, is
+/// refused and nothing is written.
 pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
         return Err(import_err("importing an ICC profile is not available in the web build"));
@@ -235,7 +236,7 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
     })?;
     let stem_src = name.filter(|s| !s.trim().is_empty()).unwrap_or(parsed.description.as_str());
     let stem = sanitize_stem(stem_src);
-    let path = store_profile(&dir, &stem, bytes)?;
+    let path = store_profile(&dir, &profile_dirs(), &stem, bytes)?;
     invalidate_cache();
     let description = if parsed.description.trim().is_empty() { stem } else { parsed.description.trim().to_string() };
     Ok(InstalledProfile { path: path.to_string_lossy().into_owned(), description, class: parsed.class, color_space: parsed.color_space })
@@ -295,9 +296,22 @@ fn reserved_device_name(stem: &str) -> bool {
     )
 }
 
-/// `stem.icc`, or `stem 2.icc` when that name already holds different bytes. An identical file is
-/// reused. The name is one component, so the write cannot leave `dir`.
-fn store_profile(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
+/// A profile file under `installed` with these exact bytes, under any name; otherwise `stem.icc` in
+/// `dir`, or `stem 2.icc` when that name already holds different bytes. The name is one component,
+/// so the write cannot leave `dir`.
+fn store_profile(dir: &Path, installed: &[PathBuf], stem: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let mut files = Vec::new();
+    for d in installed {
+        collect(d, 0, &mut files);
+    }
+    // Sizes first, so only possible matches are read. An unreadable file is passed over.
+    let same = files.into_iter().find(|f| {
+        std::fs::metadata(f).is_ok_and(|m| m.len() == bytes.len() as u64)
+            && photocraft_format::read_file_limited(f, MAX_BYTES).is_ok_and(|existing| existing == bytes)
+    });
+    if let Some(path) = same {
+        return Ok(path);
+    }
     std::fs::create_dir_all(dir).map_err(|e| import_err(format!("{}: {e}", dir.display())))?;
     for n in 0..100u32 {
         let name = if n == 0 { format!("{stem}.icc") } else { format!("{stem} {}.icc", n + 1) };
@@ -423,6 +437,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "installed_profiles_identical_tests.rs"]
+mod identical_tests;
 
 #[cfg(test)]
 mod tests {
