@@ -436,11 +436,23 @@ fn open_custom_grid(app: &mut PhotocraftApp) {
     });
 }
 
+/// The columns and rows the Custom Grid Size dialog's `fields` give, whole numbers within the dialog's range.
+fn custom_grid_counts(fields: &DialogFields) -> Option<(usize, usize)> {
+    let count = |key: &str| fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as usize);
+    Some((count(COLUMNS)?, count(ROWS)?))
+}
+
+/// The command OK in the Custom Grid Size dialog runs, with its values, for the automation policy to judge when the
+/// dialog is confirmed (the dialog's own key is no command); `None` for fields that give no grid.
+pub(crate) fn custom_grid_command(fields: serde_json::Value) -> Option<(String, serde_json::Value)> {
+    let (columns, rows) = custom_grid_counts(&serde_json::from_value::<DialogFields>(fields).ok()?)?;
+    Some(("edit.transform.warpGrid".to_owned(), json!({ "columns": columns, "rows": rows })))
+}
+
 /// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, as one step of
 /// the transform session ([`change_grid`]). Cancel never gets here and changes nothing.
 pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as usize);
-    let (Some(columns), Some(rows)) = (count(COLUMNS), count(ROWS)) else {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else {
         crate::dialogs::alerts::report_error(app, "the Custom Grid Size dialog has no columns or rows");
         return;
     };

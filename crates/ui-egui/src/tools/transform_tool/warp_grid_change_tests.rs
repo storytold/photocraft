@@ -311,3 +311,75 @@ fn a_control_ok_follows_the_automation_command_policy() {
     assert!(!asks(&h));
     assert_eq!(cells(&h), (4, 4), "an allowed OK applies the grid");
 }
+
+/// The open Custom Grid Size dialog of an edited 4 x 4 grid, as the control channel names it.
+fn custom_grid_open() -> (H, serde_json::Value) {
+    let mut h = warping();
+    pick(&mut h, "4 x 4");
+    move_point(&mut h, 42);
+    pick(&mut h, "Custom…");
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
+    (h, json!(id.value().to_string()))
+}
+
+fn deny_grids(h: &mut H) {
+    h.state_mut().services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.transform.warpGrid" { Err(photocraft_engine::EngineError::Other("warp grids denied".into())) } else { Ok(()) }));
+}
+
+/// Custom Grid Size is judged as `edit.transform.warpGrid` is, with the question shown or switched off, and its
+/// refusal leaves the dialog open.
+#[test]
+fn a_control_custom_grid_follows_the_automation_command_policy() {
+    for dismissed in [false, true] {
+        let (mut h, id) = custom_grid_open();
+        if dismissed {
+            alerts::remember_skip(h.state_mut(), warp_grid_prompt::PREF);
+        }
+        let edited = mesh(&h);
+        deny_grids(&mut h);
+        let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+        assert_eq!(reply["ok"], false, "dismissed {dismissed}: {reply}");
+        assert_eq!(reply["error"], "warp grids denied");
+        assert!(!asks(&h));
+        assert_eq!(mesh(&h), edited, "dismissed {dismissed}: the edits stay");
+        let reply = control(&mut h, "ui.dialog.cancel", json!({"dialog": id}));
+        assert_eq!(reply["ok"], true, "the dialog stayed open: {reply}");
+    }
+}
+
+/// An allowed Custom Grid Size over an edited grid answers with the question it opened.
+#[test]
+fn a_control_custom_grid_names_the_question_it_opens() {
+    let (mut h, id) = custom_grid_open();
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let asked = alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).expect("the question is open").value().to_string();
+    assert_eq!(reply["result"]["dialog"], json!(asked), "{reply}");
+}
+
+/// A question set to Cancel and confirmed without a choice is a Cancel: neither the policy nor a changed warp refuses it.
+#[test]
+fn a_stored_cancel_confirmed_without_a_choice_cancels() {
+    let (mut h, id) = asked_for_four();
+    let edited = mesh(&h);
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "choice", "value": "cancel"}))["ok"], true);
+    deny_grids(&mut h);
+    move_point(&mut h, 0);
+    let newer = mesh(&h);
+    assert_ne!(newer, edited);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h));
+    assert_eq!(mesh(&h), newer);
+}
+
+/// A question that cannot open because another is open changes nothing and says so.
+#[test]
+fn a_grid_change_beside_an_open_question_is_refused() {
+    let (mut h, _) = asked_for_four();
+    let before = mesh(&h);
+    let result = super::change_grid(h.state_mut(), 5, 5);
+    assert!(result.is_err());
+    assert_eq!(mesh(&h), before);
+}

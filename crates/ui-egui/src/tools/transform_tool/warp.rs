@@ -187,12 +187,14 @@ fn has_grid(w: &SessionWarp, columns: usize, rows: usize) -> bool {
 
 /// The options bar's grid sizes and Custom Grid Size: an even `columns` × `rows` grid over the warp being edited, as
 /// one step of the session. A grid with edits is replaced by a flat one, after asking
-/// ([`crate::dialogs::warp_grid_prompt`]).
+/// ([`crate::dialogs::warp_grid_prompt`]). Automation's pick is judged as `edit.transform.warpGrid`, whether or not
+/// the question is shown.
 pub(super) fn change_grid(app: &mut PhotocraftApp, columns: usize, rows: usize) -> Result<(), String> {
     let params = json!({ "columns": columns, "rows": rows });
+    crate::dialogs::warp_grid_prompt::authorized(app, &params)?;
     let warp = app.ui.transform.as_ref().and_then(|t| t.session.warp()).filter(|w| starts_flat(w) && !has_grid(w, columns, rows));
     let Some(edited) = warp.map(grid_edited) else { return edit_session_warp(app, "edit.transform.warpGrid", &params) };
-    if edited && crate::dialogs::warp_grid_prompt::ask(app, &params) {
+    if edited && crate::dialogs::warp_grid_prompt::ask(app, &params)? {
         return Ok(());
     }
     flat_warp_grid(app, &params)

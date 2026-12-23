@@ -36,12 +36,13 @@ fn open_warp(app: &PhotocraftApp) -> Option<(u64, &Warp)> {
 }
 
 /// Opens the question before the grid `params` (`edit.transform.warpGrid`'s) replaces the edited one. `false` when
-/// "Don't show again" was ticked: the caller goes ahead.
-pub(crate) fn ask(app: &mut PhotocraftApp, params: &Value) -> bool {
+/// "Don't show again" was ticked: the caller goes ahead. An `Err` is another question already open: nothing is
+/// changed or queued, and the caller reports it.
+pub(crate) fn ask(app: &mut PhotocraftApp, params: &Value) -> Result<bool, String> {
     if alerts::dismissed(app, PREF) {
-        return false;
+        return Ok(false);
     }
-    let Some((session, warp)) = open_warp(app) else { return false };
+    let Some((session, warp)) = open_warp(app) else { return Ok(false) };
     let ask = WarpGridAsk { session, warp: warp.clone(), params: params.clone() };
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
         .title(tl!("Warp").to_owned())
@@ -50,9 +51,8 @@ pub(crate) fn ask(app: &mut PhotocraftApp, params: &Value) -> bool {
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
         .tag(ask);
-    // An `Err` is a question already open: the pick waits for its answer.
-    let _ = alerts::open_prompt(app, prompt);
-    true
+    alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first.").to_owned())?;
+    Ok(true)
 }
 
 /// The command and params the open question `id`'s OK is judged as by the automation policy; `None` for another dialog.
@@ -73,17 +73,17 @@ fn stale(app: &PhotocraftApp, ask: &WarpGridAsk) -> Result<(), String> {
     if open_warp(app) == Some((ask.session, &ask.warp)) { Ok(()) } else { Err(tl!("The warp changed before its grid could be changed.").into()) }
 }
 
-/// Whether automation may run the grid change: judged as `edit.transform.warpGrid` is when sent directly, for an answer
-/// that automation gives (a control answer or synthetic input).
-fn authorized(app: &PhotocraftApp, ask: &WarpGridAsk) -> Result<(), String> {
+/// Whether automation may run the grid change `params` describe: judged as `edit.transform.warpGrid` is when sent
+/// directly, for a pick or an answer that automation gives (a control request or synthetic input).
+pub(crate) fn authorized(app: &PhotocraftApp, params: &Value) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
-        authorize(COMMAND, &ask.params).map_err(|error| error.to_string())?;
+        authorize(COMMAND, params).map_err(|error| error.to_string())?;
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (app, ask);
+    let _ = (app, params);
     Ok(())
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    let result = stale(app, &ask).and_then(|()| authorized(app, &ask)).and_then(|()| crate::transform_tool::flat_warp_grid(app, &ask.params));
+    let result = stale(app, &ask).and_then(|()| authorized(app, &ask.params)).and_then(|()| crate::transform_tool::flat_warp_grid(app, &ask.params));
     match result {
         Ok(()) if answer.skip => alerts::remember_skip(app, PREF),
         Ok(()) => {}
