@@ -112,10 +112,9 @@ fn pixels(s: &Session) -> Vec<[u8; 3]> {
     data.as_chunks::<4>().0.iter().map(|p| [0, 1, 2].map(|c| (p[c] * 255.0).round() as u8)).collect()
 }
 
-/// The Web palette in the order conversions matched pixels in before #27172: the forced colours, then the rest of the
-/// cube from black up.
-fn former_order(forced: &str) -> Vec<[u8; 3]> {
-    let cube = quantize::web_palette();
+/// The colours of `cube` in the order conversions matched pixels in before #27172: the forced colours, then the rest of
+/// the cube from black up.
+fn former_order(forced: &str, cube: Vec<[u8; 3]>) -> Vec<[u8; 3]> {
     let mut order: Vec<[u8; 3]> = match forced {
         "none" => vec![],
         "blackWhite" => vec![[0, 0, 0], [255, 255, 255]],
@@ -129,6 +128,44 @@ fn former_order(forced: &str) -> Vec<[u8; 3]> {
     order
 }
 
+/// Converts `row` with `params` for every dither at 75 and 100 % and names the settings that give a pixel another colour
+/// than matching it against `order` does.
+fn moved(row: &[[f32; 3]], order: &[[u8; 3]], params: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (dither, method) in [
+        ("none", quantize::Dither::None),
+        ("diffusion", quantize::Dither::Diffusion),
+        ("pattern", quantize::Dither::Pattern),
+        ("noise", quantize::Dither::Noise),
+    ] {
+        for amount in [75, 100] {
+            let mut s = session_with(row);
+            let doc = &s.active().unwrap().doc;
+            let source = doc.layers[0].surface().unwrap().read_region(doc.bounds());
+            let mut px: Vec<[f32; 4]> = source.as_chunks::<4>().0.to_vec();
+            let former = quantize::quantize(&mut px, row.len(), order, method, amount as f32 / 100.0, None);
+            let want: Vec<[u8; 3]> = former.iter().map(|i| order[usize::from(*i)]).collect();
+            let mut p = params.clone();
+            p["dither"] = json!(dither);
+            p["amount"] = json!(amount);
+            convert(&mut s, p);
+            let got = pixels(&s);
+            let changed = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+            if changed > 0 {
+                out.push(format!("{dither} {amount} %: {changed} of {} pixels", got.len()));
+            }
+        }
+    }
+    out
+}
+
+/// Two pixels that meet halfway between two web colours under diffusion, then every level of two ramps.
+fn ramps() -> Vec<[f32; 3]> {
+    let tie = [[8.0 / 255.0, 0.0, 0.0], [22.0 / 255.0, 0.0, 0.0]];
+    let ramp = (0..256).map(|i| i as f32 / 255.0);
+    tie.into_iter().chain(ramp.clone().map(|v| [v; 3])).chain(ramp.map(|v| [v, 0.3, 1.0 - v])).collect()
+}
+
 #[test]
 fn a_pixel_halfway_between_two_web_colours_keeps_the_one_it_took_before() {
     // Diffusion carries 8 * 7/16 = 3.5 levels to the second pixel: 25.5, halfway between red 0 and 51.
@@ -139,32 +176,30 @@ fn a_pixel_halfway_between_two_web_colours_keeps_the_one_it_took_before() {
 
 #[test]
 fn a_web_conversion_changes_no_pixel_whatever_forced_and_dither_say() {
-    // The two pixels above first, for a tie on the way, then every level of two ramps.
-    let tie = [[8.0 / 255.0, 0.0, 0.0], [22.0 / 255.0, 0.0, 0.0]];
-    let ramp = (0..256).map(|i| i as f32 / 255.0);
-    let ramps = ramp.clone().map(|v| [v; 3]).chain(ramp.map(|v| [v, 0.3, 1.0 - v]));
-    let row: Vec<[f32; 3]> = tie.into_iter().chain(ramps).collect();
-    for (dither, method) in [
-        ("none", quantize::Dither::None),
-        ("diffusion", quantize::Dither::Diffusion),
-        ("pattern", quantize::Dither::Pattern),
-        ("noise", quantize::Dither::Noise),
-    ] {
-        for forced in ["none", "blackWhite", "primaries", "web"] {
-            for amount in [75, 100] {
-                let mut s = session_with(&row);
-                let doc = &s.active().unwrap().doc;
-                let source = doc.layers[0].surface().unwrap().read_region(doc.bounds());
-                let mut px: Vec<[f32; 4]> = source.as_chunks::<4>().0.to_vec();
-                let order = former_order(forced);
-                let former = quantize::quantize(&mut px, row.len(), &order, method, amount as f32 / 100.0, None);
-                let want: Vec<[u8; 3]> = former.iter().map(|i| order[usize::from(*i)]).collect();
-                convert(&mut s, json!({"palette": "web", "dither": dither, "forced": forced, "amount": amount}));
-                let got = pixels(&s);
-                let moved = got.iter().zip(&want).filter(|(a, b)| a != b).count();
-                assert_eq!(moved, 0, "{dither} {amount} %, forced {forced}: {moved} of {} pixels changed", got.len());
-            }
-        }
+    for forced in ["none", "blackWhite", "primaries", "web"] {
+        let order = former_order(forced, quantize::web_palette());
+        assert_eq!(moved(&ramps(), &order, &json!({"palette": "web", "forced": forced})), Vec::<String>::new(), "forced {forced}");
+    }
+}
+
+#[test]
+fn a_pixel_halfway_between_two_uniform_colours_keeps_the_one_it_took_before() {
+    // The levels of 3 x 3 x 3 are 0, 128 and 255, those of 5 x 5 x 5 are 0, 64, 128, 191 and 255.
+    for (colors, forced, level, kept) in [(27, "none", 64, 0), (125, "none", 96, 64), (128, "blackWhite", 32, 0), (128, "blackWhite", 223, 191)] {
+        let mut s = session_with(&[[level as f32 / 255.0, 0.0, 0.0]; 2]);
+        convert(&mut s, json!({"palette": "uniform", "colors": colors, "forced": forced, "dither": "none"}));
+        assert_eq!(pixels(&s)[0], [kept, 0, 0], "red {level}, {colors} colours, forced {forced}");
+    }
+}
+
+#[test]
+fn a_uniform_conversion_changes_no_pixel_where_the_cube_had_this_size_before() {
+    for (colors, forced, side) in
+        [(27, "none", 3), (64, "none", 4), (125, "none", 5), (216, "none", 6), (128, "blackWhite", 5), (256, "blackWhite", 6), (256, "primaries", 6)]
+    {
+        let order = former_order(forced, quantize::uniform_palette(side * side * side));
+        let changed = moved(&ramps(), &order, &json!({"palette": "uniform", "colors": colors, "forced": forced}));
+        assert_eq!(changed, Vec::<String>::new(), "{colors} colours, forced {forced}");
     }
 }
 

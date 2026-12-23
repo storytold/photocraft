@@ -392,7 +392,7 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
 }
 
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
-/// kinds; forced colours are included first and count toward it, except in a Uniform cube, which takes none.
+/// kinds; forced colours are included first and count toward it, except in a Uniform cube, which takes no colour it lacks.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
@@ -419,9 +419,13 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemMac => mac_palette(),
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
-        // The cube holds its own black and white: forced colours play no part, and the table runs from white down to
-        // black (#27172).
-        PaletteKind::Uniform if colors >= 8 => return Ok(uniform_palette(colors).into_iter().rev().collect()),
+        // The cube holds its own black and white: a forced colour adds nothing (#27172). Those the cube has only come
+        // first, so a pixel halfway between two entries takes the same one as before.
+        PaletteKind::Uniform if colors >= 8 => {
+            let cube = uniform_palette(colors);
+            pal.retain(|c| cube.contains(c));
+            cube
+        }
         // Too few colours for a cube (not measured): the forced colours, then the start of the smallest one.
         PaletteKind::Uniform => uniform_palette(8),
         PaletteKind::Adaptive => {
