@@ -129,11 +129,14 @@ pub(crate) fn view_close_refusal(app: &mut PhotocraftApp, id: &str, params: &Val
     if !closes_the_active_view(id, params) || app.discard.is_some() || !crate::canvas::document_windows::close_hands_over_to_another_document(app) {
         return None;
     }
-    if app.active_doc_id().ok() != crate::transform_tool::unsaved_transform(app) {
-        return None;
-    }
+    let active = app.active_doc_id().ok();
     if app.control_invoked || app.automation_input {
-        return Some(tl!("Free Transform is open; apply or cancel it before closing this view.").into());
+        // An unchanged box counts too: on a smart object, applying it adds a history step.
+        let open_here = active.is_some() && crate::transform_tool::transform_document(app) == active;
+        return open_here.then(|| tl!("Free Transform is open; apply or cancel it before closing this view.").into());
+    }
+    if active != crate::transform_tool::unsaved_transform(app) {
+        return None;
     }
     let asked = crate::dialogs::live_shape_prompt::open_question(app);
     crate::transform_tool::commit(app);

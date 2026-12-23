@@ -215,3 +215,24 @@ fn a_control_close_does_not_apply_the_transform_itself() {
     assert_eq!(views_of(app, first.doc), [first]);
     assert_eq!(app.session.active().unwrap().doc.id, w2.doc);
 }
+
+/// An unchanged box on a smart object adds a history step when applied, so a control client's Close is refused for it
+/// too and leaves the box open.
+#[test]
+fn a_control_close_does_not_apply_an_unchanged_smart_object_box() {
+    let (mut h, first, second, _) = window_with_open_transform();
+    crate::transform_tool::cancel(h.state_mut());
+    h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    invoke(&mut h, "edit.freeTransform");
+    assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.untouched()));
+
+    let ctx = h.ctx.clone();
+    h.state_mut().control_invoked = true;
+    let refused = crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({}));
+    h.state_mut().control_invoked = false;
+    assert!(refused.is_err(), "{refused:?}");
+    h.run_steps(4);
+    let app = h.state();
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    assert_eq!(views_of(app, first.doc), [first, second], "both views stay");
+}
