@@ -449,6 +449,12 @@ impl PhotocraftApp {
             && photocraft_engine::file_cmds::same_file(&path, &automation.path)
         {
             automation.path = path;
+            // The watcher knows the version by the old spelling only: without this it would start
+            // from the version it finds first.
+            if self.doc_watch.on {
+                self.doc_watch.watch.known_stamp_only_as(doc.0, Path::new(&automation.path), automation.own);
+                self.doc_watch.untold = true;
+            }
         }
         let (own, file) = (automation.own, automation.path.clone());
         let loaded = if self.doc_watch.on { self.automation_bytes(doc.0).ok().map(|bytes| hash(&bytes)) } else { None };

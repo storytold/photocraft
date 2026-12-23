@@ -184,10 +184,15 @@ fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String, Authority
 
 /// [`automation_app`] whose read authority runs `read` with the file's full path.
 fn automation_app_reading(read: impl Fn(&str) -> Result<Vec<u8>, String> + 'static) -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
+    automation_app_located(true, read)
+}
+
+/// [`automation_app_reading`], with (`located`) or without a location of the file the authority reads.
+fn automation_app_located(located: bool, read: impl Fn(&str) -> Result<Vec<u8>, String> + 'static) -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("art.png").to_string_lossy().into_owned();
     std::fs::write(&file, png(16, 12)).unwrap();
-    let (save_path, located) = (file.clone(), file.clone());
+    let (save_path, read_location, write_location) = (file.clone(), located.then(|| file.clone()), file.clone());
     let services = Services {
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
@@ -197,7 +202,8 @@ fn automation_app_reading(read: impl Fn(&str) -> Result<Vec<u8>, String> + 'stat
                 .map(|bytes| crate::AutomationReadResult { name: "art.png".into(), bytes, save_path: Some(save_path.clone()) })
                 .map_err(photocraft_engine::EngineError::Other)
         })),
-        automation_locate: Some(Box::new(move |_: &str| Some(located.clone()))),
+        automation_locate: Some(Box::new(move |_: &str| read_location.clone())),
+        automation_write_location: Some(Box::new(move |_: &str| Some(write_location.clone()))),
         file_stamp: Some(Box::new(|path: &str| {
             let meta = std::fs::metadata(path).ok()?;
             Some(crate::FileStamp { len: meta.len(), modified: meta.modified().ok() })
@@ -364,15 +370,17 @@ fn a_full_path_automation_asked_for_gets_no_digest() {
 // the version before, so the new one is a change.
 #[test]
 fn a_version_written_while_automation_opens_the_file_is_found() {
-    let opened = std::cell::Cell::new(false);
-    let (app, _dir, _file) = automation_app_reading(move |file| {
-        if opened.replace(true) {
-            return Ok(png(40, 12));
-        }
-        write_elsewhere(file, &png(40, 12));
-        Ok(png(16, 12))
-    });
-    assert_eq!(width(&app), 40);
+    for located in [true, false] {
+        let opened = std::cell::Cell::new(false);
+        let (app, _dir, _file) = automation_app_located(located, move |file| {
+            if opened.replace(true) {
+                return Ok(png(40, 12));
+            }
+            write_elsewhere(file, &png(40, 12));
+            Ok(png(16, 12))
+        });
+        assert_eq!(width(&app), 40, "read location known: {located}");
+    }
 }
 
 // Saved while the setting is off, nothing is read back; once it is on, the same bytes again are
@@ -502,4 +510,21 @@ fn reload_reads_the_version_the_file_has_at_the_answer() {
     assert_eq!(width(&app), 64);
     frames(&mut app);
     assert!(asking(&app).is_none() && !app.session.active().unwrap().is_dirty());
+}
+
+// Another app writes the file right after a save under another spelling of its path, before a frame ran: the watcher
+// knows the saved version by the new spelling.
+#[test]
+fn a_version_written_right_after_a_save_under_another_spelling_is_found() {
+    let (mut app, dir, _file, authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let spelled = dir.path().join("sub").join("..").join("art.png").to_string_lossy().into_owned();
+    app.session.active_mut().unwrap().path = Some(spelled.clone());
+    app.remember_stamp(doc, &spelled);
+    app.automation_document_saved(doc);
+    *authority.borrow_mut() = Ok(png(40, 12));
+    write_elsewhere(&spelled, &png(40, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
 }
