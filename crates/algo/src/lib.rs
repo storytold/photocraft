@@ -1489,6 +1489,8 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1638,8 +1640,9 @@ fn apply_tiled_with_impl(
             },
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
-                // Only 8-bit Custom rounds in whole numbers, and a kernel is not told the depth.
-                FilterParams::Custom { kernel: ref weights, scale, offset } if fmt.sample == photocraft_color::SampleType::U8 => {
+                // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
+                // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
+                FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
                 }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {

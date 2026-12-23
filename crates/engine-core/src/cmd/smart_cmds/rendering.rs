@@ -283,7 +283,10 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
-        crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)?
+        // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
+        photocraft_algo::paint::in_document_mode(doc.map(|d| d.mode), || {
+            crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)
+        })?
     };
     let mut out = match rendered {
         // Unknown ids (e.g. Photoshop filters we don't implement) leave the pixels alone.

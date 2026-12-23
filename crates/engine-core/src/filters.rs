@@ -475,12 +475,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         &label,
         move |doc, _, ctx| {
             ctx.check()?;
+            // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
+            let doc_mode = Some(doc.mode);
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
                 let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
-                ctx.stage(0.1, 1.0, &msg, |ctl| apply(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
+                ctx.stage(0.1, 1.0, &msg, |ctl| algo::paint::in_document_mode(doc_mode, || apply(surf, fp, area, bounds, sel, extent, ctl)))
+                    .map_err(filter_error)
             };
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);

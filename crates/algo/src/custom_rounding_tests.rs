@@ -1,5 +1,6 @@
 //! #27886: Filter > Other > Custom in RGB 8-bit divides in whole numbers and rounds as the reference
-//! application was measured to do. Every other depth, mode and matrix keeps the exact division.
+//! application was measured to do. Every other depth, mode and matrix keeps the exact division, and
+//! so do Indexed and Multichannel documents, whose layers are RGB surfaces too.
 
 use photocraft_color::{PixelFormat, SampleType};
 
@@ -124,4 +125,18 @@ fn other_depths_modes_and_fractional_matrices_keep_the_exact_division() {
     // A whole weight does not make up for a fractional one beside it.
     let source = flat(ColorMode::Rgb, SampleType::U8, [224.0; 3]);
     assert_eq!(levels(&custom(&source, matrix(&[(12, 998.5), (13, 0.5)]), 999.0, 0.0), MIDDLE), [224; 3]);
+}
+
+/// Indexed and Multichannel documents keep their layers in RGB 8-bit surfaces, so only the mode
+/// the caller names tells them from an RGB document.
+#[test]
+fn indexed_and_multichannel_documents_keep_the_exact_division() {
+    let source = flat(ColorMode::Rgb, SampleType::U8, [224.0; 3]);
+    let run = |mode| paint::in_document_mode(mode, || levels(&custom(&source, matrix(&[(12, 999.0)]), 999.0, 0.0), MIDDLE));
+    assert_eq!(run(Some(ColorMode::Rgb)), [219; 3]);
+    assert_eq!(run(None), [219; 3], "no document counts as RGB");
+    for mode in [ColorMode::Indexed, ColorMode::Multichannel] {
+        assert_eq!(run(Some(mode)), [224; 3], "{mode:?}");
+    }
+    assert_eq!(run(Some(ColorMode::Rgb)), [219; 3], "the setting is restored");
 }
