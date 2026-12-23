@@ -138,8 +138,22 @@ pub fn object_select(sampler: &dyn Sampler, canvas: Rect, rect: Rect, work_px: u
     super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
 }
 
-/// Maximum vertex count admitted by [`object_select_lasso`] to bound per-row scanline work.
+/// Maximum vertex count admitted by [`object_select_lasso`].
 pub const MAX_OBJECT_LASSO_POINTS: usize = 16_384;
+
+/// Maximum working-row edge samples admitted by [`object_select_lasso`] so a tall, narrow canvas
+/// with many full-height edges cannot stall synchronous segmentation.
+pub const MAX_OBJECT_LASSO_EDGE_SAMPLES: u64 = 1_000_000;
+
+/// One non-horizontal polygon edge kept in `f64` for active-edge scanline rasterisation.
+struct ScanEdge {
+    top: f64,
+    bottom: f64,
+    xi: f64,
+    yi: f64,
+    xj: f64,
+    yj: f64,
+}
 
 /// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
 /// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
@@ -165,24 +179,60 @@ pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, 
     let step = super::scale_for(window, work_px);
     let img = sampler.rgb_scaled(window, step);
     let (lw, lh) = (img.w, img.h);
-    let mut trimap = vec![BG; lw * lh];
-    let mut xs: Vec<f64> = Vec::new();
-    let mut any_fg = false;
+    if lw == 0 || lh == 0 {
+        return None;
+    }
     let half_step = step as f64 * 0.5;
     let step_f = step as f64;
     let x0_f = window.x0 as f64;
     let y0_f = window.y0 as f64;
+    let y_hi = (window.y1 as f64).max(y0_f + ((lh - 1) * step) as f64 + half_step);
+    let mut edges: Vec<ScanEdge> = Vec::with_capacity(points.len());
+    let mut edge_samples: u64 = 0;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let (xi, yi) = (points[i].0 as f64, points[i].1 as f64);
+        let (xj, yj) = (points[j].0 as f64, points[j].1 as f64);
+        j = i;
+        if yi == yj {
+            continue;
+        }
+        let (top, bottom) = if yi < yj { (yi, yj) } else { (yj, yi) };
+        if bottom <= y0_f || top > y_hi {
+            continue;
+        }
+        let span = (bottom.min(y_hi) - top.max(y0_f)).max(0.0);
+        edge_samples = edge_samples.saturating_add((span / step_f).ceil() as u64 + 1);
+        if edge_samples > MAX_OBJECT_LASSO_EDGE_SAMPLES {
+            return None;
+        }
+        edges.push(ScanEdge { top, bottom, xi, yi, xj, yj });
+    }
+    edges.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let mut trimap = vec![BG; lw * lh];
+    let mut pending = edges.iter().peekable();
+    let mut active: Vec<&ScanEdge> = Vec::new();
+    let mut xs: Vec<f64> = Vec::new();
+    let mut any_fg = false;
     for y in 0..lh {
         let cy = y0_f + (y * step) as f64 + half_step;
-        xs.clear();
-        let mut j = points.len() - 1;
-        for i in 0..points.len() {
-            let (xi, yi) = (points[i].0 as f64, points[i].1 as f64);
-            let (xj, yj) = (points[j].0 as f64, points[j].1 as f64);
-            if (yi > cy) != (yj > cy) {
-                xs.push(xi + (cy - yi) / (yj - yi) * (xj - xi));
+        while let Some(e) = pending.next_if(|e| e.top <= cy) {
+            if e.bottom > cy {
+                active.push(e);
             }
-            j = i;
+        }
+        active.retain(|e| e.bottom > cy);
+        if active.is_empty() {
+            continue;
+        }
+        xs.clear();
+        for e in &active {
+            // `xi`, `yi`, `xj`, `yj` come from `f32` (24-bit significand), so `xi * yj` and
+            // `xj * yi` are exact in `f64` (53-bit significand), avoiding cancellation on
+            // large-coordinate diagonal edges.
+            let dx = e.xj - e.xi;
+            let dy = e.yj - e.yi;
+            xs.push((e.xi * e.yj - e.xj * e.yi) / dy + cy * (dx / dy));
         }
         xs.sort_by(f64::total_cmp);
         for pair in xs.chunks_exact(2) {

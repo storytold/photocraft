@@ -250,9 +250,24 @@ impl CanvasTool for RetouchTool<'_> {
             state.shift = shift;
             state.offset = offset;
             if self.object_lasso {
-                let under_cap = state.object_lasso_points.len() + 1 < photocraft_engine::smartselect_cmds::MAX_OBJECT_LASSO_POINTS;
-                let append = under_cap && state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
+                let append = state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
                 if append {
+                    // Keep the full freehand path represented within the command cap by
+                    // downsampling existing vertices in place rather than dropping later segments.
+                    if state.object_lasso_points.len() + 1 >= photocraft_engine::smartselect_cmds::MAX_OBJECT_LASSO_POINTS {
+                        let last = state.object_lasso_points.last().copied();
+                        let mut write = 0usize;
+                        for read in (0..state.object_lasso_points.len()).step_by(2) {
+                            state.object_lasso_points.swap(write, read);
+                            write += 1;
+                        }
+                        state.object_lasso_points.truncate(write);
+                        if let Some(prev) = last
+                            && state.object_lasso_points.last().is_none_or(|p| *p != prev)
+                        {
+                            state.object_lasso_points.push(prev);
+                        }
+                    }
                     state.object_lasso_points.push(at);
                 }
             }
