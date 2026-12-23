@@ -8,10 +8,46 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 /// Photoshop's merged image of psd-tools' huesaturation_saturation_rgb.psd, where adding the
 /// amounts gave -3. The sum is stored as the one saturation with that factor.
 ///
-/// With `hdr` (a 32-bit document) the saturations add as amounts, as before: that depth scales
-/// a range's saturation in its own steps ([`hdr_saturation_factor`]), and no reference image
-/// shows how overlapping ranges combine there.
-pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
+/// At 8 bits the ranges take the reference's measured edges ([`HueRange::weight_8bit`]) and a hard
+/// edge takes in the table step it falls in, at the weight just inside the edge, so the lookup's
+/// interpolation doesn't fade the hues just inside it: hue 15.06 is fully in 345/345/15/15 (#14744),
+/// and 345.85 is at 0.97 in 345/345/345/15, where the inner sliders meet. Other depths were not
+/// measured and keep the sliders' ramp.
+///
+/// At 32 bits the saturations add as amounts, as before: that depth scales a range's saturation
+/// in its own steps ([`hdr_saturation_factor`]), and no reference image shows how overlapping
+/// ranges combine there.
+pub fn hue_range_tables(ranges: &[HueRange; 6], depth: Option<SampleType>) -> [Vec<f32>; 3] {
+    let step = 360.0 / (LUT_SIZE - 1) as f32;
+    let weight = |r: &HueRange, deg: f32| {
+        if depth != Some(SampleType::U8) {
+            return r.weight(deg);
+        }
+        let [a, b, c, d] = r.bounds;
+        // A hard edge is a jump from 0 to the weight just inside it, which is 1 unless the inner
+        // sliders meet the edge (345/345/345/15 jumps to 0.97). The sample just outside it, within
+        // one step, takes that weight, so the lookup's interpolation doesn't fade the hues inside.
+        let across = |toward: f32| {
+            let (mut outside, mut inside) = (deg, deg + toward);
+            for _ in 0..24 {
+                let mid = (outside + inside) / 2.0;
+                if r.weight_8bit(mid) > 0.0 { inside = mid } else { outside = mid }
+            }
+            r.weight_8bit(inside)
+        };
+        let w = r.weight_8bit(deg);
+        if w == 0.0 {
+            if a == b && r.weight_8bit(deg + step) > 0.0 {
+                return across(step);
+            }
+            if c == d && r.weight_8bit(deg - step) > 0.0 {
+                return across(-step);
+            }
+        }
+        // A range narrower than a step can lie between two samples: both take it, or it does nothing.
+        let around = |middle: f32| (middle - deg + 180.0).rem_euclid(360.0) - 180.0;
+        if r.hard_middle_8bit().is_some_and(|m| around(m).abs() < step) { 1.0 } else { w }
+    };
     // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
     // inverse, which the compositor reads back. It depends only on the range's own setting and
     // coverage, so raising one range never lowers another's. Where it covers the hue fully the
@@ -35,7 +71,7 @@ pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
     let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
-        let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
+        let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, weight(r, deg))).filter(|&(_, w)| w > 0.0);
         let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
             let added = change(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), f64::from(w));
             (acc.0 + w * r.hue, acc.1 + added, acc.2 + w * r.lightness / 100.0)
@@ -46,7 +82,7 @@ pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
         // saturation exactly as set, bit for bit what a master of the same value gives.
         let mut it = saturating();
         let saturation = match (it.next(), it.next()) {
-            _ if hdr => saturating().map(|(r, w)| w * r.saturation / 100.0).sum(),
+            _ if depth == Some(SampleType::F32) => saturating().map(|(r, w)| w * r.saturation / 100.0).sum(),
             (Some((r, w)), None) if w >= 1.0 => (r.saturation / 100.0).clamp(-1.0, 1.0),
             _ => amount(1.0 + factor_change) as f32,
         };
