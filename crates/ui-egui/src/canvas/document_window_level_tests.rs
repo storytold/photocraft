@@ -119,8 +119,8 @@ struct Stand {
     layers: Vec<Built>,
 }
 
-/// The app with one document floated in its own window and a second view of it from New Window for Document, both
-/// OS windows of their own as on the desktop.
+/// The app with one document's two views (the second from New Window for Document) floated, each in an OS window of
+/// its own as on the desktop.
 struct Floated {
     app: PhotocraftApp,
     ctx: Context,
@@ -140,8 +140,12 @@ impl Floated {
         let (levels, hidden) = native_windows();
         let mut floated = Floated { app, ctx, levels, hidden };
         floated.passes(3, true);
-        crate::menus::invoke(&mut floated.app, &floated.ctx, "window.arrange.floatInWindow", json!({})).expect("the document floats");
         crate::menus::invoke(&mut floated.app, &floated.ctx, "window.arrange.newWindowForDocument", json!({})).expect("a second view opens");
+        let document = floated.app.session.documents()[0].doc.id;
+        for key in super::document_windows::views_of(&floated.app, document) {
+            let view = json!({"document": document.0, "view": key.view});
+            crate::menus::invoke(&mut floated.app, &floated.ctx, "window.arrange.floatInWindow", view).expect("the view floats");
+        }
         floated.passes(4, true);
         assert_eq!(floated.app.ui.document_windows.floating.len(), 2, "two floating document windows");
         floated

@@ -235,9 +235,18 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
         space = space.n_up_in_pane_order();
     }
+    let stood: Vec<u64> = app.ui.document_windows.floating.iter().map(|(group, _)| group.id).collect();
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
+        // The active document's window ends the cascade, opened last and on top; the others keep their order (#28371).
+        if let Some(front) = app.session.active_index().and_then(|idx| front_key(app, idx)) {
+            app.ui.document_windows.floating.sort_by_key(|(group, _)| group.documents.contains(&front));
+        }
         place_windows(app, FLOAT_ALL_STEP, true, |_| true);
+        // With no window to open, the keyboard goes nowhere by itself: a focus gain is the user's.
+        if app.ui.document_windows.floating.iter().any(|(group, _)| !stood.contains(&group.id)) {
+            crate::canvas::document_windows::keep_active_while_opening(app);
+        }
     }
     if matches!(command, ArrangeCommands::FloatInWindow) {
         show_last_tab(app);
@@ -308,51 +317,38 @@ fn joins_in_pane_order(windows: &craft::behavior::dock::DocumentWindows<ViewKey>
     once && !custom_split && !mixed && !grouped_float && active.is_some_and(|active| seen.contains(&active))
 }
 
-/// New Window for Document: a second view of the active document, as the reference application opens it (#16893).
-/// While the document's front view is docked, the new view is a tab right after it in the same group, active, at
-/// 100 % and centred, while the first view keeps its zoom; both show the same document, which stays one document.
-/// While the front view floats, the new view opens in a floating window of its own, starting from a copy of the front
-/// view, as before (not measured in the reference), and comes to the front as a new tab does.
+/// New Window for Document: a second view of the active document, as the reference application opens it (#16893,
+/// #28420). The new view is a tab right after the document's front view in the same group, docked or floating, active,
+/// at 100 % and centred, while the first view keeps its zoom; both show the same document, which stays one document.
+/// A floating window grows by its tab row when it gets its second tab (`document_windows::fit_tab_row`).
 fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
     let idx = app.session.active_index().ok_or("no document")?;
     let front = front_key(app, idx).ok_or("no document")?;
     let size = app.session.documents().get(idx).map(|st| st.doc.size).ok_or("no document")?;
-    let docked = app.ui.document_windows.docked.iter().position(|group| group.documents.contains(&front));
+    let windows = &app.ui.document_windows;
+    let docked = windows.docked.iter().any(|group| group.documents.contains(&front));
     // A restored or hand-edited state may hold views numbered past `next`: the new view takes a number none holds.
-    let held: Vec<u32> = app
-        .ui
-        .document_windows
-        .docked
-        .iter()
-        .chain(app.ui.document_windows.floating.iter().map(|(group, _)| group))
-        .flat_map(|group| group.documents.iter().map(|key| key.view))
-        .collect();
+    let held: Vec<u32> =
+        windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).flat_map(|group| group.documents.iter().map(|key| key.view)).collect();
     app.ui.extra_views.reserve(held);
     let key = app.ui.extra_views.mint(front.doc);
-    match docked.and_then(|g| app.ui.document_windows.docked.get_mut(g)) {
-        Some(group) => {
-            let at = group.documents.iter().position(|k| *k == front).map_or(group.documents.len(), |at| at + 1);
-            group.documents.insert(at, key);
-            group.shown = Some(key);
-            let (w, h) = (size.width, size.height);
-            let view = View { zoom: 1.0, center: [w as f32 / 2.0, h as f32 / 2.0], doc_size: [w, h], pending: Vec::new(), ..View::default() };
-            app.ui.extra_views.insert(key, view);
-            make_front(app, key);
-            // The new tab is the one shown, also over an opening file's progress tab.
-            app.jobs.focus = None;
-            crate::canvas::document_area::apply_arranged(app, Arranged::Windows);
-        }
-        None => {
-            let view = app.ui.views.get(idx).cloned().ok_or("no document")?;
-            let around = space(app);
-            let window = initial_size(size, around.area.size(), app.ctx().pixels_per_point());
-            let space = ArrangeSpace::new(around.area, window, around.step, Some(key));
-            let arranged = run_arrange(&mut app.ui.document_windows, ArrangeCommands::NewWindowForDocument, &space);
-            crate::canvas::document_area::apply_arranged(app, arranged);
-            app.ui.extra_views.insert(key, view);
-            // The new window's view is the one the tools, the Navigator and the View menu work on, as a new tab's is.
-            make_front(app, key);
-        }
+    let windows = &mut app.ui.document_windows;
+    let (group, at) = windows
+        .docked
+        .iter_mut()
+        .chain(windows.floating.iter_mut().map(|(group, _)| group))
+        .find_map(|group| group.documents.iter().position(|k| *k == front).map(|at| (group, at + 1)))
+        .ok_or("the document has no window")?;
+    group.documents.insert(at, key);
+    group.shown = Some(key);
+    let (w, h) = (size.width, size.height);
+    let view = View { zoom: 1.0, center: [w as f32 / 2.0, h as f32 / 2.0], doc_size: [w, h], pending: Vec::new(), ..View::default() };
+    app.ui.extra_views.insert(key, view);
+    make_front(app, key);
+    if docked {
+        // The new tab is the one shown, also over an opening file's progress tab.
+        app.jobs.focus = None;
+        crate::canvas::document_area::apply_arranged(app, Arranged::Windows);
     }
     Ok(json!({"arrange": k, "view": key.view}))
 }

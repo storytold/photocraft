@@ -238,7 +238,7 @@ fn snap_targets_follow_the_document() {
     app.ui.view.snap_to.guides = false;
     assert!(near(&app, &[], Axis::Y, 321.0).is_none());
     // The selection's edges: not a target while the Move tool would carry its pixels (#6290).
-    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool = Tool::Rectangle;
     app.run("select.rect", json!({"x": 120, "y": 100, "width": 60, "height": 50})).unwrap();
     assert_eq!(near(&app, &[], Axis::Y, 120.0), Some((SnapKind::Selection, 120.0)));
     app.run("select.deselect", json!({})).unwrap();

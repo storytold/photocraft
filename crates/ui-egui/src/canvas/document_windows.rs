@@ -53,13 +53,36 @@ pub(crate) fn request_raise(app: &PhotocraftApp, ctx: &egui::Context, restore_mi
     }
 }
 
-/// A Standard-mode return keeps its view while the OS reopens the two floating windows.
+/// Keeps its view active while the OS opens a run of floating windows: the two that a Standard-mode return reopens,
+/// or those of Float All in Windows ([`keep_active_while_opening`]).
 #[derive(Clone, Copy)]
 struct ScreenModeReturn {
     view: ViewKey,
     eligible: bool,
+    /// The open documents and floating windows it was made for; another layout ends it.
+    layout: (usize, usize),
     opening_frame: Option<u64>,
     requested_frame: Option<u64>,
+}
+
+fn return_key() -> egui::Id {
+    egui::Id::unique("screen mode floating document return")
+}
+
+/// The open documents and the floating windows there are now.
+fn window_layout(app: &PhotocraftApp) -> (usize, usize) {
+    (app.session.documents().len(), app.ui.document_windows.floating.len())
+}
+
+/// Keeps the active view active and brings its window in front while the windows Float All in Windows floats open.
+/// The OS may show a window, and hand it the keyboard, only after the window's first pass, when the app has seen it
+/// without the keyboard already: that focus gain looks like the user's (#28371).
+pub(crate) fn keep_active_while_opening(app: &PhotocraftApp) {
+    if let Some(view) = active_key(app) {
+        let pending = ScreenModeReturn { view, eligible: true, layout: window_layout(app), opening_frame: None, requested_frame: None };
+        app.ctx().data_mut(|data| data.insert_temp(return_key(), pending));
+        app.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
 }
 
 /// Each phase waits for one native host update, not a timer or an unbounded focus retry loop.
@@ -585,13 +608,23 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
 
 /// With Open Documents as Tabs on, the documents in `new` that just opened join the window of `previous`, the
 /// document that was active before them, as tabs, the active one in front: as a tab next to the active document,
-/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they stay in the docked tabs
-/// where [`sync_documents`] put them, and when it floats they join its window, a window showing another view of a
-/// document (New Window for Document) too. A new document a command already floated keeps its window.
+/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they join its pane of Window ›
+/// Arrange's layouts (#28419), and when it floats they join its window, a window showing another view of a document
+/// (New Window for Document) too. A new document a command already floated keeps its window.
 pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: &[DocId]) {
     let previous = app.ui.extra_views.front(previous);
     let windows = &app.ui.document_windows;
-    if windows.docked.iter().any(|group| group.documents.contains(&previous)) {
+    if let Some(at) = windows.docked.iter().position(|group| group.documents.contains(&previous)) {
+        // [`sync_documents`] put them in the first pane, which held documents already: it keeps those and the one it shows.
+        let active = active_key(app);
+        if let Some((first, others)) = app.ui.document_windows.docked.split_first_mut()
+            && let Some(pane) = at.checked_sub(1).and_then(|other| others.get_mut(other))
+        {
+            let joining: Vec<ViewKey> = first.documents.iter().filter(|key| new.contains(&key.doc)).copied().collect();
+            first.documents.retain(|key| !joining.contains(key));
+            pane.shown = active.filter(|key| joining.contains(key)).or(pane.shown);
+            pane.documents.extend(joining);
+        }
         return;
     }
     let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&previous)) else {
@@ -619,17 +652,15 @@ pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: 
 
 /// Records the last active document while its windows are hidden, and reads the pending Standard-mode return.
 fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) -> Option<ScreenModeReturn> {
-    let return_key = egui::Id::unique("screen mode floating document return");
+    let return_key = return_key();
     if hidden {
         // The measurement covers two ordinary floating windows. Keep other layouts and minimized windows on
         // their existing focus path, and refresh the target when Ctrl+Tab changes it while full screen.
         let minimized = ctx.input(|i| i.raw.viewports.iter().any(|(id, info)| *id != egui::ViewportId::ROOT && info.minimized == Some(true)));
         // Once an unmeasured layout was observed, keep that choice while its OS windows are hidden.
-        let eligible = app.session.documents().len() == 2
-            && app.ui.document_windows.floating.len() == 2
-            && !minimized
-            && ctx.data(|data| data.get_temp::<ScreenModeReturn>(return_key).is_none_or(|pending| pending.eligible));
-        let returning = active_key(app).map(|view| ScreenModeReturn { view, eligible, opening_frame: None, requested_frame: None });
+        let eligible =
+            window_layout(app) == (2, 2) && !minimized && ctx.data(|data| data.get_temp::<ScreenModeReturn>(return_key).is_none_or(|pending| pending.eligible));
+        let returning = active_key(app).map(|view| ScreenModeReturn { view, eligible, layout: window_layout(app), opening_frame: None, requested_frame: None });
         ctx.data_mut(|data| match returning {
             Some(returning) => {
                 data.insert_temp(return_key, returning);
@@ -645,7 +676,7 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
             let returning = data
                 .get_temp::<ScreenModeReturn>(return_key)
                 // A layout changed during reopening returns to its existing native focus path.
-                .filter(|pending| pending.eligible && app.session.documents().len() == 2 && app.ui.document_windows.floating.len() == 2)
+                .filter(|pending| pending.eligible && window_layout(app) == pending.layout)
                 .and_then(|mut pending| {
                     // Ctrl+Tab, menu and control activations own the next focus request just as a pointer choice does.
                     pending.retarget(active_key(app)?);
@@ -690,7 +721,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         group.shown = Some(request.view);
         Some((group.id, request.restore_minimized))
     });
-    let return_key = egui::Id::unique("screen mode floating document return");
+    let return_key = return_key();
     let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
@@ -1253,7 +1284,7 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
 fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f32) {
     let key = egui::Id::unique(("floating document tab row", window));
     // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
-    // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
+    // a tab torn off, Float All) and gains a tab later (`join_active_window`, New Window for Document).
     let (fitted, mut owed, left) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(key)).unwrap_or((0.0, 0.0, 0.0));
     // A window whose height changed since it was fitted owes nothing; a new width alone keeps what it owes. Checked on
     // every pass, so a height that changes there and back counts too.
@@ -1680,6 +1711,10 @@ mod floating_minimise_activates_next_tests;
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
 pub(super) mod eyedropper_floating_window_tests;
+
+#[cfg(test)]
+#[path = "arrange_new_document_pane_tests.rs"]
+mod arrange_new_document_pane_tests;
 
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]
