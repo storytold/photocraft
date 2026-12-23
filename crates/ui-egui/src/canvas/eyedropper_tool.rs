@@ -221,7 +221,7 @@ impl<'a> PcEyedropper<'a> {
         let sampled_native = native.clone();
         let on_pasteboard = Rc::new(Cell::new(false));
         let pasteboard = Rc::clone(&on_pasteboard);
-        let window_color = Rc::new(Cell::new(None));
+        let window_color = Rc::new(Cell::new(None::<WindowSample>));
         let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
             // Off the image outside the image area, the window as drawn (#11755), so the ring shows it too. `at` is
