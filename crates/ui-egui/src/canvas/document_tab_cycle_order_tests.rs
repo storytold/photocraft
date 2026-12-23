@@ -1,6 +1,7 @@
 //! Ctrl+Tab and Ctrl+Shift+Tab step through documents in the order they opened, wherever their tabs were dragged.
 
 use egui_kittest::Harness;
+use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, OPEN_JOB};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -48,7 +49,7 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
         app.run("file.new", json!({"width": 4, "height": 4, "name": name})).unwrap();
         let (index, id) = (app.session.active_index().unwrap(), app.session.active().unwrap().doc.id);
         let order = Some(OpenOrder { batch, seq });
-        let tab = OpenTab { job: photocraft_engine::jobs::JobId(100 + seq as u64), name, path: None, error_source: None, slot: None, order };
+        let tab = OpenTab { job: JobId(100 + seq as u64), name, path: None, error_source: None, slot: None, order };
         app.jobs.opens.retain(|open| open.order != order);
         jobs_ui::finish_open_tab(app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
         id
@@ -56,7 +57,7 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
     let begin = |app: &mut PhotocraftApp, count: usize| {
         let batch = jobs_ui::begin_batch(app);
         app.jobs.opens.extend((0..count).map(|seq| OpenTab {
-            job: photocraft_engine::jobs::JobId(100 + seq as u64),
+            job: JobId(100 + seq as u64),
             name: format!("f{seq}"),
             path: None,
             error_source: None,
@@ -96,7 +97,7 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
     finish(&mut a, batch, 2);
     assert_eq!(cycle(&mut a), ["f0", "f2", "f3", "other", "first"]);
 
-    // A member's document is replaced while the others load.
+    // A member's document is replaced in the poll that ends another member's load, whose event comes first.
     let mut a = app();
     let batch = begin(&mut a, 2);
     let old = finish(&mut a, batch, 1);
@@ -104,7 +105,17 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
     a.session.close(at);
     a.run("file.new", json!({"width": 4, "height": 4, "name": "f1 developed"})).unwrap();
     let new = a.session.active().unwrap().doc.id;
-    jobs_ui::replaced_in_batch(&mut a.jobs, old, new);
-    finish(&mut a, batch, 0);
+    a.run("file.new", json!({"width": 4, "height": 4, "name": "f0"})).unwrap();
+    let (index, id) = (a.session.active_index().unwrap(), a.session.active().unwrap().doc.id);
+    let done = |job: u64, command: &str, value: serde_json::Value| JobEvent {
+        id: JobId(job),
+        command: command.into(),
+        label: String::new(),
+        document: None,
+        outcome: JobOutcome::Done(value),
+        error: None,
+    };
+    let events = vec![done(100, OPEN_JOB, json!({"document": index, "docId": id.0})), done(900, "raw.redevelop", json!({"docId": new.0, "previous": old.0}))];
+    jobs_ui::on_events(&mut a, &egui::Context::default(), events);
     assert_eq!(cycle(&mut a), ["f0", "f1 developed", "first"]);
 }

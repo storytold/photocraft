@@ -27,7 +27,9 @@ impl Session {
         &self.docs
     }
 
-    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    /// IDs of the documents still open, in the order they opened. A member of a set opened together, or a
+    /// replacement for another document, takes its place through [`Self::move_in_opening_order`]. Moving tabs does
+    /// not change this order.
     pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
         &self.open_document_order
     }

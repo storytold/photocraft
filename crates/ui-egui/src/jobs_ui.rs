@@ -479,8 +479,9 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
     let slot = batch.base + batch.opened.iter().filter(|(seq, _)| *seq < order.seq).count();
     // Next to the nearest member still open: after one before it, else before one after it.
-    let others: Vec<DocId> = app.session.document_opening_order().iter().copied().filter(|id| *id != document).collect();
-    let open = || batch.opened.iter().filter_map(|(seq, id)| Some((*seq, others.iter().position(|other| other == id)?)));
+    let places: std::collections::HashMap<DocId, usize> =
+        app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().map(|(at, id)| (*id, at)).collect();
+    let open = || batch.opened.iter().filter_map(|(seq, id)| Some((*seq, *places.get(id)?)));
     let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
     let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
     batch.opened.push((order.seq, document));
@@ -732,9 +733,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
-    for e in app.session.poll_jobs() {
-        on_event(app, ctx, e);
-    }
+    let events = app.session.poll_jobs();
+    on_events(app, ctx, events);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
@@ -849,6 +849,22 @@ const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelect
 fn stopped_with_report(e: &JobEvent) -> bool {
     matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
+/// Handles the job events of one poll. The session has applied all their results already, so a raw replaced by its
+/// re-developed document is renamed in its set first: a member of the set that ended in the same poll finds it.
+pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<JobEvent>) {
+    for e in &events {
+        if let JobOutcome::Done(v) = &e.outcome {
+            let id = |key: &str| v.get(key).and_then(Value::as_u64).map(DocId);
+            if let (Some(previous), Some(document)) = (id("previous"), id("docId")) {
+                replaced_in_batch(&mut app.jobs, previous, document);
+            }
+        }
+    }
+    for e in events {
+        on_event(app, ctx, e);
+    }
 }
 
 /// Handles one finished job: optional completion beep, waiting control replies, and the
