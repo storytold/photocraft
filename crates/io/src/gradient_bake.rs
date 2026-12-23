@@ -781,16 +781,25 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoot
     let points: Vec<(f32, [f32; 3])> = sorted.iter().map(|(t, c)| (*t, if oklab { linear_to_oklab(*c) } else { *c })).collect();
     let mut out = Vec::new();
     // With many segments the short-segment minimum shrinks, so the samples stay near `STEPS` plus
-    // a couple per authored stop instead of growing by `MIN_STEPS` for each.
-    let min_steps = (STEPS / points.len().saturating_sub(1).max(1) as f32).floor().clamp(2.0, MIN_STEPS);
+    // a couple per authored stop instead of growing by `MIN_STEPS` for each. Coincident stops are
+    // no curve to sample and don't count.
+    let curved = points.windows(2).filter(|w| w[1].0 > w[0].0).count();
+    let min_steps = (STEPS / curved.max(1) as f32).floor().clamp(2.0, MIN_STEPS);
     for (i, (ends, colours)) in points.windows(2).zip(sorted.windows(2)).enumerate() {
         let ([(t0, p0), (t1, p1)], [(_, first), _]) = (ends, colours) else { continue };
         // The stop itself, exactly: at coincident stops this is what makes the hard step.
         out.push((*t0, luminance(*first)));
         let steps = if t1 > t0 { ((t1 - t0) * STEPS).ceil().max(min_steps) as usize } else { 0 };
+        // Where the last sample of this segment fell.
+        let mut at = *t0;
         for k in 1..steps {
             let u = k as f32 / steps as f32;
             let t = t0 + (t1 - t0) * u;
+            // A position that rounds onto a stop (or its predecessor) is that stop's, not a sample.
+            if t <= at || t >= *t1 {
+                continue;
+            }
+            at = t;
             let p = if method == Method::Smooth {
                 let e = deep_mask_smooth_ease(u);
                 std::array::from_fn(|c| p0[c] + (p1[c] - p0[c]) * e)

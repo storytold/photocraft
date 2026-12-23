@@ -133,29 +133,40 @@ pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stop
     // fall between the colours' samples. Coincident colour stops stay as they are. An opacity that
     // never changes (transparency off, or fully opaque) has nothing to place.
     let opacity_varies = fade.windows(2).any(|w| w[0].1[3] != w[1].1[3]);
+    // Two opacity stops at one position are a step: the ramp needs two entries there, the first with
+    // the opacity before the position and the last with the opacity after it.
     let between: Vec<(f32, f32)> = fade
         .iter()
+        .enumerate()
         .filter(|_| opacity_varies)
-        .filter(|(t, _)| (0.0..=1.0).contains(t))
-        .filter_map(|(t, _)| {
-            let i = ramp.partition_point(|(at, _)| at < t);
-            match (i.checked_sub(1).and_then(|k| ramp.get(k)), ramp.get(i)) {
-                (_, Some((at, _))) if at == t => None,
-                (Some((t0, y0)), Some((t1, y1))) => Some((*t, y0 + (y1 - y0) * (t - t0) / (t1 - t0))),
-                (Some((_, y)), None) | (None, Some((_, y))) => Some((*t, *y)),
-                (None, None) => None,
-            }
+        .filter(|(_, (t, _))| (0.0..=1.0).contains(t))
+        .filter(|(i, (t, _))| i.checked_sub(1).and_then(|k| fade.get(k)).is_none_or(|(at, _)| at != t))
+        .flat_map(|(_, (t, _))| {
+            let (first, end) = (ramp.partition_point(|(at, _)| at < t), ramp.partition_point(|(at, _)| at <= t));
+            let wanted = (fade.partition_point(|(at, _)| at <= t) - fade.partition_point(|(at, _)| at < t)).min(2);
+            let y = match (first.checked_sub(1).and_then(|k| ramp.get(k)), ramp.get(first), end.checked_sub(1).and_then(|k| ramp.get(k))) {
+                (_, Some((at, _)), Some((_, y))) if at == t => Some(*y),
+                (Some((t0, y0)), Some((t1, y1)), _) => Some(y0 + (y1 - y0) * (t - t0) / (t1 - t0)),
+                (Some((_, y)), None, _) | (None, Some((_, y)), _) => Some(*y),
+                (None, None, _) => None,
+            };
+            let missing = wanted.saturating_sub(end - first);
+            std::iter::repeat_n(y.map(|y| (*t, y)), missing).flatten()
         })
         .collect();
     ramp.extend(between);
     ramp.sort_by(|a, b| a.0.total_cmp(&b.0));
     // The ramp is sorted, so the opacity is read in one ordered pass over its stops.
     let mut alpha = OrderedOpacity::new(&fade);
+    let mut previous = f32::NAN;
     let dense: gradients::Stops = ramp
         .into_iter()
         .map(|(t, y)| {
             let g = levels.level(y);
-            (t, [g, g, g, alpha.at(t)])
+            // The first entry at a position takes the opacity up to it, the others the opacity after it.
+            let a = if t == previous { alpha.after(t) } else { alpha.at(t) };
+            previous = t;
+            (t, [g, g, g, a])
         })
         .collect();
     Ok(Some(thin(dense, MAX_STOPS)))
@@ -218,6 +229,12 @@ struct OrderedOpacity<'a> {
 impl<'a> OrderedOpacity<'a> {
     fn new(stops: &'a [(f32, [f32; 4])]) -> Self {
         Self { stops, end: 1 }
+    }
+
+    /// The opacity just after `t`: at coincident stops, the last one's.
+    fn after(&self, t: f32) -> f32 {
+        let end = self.stops.partition_point(|(at, _)| *at <= t);
+        self.stops.get(end.saturating_sub(1)).map_or(0.0, |s| s.1[3])
     }
 
     fn at(&mut self, t: f32) -> f32 {

@@ -294,3 +294,39 @@ fn a_hard_step_among_hundreds_of_stops_stays_hard() {
         assert!(row[..298].iter().all(|v| *v <= TOL) && row[303..].iter().all(|v| *v >= 1.0 - TOL), "{depth} bit: the step is not hard");
     }
 }
+
+/// Two opacity stops at one position are a step: the paint stops there, not over the next samples.
+#[test]
+fn an_opacity_step_stays_a_step_in_the_mask() {
+    for depth in [16, 32] {
+        for transparency in [json!([[0, 100], [0.5, 100], [0.5, 0], [1, 0]]), json!([[0, 0], [0.5, 0], [0.5, 100], [1, 100]])] {
+            let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": transparency, "method": "smooth"}));
+            let (left, right) = (&row[..296], &row[304..]);
+            let painted_left = transparency[0][1] == 100;
+            let (painted, bare) = if painted_left { (left, right) } else { (right, left) };
+            assert!(painted.iter().all(|v| *v <= TOL) && bare.iter().all(|v| *v >= 1.0 - TOL), "{depth} bit {transparency}: the step is smeared");
+        }
+    }
+}
+
+/// Coincident colour stops are no curve: they don't take samples from a segment that has one.
+#[test]
+fn coincident_stops_do_not_thin_the_samples_of_a_short_segment() {
+    let mut crowded: Vec<Value> = (0..47).map(|_| json!([0, "#000000"])).collect();
+    crowded.extend([json!([0.4, "#000000"]), json!([0.405, "#ffffff"]), json!([1, "#ffffff"])]);
+    let plain = json!([[0, "#000000"], [0.4, "#000000"], [0.405, "#ffffff"], [1, "#ffffff"]]);
+    for depth in [16, 32] {
+        let (many, few) = (drag(depth, None, json!({"stops": crowded, "method": "smooth"})), drag(depth, None, json!({"stops": plain, "method": "smooth"})));
+        assert!(worst(&many, &few) <= TOL, "{depth} bit: {} off the plain stops", worst(&many, &few));
+    }
+}
+
+/// A segment so short that its samples round onto its ends keeps the stop's colour at the end.
+#[test]
+fn a_segment_narrower_than_a_float_step_ends_on_its_stop() {
+    for depth in [16, 32] {
+        let row = drag(depth, None, json!({"to": [400.0, 8.0], "stops": [[0.99999994, "#000000"], [1, "#ffffff"]], "method": "linear", "smoothness": 0}));
+        // The drag ends at x 400: everything beyond it is the last stop.
+        assert!(row[100] <= TOL && row[400] >= 1.0 - TOL, "{depth} bit: past the end the mask is {}", row[400]);
+    }
+}
