@@ -94,6 +94,11 @@ fn the_mode_previews_and_apply_and_ok_keep_what_shows() {
     assert_shows(&h, &AppTheme::classic());
     assert_eq!(h.state().session.prefs().interface.appearance_mode, AppearanceMode::Light);
 
+    // A name from before theme ids, as a control client may set it, previews the theme it saves as.
+    assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text("studioLight".into())));
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::studio_light());
+
     assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text("craft.adwaita".into())));
     h.run_steps(2);
     assert_shows(&h, &AppTheme::adwaita());

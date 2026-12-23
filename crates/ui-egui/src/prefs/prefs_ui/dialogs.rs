@@ -372,11 +372,13 @@ impl ThemePreview {
 pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
     let doc = app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?;
     let (draft, saved) = (doc.draft(), doc.saved().interface());
-    // Key by key: a draft value another row holds and the settings can't take does not stop the preview.
+    // Key by key: a draft value another row holds and the settings can't take does not stop the preview. A control
+    // client may set a name from before theme ids, which saving reads as its id.
+    let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
     Some(ThemePreview {
         mode: draft.get("interface.appearanceMode").filter(|mode| *mode != saved.appearance_mode),
-        light: draft.get("interface.lightTheme").filter(|light| *light != saved.light_theme),
-        dark: draft.get("interface.darkTheme").filter(|dark| *dark != saved.dark_theme),
+        light: theme("interface.lightTheme").filter(|light| *light != saved.light_theme),
+        dark: theme("interface.darkTheme").filter(|dark| *dark != saved.dark_theme),
     })
 }
 
