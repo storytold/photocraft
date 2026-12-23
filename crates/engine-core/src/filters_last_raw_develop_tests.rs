@@ -59,6 +59,9 @@ fn the_mode_is_reported_before_a_type_layer_is_offered_rasterizing() {
     s.execute("filter.cameraRaw", json!({"exposure": 0.5})).unwrap();
     s.execute("image.mode.cmyk", json!({})).unwrap();
     s.execute("type.create", json!({"x": 2, "y": 12, "text": "I", "size": 12})).unwrap();
-    let why = s.disabled_reason("filter.lastFilter").expect("disabled in CMYK");
-    assert!(why.contains("RGB or Grayscale"), "{why}");
+    // The filter's own rule too: the selection context menu asks it for the Last Filter row.
+    for id in ["filter.lastFilter", "filter.cameraRaw"] {
+        let why = s.disabled_reason(id).expect("disabled in CMYK");
+        assert!(why.contains("RGB or Grayscale"), "{id}: {why}");
+    }
 }

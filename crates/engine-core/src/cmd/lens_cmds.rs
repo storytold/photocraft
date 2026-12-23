@@ -537,11 +537,14 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
+    // The mode comes first: a Type layer's reason offers to rasterize it, in a document whose mode
+    // the filter would refuse afterwards.
+    raw_mode(s)?;
     // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
     if !crate::channel_cmds::edits_channel(s) {
         filterable(s)?;
     }
-    raw_mode(s)
+    Ok(())
 }
 
 /// RAW Develop Filter needs an RGB or Grayscale document, on a layer or a mask.
