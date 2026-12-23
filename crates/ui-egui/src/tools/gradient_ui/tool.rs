@@ -478,7 +478,8 @@ impl CanvasTool for GradientTool<'_> {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        Cursor::System(CursorIcon::Crosshair)
+        let blocked = self.scope.with_app(|app| crate::canvas::cursor_policy::lock_blocks(app, crate::state::Tool::Gradient));
+        Cursor::System(if blocked { CursorIcon::NotAllowed } else { CursorIcon::Crosshair })
     }
 
     /// ⌘ is the Move tool's stand-in and ⌥ the Eyedropper's: with either held the press belongs to the stand-in.
