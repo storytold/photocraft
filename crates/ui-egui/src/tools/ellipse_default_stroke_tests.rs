@@ -80,9 +80,9 @@ fn a_partial_switch_patch_uses_the_destination_stroke_and_rejection_changes_neit
 fn picker_cancel_and_tool_less_stroke_patch_share_one_control_drain() {
     let mut app = app();
     select(&mut app, Tool::EllipseShape);
-    set(&mut app, json!({"shapeStroke": {"width": 4, "opacity": 1.0}}));
+    set(&mut app, json!({"shapeStroke": {"width": 4, "opacity": 100}}));
     select(&mut app, Tool::Pen);
-    set(&mut app, json!({"shapeStroke": {"width": 6, "cap": "round", "opacity": 0.75}}));
+    set(&mut app, json!({"shapeStroke": {"width": 6, "cap": "round", "opacity": 75}}));
     select(&mut app, Tool::EllipseShape);
     let opened = testing::control(&mut app, "ui.dialog.open", json!({"kind": "colorPicker", "target": "foreground"}));
     assert_eq!(opened["ok"], true, "{opened}");
@@ -93,7 +93,7 @@ fn picker_cancel_and_tool_less_stroke_patch_share_one_control_drain() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut app = app.with_control(rx);
     let (cancel, cancelled) = crate::control::ControlRequest::new("ui.dialog.cancel", json!({"dialog": opened["result"]["dialog"]}));
-    let (patch, patched) = crate::control::ControlRequest::new("ui.set", json!({"shapeStroke": {"opacity": 0.5}}));
+    let (patch, patched) = crate::control::ControlRequest::new("ui.set", json!({"shapeStroke": {"opacity": 50}}));
     tx.send(cancel).unwrap();
     tx.send(patch).unwrap();
     let ctx = app.ctx().clone();
