@@ -64,7 +64,8 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 ///   Stroke, Content-Aware Fill, Delete and Fill Selection and the filters;
 /// - a type layer or smart object: Free Transform;
 /// - a single shape layer that is shown (it and its groups visible) and unlocked (no lock of its own
-///   or of a group), in an RGB 8 bit document: Free Transform (#27744);
+///   or of a group), in an RGB 8 bit document, with the Rectangular Marquee or Lasso: Free Transform
+///   (#27744);
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
@@ -74,8 +75,9 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
 /// measured keep their state: several pixel or shape layers, a hidden or locked shape layer (also
 /// through a group), a shape layer in another colour mode or bit depth, a lock or visibility held by
-/// a group for other layer kinds, hidden type, smart or adjustment layers, and the menu bar.
-pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+/// a group for other layer kinds, a shape layer in the menus of the other marquee and lasso tools,
+/// hidden type, smart or adjustment layers, and the menu bar.
+pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crate::state::Tool, id: &str) -> bool {
     const ROWS: [&str; 8] = [
         "select.selectAndMask",
         "layer.new.layerViaCopy",
@@ -110,7 +112,8 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) 
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
         LayerContent::Shape(_) => {
-            id == "edit.freeTransform"
+            matches!(tool, crate::state::Tool::RectMarquee | crate::state::Tool::Lasso)
+                && id == "edit.freeTransform"
                 && selected.len() == 1
                 && st.doc.mode == ColorMode::Rgb
                 && st.doc.depth == SampleType::U8

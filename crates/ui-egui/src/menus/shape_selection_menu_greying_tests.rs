@@ -66,3 +66,12 @@ fn a_shape_layer_in_a_hidden_or_locked_group_or_a_16_bit_document_keeps_free_tra
     let mut app = app_with_selection(16);
     assert!(live(&mut app, Tool::RectMarquee, "edit.freeTransform"), "a 16 bit document");
 }
+
+/// Not measured, so unchanged: the other marquee and lasso tools keep Free Transform for a shape layer.
+#[test]
+fn the_other_marquee_and_lasso_tools_keep_free_transform_for_a_shape_layer() {
+    for tool in [Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut app = app_with_selection(8);
+        assert!(live(&mut app, tool, "edit.freeTransform"), "{tool:?}");
+    }
+}
