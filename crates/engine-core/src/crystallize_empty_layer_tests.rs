@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use photocraft_color::PixelFormat;
 use photocraft_doc::{LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -125,6 +127,19 @@ fn a_smart_object_takes_it_as_a_smart_filter() {
     assert_eq!(sm.smart_filters.len(), 1);
 }
 
+/// Runs Crystallize while a piece floats, as a command or as a background job, and checks that the refusal leaves the
+/// piece floating and the document alone.
+fn refused_while_floating(s: &mut Session, call: Value, start_job: bool) {
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "a piece floats");
+    let (doc, steps, revision) = (st.doc.clone(), st.history.past_len(), st.revision);
+    let error = if start_job { s.start(CRYSTALLIZE, call).err() } else { s.execute(CRYSTALLIZE, call).err() }.expect("the layer is empty");
+    assert!(error.to_string().ends_with(EMPTY), "{error}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert!(Arc::ptr_eq(&st.doc, &doc) && (st.history.past_len(), st.revision) == (steps, revision), "nothing changed");
+}
+
 /// Refusing in the filter alone would drop the piece first: a Move in the history for a call that does nothing.
 #[test]
 fn a_refused_call_leaves_the_floating_piece_and_the_history_alone() {
@@ -133,16 +148,30 @@ fn a_refused_call_leaves_the_floating_piece_and_the_history_alone() {
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
         s.execute("select.float", json!({"dx": 1})).unwrap();
-        let st = s.active().unwrap();
-        let (doc, steps, revision) = (st.doc.clone(), st.history.past_len(), st.revision);
-        let call = json!({"cellSize": 5, "layer": empty.0});
-        let error = if start_job { s.start(CRYSTALLIZE, call).err() } else { s.execute(CRYSTALLIZE, call).err() }.expect("the named layer is empty");
-        assert!(error.to_string().ends_with(EMPTY), "{error}");
-        let st = s.active().unwrap();
-        assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
-        assert!(Arc::ptr_eq(&st.doc, &doc) && (st.history.past_len(), st.revision) == (steps, revision), "nothing changed");
+        refused_while_floating(&mut s, json!({"cellSize": 5, "layer": empty.0}), start_job);
+        let steps = s.active().unwrap().history.past_len();
         s.execute(CRYSTALLIZE, json!({"cellSize": 5})).expect("the painted layer is not empty");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 2, "the piece dropped, then the filter ran");
+    }
+}
+
+/// Some imported backgrounds are opaque by default, and only the canvas tells whether they are empty. With all of the
+/// canvas in a piece beside it, the layer is empty only after the drop: the refusal takes the drop back.
+#[test]
+fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
+    for start_job in [false, true] {
+        let (mut s, painted, _) = session();
+        s.edit("an imported background", |doc, _| {
+            let mut surface = Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+            surface.fill_rect(doc.bounds(), &[0.8, 0.2, 0.1, 1.0]);
+            *doc.layer_mut(painted).unwrap().surface_mut().unwrap() = surface;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.float", json!({"dx": 40})).unwrap();
+        refused_while_floating(&mut s, json!({"cellSize": 5}), start_job);
     }
 }
 
