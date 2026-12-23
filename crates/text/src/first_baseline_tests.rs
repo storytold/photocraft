@@ -69,6 +69,8 @@ fn a_font_without_a_d_starts_where_the_reference_puts_it() {
 #[test]
 fn the_tallest_run_places_a_line_of_fonts_with_and_without_a_d() {
     let (inter, without) = (first_baseline(&[("Inter", 400.0)]), first_baseline(&[("Cap 0.7", 400.0)]));
+    // The bundled face has a 'd', 1490 of its 2048 units high.
+    measured(&[("Inter", 400.0)], 291.02);
     assert!(without > inter + 1.0, "{without} {inter}");
     assert_eq!(first_baseline(&[("Inter", 400.0), ("Cap 0.7", 400.0)]), without);
     assert_eq!(first_baseline(&[("Cap 0.7", 200.0), ("Inter", 400.0)]), inter);
