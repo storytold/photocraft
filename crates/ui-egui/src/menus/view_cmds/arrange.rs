@@ -87,9 +87,9 @@ pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<ViewKey> {
     ArrangeSpace::new(area, area.size() * 0.5, step, app.session.active_index().and_then(|idx| front_key(app, idx)))
 }
 
-/// Float All in Windows' cascade: each window about 11 points right of and 24 points below the one before, as the
-/// reference application measures it (#16892). A new document that opens in a floating window keeps the theme's
-/// square step (`size.window.cascade`).
+/// The cascade of Float All in Windows and Cascade: each window about 11 points right of and 24 points below the one
+/// before, as the reference application measures it (#16892, #28370). A new document that opens in a floating window
+/// keeps the theme's square step (`size.window.cascade`).
 const FLOAT_ALL_STEP: egui::Vec2 = egui::vec2(11.0, 24.0);
 
 /// The room a floating document window takes round its document's picture, in points: its title and status bars, the
@@ -153,10 +153,11 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
     place_windows(app, egui::Vec2::splat(step), false, |id| pending.contains(&id));
 }
 
-/// Delay first placement until the real document area is known. Float All uses the same
-/// cascade, but moves every window in the order chosen by the shared arrangement. `step` is the cascade's offset
-/// right and down. A window takes its document's chrome on top of the picture (`with_chrome`) only for Float All, a
-/// newly opened one keeps the picture's own size.
+/// Delay first placement until the real document area is known. Float All and Cascade use the same
+/// cascade, but move every window in the order chosen by the shared arrangement. `step` is the cascade's offset
+/// right and down. A window takes its document's chrome on top of the picture (`with_chrome`) only for those two, a
+/// newly opened one keeps the picture's own size. They leave a window of several tabs at the size it has: it fits no
+/// single document, and its height holds a tab row.
 fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, place: impl Fn(u64) -> bool) {
     let space = space(app);
     let pixels_per_point = app.ctx().pixels_per_point();
@@ -165,9 +166,10 @@ fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, p
         .document_windows
         .floating
         .iter()
-        .map(|(group, _)| {
+        .map(|(group, rect)| {
             let doc = group.shown.and_then(|key| crate::canvas::tabs::document_index(app, key.doc));
             place(group.id).then(|| match doc {
+                _ if with_chrome && group.documents.len() > 1 => rect.size(),
                 Some(doc) if with_chrome => float_size(app, doc, space.area.size()),
                 Some(doc) => initial_size(app.session.documents()[doc].doc.size, space.area.size(), pixels_per_point),
                 None => space.size,
@@ -205,6 +207,12 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     }
     if matches!(command, ArrangeCommands::NewWindowForDocument) {
         return new_window(app, k);
+    }
+    // The framework's Cascade gives every window one size; the reference application fits each to its document, the
+    // same cascade as Float All in Windows (#28370).
+    if matches!(command, ArrangeCommands::Cascade) {
+        place_windows(app, FLOAT_ALL_STEP, true, |_| true);
+        return Ok(json!({"arrange": k}));
     }
     let mut space = space(app);
     if matches!(command, ArrangeCommands::FloatInWindow)
