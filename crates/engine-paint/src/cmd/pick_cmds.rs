@@ -183,7 +183,9 @@ impl Spot<'_> {
         let shows = match &base.content {
             _ if base.artboard().is_some_and(|a| !a.rect.contains(self.x, self.y)) => false,
             _ if base.artboard().is_some() => true,
-            // These redraw what is beneath them, so only their mask limits them.
+            // These redraw what is beneath them, so their mask limits them. Where nothing is beneath
+            // them either (over transparency) the clipped layer is still picked, though it draws nothing
+            // there: not measured in the reference application, so kept as it was.
             LayerContent::Adjustment(_) | LayerContent::Filter(_) => self.mask(base) > 0.0,
             // Rendered as the compositor does, masks included: a gradient fades out, a group is what its
             // layers draw, and a frame's stroke lies over its mask.
