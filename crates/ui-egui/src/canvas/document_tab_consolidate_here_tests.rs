@@ -25,6 +25,8 @@ fn consolidate_here(floating: &[usize], active: usize) -> (Vec<String>, Option<S
     let (_, command, params, _) = super::tabs::tab_context_items(ids[1], 1, 4, super::tabs::view_count(&app), false)[0].clone();
     crate::menus::invoke(&mut app, &ctx, command, params).unwrap();
 
+    let shown = app.ui.document_windows.docked[0].shown.map(|key| key.doc);
+    assert_eq!(shown, app.session.active().map(|st| st.doc.id), "the tab bar shows the active document");
     let docs = app.session.documents();
     let strip = super::tabs::docked_document_indices(&app).into_iter().map(|i| docs[i].doc.name.clone()).collect();
     (strip, app.session.active().map(|st| st.doc.name.clone()))
