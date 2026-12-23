@@ -198,7 +198,7 @@ fn a_held_zoom_draws_nothing_with_another_document_floating() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Modifiers::NONE };
     for (modifiers, zoom) in [(command, MomentaryCommands::ZoomIn), (Modifiers::ALT, MomentaryCommands::ZoomOut)] {
         let mut desktop = Desktop::new();
-        let history = desktop.history();
+        let (history, other) = (desktop.history(), desktop.view(true));
         let center = desktop.view(false).rect.center();
         desktop.send(false, Event::PointerMoved(center));
         desktop.key(false, true, modifiers);
@@ -206,6 +206,8 @@ fn a_held_zoom_draws_nothing_with_another_document_floating() {
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space holds the Zoom");
         desktop.drag(false, modifiers);
         assert_eq!(desktop.history(), history, "{modifiers:?}+Space: no stroke and no history step");
+        let after = desktop.view(true);
+        assert_eq!((after.center, after.zoom), (other.center, other.zoom), "{modifiers:?}+Space: the floating document stays");
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space: the Zoom lasts past the drag");
     }
 }
