@@ -6,8 +6,9 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use photocraft_color::ColorMode;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -80,14 +81,27 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+/// Indexed Color and Bitmap documents cannot take anti-aliased edges.
+fn hard_edges_only(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap))
+}
+
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     vec![
         plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
         number("opacity", "Opacity:", (0.0, 100.0), 100.0, 0),
         number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        fill_anti_alias(app),
     ]
+}
+
+/// Fill Path's Anti-aliased row: greyed and off in a [`hard_edges_only`] document, on elsewhere.
+fn fill_anti_alias(app: &PhotocraftApp) -> Param {
+    let hard = hard_edges_only(app);
+    let row = plain("antiAlias", "Anti-aliased", ParamKind::bool(!hard));
+    // No value enables it, so neither the user nor automation can turn it on.
+    if hard { row.enabled_when_in("antiAlias", Vec::<FieldValue>::new()) } else { row }
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
@@ -274,7 +288,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
                 "color": format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)),
                 "opacity": num("opacity", 100.0),
                 "feather": round1(num("feather", 0.0)),
-                "antiAlias": f.bool("antiAlias").unwrap_or(true),
+                "antiAlias": !hard_edges_only(app) && f.bool("antiAlias").unwrap_or(true),
             })
         }
         "path.stroke" => json!({"name": name, "tool": f.text("tool").unwrap_or("brush"), "simulatePressure": f.bool("simulatePressure").unwrap_or(false)}),
