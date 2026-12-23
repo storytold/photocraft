@@ -97,11 +97,15 @@ pub(crate) fn interpolate_field(src: &Image, out: Rect, ctx: &Ctx, eliminate_eve
             (false, _) => continue,
         };
         let total: i64 = taps.iter().map(|t| t.1).sum();
+        // An outer row counts with no more alpha than the inner two have on average. The colours then overshoot no more
+        // than in an opaque image, also where the subtracted rows are the more solid ones.
+        let inner = if ctx.alpha { (level(x, taps[0].0, n - 1) + level(x, taps[1].0, n - 1)) / 2 } else { 1 };
         // The value of channel `c`: its rows weighted, and by their alpha too where there is one.
-        let mixed = |taps: &[(i64, i64)], c: usize| {
+        let mixed = |c: usize| {
             let (mut sum, mut weights) = (0i64, 0i64);
             for &(row, w) in taps.iter().filter(|t| t.1 != 0) {
-                let w = if ctx.alpha { w * level(x, row, n - 1) } else { w };
+                let alpha = if ctx.alpha { level(x, row, n - 1) } else { 1 };
+                let w = w * if w < 0 { alpha.min(inner) } else { alpha };
                 sum += w * level(x, row, c);
                 weights += w;
             }
@@ -110,9 +114,8 @@ pub(crate) fn interpolate_field(src: &Image, out: Rect, ctx: &Ctx, eliminate_eve
         let back = |v: i64| divide(v.clamp(0, max) * stored, max) as f32 / stored as f32;
         let colours = n - usize::from(ctx.alpha);
         for (c, v) in px.iter_mut().enumerate().take(colours) {
-            // The subtracted rows can leave no alpha; with the transparency locked the colour still shows, so it
-            // comes from the nearest rows then.
-            match mixed(&taps, c).or_else(|| mixed(&[(taps[0].0, 1), (taps[1].0, 1)], c)) {
+            // Also where the formula leaves no alpha: with the transparency locked the colour still shows.
+            match mixed(c) {
                 Some(mix) => *v = back(mix),
                 None if removed => *v = 0.0,
                 None => {}

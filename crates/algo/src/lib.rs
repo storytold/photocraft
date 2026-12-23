@@ -857,7 +857,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
-        FilterParams::DeInterlace { .. } => r(3.0),
+        // The farthest row Interpolation reads is three away; `r` adds one.
+        FilterParams::DeInterlace { .. } => r(2.0),
         FilterParams::FilterGallery { effects } if artistic_fx::is_global(effects) => Halo::Bounds,
         FilterParams::FilterGallery { effects } => Halo::Radius(artistic_fx::reach(effects)),
         _ => Halo::Radius(0),

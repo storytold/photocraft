@@ -215,21 +215,27 @@ fn partly_transparent_rows_weight_colour_by_alpha_and_stay_in_range() {
 }
 
 /// With the transparency locked the old alpha is put back over a rebuilt row, so its colour shows even where the
-/// formula gives no alpha at all: it must come from the visible rows, not turn black.
+/// formula gives little alpha or none: outer rows more solid than the inner ones must not turn it black or push it to
+/// the limit. The colour is the one the formula gives where every row has the same alpha.
 #[test]
-fn a_row_the_formula_leaves_without_alpha_still_gets_the_colour_of_its_neighbours() {
+fn solid_outer_rows_leave_a_faint_row_the_colour_of_an_opaque_image() {
     let b = Rect::new(0, 0, 1, 8);
-    let src = image(ColorMode::Rgb, SampleType::U8, true, b, |_, y, c| match c {
-        // Row 4: (-255 + 6 * 10 + 6 * 10 - 255) / 10 is below 0.
-        3 => [0, 255, 0, 10, 0, 10, 0, 255][y as usize],
-        // The outer rows, which the formula subtracts, are black.
-        _ if y == 1 || y == 7 => 0,
-        0 => 100,
-        _ => 200,
-    });
-    let out = apply(&src, &params(false), b, b, None);
-    assert_eq!(column(&out, 0, 4..5, 3), [0]);
-    assert_eq!((0..3).map(|c| column(&out, 0, 4..5, c)[0]).collect::<Vec<_>>(), [100, 200, 200]);
+    // Rows 1, 3, 5 and 7 are kept, and row 4 is rebuilt from them.
+    let rebuilt = |alpha: [i64; 4], red: [i64; 4]| {
+        let src = image(ColorMode::Rgb, SampleType::U8, true, b, |_, y, c| match (c, y % 2) {
+            (0, 1) => red[y as usize / 2],
+            (3, 1) => alpha[y as usize / 2],
+            _ => 0,
+        });
+        let out = apply(&src, &params(false), b, b, None);
+        (column(&out, 0, 4..5, 0)[0], column(&out, 0, 4..5, 3)[0])
+    };
+    // (6 * 255) / 10, and (6 * 100 + 6 * 100) / 10.
+    for (red, expected) in [([0, 0, 255, 0], 153), ([0, 100, 100, 0], 120)] {
+        assert_eq!(rebuilt([255; 4], red), (expected, 255), "opaque");
+        assert_eq!(rebuilt([55, 10, 10, 55], red), (expected, 1), "an alpha of 10 / 10");
+        assert_eq!(rebuilt([255, 10, 10, 255], red), (expected, 0), "an alpha below 0");
+    }
 }
 
 #[test]
