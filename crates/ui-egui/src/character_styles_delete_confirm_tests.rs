@@ -231,6 +231,26 @@ fn an_answer_after_the_document_changed_deletes_nothing() {
     }
 }
 
+/// A file closed and opened again has the same document id and the same styles.
+#[test]
+fn yes_does_not_reach_a_document_opened_again() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness();
+    pick(&mut h, &["Loud"]);
+    trash(&mut h);
+    assert!(asks(&h, DELETE_LOUD));
+    let session = &mut h.state_mut().session;
+    let doc = (*session.active().unwrap().doc).clone();
+    let id = doc.id;
+    session.execute("file.close", json!({"save": false})).unwrap();
+    session.add_document(doc, None);
+    assert_eq!(session.active().unwrap().doc.id, id);
+    press(&mut h, Key::Enter);
+    assert!(!h.state().dialog_open());
+    assert_eq!(names(&h), ["Loud", "Quiet", "Plain"]);
+    assert!(h.state().ui.status_error, "the status bar says why");
+}
+
 /// A playing timeline sets its frame all the time: that moves the document's revision and no style.
 #[test]
 fn yes_deletes_while_a_timeline_plays() {

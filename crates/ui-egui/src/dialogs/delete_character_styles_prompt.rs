@@ -3,6 +3,7 @@
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::Document;
+use photocraft_engine::Session;
 use serde_json::json;
 
 use super::alerts;
@@ -11,18 +12,20 @@ use crate::PhotocraftApp;
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub(crate) const PREF: &str = "type.characterStyle.delete.confirmation";
 
-/// The styles the question asked about, each with its name. A style id means something only in `document`, and Yes
+/// The styles the question asked about, each with its name. A style id means something only in its document, and Yes
 /// applies only to the styles the user saw. The document's revision is no measure of that: a playing timeline and an
 /// arriving font move it too.
 pub(crate) struct DeleteStyles {
-    document: u64,
+    /// The tracked source of the document: a file closed and opened again has the same id, not the same source.
+    source: u64,
     styles: Vec<(u64, String)>,
 }
 
 impl DeleteStyles {
-    /// Whether `doc` is the document of the question and still has its styles, with the names the user read.
-    fn hold_in(&self, doc: &Document) -> bool {
-        doc.id.0 == self.document && self.styles.iter().all(|(id, name)| style_name(doc, *id) == Some(name.as_str()))
+    /// Whether the document of the question is in front and still has its styles, with the names the user read.
+    fn hold(&self, session: &Session) -> bool {
+        let Some(state) = session.active_tracked() else { return false };
+        state.source() == self.source && self.styles.iter().all(|(id, name)| style_name(&state.doc, *id) == Some(name.as_str()))
     }
 }
 
@@ -33,10 +36,10 @@ fn style_name(doc: &Document, id: u64) -> Option<&str> {
 
 /// Delete the character styles `ids` once the user agrees, or at once after "Don't show again".
 pub(crate) fn request(app: &mut PhotocraftApp, ids: &[u64]) {
-    let Some(state) = app.session.active() else { return };
+    let Some(state) = app.session.active_tracked() else { return };
     // "None" (id 0) is never deleted.
     let ids: Vec<u64> = ids.iter().copied().filter(|id| *id != 0).collect();
-    let document = state.doc.id.0;
+    let source = state.source();
     let styles: Vec<(u64, String)> = ids.iter().filter_map(|id| Some((*id, style_name(&state.doc, *id)?.to_owned()))).collect();
     let question = match styles.as_slice() {
         [] => {
@@ -59,7 +62,7 @@ pub(crate) fn request(app: &mut PhotocraftApp, ids: &[u64]) {
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()
-        .tag(DeleteStyles { document, styles });
+        .tag(DeleteStyles { source, styles });
     if alerts::open_prompt(app, prompt).is_err() {
         alerts::report_error(app, tl!("Answer the open question first."));
     }
@@ -73,7 +76,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         return true;
     }
     let ids: Vec<u64> = asked.styles.iter().map(|(id, _)| *id).collect();
-    if app.session.active().is_none_or(|state| !asked.hold_in(&state.doc)) {
+    if !asked.hold(&app.session) {
         alerts::report_error(app, tl!("The document changed. Please request deletion again."));
     } else if delete(app, &ids) && answer.skip {
         alerts::remember_skip(app, PREF);
