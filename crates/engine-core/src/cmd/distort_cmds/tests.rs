@@ -883,6 +883,40 @@ fn smart_filter_replay_stops_mid_warp_when_cancelled() {
     }
 }
 
+/// Perspective Warp takes as many planes as PSD smart-filter import and recorded actions accept
+/// (256), so a stored warp with more than 64 planes keeps rendering; a longer list is refused by
+/// its length, before any entry is copied or parsed, and a stored warp is refused in its replay.
+#[test]
+fn perspective_plane_count_matches_import_and_is_checked_before_parsing() {
+    let grid = |n: usize| {
+        (0..n)
+            .map(|i| {
+                let (x, y) = ((i % 16) as f64 * 4.0, (i / 16) as f64 * 4.0);
+                let q = json!([[x, y], [x + 4.0, y], [x + 4.0, y + 4.0], [x, y + 4.0]]);
+                json!({"src": q, "dst": q})
+            })
+            .collect::<Vec<_>>()
+    };
+    // The count PSD smart-filter import and recorded actions accept: 256 planes open, 257 do not.
+    assert_eq!(perspective_params(PERSPECTIVE, &json!({"planes": grid(256)})).unwrap().len(), 256);
+    assert!(perspective_params(PERSPECTIVE, &json!({"planes": grid(257)})).unwrap_err().to_string().contains("too many planes"));
+    assert_eq!(perspective_params(PERSPECTIVE, &json!({"planes": grid(65)})).unwrap().len(), 65);
+    assert_eq!(perspective_params(PERSPECTIVE, &json!({"planes": grid(MAX_PLANES)})).unwrap().len(), MAX_PLANES);
+    let e = perspective_params(PERSPECTIVE, &json!({"planes": grid(MAX_PLANES + 1)})).unwrap_err().to_string();
+    assert!(e.contains("too many planes"), "{e}");
+    // Entries that would not even parse: the count is what refuses them.
+    let e = perspective_params(PERSPECTIVE, &json!({"planes": vec![0; MAX_PLANES + 1]})).unwrap_err().to_string();
+    assert!(e.contains("too many planes"), "{e}");
+    assert!(perspective_params(PERSPECTIVE, &json!({"planes": vec![0; 2]})).unwrap_err().to_string().contains("bad `planes`"));
+    // A stored warp past the limit is refused when it is replayed, not rendered as if absent.
+    let surf = photocraft_raster::Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true));
+    let canvas = photocraft_geom::Rect::new(0, 0, 8, 8);
+    let ctx = crate::jobs::JobCtx::new();
+    let stored = json!({"planes": grid(MAX_PLANES + 1)});
+    let e = crate::filters::apply_filter_to_surface_in(PERSPECTIVE_SMART, &stored, &surf, canvas, None, canvas, &ctx).unwrap_err().to_string();
+    assert!(e.contains("too many planes"), "{e}");
+}
+
 #[test]
 fn smart_object_warp_cancelled_while_running_leaves_the_document() {
     // Each warp as an identity (its params checked the same way, nothing to draw), as it is
