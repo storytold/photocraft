@@ -1,9 +1,9 @@
 //! Layer › Rasterize › Layer Style (#2245): bake a layer's effects into its pixels.
 //!
-//! The layer is rendered alone by the compositor (the same path as the canvas) at 100 % opacity
-//! in Normal mode, so its effects, fill opacity and masks end up in the pixels; its own opacity,
-//! blend mode, knockout and Blend If stay layer properties and apply to the baked pixels. For a
-//! Normal layer whose effects blend Normal the document looks the same before and after. An
+//! Render the layer alone in Normal mode to bake effects, fill opacity and masks. A top-level
+//! Multiply layer without advanced blending also bakes its opacity and becomes Normal (#30587).
+//! Other cases keep the original opacity and blend mode on the result. For a Normal layer
+//! whose effects blend Normal the document looks the same before and after. An
 //! effect in another mode (a Multiply shadow, a Screen glow) is evaluated against the
 //! transparent backdrop of the isolated layer, so it can look different afterwards; no single
 //! layer of pixels can blend one part Multiply and another Screen.
@@ -53,7 +53,17 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         let area = photocraft_compose::layer_bounds(&l, canvas).inflate(photocraft_compose::effects::margin(&l).max(0));
         let mut alone = l.clone();
         alone.visible = true;
-        alone.opacity = 1.0;
+        // A baked outside stroke must not be multiplied against the backdrop. Limit
+        // the change to the measured blend and leave backdrop-dependent options alone.
+        let bake_opacity = l.blend == BlendMode::Multiply
+            && doc.layers.index().parent(id).is_none()
+            && !l.advanced.blend_interior
+            && l.advanced.knockout == Knockout::None
+            && l.blend_if.is_default()
+            && l.excluded_channels == 0;
+        if !bake_opacity {
+            alone.opacity = 1.0;
+        }
         alone.blend = BlendMode::Normal;
         alone.clipped = false;
         // These depend on the layers beneath and stay on the layer, applied to the baked pixels.
@@ -85,6 +95,10 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         l.content = LayerContent::Raster(px);
         l.fill_cache = None;
         // Fill opacity, the masks and the effects are in the pixels now.
+        if bake_opacity {
+            l.blend = BlendMode::Normal;
+            l.opacity = 1.0;
+        }
         l.fill_opacity = 1.0;
         l.mask = None;
         l.vector_mask = None;
