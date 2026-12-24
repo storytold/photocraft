@@ -837,6 +837,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
+    // In Full Screen Mode With Menu Bar the toolbar and the panels lie over the canvas, which fills the window (#32065).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
     let config = DockConfig::default()
@@ -844,7 +845,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .tab_context_menu(true)
         .tab_group_item(true)
         .native_windows(cfg!(not(target_arch = "wasm32")))
-        .overlay_edge_reveals(true);
+        .overlay_edge_reveals(true)
+        .docks_over_canvas(app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
