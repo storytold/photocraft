@@ -203,6 +203,24 @@ fn auto_color_needs_the_composite() {
     assert_ne!(colors(&s), unchanged());
 }
 
+/// An action file has no field for the target, so a step aimed at a mask or channel is not saved as one that would edit
+/// the layer when it is played.
+#[test]
+fn an_action_file_refuses_a_step_with_a_target() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let save = |cmd: &str, params: Value| {
+        let mut s = bands(8);
+        s.actions_mut().list.push(Action::new("Auto", vec![ActionStep::new(cmd, params)])).unwrap();
+        s.execute("actions.save", json!({"action": "Auto"}))
+    };
+    for cmd in [TONE, CONTRAST, COLOR] {
+        assert!(save(cmd, json!({})).is_ok(), "{cmd}");
+        for target in [json!("mask"), json!("quickMask"), json!({"channel": 0}), json!({"color": 0})] {
+            assert!(save(cmd, json!({"target": target})).is_err(), "{cmd} on {target}");
+        }
+    }
+}
+
 #[test]
 fn a_target_that_does_not_exist_is_refused() {
     let mut s = bands(8);
