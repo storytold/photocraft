@@ -887,7 +887,7 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
     let t = Tokens::get(ctx);
     let mut choice = None;
     let frame = egui::Frame::popup(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14));
-    let warning = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+    let warning = egui::Modal::new(id).backdrop_color(egui::Color32::TRANSPARENT).frame(frame).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 40.0).clamp(260.0, 388.0));
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
@@ -932,7 +932,7 @@ fn show_end(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) 
     let t = Tokens::get(ctx);
     let mut ok = false;
     let frame = egui::Frame::popup(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14));
-    let shown = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(id).backdrop_color(egui::Color32::TRANSPARENT).frame(frame).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 40.0).clamp(220.0, 255.0));
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());

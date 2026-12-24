@@ -1,5 +1,6 @@
 //! Image › Adjustments › Threshold checks availability separately from empty pixels (#26665).
 
+use crate::channel_cmds::ChannelTarget;
 use crate::{EngineError, Session};
 use serde_json::json;
 
@@ -93,4 +94,53 @@ fn threshold_on_a_smart_object_adds_a_smart_filter() {
     let photocraft_doc::LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("expected a smart object") };
     assert_eq!(sm.smart_filters.len(), 1);
     assert_eq!(sm.smart_filters[0].command, THRESHOLD);
+}
+
+/// The call's own `"target"` decides, not the Channels panel's: the pixels of a hidden layer are
+/// refused while an alpha channel is targeted.
+#[test]
+fn naming_the_pixels_of_a_hidden_layer_is_refused_while_a_channel_is_targeted() {
+    let mut s = painted(8);
+    s.execute("channel.new", json!({"fill": "white"})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    s.active_mut().unwrap().channel_view.target = ChannelTarget::Alpha(0);
+    assert!(s.is_enabled(THRESHOLD), "the channel itself: {:?}", s.disabled_reason(THRESHOLD));
+    assert!(!s.is_enabled_with(THRESHOLD, &json!({"target": "pixels"})), "the hidden pixels");
+    let before = (steps(&s), pixel(&s));
+    assert!(matches!(s.execute(THRESHOLD, json!({"target": "pixels"})), Err(EngineError::Disabled(..))));
+    assert_eq!((steps(&s), pixel(&s)), before);
+}
+
+/// Masks and channels were not measured, so they keep working at 32 bits and on a hidden layer.
+#[test]
+fn masks_and_channels_keep_working() {
+    for (depth, visible) in [(32, true), (8, false)] {
+        for target in [ChannelTarget::LayerMask, ChannelTarget::Alpha(0), ChannelTarget::Color(0)] {
+            let mut s = painted(depth);
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("channel.new", json!({"fill": "white"})).unwrap();
+            s.execute("layer.setProps", json!({"visible": visible})).unwrap();
+            s.active_mut().unwrap().channel_view.target = target;
+            let before = steps(&s);
+            assert!(s.is_enabled(THRESHOLD), "{target:?} @{depth}: {:?}", s.disabled_reason(THRESHOLD));
+            s.execute(THRESHOLD, json!({"level": 128})).unwrap_or_else(|e| panic!("{target:?} @{depth}: {e}"));
+            assert_eq!(steps(&s), before + 1, "{target:?} @{depth}");
+        }
+    }
+}
+
+/// The empty-layer refusal comes before a floating piece drops: dropping it would move the
+/// selection and add a history state for a command that then does nothing.
+#[test]
+fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
+    let mut s = painted(8);
+    s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    // The piece is the layer's mask: `select.float` refuses transparent pixels.
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
+    let before = steps(&s);
+    assert!(s.execute(THRESHOLD, json!({})).is_err());
+    assert_eq!(steps(&s), before, "no history state");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
 }

@@ -11,6 +11,11 @@ pub fn specs() -> Vec<CommandSpec> {
     const ADJ: &[(&str, &str, &str)] = &[
         ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
         (
+            "grain",
+            "Grain…",
+            r##"{"amount":0..100=0,"size":0..100=25,"roughness":0..100=50,"seed":i32?} (monochrome film grain fixed to the document pixel grid, black and white untouched; amount = strength, size = canvas-relative clump size (0 = per-pixel grain), roughness = mix with finer grain)"##,
+        ),
+        (
             "levels",
             "Levels…",
             r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"gray":json,"cyan":json,"magenta":json,"yellow":json,"black":json,"lightness":json,"a":json,"b":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
@@ -18,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "curves",
             "Curves…",
-            r##"{"points":json,"red":json,"green":json,"blue":json,"pencil":bool=false,"smooth":0..10=0,"eyedropper":json} (curves as [[in,out],…] in 0..255, 2..16 points, fractions truncated: points = composite; red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b per channel; pencil = drawn curves (Draw to modify the curve): each curve is 256 output levels in 0..255 (point curves given are drawn in, and turning pencil off fits points to the drawing); smooth = Smooth passes over the drawn curves; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}, colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given curves)"##,
+            r##"{"points":json,"red":json,"green":json,"blue":json,"gray":json,"cyan":json,"magenta":json,"yellow":json,"black":json,"lightness":json,"a":json,"b":json,"pencil":bool=false,"smooth":0..10=0,"eyedropper":json} (curves as [[in,out],…] in 0..255, 2..16 points, fractions truncated: points = composite; red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b per channel; pencil = drawn curves (Draw to modify the curve): each curve is 256 output levels in 0..255 (point curves given are drawn in, and turning pencil off fits points to the drawing); smooth = Smooth passes over the drawn curves; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}, colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given curves)"##,
         ),
         ("exposure", "Exposure…", r##"{"exposure":-20..20=0,"offset":-0.5..0.5=0,"gamma":0.01..9.99=1}"##),
         (
@@ -69,13 +74,22 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup…",
             r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
+        (
+            "clarityDehaze",
+            "Clarity and dehaze…",
+            r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
+        ),
     ];
-    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
+    /// Kinds that exist only as an adjustment layer: Clarity and Dehaze (#22746) reads the pixels
+    /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise
+    /// adds grain to pixels.
+    const LAYER_ONLY: &[&str] = &["clarityDehaze", "grain"];
+    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
     fn with_new_layer_options(params: &'static str) -> &'static str {
         let composed = format!(
-            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false}}"#
+            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false,"layerColor":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none"}}"#
         );
         Box::leak(insert_composed_params(params, &composed).into_boxed_str())
     }
@@ -118,10 +132,74 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Color Balance needs colour channels: greyed in Grayscale, refused in Indexed, Bitmap and Multichannel (#25598).
+                "colorBalance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Vibrance is made in 8- and 16-bit RGB only (#26728): greyed and refused in 32-bit RGB, Grayscale, CMYK,
+                // Lab, Indexed Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
+                "vibrance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Rgb if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) => {
+                            Err("not available in 32-bit documents".into())
+                        }
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                "channelMixer" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "invert" => invert_layer_enabled,
+                "threshold" => threshold_layer_enabled,
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                "exposure" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "invert" {
+                    invert_layer_enabled(s).map_err(|why| crate::EngineError::Disabled("layer.newAdjustmentLayer.invert".into(), why))?;
+                }
+                let mut gradient_params = p.clone();
+                if kind == "gradientMap"
+                    && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                    && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
+                    && !s.tools.mask_targeted
+                {
+                    crate::adjust_params::supply_gradient_map_source(&mut gradient_params, || {
+                        crate::adjust_params::gradient_map_default_source(crate::adjust_params::gradient_map_swatches(&s.tools))
+                    });
+                }
+                let p = &gradient_params;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -146,6 +224,10 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: true,
         });
+        // Image › Adjustments has no destructive command for these.
+        if LAYER_ONLY.contains(&kind) {
+            continue;
+        }
         let params: &'static str = if kind == "colorLookup" {
             Box::leak(insert_composed_params(params, r#" + {"tetrahedral":bool? (legacy override for interpolation)}"#).into_boxed_str())
         } else {
@@ -177,6 +259,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
+                // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
+                "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
                 "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
@@ -193,6 +278,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "hueSaturation" {
                     crate::adjust_cmds::hue_saturation_refusal(s, p)?;
+                }
+                if kind == "selectiveColor" {
+                    crate::adjust_cmds::selective_color_refusal(s, p)?;
+                }
+                if kind == "threshold" {
+                    crate::adjust_cmds::threshold_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -268,7 +359,6 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let adj = crate::adjust_params::image_adjustment(adj);
-                let label = adj.label().to_string();
                 // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
                 // param still reports BadParams first, and before any write - the smart filter
                 // path included.
@@ -278,9 +368,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
+                // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
                     return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
+                let label = adj.label().to_string();
                 Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
@@ -328,6 +420,34 @@ fn lookup_defaults(p: &Value) -> Value {
     p
 }
 
+/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    Ok(())
+}
+
+/// The Threshold layer is refused in RGB 32-bit, Bitmap, Indexed Color and Multichannel documents,
+/// with the reference application's messages (#26656).
+fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 {
+        return Err("Could not complete the command because that content type is not supported for this color mode.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../threshold_layer_mode_refusal_tests.rs"]
+mod threshold_layer_mode_refusal_tests;
+
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
@@ -337,5 +457,28 @@ mod brightness_contrast_layer_bitmap_tests;
 mod curves_layer_bitmap_tests;
 
 #[cfg(test)]
+#[path = "../../color_balance_layer_modes_tests.rs"]
+mod color_balance_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../channel_mixer_layer_modes_tests.rs"]
+mod channel_mixer_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../exposure_layer_mode_refusal_tests.rs"]
+mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../vibrance_layer_mode_greying_tests.rs"]
+mod vibrance_layer_mode_greying_tests;
+
+#[cfg(test)]
+#[path = "../../invert_layer_mode_refusal_tests.rs"]
+mod invert_layer_mode_refusal_tests;
+#[cfg(test)]
+#[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
+mod vibrance_smart_filter_name_tests;

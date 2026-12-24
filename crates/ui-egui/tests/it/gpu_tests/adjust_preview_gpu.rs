@@ -163,6 +163,13 @@ const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photo
 /// is no preview to composite.
 const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
+/// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold at
+/// 32 bits (#26665).
+fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
+    let float = depth == SampleType::F32;
+    (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (kind == "threshold" && float)
+}
+
 fn pm(p: &[f32; 4]) -> [f32; 4] {
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
@@ -205,7 +212,7 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     if !full_sweep && selection != (kind_index + depth_index).is_multiple_of(2) {
                         continue;
                     }
-                    if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                    if command_refuses(kind, mode, depth) {
                         continue;
                     }
                     let params = sample(kind);
@@ -263,7 +270,7 @@ fn clipped_target_preview_composites_on_the_gpu_like_the_command() {
     for (mode, offset) in [(ColorMode::Rgb, 0), (ColorMode::Grayscale, 3)] {
         for (i, kind) in photocraft_ui_egui::adjust_editors::KINDS.into_iter().enumerate() {
             let (depth, selection) = PAIRS[(i + offset) % PAIRS.len()];
-            if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+            if command_refuses(kind, mode, depth) {
                 continue;
             }
             let (doc, target) = clipped_document(mode, depth, selection);

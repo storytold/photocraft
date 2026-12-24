@@ -368,3 +368,6 @@ fn record_again_stores_the_batch_action_by_name_and_set() {
     assert_eq!((&step["set"], &step["action"]), (&json!("A"), &json!("Alpha")), "the step names the action, not its list position");
     assert!(output.join("a.png").exists(), "the edited step ran: {}", app.ui.status);
 }
+
+#[path = "batch_step_memory_tests.rs"]
+mod batch_step_memory_tests;

@@ -204,6 +204,14 @@ fn destructive_commands_apply_their_params_at_every_depth() {
             let mut s = colourful("rgb", depth);
             let before = pixels(&s);
             let steps = s.active().unwrap().history.past_len();
+            // Threshold is refused in a 32-bit document (#26665).
+            if *kind == "threshold" && depth == 32 {
+                let refused = s.execute("image.adjustments.threshold", sample(kind));
+                assert!(matches!(refused, Err(photocraft_engine::EngineError::Disabled(..))), "{kind} @{depth}: {refused:?}");
+                assert_eq!(pixels(&s), before, "{kind} @{depth}: pixels unchanged");
+                assert_eq!(s.active().unwrap().history.past_len(), steps, "{kind} @{depth}: no history step");
+                continue;
+            }
             s.execute(&format!("image.adjustments.{kind}"), sample(kind)).unwrap_or_else(|e| panic!("{kind} @{depth}: {e}"));
             assert_ne!(pixels(&s), before, "{kind} @{depth} changed nothing");
             assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind}: one history step");

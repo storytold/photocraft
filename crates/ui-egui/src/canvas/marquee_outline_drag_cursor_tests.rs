@@ -1,8 +1,8 @@
 //! #18122: while a marquee drags the selection outline the cursor is the plain arrow, whatever Shift or Alt do
-//! mid-drag; the Ctrl pixel drag keeps its arrow, and Object Selection's outline drag (not measured) keeps the move
-//! cursor.
+//! mid-drag; the Ctrl pixel drag keeps its arrow, and Object Selection's outline drag (not measured) keeps the
+//! move-selection cursor.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -79,5 +79,6 @@ fn object_selection_keeps_the_move_cursor_for_its_outline_drag() {
     let mut h = selected(Tool::ObjectSelection);
     h.state_mut().ui.tool_options.object_finder = true;
     start_drag(&mut h, Modifiers::NONE);
-    assert_eq!(cursor(&h), Some(Cursor::System(CursorIcon::Move)), "not measured: today's cursor");
+    let moving = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee))));
+    assert_eq!(cursor(&h), moving, "not measured: the cursor it shows over the selection");
 }
