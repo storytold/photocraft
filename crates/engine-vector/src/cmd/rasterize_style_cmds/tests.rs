@@ -84,7 +84,7 @@ fn bakes_effects_without_changing_the_composite() {
 }
 
 #[test]
-fn fill_opacity_masks_and_layer_opacity_survive_the_bake() {
+fn fill_opacity_masks_and_layer_opacity_go_into_the_pixels() {
     for depth in [8, 16, 32] {
         let (mut s, id) = scene(depth);
         s.execute("layer.setProps", json!({"layer": id, "fill": 0.4, "opacity": 0.7})).unwrap();
@@ -94,7 +94,7 @@ fn fill_opacity_masks_and_layer_opacity_survive_the_bake() {
         s.execute("layer.vectorMask.add", json!({"layer": id, "path": square})).unwrap();
         bake_and_check(&mut s, id, depth);
         s.execute("edit.redo", json!({})).unwrap();
-        assert_eq!(layer(&s, id).opacity, 0.7, "the layer's own opacity stays a property");
+        assert_eq!(layer(&s, id).opacity, 1.0, "the layer's own opacity is in the pixels");
     }
 }
 
