@@ -1520,8 +1520,8 @@ fn out_of_range_scatter_is_rejected_and_the_maximum_still_paints() {
         assert!(off_canvas || (d[0].abs() < 1000 && d[1].abs() < 1000 && d[2] > 0 && d[3] > 0), "{r}");
     }
     // Control: 200 % scatter paints where it did before the cap (the soft default tip reaches a
-    // little past its radius).
-    let mut s = new();
+    // little past its radius), on a canvas that holds the whole dab: paint ends at its edge.
+    let mut s = session(64, 64);
     s.execute("tools.setBrush", json!({ "brush": scatter(2.0) })).unwrap();
     assert_eq!(s.execute("paint.stroke", stroke).unwrap(), json!({"damage": [15, 12, 27, 27]}));
 }
