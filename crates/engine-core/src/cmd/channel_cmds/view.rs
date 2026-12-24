@@ -103,10 +103,10 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
-    /// Delete Channel removed alpha channel `i`, which left `doc`: drop its eye and shift the later
-    /// indices. A deleted target leaves the composite with every colour channel shown, or, in a
-    /// Multichannel document, which has no composite, a channel that is left ([`channel_after_delete`]),
-    /// shown if the deleted one was (#28413).
+    /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
+    /// deleted target leaves the composite with every colour channel shown, or, in a Multichannel
+    /// document, which has no composite, a channel that is left in `doc`, the document after the
+    /// deletion ([`channel_after_delete`]), shown if the deleted one was (#28413).
     pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
         let shown = i < self.alpha_visible.len() && self.alpha_visible.remove(i);
         let next = channel_after_delete(doc, i);
