@@ -68,6 +68,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -370,6 +371,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
         RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), crate::prefs::unit_kind(unit))
     };
     (text(dw), text(dh))
+}
+
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
 }
 
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
