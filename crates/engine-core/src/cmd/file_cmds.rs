@@ -164,12 +164,12 @@ impl crate::DocState {
         renamed
     }
 
-    /// A finished save, not of a copy, wrote `path` with the real merged image (`merged`) or
-    /// without it: a PSD keeps that for its later plain Saves (#28449), and a PSB follows the
-    /// preference. Like [`Self::saved_to`], no history step.
+    /// A finished save to `path`, the document's own file, asked for the real merged image
+    /// (`merged`) or for none: a PSD keeps what the file holds now for its later plain Saves
+    /// (#28449), and a PSB follows the preference. Like [`Self::saved_to`], no history step.
     pub fn note_merged_image(&mut self, path: &str, merged: bool) {
         let own = match extension(path).as_deref() {
-            Some("psd") => Some(merged),
+            Some("psd") => Some(merged || photocraft_io::psd_always_has_merged_image(&self.doc)),
             Some("psb") => None,
             _ => return,
         };

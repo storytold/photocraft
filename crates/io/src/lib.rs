@@ -114,7 +114,7 @@ pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
-pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with};
+pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with, psd_always_has_merged_image};
 pub use psd_import::{psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.

@@ -1744,6 +1744,32 @@ fn a_scripted_quality_survives_the_changed_on_disk_prompt() {
     assert_eq!(app.session.journal.last(), Some(&("file.save".to_string(), json!({"quality": 5}))));
 }
 
+/// #28449: so does an answer about a PSD's merged image, which Replace writes instead of the file's own choice.
+#[test]
+fn a_scripted_merged_image_answer_survives_the_changed_on_disk_prompt() {
+    let path = "/pics/a.psd";
+    for own in [true, false] {
+        let (mut app, _files, written) = app();
+        let ctx = app.ctx().clone();
+        let asked: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let seen = asked.clone();
+        app.services.export = Some(Box::new(move |_: &photocraft_doc::Document, _: &str, s: &crate::ExportSettings| {
+            seen.borrow_mut().push(s.psd_maximize_compatibility);
+            Ok((b"out".to_vec(), Vec::new()))
+        }));
+        let disk = on_disk(&mut app);
+        changed_by_another_app(&disk, path);
+        app.opened_from(path);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.session.active_mut().unwrap().note_merged_image(path, own);
+        changed_by_another_app(&disk, path);
+        menus::invoke(&mut app, &ctx, "file.save", json!({"maximizeCompatibility": !own})).unwrap();
+        let id = disk_prompt(&app).expect("Save asks first");
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!((written.borrow().as_slice(), asked.borrow().as_slice()), (&[path.to_string()][..], &[!own][..]));
+    }
+}
+
 /// File › Save a Copy suggests "<name> copy", and with Preferences › File Handling › Do not
 /// append "copy" to filename when saving a copy, the document's own name, as in Photoshop
 /// (#8080). The preference goes through `prefs.set` like the Preferences dialog's checkbox.

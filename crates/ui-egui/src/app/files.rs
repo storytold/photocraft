@@ -633,14 +633,16 @@ impl PhotocraftApp {
 
     /// Document `doc` was written to `path` by a save with (`merged`) or without the real merged
     /// image, which its later plain Saves keep. Called before [`Self::saved`] or
-    /// [`Self::saved_automation`]; a copy leaves the document as it was, and so does a user's save
-    /// that the writer can't confirm, such as a download in the browser.
+    /// [`Self::saved_automation`]. Only a save of the document's own file counts: a copy when it
+    /// replaced that file, and a scripted save when the file holds the whole document. A user's save
+    /// that the writer can't confirm, such as a download in the browser, leaves the choice too,
+    /// except that a PSB has none.
     pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, merged: bool, copy: bool, automation: bool) {
+        use photocraft_engine::file_cmds::{extension, holds_at, same_file};
         let confirmed = automation || !self.services.write_unconfirmed;
-        if !copy
-            && confirmed
-            && let Some(st) = self.session.document_mut(doc)
-        {
+        let Some(st) = self.session.document_mut(doc) else { return };
+        let own = if copy { st.path.as_deref().is_some_and(|own| same_file(own, path)) } else { !automation || holds_at(&st.doc, path) };
+        if own && (confirmed || extension(path).as_deref() == Some("psb")) {
             st.note_merged_image(path, merged);
         }
     }
@@ -1630,6 +1632,34 @@ mod tests {
         let other = work.join("other.psd").to_string_lossy().into_owned();
         assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
         finish_held_saves(&mut app, &release);
+    }
+
+    /// #28449: only a save of the document's own file decides whether its later plain Saves write the merged image.
+    #[test]
+    fn only_the_documents_own_file_decides_the_merged_image() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session.saved_to("a.psd".to_string());
+        // Notes a save to `path` and returns the document's choice after it.
+        let note = |app: &mut PhotocraftApp, path: &str, merged: bool, copy: bool, automation: bool| {
+            let doc = app.session.active().unwrap().doc.id;
+            app.note_merged_image(doc, path, merged, copy, automation);
+            app.session.active().unwrap().doc.file_encoding.psd_merged_image
+        };
+        assert_eq!(note(&mut app, "a.psd", false, false, false), Some(false));
+        assert_eq!(note(&mut app, "copy.psd", true, true, false), Some(false), "a copy elsewhere");
+        assert_eq!(note(&mut app, "a.psd", true, true, false), Some(true), "a copy over the document's file");
+        app.services.write_unconfirmed = true;
+        assert_eq!(note(&mut app, "b.psd", false, false, false), Some(true), "a download");
+        assert_eq!(note(&mut app, "b.psd", false, false, true), Some(false), "a scripted save is known to be done");
+        assert_eq!(note(&mut app, "b.psb", false, false, false), None, "a PSB has no choice, also as a download");
+        app.services.write_unconfirmed = false;
+        assert_eq!(note(&mut app, "b.psd", true, false, false), Some(true));
+        // A PSD can't hold this layer, so a scripted save to one stays a copy.
+        app.session.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 20})).unwrap();
+        assert!(!photocraft_engine::file_cmds::holds_at(&app.session.active().unwrap().doc, "c.psd"));
+        assert_eq!(note(&mut app, "c.psd", false, false, true), Some(true), "a scripted save that loses something");
     }
 
     /// #28449: a plain Save writes the merged image the PSD has and leaves out one it lacks. Save As
