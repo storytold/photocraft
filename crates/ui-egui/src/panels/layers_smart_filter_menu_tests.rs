@@ -212,7 +212,7 @@ fn highlighted(app: &PhotocraftApp) -> Option<(u64, Option<usize>)> {
 }
 
 #[test]
-fn a_filter_row_lists_edit_blending_visibility_and_delete() {
+fn a_filter_row_lists_blending_edit_visibility_and_delete() {
     let (mut app, smart_id) = stack();
     let sm = smart(&app, smart_id);
     assert_eq!(commands(&sm), [BLUR.to_string(), OFFSET.to_string()]);
@@ -220,10 +220,10 @@ fn a_filter_row_lists_edit_blending_visibility_and_delete() {
     assert_eq!(
         filter_menu(&mut app, smart_id, Some(LOWER)),
         [
-            row("edit", Some(0), enabled, false),
             row("blending", Some(0), enabled, false),
+            row("edit", Some(0), enabled, false),
             None,
-            row("visible", Some(0), enabled, sm.smart_filters[0].visible),
+            row("visible", Some(0), enabled, false),
             row("delete", Some(0), enabled, false),
         ]
     );
@@ -231,10 +231,10 @@ fn a_filter_row_lists_edit_blending_visibility_and_delete() {
     assert_eq!(
         filter_menu(&mut app, smart_id, Some(UPPER)),
         [
-            row("edit", Some(1), enabled, false),
             row("blending", Some(1), enabled, false),
+            row("edit", Some(1), enabled, false),
             None,
-            row("visible", Some(1), enabled, true),
+            row("visible", Some(1), enabled, false),
             row("delete", Some(1), enabled, false),
         ]
     );
@@ -290,8 +290,8 @@ fn disable_on_the_lower_row_hides_that_filter_and_changes_the_composite() {
     assert_eq!(
         filter_menu(&mut app, smart_id, Some(LOWER)),
         [
-            row("edit", Some(0), true, false),
             row("blending", Some(0), true, false),
+            row("edit", Some(0), true, false),
             None,
             row("visible", Some(0), true, false),
             row("delete", Some(0), true, false),
@@ -305,7 +305,12 @@ fn disable_on_the_lower_row_hides_that_filter_and_changes_the_composite() {
 #[test]
 fn the_header_clears_every_filter_in_one_step() {
     let (mut app, smart_id) = stack();
-    assert_eq!(filter_menu(&mut app, smart_id, None), [row("disable", None, true, false), row("clear", None, true, false)]);
+    assert!(smart(&app, smart_id).filter_mask.is_none());
+    assert_eq!(
+        filter_menu(&mut app, smart_id, None),
+        [row("disable", None, true, false), None, row("deleteMask", None, false, false), None, row("clear", None, true, false)],
+        "with no filter mask, Delete Filter Mask is shown greyed"
+    );
     assert_eq!(highlighted(&app), Some((smart_id.0, None)), "the header is the picked row");
     let before = commands(&smart(&app, smart_id));
     let steps_before = steps(&app);
@@ -339,7 +344,7 @@ fn the_filter_mask_menu_deletes_and_disables_the_clicked_mask() {
     let thumb = mask_target(smart_id);
     assert!(smart(&app, smart_id).filter_mask.as_ref().is_some_and(|m| m.enabled));
     assert!(!app.session.is_enabled("layer.smartFilter.deleteFilterMask"), "another layer is active");
-    assert_eq!(mask_menu(&mut app, smart_id, &thumb), [Some(("disable".into(), true)), Some(("delete".into(), true))]);
+    assert_eq!(mask_menu(&mut app, smart_id, &thumb), [Some(("disable".into(), true)), None, Some(("delete".into(), true))]);
     assert_eq!(active_id(&app), smart_id, "the right-click on the thumbnail made the smart object active");
     let mut on_the_layer = MenuTarget::new(Some(LayerRowKey::Layer(smart_id)));
     on_the_layer.part = Some(LayerPart::FilterMask);
@@ -372,7 +377,7 @@ fn a_filter_mask_with_nothing_to_delete_is_shown_disabled_and_a_pick_changes_not
     assert_eq!(active_id(&app), smart_id);
     assert!(smart(&app, smart_id).filter_mask.is_none());
     let menu = mask_menu(&mut app, smart_id, &mask_target(smart_id));
-    assert_eq!(menu, [Some(("disable".into(), false)), Some(("delete".into(), false))]);
+    assert_eq!(menu, [Some(("disable".into(), false)), None, Some(("delete".into(), false))]);
     for (action, command) in [("disable", "layer.smartFilter.disableFilterMask"), ("delete", "layer.smartFilter.deleteFilterMask")] {
         let enabled = menu.iter().flatten().find(|(name, _)| name == action).unwrap().1;
         assert_eq!(enabled, app.session.is_enabled(command), "{command}");
@@ -513,7 +518,7 @@ fn row_enablement_matches_what_the_engine_admits_on_the_clicked_layer() {
         assert_eq!(enabled("delete"), runs(&mut app, "layer.smartFilter.delete", json!({"layer": smart_id.0, "index": 0})), "{stage}");
         assert_eq!(enabled("visible"), runs(&mut app, "layer.smartFilter.setVisible", json!({"layer": smart_id.0, "index": 0, "visible": false})), "{stage}");
         let mask = mask_menu(&mut app, smart_id, &mask_target(smart_id));
-        assert_eq!(mask[1], Some(("delete".into(), runs(&mut app, "layer.smartFilter.deleteFilterMask", json!({"layer": smart_id.0})))), "{stage}");
+        assert_eq!(mask[2], Some(("delete".into(), runs(&mut app, "layer.smartFilter.deleteFilterMask", json!({"layer": smart_id.0})))), "{stage}");
         assert!(enabled("delete"), "{stage}");
     }
     app.run("channel.target.composite", json!({})).unwrap();
@@ -550,9 +555,12 @@ fn row_enablement_matches_what_the_engine_admits_on_the_clicked_layer() {
     for action in ["edit", "blending", "visible", "delete"] {
         pick_id(&mut app, filter_target(smart_id, Some(0)), layers_tree::smart_filter_menu_id(smart_id, Some(0), action));
     }
-    pick_id(&mut app, filter_target(smart_id, None), layers_tree::smart_filter_menu_id(smart_id, None, "clear"));
+    for action in ["deleteMask", "clear"] {
+        pick_id(&mut app, filter_target(smart_id, None), layers_tree::smart_filter_menu_id(smart_id, None, action));
+    }
     crate::dialogs::testing::show(&mut app);
     assert!(app.framework.dialogs.open_dialogs().is_empty(), "a greyed Edit opens no dialog");
+    assert!(smart(&app, smart_id).filter_mask.is_some(), "a greyed Delete Filter Mask keeps the mask");
     assert_eq!(steps(&app), steps_before);
     assert_eq!(commands(&smart(&app, smart_id)), before);
     gate.store(true, Ordering::Relaxed);
@@ -608,4 +616,40 @@ fn a_closed_menu_does_not_reselect_its_smart_object() {
     later_pass(&mut app, &target);
     later_pass(&mut app, &target);
     assert_eq!(active_id(&app), top, "only the opening right-click activates the smart object");
+}
+
+/// The header's Delete Filter Mask removes the mask and keeps every filter, in one step, and the
+/// header stays the picked row.
+#[test]
+fn the_header_deletes_the_filter_mask_and_keeps_the_filters() {
+    let (mut app, smart_id) = masked();
+    let menu = filter_menu(&mut app, smart_id, None);
+    assert_eq!(menu.iter().flatten().find(|r| r.0 == "deleteMask").map(|r| r.2), Some(true), "{menu:?}");
+    let (steps_before, before) = (steps(&app), commands(&smart(&app, smart_id)));
+    choose(&mut app, filter_target(smart_id, None), "deleteMask");
+    assert!(smart(&app, smart_id).filter_mask.is_none());
+    assert_eq!(commands(&smart(&app, smart_id)), before, "the filters stay");
+    assert_eq!(steps(&app), steps_before + 1);
+    assert_eq!(picked(&app), Some((smart_id.0, None)));
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(smart(&app, smart_id).filter_mask.is_some());
+}
+
+/// A filter with no editor of its own (Find Edges) greys Edit Smart Filter… and a pick opens
+/// nothing, while its blending entry stays enabled and opens Blending Options.
+#[test]
+fn a_filter_with_no_editor_greys_edit_and_keeps_blending() {
+    let (mut app, smart_id) = bare();
+    app.run("filter.stylize.findEdges", json!({})).unwrap();
+    assert_eq!(commands(&smart(&app, smart_id)).last().map(String::as_str), Some("filter.stylize.findEdges"));
+    let menu = filter_menu(&mut app, smart_id, Some(0));
+    let enabled = |action: &str| menu.iter().flatten().find(|r| r.0 == action).unwrap().2;
+    assert!(!enabled("edit"), "{menu:?}");
+    assert!(enabled("blending"), "{menu:?}");
+    assert!(filter_menu(&mut app, smart_id, Some(1)).iter().flatten().all(|r| r.2), "the blur below keeps its editor");
+    pick_id(&mut app, filter_target(smart_id, Some(0)), layers_tree::smart_filter_menu_id(smart_id, Some(1), "edit"));
+    crate::dialogs::testing::show(&mut app);
+    assert!(app.framework.dialogs.open_dialogs().is_empty(), "a greyed Edit opens no dialog");
+    choose(&mut app, filter_target(smart_id, Some(0)), "blending");
+    assert!(!app.framework.dialogs.open_dialogs().is_empty(), "Blending Options opens");
 }

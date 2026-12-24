@@ -996,8 +996,10 @@ fn smart_of(tree: &PhotoLayers, id: LayerId) -> Option<&photocraft_doc::SmartObj
     }
 }
 
-/// Edit Smart Filter…, Smart Filter Blending Options… ― Disable/Enable Smart Filter (checked while
-/// the filter is visible), Delete Smart Filter. The header is Disable/Enable Smart Filters and Clear.
+/// Edit Smart Filter Blending Options…, Edit Smart Filter… ― Disable/Enable Smart Filter, Delete
+/// Smart Filter. The Disable/Enable label is the only state signal, with no check mark. Edit Smart
+/// Filter… is greyed for a filter with no editor of its own (Find Edges), while its blending entry
+/// stays enabled. The header is Disable/Enable Smart Filters ― Delete Filter Mask ― Clear Smart Filters.
 /// A row is enabled as its command is on the active layer ([`crate::smart_ui::menu_admits`]); the
 /// menu records where it is open so the panel makes that smart object active ([`crate::smart_ui::menu_opened`]).
 fn smart_filter_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId, row: Option<usize>) -> Vec<Entry<String>> {
@@ -1011,6 +1013,10 @@ fn smart_filter_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId, row: 
         let label = if sm.filters_enabled { tl!("Disable Smart Filters") } else { tl!("Enable Smart Filters") };
         return vec![
             Entry::new(smart_filter_menu_id(id, None, "disable"), label.to_string()).enabled(live("layer.smartFilter.disableSmartFilters")),
+            Entry::separator(),
+            Entry::new(smart_filter_menu_id(id, None, "deleteMask"), tl!("Delete Filter Mask").to_string())
+                .enabled(live("layer.smartFilter.deleteFilterMask")),
+            Entry::separator(),
             Entry::new(smart_filter_menu_id(id, None, "clear"), tl!("Clear Smart Filters").to_string()).enabled(live("layer.smartFilter.clearSmartFilters")),
         ];
     };
@@ -1019,18 +1025,20 @@ fn smart_filter_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId, row: 
     app.smart_menu_open.set(Some((id, MenuOn::Filter(Some(index)))));
     let label = if filter.visible { tl!("Disable Smart Filter") } else { tl!("Enable Smart Filter") };
     vec![
-        Entry::new(smart_filter_menu_id(id, Some(index), "edit"), tl!("Edit Smart Filter…").to_string()).enabled(live("layer.smartFilter.setParams")),
-        Entry::new(smart_filter_menu_id(id, Some(index), "blending"), tl!("Smart Filter Blending Options…").to_string())
+        Entry::new(smart_filter_menu_id(id, Some(index), "blending"), tl!("Edit Smart Filter Blending Options…").to_string())
             .enabled(live("layer.smartFilter.blendingOptions")),
+        Entry::new(smart_filter_menu_id(id, Some(index), "edit"), tl!("Edit Smart Filter…").to_string())
+            .enabled(live("layer.smartFilter.setParams") && crate::smart_ui::has_editor(filter)),
         Entry::separator(),
-        Entry::new(smart_filter_menu_id(id, Some(index), "visible"), label.to_string()).enabled(live("layer.smartFilter.setVisible")).checked(filter.visible),
+        Entry::new(smart_filter_menu_id(id, Some(index), "visible"), label.to_string()).enabled(live("layer.smartFilter.setVisible")),
         Entry::new(smart_filter_menu_id(id, Some(index), "delete"), tl!("Delete Smart Filter").to_string()).enabled(live("layer.smartFilter.delete")),
     ]
 }
 
-/// Disable/Enable Filter Mask, Delete Filter Mask. Both follow `has_filter_mask`: with no mask they
+/// Disable/Enable Filter Mask ― Delete Filter Mask. Both follow `has_filter_mask`: with no mask they
 /// stay visible and disabled. Add/Subtract/Intersect Filter Mask with Selection need
-/// `select.loadSelection` to load a `filterMask` channel, which it does not, so those rows are omitted.
+/// `select.loadSelection` to load a `filterMask` channel, which it does not, and Filter Mask Options…
+/// has no dialog yet, so those rows are omitted.
 fn filter_mask_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId) -> Vec<Entry<String>> {
     if tree.layer(&id).is_none() {
         return Vec::new();
@@ -1045,6 +1053,7 @@ fn filter_mask_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId) -> Vec
     let delete = crate::smart_ui::menu_admits(app, id.0, "layer.smartFilter.deleteFilterMask");
     vec![
         Entry::new(filter_mask_menu_id(id, "disable"), label.to_string()).enabled(live),
+        Entry::separator(),
         Entry::new(filter_mask_menu_id(id, "delete"), tl!("Delete Filter Mask").to_string()).enabled(delete),
     ]
 }

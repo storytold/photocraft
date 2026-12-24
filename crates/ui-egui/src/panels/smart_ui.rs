@@ -228,6 +228,20 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Whether [`open_editor`] opens anything for `filter`: its own window (Camera Raw, the Filter
+/// Gallery, Liquify, Mockup), a plug-in's generated dialog, an adjustment's or a parameter dialog.
+/// A filter with no parameters (Find Edges) has none, so the menu greys Edit Smart Filter… for it.
+pub(crate) fn has_editor(filter: &photocraft_doc::SmartFilter) -> bool {
+    let command = filter.command.as_str();
+    command == photocraft_engine::lens_cmds::RAW
+        || command == "filter.filterGallery"
+        || command == photocraft_engine::distort_cmds::LIQUIFY
+        || command == photocraft_engine::plugin_cmds::RUN
+        || filter.params["__mockupSurface"] == true
+        || crate::adjust_dialog::has_dialog(command)
+        || crate::filter_dialog::has_dialog(command)
+}
+
 /// Re-opens a smart filter's dialog with its recorded parameters; OK runs
 /// `layer.smartFilter.setParams` instead of adding another filter (see [`confirm_command`]).
 pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm: &SmartObject, index: usize) {

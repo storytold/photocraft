@@ -896,13 +896,14 @@ fn smart_clone(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_doc::Sm
     }
 }
 
-/// Edit and Blending Options open the dialogs a double-click opens. The other rows are one engine command.
+/// Edit and Blending Options open the dialogs a double-click opens; Edit runs nothing for a filter
+/// with no editor ([`crate::smart_ui::has_editor`]). The other rows are one engine command.
 fn smart_filter_menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, index: Option<usize>, action: &str, actions: &mut Vec<Action>) {
     let Some(sm) = smart_clone(app, layer) else { return };
     match action {
         "edit" => {
             let Some(index) = index.filter(|index| sm.smart_filters.get(*index).is_some()) else { return };
-            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.setParams") {
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.setParams") || !crate::smart_ui::has_editor(&sm.smart_filters[index]) {
                 return;
             }
             remember_filter(app, layer, Some(index));
@@ -941,6 +942,14 @@ fn smart_filter_menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, layer: L
             }
             remember_filter(app, layer, None);
             actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::DisableFilters(!sm.filters_enabled)));
+        }
+        // The header's Delete Filter Mask: the header stays the picked row, since every filter stays.
+        "deleteMask" => {
+            if index.is_some() || sm.filter_mask.is_none() || !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.deleteFilterMask") {
+                return;
+            }
+            remember_filter(app, layer, None);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::DeleteMask));
         }
         "clear" => {
             if index.is_some() || !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.clearSmartFilters") {
