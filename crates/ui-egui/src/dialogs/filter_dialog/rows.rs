@@ -641,6 +641,10 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
     let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
     params.insert(first, droppers_row());
+    // The Selection / Image thumbnail (#6281) between the selection settings and the replacement.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, crate::dialogs::replace_color_preview::row().full_width());
+    }
     // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
     if let Some(hue) = params.iter().position(|p| p.key == "hue") {
         params.insert(hue, Param::section_end(SHIFT_SECTION));

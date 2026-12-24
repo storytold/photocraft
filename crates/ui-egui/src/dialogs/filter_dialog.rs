@@ -38,7 +38,7 @@ pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
-pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
+pub(crate) use rows::{REPLACE_COLOR, SAMPLE_TOOL, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
@@ -1934,6 +1934,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
+    // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other
+    // dialog has the key.
+    map.remove(crate::dialogs::replace_color_preview::VIEW);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
