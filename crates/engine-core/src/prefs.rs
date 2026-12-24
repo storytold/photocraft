@@ -102,6 +102,10 @@ impl ColumnUnit {
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
+choice!(
+    /// The shape and size of the HUD Color Picker on the canvas, in the dropdown's order (#25923).
+    HudColorPicker { StripSmall = "hueStripSmall", StripMedium = "hueStripMedium", StripLarge = "hueStripLarge", WheelSmall = "hueWheelSmall", Wheel = "hueWheel", WheelMedium = "hueWheelMedium", WheelLarge = "hueWheelLarge" } default StripSmall
+);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
     /// The interface density the Craft suite shares (Preferences › Interface › Size).
@@ -450,6 +454,8 @@ impl PointSize {
 #[serde(default, rename_all = "camelCase")]
 pub struct General {
     pub color_picker: ColorPicker,
+    /// What Shift+Alt+right-click opens on the canvas.
+    pub hud_color_picker: HudColorPicker,
     /// Default resampling for Image Size and transforms.
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
@@ -478,6 +484,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             color_picker: ColorPicker::Adobe,
+            hud_color_picker: HudColorPicker::StripSmall,
             image_interpolation: Interpolation::BicubicAutomatic,
             beep_when_done: false,
             export_clipboard: true,

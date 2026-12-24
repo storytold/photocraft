@@ -1,6 +1,7 @@
 //! Photoshop's HUD Color Picker (#6098): with a supported tool, Shift+Alt+right-click on the
-//! canvas opens a floating saturation/value square with a hue strip to its right, placed so the
-//! current colour sits under the pointer (as the reference application does).
+//! canvas opens a floating saturation/value square with a hue strip to its right or a hue wheel round it, as
+//! Preferences › General › HUD Color Picker says (#25923), placed so the current colour sits under the pointer
+//! (as the reference application does).
 //! While the right button stays down, moving the pointer over the HUD picks the foreground colour
 //! live (`tools.setColors` calls sharing the gesture's `coalesce` key, so the gesture is one history step,
 //! Rule 1); releasing the button or pressing Escape closes the HUD and keeps the colour picked so
@@ -11,13 +12,14 @@
 //! module owns the gesture's state ([`Hud`]) and writes each picked colour to the foreground.
 
 use craft::behavior::EditEvent;
-use craft::color_ui::ui::ColorHud;
+use craft::color_ui::ui::{ColorHud, HudGeometry};
 use craft::keymap::Key;
 use craft::theme::Srgba;
 use craft::ui::contract::Bind;
-use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::keys;
-use egui::{PointerButton, pos2};
+use egui::{PointerButton, Vec2, pos2, vec2};
+use photocraft_engine::prefs::HudColorPicker;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -38,6 +40,31 @@ pub struct Hud {
     /// The tool and document that own a HUD opened independently of a paint gesture.
     #[serde(skip)]
     canvas_tool: Option<(Tool, photocraft_doc::DocId)>,
+}
+
+/// The shape of a setting, in points, as measured in the reference application at 100 % display scaling. `strip_pad` is
+/// the room the strip's markers take on each side of its colours: the measured strip and gap are the colours' own.
+fn geometry(shape: HudColorPicker, strip_pad: f32) -> HudGeometry {
+    let strip = |square: Vec2, width: f32| HudGeometry::new(square, width + 2.0 * strip_pad, 20.0 - strip_pad);
+    let wheel = |square: Vec2, diameter: f32| HudGeometry::ring(square, diameter, 60.0);
+    match shape {
+        HudColorPicker::StripSmall => strip(vec2(153.0, 154.0), 42.0),
+        HudColorPicker::StripMedium => strip(Vec2::splat(256.0), 42.0),
+        HudColorPicker::StripLarge => strip(Vec2::splat(512.0), 52.0),
+        HudColorPicker::WheelSmall => wheel(vec2(103.0, 102.0), 308.0),
+        HudColorPicker::Wheel => wheel(Vec2::splat(192.0), 434.0),
+        HudColorPicker::WheelMedium => wheel(Vec2::splat(256.0), 524.0),
+        HudColorPicker::WheelLarge => wheel(Vec2::splat(512.0), 886.0),
+    }
+}
+
+/// Does `shape` pick the hue on a ring?
+fn is_wheel(shape: HudColorPicker) -> bool {
+    use HudColorPicker::{StripLarge, StripMedium, StripSmall, Wheel, WheelLarge, WheelMedium, WheelSmall};
+    match shape {
+        StripSmall | StripMedium | StripLarge => false,
+        WheelSmall | Wheel | WheelMedium | WheelLarge => true,
+    }
 }
 
 /// Is the HUD open?
@@ -94,14 +121,19 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // moves pick nothing and the markers stay. Its release is a key change, which the HUD takes as a pass to pick in,
     // so it picks at the pointer then. The scope is always there, so the HUD's ids do not change with the key.
     let frozen = keys::held(ui.ctx()).contains(&Key::Space);
+    let shape = app.session.prefs().general.hud_color_picker;
+    let geometry = geometry(shape, Env::of(ui).tokens.size.handle.sm);
     let out = with_env(
         ui,
         |set| set.read_only = Some(frozen),
         |ui| {
-            ColorHud::new(tl!("Color"), pos2(hud.anchor[0], hud.anchor[1]), Bind::bound(&mut color))
+            let picker = ColorHud::new(tl!("Color"), pos2(hud.anchor[0], hud.anchor[1]), Bind::bound(&mut color))
                 .start(Srgba::rgb(hud.start[0], hud.start[1], hud.start[2]))
-                .held(held)
-                .show(ui)
+                .geometry(geometry)
+                .unframed()
+                .held(held);
+            // Leaving the square picks where its edge was crossed. The strips still pick only inside their parts (#19734).
+            if is_wheel(shape) { picker.with_edge_crossing() } else { picker }.show(ui)
         },
     );
     for event in out.events.iter() {
@@ -129,6 +161,10 @@ fn set_foreground(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srg
 #[cfg(test)]
 #[path = "../canvas/color_hud_tools_tests.rs"]
 mod color_hud_tools_tests;
+
+#[cfg(test)]
+#[path = "color_hud_mode_tests.rs"]
+mod color_hud_mode_tests;
 
 #[cfg(test)]
 #[path = "color_hud_space_tests.rs"]

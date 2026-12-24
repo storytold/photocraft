@@ -70,6 +70,7 @@ impl Serialize for GeneralPage {
 /// The General keys in the page's row order (serde_json's map sorts them).
 const GENERAL_KEY_ORDER: &[&str] = &[
     "colorPicker",
+    "hudColorPicker",
     "imageInterpolation",
     "autoShowHomeScreen",
     "skipTransformWhenPlacing",
@@ -755,6 +756,7 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › General (#25918): the dropdowns, then the reference application's Options box in two columns,
     // then the Reset All Warning Dialogs button and Automatically Check for Updates below it. The three zoom settings
     // show on Tools instead.
+    tweak(rules, "general.hudColorPicker", |r| r.label("HUD Color Picker"));
     tweak(rules, "general.imageInterpolation", |r| r.label("Image Interpolation"));
     for (key, label) in GENERAL_OPTIONS_LEFT {
         tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP));
@@ -1135,6 +1137,14 @@ pub(super) fn choice_label(v: &str) -> String {
         // measured, so it keeps "System"), and our own picker under ours.
         "system" if cfg!(target_os = "windows") => "Windows".into(),
         "adobe" => "PhotoCraft".into(),
+        // General › HUD Color Picker (#25923).
+        "hueStripSmall" => "Hue Strip (Small)".into(),
+        "hueStripMedium" => "Hue Strip (Medium)".into(),
+        "hueStripLarge" => "Hue Strip (Large)".into(),
+        "hueWheelSmall" => "Hue Wheel (Small)".into(),
+        "hueWheel" => "Hue Wheel".into(),
+        "hueWheelMedium" => "Hue Wheel (Medium)".into(),
+        "hueWheelLarge" => "Hue Wheel (Large)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
