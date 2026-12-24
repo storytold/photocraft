@@ -161,3 +161,69 @@ fn dropdown_sets_the_kind_the_options_bar_shows() {
     assert_eq!(h.state().ui.tool_options.adjustment_brush_kind, other.kind, "the task bar's pick is the tool's kind");
     assert_eq!(super::kind(h.state()), other.kind, "and the next stroke paints that kind");
 }
+
+const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
+const ADD: &str = "Add to mask areas to apply adjustment to more of the image";
+const OVERLAY: &str = "Turn the overlay on or off to quickly see the affected areas";
+const NEW: &str = "Add new adjustment";
+
+/// The Adjustment Brush with an adjustment layer of its own active.
+fn with_layer(kind: &str) -> AppHarness {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().run("paint.adjustmentBrush", json!({"kind": kind, "points": [[200, 150, 1.0]]})).unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(4);
+    h
+}
+
+/// The task bar's widget named `label`: the lowest one, as the options bar above may have one too.
+fn in_bar<'h>(h: &'h AppHarness, label: &'h str) -> egui_kittest::Node<'h> {
+    h.query_all_by_label(label).max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap_or_else(|| panic!("no {label}"))
+}
+
+#[test]
+fn a_masked_adjustment_layer_brings_the_mask_controls_in_order() {
+    let mut h = with_layer("invert");
+    let order = ["Adjustment", TASK_BAR_BUTTON, SUBTRACT, ADD, "Size:", OVERLAY, NEW, "More options"];
+    let xs: Vec<f32> = order.iter().map(|label| in_bar(&h, label).rect().min.x).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
+    assert_eq!(h.query_all_by_label(SUBTRACT).count(), 2, "in both bars");
+
+    h.state_mut().run("layer.select", json!({"layer": {"background": true}})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label(TASK_BAR_BUTTON).is_some(), "a pixel layer keeps the short bar");
+    assert!(h.query_by_label(NEW).is_none() && h.query_by_label(OVERLAY).is_none());
+    assert_eq!(h.query_all_by_label(SUBTRACT).count(), 1, "only the options bar's");
+}
+
+#[test]
+fn the_mask_controls_are_the_options_bars_state() {
+    let mut h = with_layer("invert");
+    in_bar(&h, SUBTRACT).click();
+    h.run_steps(3);
+    assert!(h.state().ui.tool_options.adjustment_brush_subtract);
+    assert_eq!(h.state().session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the next stroke paints black");
+    in_bar(&h, ADD).click();
+    h.run_steps(3);
+    assert!(!h.state().ui.tool_options.adjustment_brush_subtract);
+
+    let steps = h.state().session.active().unwrap().history.past_len();
+    in_bar(&h, OVERLAY).click();
+    h.run_steps(3);
+    assert!(h.state().ui.tool_options.adjustment_brush_overlay && pressed(&h, "Overlay") && pressed(&h, OVERLAY), "both show the overlay on");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history state");
+}
+
+#[test]
+fn add_new_adjustment_makes_the_picked_layer_and_the_dropdown_follows() {
+    let mut h = with_layer("invert");
+    in_bar(&h, NEW).click();
+    h.run_steps(3);
+    h.get_by_label("Posterize").click();
+    h.run_steps(4);
+    let st = h.state().session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert_eq!(layer.name, "Posterize 1");
+    assert!(h.state().ui.mask_target, "its mask is the target");
+    assert_eq!(super::kind(h.state()), "posterize");
+}

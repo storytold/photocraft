@@ -6,12 +6,13 @@
 use craft::behavior::IconId;
 use craft::behavior::kurbo::{Point, Rect};
 use craft::imaging::ui::select::SelectWords;
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::{Marquee, TaskBar};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
+use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger, bind_tracked};
 use craft::ui::display::Divider;
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
@@ -250,6 +251,56 @@ fn kind_entries(app: &PhotocraftApp) -> Vec<Entry<&'static str>> {
     rows
 }
 
+/// Subtract / Add, the options bar's and the task bar's: one state.
+fn mask_mode(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let modes = [
+        Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
+        Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
+    ];
+    let subtract = app.ui.tool_options.adjustment_brush_subtract;
+    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(subtract), &modes).show(ui).value().copied()
+        && next != subtract
+    {
+        set_subtract(app, next);
+    }
+}
+
+/// Whether the active layer is an adjustment layer with a mask, which gives the task bar its mask controls.
+fn on_masked_adjustment(app: &PhotocraftApp) -> bool {
+    app.session
+        .active()
+        .and_then(|st| st.doc.layer(st.active_layer?))
+        .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)) && l.mask.is_some())
+}
+
+/// The task bar's "Add new adjustment" (#31781): a menu of the dropdown's kinds, the active layer's checked. A pick makes
+/// that layer at once, with nothing painted yet, and the dropdown follows it.
+fn add_new_adjustment(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let button = Button::new(tl!("Add new adjustment").to_owned()).tooltip(tl!("Add a new adjustment").to_owned()).popup(PopupKind::Menu).show(ui).response;
+    let current = ab::active_kind(&app.session);
+    let mode_depth = app.session.active().map(|st| (st.doc.mode, st.doc.depth));
+    let mut entries = Vec::new();
+    for e in ENTRIES.iter() {
+        // Greyed where a new layer of the kind can't be made; the dropdown also offers what can only be painted into.
+        let makes = mode_depth.is_some_and(|(mode, depth)| ab::enabled_in(e.kind, mode, depth));
+        entries.push(Entry::new(e.kind, tl!(e.label).to_owned()).enabled(makes).checked(current == Some(e.kind)));
+        if e.separator_after {
+            entries.push(Entry::separator());
+        }
+    }
+    let Some(kind) = Menu::new(tl!("Add new adjustment").to_owned()).opened_by(&button, Trigger::Click).pick(ui, &entries).picked else { return };
+    match app.run(ab::ADD_LAYER, json!({"kind": kind})) {
+        Ok(_) => {
+            app.ui.mask_target = true;
+            app.ui.vector_mask_target = false;
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+}
+
 /// The Adjustment dropdown named `name`, over the tool's kind: the options bar's and the task bar's.
 /// Choosing an entry is no history state; a greyed entry can't be picked.
 fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str, selected: &'static str) {
@@ -276,8 +327,9 @@ pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
 
 /// The Adjustment Brush's contextual task bar (#17621), centred under the canvas like the image bar.
 /// Left to right as in the reference application: the grip, the Adjustment dropdown, "Apply to
-/// object" and the brush size, then the ⋯ menu. All three are the options bar's own state, so a
-/// change in one bar shows in the other. Returns whether it showed.
+/// object" and the brush size, then the ⋯ menu; with a masked adjustment layer active also Subtract / Add before the
+/// size, and the Overlay button and "Add new adjustment" after it. All but the last are the options bar's own state, so
+/// a change in one bar shows in the other. Returns whether it showed.
 pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
     if !task_bar_eligible(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
@@ -315,6 +367,10 @@ fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .tooltip(tl!("Choose an object and have the adjustment applied to it").to_owned())
         .show(ui);
     Divider::vertical().show(ui);
+    let masked = on_masked_adjustment(app);
+    if masked {
+        mask_mode(ui, app);
+    }
     let before = app.session.tools.brush.clone();
     let mut brush = before.clone();
     let out = option_cells::number(tl!("Size:"), Bind::bound(&mut brush.size), 1.0..=f64::from(MAX_BRUSH_SIZE)).whole().unit("px").show(ui);
@@ -323,6 +379,16 @@ fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
     if let Some(alert) = &out.out_of_range {
         option_cells::range_alert(app, ui, alert);
+    }
+    if masked {
+        // The options bar's Overlay box as an icon: one state.
+        let overlay = tl!("Turn the overlay on or off to quickly see the affected areas");
+        ToggleButton::new(overlay.to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_overlay))
+            .icon(IconId::new("layer_mask"))
+            .icon_only()
+            .tooltip(overlay.to_owned())
+            .show(ui);
+        add_new_adjustment(ui, app);
     }
 }
 
@@ -336,16 +402,7 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
     follow_active_layer(app);
     let selected = unavailable_kind(app).unwrap_or_else(|| kind(app));
     kind_select(ui, app, tl!("Adjustment:"), selected);
-    let modes = [
-        Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
-        Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
-    ];
-    let subtract = app.ui.tool_options.adjustment_brush_subtract;
-    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(subtract), &modes).show(ui).value().copied()
-        && next != subtract
-    {
-        set_subtract(app, next);
-    }
+    mask_mode(ui, app);
     Divider::vertical().show(ui);
     crate::brush_picker::show_field(ui, app, true);
     crate::brush_picker::settings_toggle(ui, app);

@@ -5,7 +5,7 @@
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, SampleType};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, STROKE_LABEL, enabled_in, starting_adjustment};
+use super::adjustment_brush_cmds::{ADD_LAYER, ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, STROKE_LABEL, enabled_in, starting_adjustment};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -324,4 +324,46 @@ fn bad_params_are_errors_not_panics() {
     let mut s = doc();
     s.execute(CMD, json!({"kind": "levels", "points": [[-5000, -5000]]})).unwrap();
     assert_eq!(mask_at(&s, 0, 0), 0.0);
+}
+
+#[test]
+fn add_new_adjustment_makes_an_unpainted_layer_even_of_the_active_kind() {
+    let mut s = doc();
+    s.execute(CMD, dab("posterize")).unwrap();
+    let (layers, steps) = (layer_count(&s), past(&s));
+    // As the tool's Subtract leaves them.
+    s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
+    s.execute(ADD_LAYER, json!({"kind": "posterize"})).unwrap();
+    assert_eq!((layer_count(&s), past(&s)), (layers + 1, steps + 1), "one layer in one history state");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Posterize Layer"));
+    assert_eq!(active(&s).name, "Posterize 2");
+    assert_eq!(mask_at(&s, 600, 450), 0.0, "nothing painted yet");
+    assert_eq!(s.tools.foreground, [0.0, 0.0, 0.0, 1.0], "Subtract's colours stay");
+
+    let first = active(&s).id;
+    s.execute(CMD, dab("posterize")).unwrap();
+    assert_eq!(active(&s).id, first, "the next stroke paints the new layer's mask");
+    assert!(mask_at(&s, 600, 450) > 200.0);
+}
+
+#[test]
+fn add_new_adjustment_reveals_the_selection() {
+    let mut s = doc();
+    s.execute("select.rect", json!({"x": 100, "y": 100, "width": 300, "height": 300})).unwrap();
+    s.execute(ADD_LAYER, json!({"kind": "threshold"})).unwrap();
+    assert_eq!((mask_at(&s, 200, 200), mask_at(&s, 600, 450)), (255.0, 0.0));
+}
+
+#[test]
+fn add_new_adjustment_refuses_what_the_document_cannot_take() {
+    let mut s = doc();
+    let before = (layer_count(&s), past(&s));
+    for p in [json!({}), json!({"kind": 3}), json!({"kind": "nope"}), json!(null), json!({"kind": "light"})] {
+        assert!(s.execute(ADD_LAYER, p.clone()).is_err(), "{p}");
+    }
+    assert_eq!((layer_count(&s), past(&s)), before);
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert!(s.execute(ADD_LAYER, json!({"kind": "hueSaturation"})).is_err(), "greyed in Grayscale");
+    let mut none = crate::session();
+    assert!(none.execute(ADD_LAYER, json!({"kind": "levels"})).is_err(), "no document");
 }
