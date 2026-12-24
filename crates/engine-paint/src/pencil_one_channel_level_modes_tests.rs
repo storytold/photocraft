@@ -114,3 +114,21 @@ fn other_strokes_keep_the_colours_own_components() {
         }
     }
 }
+
+/// Color Dynamics works on the colour as picked, and each dab's colour takes its level.
+#[test]
+fn color_dynamics_levels_each_dab() {
+    let dynamics = |purity: f32| json!({"brush": {"colorDynamics": {"enabled": true, "purity": purity}}});
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
+        for channel in 0..3 {
+            let what = format!("{mode}/{depth}, channel {channel}");
+            let level = |extra: Value| click(&mut session(mode, depth, [0, 0, 255], &[channel]), "paint.pencil", extra).1[channel];
+            // Nothing to vary: the plain level.
+            let (plain, still) = (level(json!({})), level(dynamics(0.0)));
+            assert!((plain - still).abs() <= 0.0002, "{what}: {plain}, with dynamics {still}");
+            // Purity -100 % leaves the picked blue white; its grey would have stayed as it is.
+            let white = level(dynamics(-1.0));
+            assert!((white - 1.0).abs() <= 0.005, "{what}: desaturated blue is {white}");
+        }
+    }
+}

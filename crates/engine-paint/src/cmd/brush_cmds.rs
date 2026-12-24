@@ -790,18 +790,25 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
 }
 
 /// The Pencil's grey level on one targeted colour component (#17566, #28557); the channel writeback keeps the
-/// other components. RGB and Lab take [`pencil_mask_gray`], which a Lab component stores as it is (black in `a`
-/// is -128). CMYK takes the level in the working gray space, in 8-bit steps also in 16 bit, stored as ink
-/// (1 - level). 32-bit CMYK and Lab and the other modes were not measured and keep the colour's own component.
+/// other components. RGB and Lab take the RGB formula ([`mask_rgb_gray`], [`mask_rgb_gray_deep`]), which a Lab
+/// component stores as it is (black in `a` is -128). CMYK takes the level in the working gray space, in 8-bit
+/// steps also in 16 bit, stored as ink (1 - level). 32-bit CMYK and Lab and the other modes were not measured and
+/// keep the colour's own component. With Color Dynamics each dab's colour takes its level.
 fn pencil_one_component(s: &Session, brush: &mut BrushSettings) {
     use photocraft_color::{ColorMode, SampleType};
     let Some(doc) = s.active().map(|st| &st.doc) else { return };
+    let luma = TargetColor::new(if doc.depth == SampleType::U8 { mask_rgb_gray } else { mask_rgb_gray_deep });
     match doc.mode {
-        ColorMode::Rgb => brush.color = pencil_mask_gray(doc.depth, brush.color),
-        ColorMode::Lab if doc.depth != SampleType::F32 => brush.component_level = Some(pencil_mask_gray(doc.depth, brush.color)[0]),
+        ColorMode::Rgb if brush.color_dynamics.enabled => brush.target_color = Some(luma),
+        ColorMode::Rgb => brush.color = luma.apply(brush.color),
+        ColorMode::Lab if doc.depth != SampleType::F32 => brush.component_level = Some(luma),
         ColorMode::Cmyk if doc.depth != SampleType::F32 => {
-            let level = pencil_managed_mask_gray(s, doc, brush.color)[0];
-            brush.component_level = Some(1.0 - (level * 255.0).round() / 255.0);
+            brush.component_level = pencil_managed_mask_gray(s, doc).map(|gray| {
+                TargetColor::new(move |c| {
+                    let ink = 1.0 - (gray.apply(c)[0] * 255.0).round() / 255.0;
+                    [ink, ink, ink, c[3]]
+                })
+            });
         }
         _ => {}
     }

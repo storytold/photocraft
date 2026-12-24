@@ -648,11 +648,6 @@ pub struct BrushSettings {
     /// Only valid while `color` is that sRGB colour; ignored with Color Dynamics.
     #[serde(skip)]
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
-    /// The stored value (0..1) the stroke writes into every colour component instead of `color`, for a stroke whose
-    /// target is one component of a Lab or CMYK layer: no RGB colour gives those levels (#28557). Used where the
-    /// stroke mixes stored values (Normal, Dissolve, Behind); other blend modes and Color Dynamics take `color`.
-    #[serde(skip)]
-    pub component_level: Option<f32>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
     /// Transient: converts each Color Dynamics colour after `color` and `background` are mixed and
@@ -661,6 +656,12 @@ pub struct BrushSettings {
     #[serde(skip)]
     #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
     pub target_color: Option<TargetColor>,
+    /// Transient: the stored value a colour takes, as equal R, G and B, for a stroke on one component of a Lab
+    /// or CMYK layer: no RGB colour gives those levels (#28557). See [`Self::stored_level`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub component_level: Option<TargetColor>,
     /// Erase instead of paint.
     pub erase: bool,
     /// Paint beneath existing pixels; opaque pixels and transparency-locked layers are unchanged.
@@ -738,9 +739,9 @@ impl Default for BrushSettings {
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
-            component_level: None,
             background: [1.0, 1.0, 1.0, 1.0],
             target_color: None,
+            component_level: None,
             erase: false,
             behind: false,
             mode: BlendMode::Normal,
@@ -778,6 +779,13 @@ impl BrushSettings {
     /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
     pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
         self.target_color.as_ref().map_or(c, |t| t.apply(c))
+    }
+
+    /// The value (0..1) every colour component stores for `c` instead of its own, with `component_level` set and
+    /// a mode that mixes stored values (Normal, Dissolve, Behind). The other modes blend through RGB and take `c`.
+    pub fn stored_level(&self, c: [f32; 4]) -> Option<f32> {
+        let level = self.component_level.as_ref().filter(|_| matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve))?;
+        Some(level.apply(c)[0])
     }
 
     /// The brush tip's own name, apart from any preset name (#20184).
