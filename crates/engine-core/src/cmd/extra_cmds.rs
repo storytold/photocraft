@@ -331,6 +331,10 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
     Ok(Some((id, [x0, y0, x1, y1])))
 }
 
+/// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
+pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
+pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
 /// mirrors across the canvas (#6928); otherwise the content's bounds.
@@ -362,6 +366,12 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         None => {
             let ids = explicit.map_or_else(|| crate::transform_cmds::selection_targets(d), |id| vec![id]);
+            // `edit.transform` refuses the Background among the selected layers only when it picks them itself; it
+            // gets a list here, so the refusal is made here (#28315).
+            if crate::transform_cmds::background_among(&d.doc, &ids).is_some() {
+                let flip = matches!(kind, "flipHorizontal" | "flipVertical");
+                return Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()));
+            }
             let bounds = crate::transform_cmds::transform_frame_of(&d.doc, &ids);
             let params = match explicit {
                 Some(id) => json!({"layer": id.0}),
