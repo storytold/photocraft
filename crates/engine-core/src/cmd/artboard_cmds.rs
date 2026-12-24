@@ -1000,16 +1000,22 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": nid.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
+/// Clears the guides of every selected artboard, a selected layer counting as the artboard it is in, in one step
+/// (#30848). The step also comes when only other artboards have guides.
 fn clear_artboard_guides(s: &mut Session) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let id = active_artboard(s).ok_or(EngineError::Other("no artboard selected".into()))?;
-    let r = d.doc.layer(id).and_then(Layer::artboard).map(|a| a.rect).ok_or(EngineError::NoLayer(id))?;
-    let inside_x = |x: &f64| *x > f64::from(r.x0) && *x < f64::from(r.x1);
-    let inside_y = |y: &f64| *y > f64::from(r.y0) && *y < f64::from(r.y1);
-    let n = d.doc.guides.vertical.iter().filter(|x| inside_x(x)).count() + d.doc.guides.horizontal.iter().filter(|y| inside_y(y)).count();
-    if n == 0 {
+    let boards = d.selected_layers().iter().filter_map(|id| d.doc.layer(d.doc.artboard_of(*id)?)?.artboard());
+    let rects: Vec<Rect> = boards.map(|board| board.rect).collect();
+    if rects.is_empty() {
+        return Err(EngineError::Other("no artboard selected".into()));
+    }
+    let inside_x = |x: &f64| rects.iter().any(|r| *x > f64::from(r.x0) && *x < f64::from(r.x1));
+    let inside_y = |y: &f64| rects.iter().any(|r| *y > f64::from(r.y0) && *y < f64::from(r.y1));
+    let guides = &d.doc.guides;
+    if guides.vertical.is_empty() && guides.horizontal.is_empty() {
         return Ok(json!({"cleared": 0}));
     }
+    let n = guides.vertical.iter().filter(|x| inside_x(x)).count() + guides.horizontal.iter().filter(|y| inside_y(y)).count();
     s.edit("Clear Selected Artboard Guides", |doc, _| {
         doc.guides.vertical.retain(|x| !inside_x(x));
         doc.guides.horizontal.retain(|y| !inside_y(y));
@@ -1977,7 +1983,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.clearSelectedArtboardGuides",
             "Clear Selected Artboard Guides",
             &["View"],
-            "{} (guides inside the active artboard)",
+            "{} (guides inside the selected artboards)",
             has_active_artboard,
             |s, _| clear_artboard_guides(s)
         ),
