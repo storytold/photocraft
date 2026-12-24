@@ -123,3 +123,31 @@ fn a_locked_bottom_layer_with_clear_margins_still_trims() {
     s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
     assert_eq!(size(&s), (100, 80));
 }
+
+/// The compositor multiplies a layer by its mask, so a masked-out margin is clear in the flattened image even where
+/// the layer's own pixels are opaque; such a bottom layer is no Background and trims to the masked area.
+#[test]
+fn a_locked_bottom_layer_with_a_mask_still_trims() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    paint(&mut s, Rect::new(0, 0, 400, 300), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.rect", json!({"x": 50, "y": 40, "width": 100, "height": 80})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(size(&s), (100, 80));
+}
+
+/// A `basedOn` that is neither pixel colour choice is judged by transparency, so it is refused like Transparent pixels.
+#[test]
+fn an_unrecognised_based_on_is_refused_like_transparent_pixels() {
+    let mut s = doc();
+    let before = steps(&s);
+    for params in [json!({"basedOn": "Transparent"}), json!({"basedOn": "none"}), json!({"basedOn": 3})] {
+        assert!(s.execute("image.trim", params.clone()).is_err(), "{params}");
+        assert_eq!(size(&s), (400, 300), "{params}");
+        assert_eq!(steps(&s), before, "{params}: a step was recorded");
+    }
+}

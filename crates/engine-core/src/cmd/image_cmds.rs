@@ -1405,18 +1405,30 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
 
 /// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
 /// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
-/// and position locked looks like a Background, but one that leaves an edge of the canvas clear still trims.
+/// and position locked looks like a Background, but one that leaves an edge of the canvas clear still trims, and so
+/// does one with a layer or vector mask (a real Background has none: adding a mask turns it into a layer), since the
+/// mask clears the margins of the flattened image.
 pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
     doc.background().is_some_and(|background| {
-        background.visible && background.surface().is_some_and(|surface| !surface.default_is_clear() || surface.covered_bounds().contains_rect(&doc.bounds()))
+        background.visible
+            && background.mask.is_none()
+            && background.vector_mask.is_none()
+            && background.surface().is_some_and(|surface| !surface.default_is_clear() || surface.covered_bounds().contains_rect(&doc.bounds()))
     })
 }
 
-/// Refuses Trim based on Transparent pixels (the default) where [`trim_transparent_refused`] says so. `admit` asks
-/// too, before a floating selection drops, so a refused Trim leaves it floating.
+/// Whether `based_on` (Trim's `basedOn`) names one of the two pixel colour choices. Any other value, or none, is
+/// judged by transparency, as [`trim`] does.
+fn trim_based_on_pixel_colour(based_on: Option<&str>) -> bool {
+    matches!(based_on, Some("topLeft" | "bottomRight"))
+}
+
+/// Refuses Trim based on Transparent pixels (the default, and what any `basedOn` other than the two pixel colour
+/// choices means) where [`trim_transparent_refused`] says so. `admit` asks too, before a floating selection drops,
+/// so a refused Trim leaves it floating.
 pub(crate) fn trim_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent") == "transparent" && trim_transparent_refused(&d.doc) {
+    if !trim_based_on_pixel_colour(p.get("basedOn").and_then(Value::as_str)) && trim_transparent_refused(&d.doc) {
         return Err(bad("image.trim", "the parameters are not valid at this time: Transparent pixels is unavailable while a Background layer is visible"));
     }
     Ok(())
@@ -1433,11 +1445,10 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     if !(left || top || right || bottom) {
         return Ok(bounds(canvas));
     }
-    let based = p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent");
     let w = canvas.width() as usize;
-    let reference = match based {
-        "topLeft" => buf.px.first().copied(),
-        "bottomRight" => buf.px.last().copied(),
+    let reference = match p.get("basedOn").and_then(Value::as_str) {
+        Some("topLeft") => buf.px.first().copied(),
+        Some("bottomRight") => buf.px.last().copied(),
         _ => None,
     };
     // Transparency is judged on the image as stored at its depth: alpha under half a step rounds to 0.
