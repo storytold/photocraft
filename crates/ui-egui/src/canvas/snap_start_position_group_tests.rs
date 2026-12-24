@@ -217,8 +217,8 @@ fn a_stroked_shape_in_a_group_counts_with_its_stroke() {
     assert_eq!(drag(&mut app, [-4, 200], b).1[0], 0, "back to where the group started");
 }
 
-/// A press that brings a floating window forward drags in its view while the document's other view is still the front
-/// one: the 100 % that counts is the dragged view's.
+/// A press in a window that does not have the keyboard yet drags in its view while the document's other view is still
+/// the front one: the 100 % that counts is the dragged view's.
 #[test]
 fn the_zoom_that_counts_is_the_dragged_views() {
     let (name, b) = ("B", [300, 120, 450, 240]);
@@ -254,6 +254,7 @@ fn the_zoom_that_counts_is_the_dragged_views() {
     let shown = ToolHost::shown_space(&ctx, host.canvas_id()).unwrap().view;
     let at = |x, y| shown.to_screen(Point::new(x, y));
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
     h.hover_at(at(320.0, 140.0));
     h.run_steps(2);
     h.event(button(at(320.0, 140.0), true));
