@@ -821,6 +821,7 @@ fn smart_displace_preview_uses_the_map_document() {
         let want = photocraft_compose::render(&applied.active().unwrap().doc, doc.bounds()).into_px();
         let preview = preview_document_for_target(
             &doc,
+            None,
             layer,
             SMART_FILTER_SET_PARAMS,
             &p,
@@ -1105,6 +1106,7 @@ fn match_color_preview_uses_the_source_document() {
         let want = applied.active().unwrap().doc.layers[0].surface().unwrap().pixel(24, 16);
         let preview = preview_document_for_target(
             &doc,
+            None,
             Some(layer),
             "image.adjustments.matchColor",
             &p,
@@ -1122,6 +1124,7 @@ fn match_color_preview_uses_the_source_document() {
     // The preview is of the matched image: the orange texture took the reference's blue.
     let preview = preview_document_for_target(
         &doc,
+        None,
         Some(layer),
         "image.adjustments.matchColor",
         &json!({"source": 0}),
@@ -1942,6 +1945,7 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
     let st = app.session.active().unwrap();
     let key = FilterPreviewKey {
         doc: st.doc.id,
+        path: None,
         revision: st.revision,
         sources: Vec::new(),
         dialog: id,
