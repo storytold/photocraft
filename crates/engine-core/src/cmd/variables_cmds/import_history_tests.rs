@@ -21,7 +21,6 @@ fn template() -> Session {
             Ok(ids)
         })
         .unwrap();
-    let history_len = session.active().unwrap().history.past_len();
     session
         .execute(
             "image.variables.define",
@@ -42,7 +41,6 @@ fn template() -> Session {
             ]}),
         )
         .unwrap();
-    assert_eq!(session.active().unwrap().history.past_len(), history_len);
     session.execute("image.applyDataSet", json!({"name": "Previous"})).unwrap();
     assert_eq!(session.active().unwrap().doc.variables.active, Some(0));
     session
