@@ -976,6 +976,19 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+const CUSTOM_FILTER: &str = "filter.other.custom";
+const CUSTOM_KERNEL: &str = "kernel";
+
+/// Keeps the matrix of a confirmed Custom filter beside its Scale and Offset.
+fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let Some(kernel) = fields.get(CUSTOM_KERNEL) else { return };
+    let key = SaveKey::named(super::params::memory_scope(CUSTOM_FILTER));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(CUSTOM_KERNEL, kernel.clone());
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -989,6 +1002,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if command == CUSTOM_FILTER {
+        remember_custom_kernel(ctx, &result.fields);
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
@@ -1381,6 +1397,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         // The current model's list still decides compatibility, including removed installed profiles.
         fields.set("profile", field);
+    }
+    // Custom's matrix is a grid row, which the framework's memory does not save. Not in `reset`, like any remembered value.
+    if command == CUSTOM_FILTER
+        && let Some(saved) = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+        && let Some(kernel) = saved.get(CUSTOM_KERNEL)
+        && params.iter().any(|param| param.key == CUSTOM_KERNEL && param.accepts(&param.key, kernel))
+    {
+        fields.set(CUSTOM_KERNEL, kernel.clone());
     }
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
     let title = if command == SCALE_EFFECTS {
@@ -2825,6 +2849,9 @@ mod artboard_from_layers_size_range_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
+#[cfg(test)]
+#[path = "custom_filter_remember_tests.rs"]
+mod custom_filter_remember_tests;
 #[cfg(test)]
 #[path = "define_brush_name_length_tests.rs"]
 mod define_brush_name_length_tests;
