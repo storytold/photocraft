@@ -9,11 +9,17 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// The Properties panel of a new Posterize layer, picked in the Adjustments panel.
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+/// The Properties panel of a Posterize layer: a new one picked in the Adjustments panel, or one that already has
+/// `opening` levels.
+fn harness(opening: Option<u32>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 16, "height": 8})).unwrap();
     session.execute("edit.fill", json!({"color": "#b04020"})).unwrap();
+    if let Some(levels) = opening {
+        session.execute("layer.newAdjustmentLayer.posterize", json!({})).unwrap();
+        let id = session.active().unwrap().active_layer.unwrap();
+        session.execute("layer.setAdjustment", json!({"layer": id.0, "levels": levels})).unwrap();
+    }
     let app = PhotocraftApp::new(session, Default::default());
     let mut properties = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(320.0, 900.0)).build_ui_state(
@@ -39,8 +45,10 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run_steps(4);
-    h.get_by_label("Posterize").click();
-    h.run_steps(4);
+    if opening.is_none() {
+        h.get_by_label("Posterize").click();
+        h.run_steps(4);
+    }
     h
 }
 
@@ -48,29 +56,32 @@ fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
     h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()
 }
 
-/// Both buttons are greyed on a new layer, live after a change, greyed after Reset, and live again after the next change.
+/// Both buttons are greyed when the panel opens, live after a change, greyed after Reset, and live again after the next
+/// change. View previous state keeps the opening settings, also when they are not the defaults.
 #[test]
 fn reset_greys_previous_state_and_reset_again() {
-    let mut h = harness();
-    let id = h.state().session.active().unwrap().active_layer.unwrap();
-    let opening = h.state().adjust_previous.as_ref().unwrap().found.clone();
-    assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed on a new layer");
+    for opening in [None, Some(8)] {
+        let mut h = harness(opening);
+        let id = h.state().session.active().unwrap().active_layer.unwrap();
+        let original = h.state().adjust_previous.as_ref().unwrap().found.clone();
+        assert_eq!(original, Adjustment::Posterize { levels: opening.unwrap_or(4) });
+        assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed when opened");
 
-    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
-    h.run_steps(4);
-    assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after a change");
+        h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
+        h.run_steps(4);
+        assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after a change");
 
-    h.get_by_role_and_label(Role::Button, "Reset to defaults").click();
-    h.run_steps(4);
-    let levels = match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
-        LayerContent::Adjustment(Adjustment::Posterize { levels }) => *levels,
-        _ => 0,
-    };
-    assert_ne!(levels, 6, "Reset changed the levels");
-    assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed after Reset");
-    assert_eq!(h.state().adjust_previous.as_ref().unwrap().found, opening, "View previous state keeps the opening settings");
+        h.get_by_role_and_label(Role::Button, "Reset to defaults").click();
+        h.run_steps(4);
+        let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Adjustment(Adjustment::Posterize { levels }) = &layer.content else { panic!("expected a Posterize layer") };
+        assert_eq!(*levels, 4, "Reset gives the default levels");
+        assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed after Reset");
+        assert_eq!(h.state().adjust_previous.as_ref().unwrap().found, original, "View previous state keeps the opening settings");
 
-    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
-    h.run_steps(4);
-    assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after the next change");
+        // Even a return to the nondefault levels the panel first showed is a new change.
+        h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": opening.unwrap_or(6)})).unwrap();
+        h.run_steps(4);
+        assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after the next change");
+    }
 }
