@@ -159,7 +159,8 @@ pub(crate) fn insert(presets: &mut Vec<ToolPreset>, preset: ToolPreset, sorted: 
 
 /// The starting presets (our own names and values), for the tools the reference application's
 /// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
-/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
+/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty. The options a
+/// preset leaves out are at the tool's defaults when it is chosen ([`is_bundled`]).
 pub fn builtin() -> Vec<ToolPreset> {
     let brush = |size: f32, hardness: f32| json!({"brush": {"size": size, "hardness": hardness}});
     let options = |o: Value| json!({ "toolOptions": o });
@@ -191,6 +192,27 @@ pub fn builtin() -> Vec<ToolPreset> {
             o
         }),
     ]
+}
+
+/// Whether a preset is one of ours: it has the tool and the options of a preset in [`builtin`] or a bundled set,
+/// under any name. Those name only the options that differ from the tool's defaults, so the shell puts the tool's
+/// other options back to their defaults when one is chosen (#31884). A user's preset without an option leaves that
+/// option alone instead.
+pub fn is_bundled(preset: &ToolPreset) -> bool {
+    static BUNDLED: LazyLock<Vec<ToolPreset>> = LazyLock::new(|| [builtin(), print_size_set(), type_set()].concat());
+    BUNDLED.iter().any(|bundled| norm(&bundled.tool) == norm(&preset.tool) && same_options(&bundled.options, &preset.options))
+}
+
+/// Whether two presets' options are the same. Saving a number as JSON text can change its last digit.
+fn same_options(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_options(a, b))),
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+            _ => a == b,
+        },
+        (a, b) => a == b,
+    }
 }
 
 /// The id `tool.presets.loadSet` takes for [`print_size_set`].
