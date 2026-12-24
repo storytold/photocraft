@@ -149,9 +149,10 @@ fn near_the_canvas_edges_the_bars_stay_inside() {
     for mut h in [selection(rect), layer_box(rect)] {
         let area = crate::canvas::testing::view(h.state()).unwrap().rect;
         let half = f64::from(area.width()) / 2.0;
-        // The canvas's left edge, then its right edge, runs through the anchor.
-        for center in [320.0 + half, 320.0 - half] {
+        for (center, edge) in [(320.0 + half, area.left()), (320.0 - half, area.right())] {
             look_at(&mut h, [center, 300.0]);
+            let anchor = if h.state().ui.transform.is_some() { box_on_screen(&h) } else { on_screen(&h, rect) };
+            assert!(anchor.x_range().contains(edge), "the fixture's anchor lies across the canvas's edge {edge}: {anchor:?}");
             let bar = bar(&mut h);
             assert!(bar.left() >= area.left() && bar.right() <= area.right(), "{bar:?} inside {area:?}");
         }

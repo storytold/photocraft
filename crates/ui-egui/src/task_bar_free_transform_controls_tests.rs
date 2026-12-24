@@ -93,7 +93,7 @@ fn the_free_transform_bar_hangs_under_the_box_inside_the_canvas() {
         }
         let (bar, anchor) = (bar_rect(&h), box_rect(&h));
         assert!(bar.top() > anchor.bottom(), "the bar hangs below the box: {bar:?} {anchor:?}");
-        assert!(bar.x_range().contains(anchor.center().x), "the bar is under the box's middle: {bar:?} {anchor:?}");
+        assert!((bar.center().x - anchor.center().x).abs() <= 1.0, "the bar is centred under the box: {bar:?} {anchor:?}");
     }
 
     // A box at the canvas's left edge: the bar stays inside the canvas instead of hanging past it.
