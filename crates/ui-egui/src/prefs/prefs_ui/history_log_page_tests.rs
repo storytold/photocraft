@@ -255,19 +255,19 @@ fn edit_log_items_options_are_translated() {
 fn search_finds_the_page_by_what_its_group_shows() {
     for query in ["edit log items", "text file", "detailed"] {
         let mut h = open_on("general", Arc::new(ScriptedFiles::held()), |_| {});
-        assert!(h.query_all_by_label("History Log").count() <= 1, "only the page list names History Log before a search");
+        assert!(h.query_all_by_label("History & Content Credentials").count() <= 1, "only the page list names the page before a search");
         h.get_by_label("Search settings").click();
         h.run_steps(2);
         h.get_by_label("Search settings").type_text(query);
         h.run_steps(5);
-        assert!(h.query_all_by_label("History Log").next().is_some(), "searching {query:?} lists History Log");
+        assert!(h.query_all_by_label("History & Content Credentials").next().is_some(), "searching {query:?} lists the page");
     }
     let mut h = open_on("general", Arc::new(ScriptedFiles::held()), |_| {});
     h.get_by_label("Search settings").click();
     h.run_steps(2);
     h.get_by_label("Search settings").type_text("zzqx");
     h.run_steps(5);
-    assert!(h.query_all_by_label("History Log").next().is_none(), "an unrelated search does not list it");
+    assert!(h.query_all_by_label("History & Content Credentials").next().is_none(), "an unrelated search does not list it");
 }
 
 #[test]

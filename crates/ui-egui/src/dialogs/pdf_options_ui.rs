@@ -707,7 +707,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     let mut settings = save.settings(app);
     let mut step = save.step();
     params.record(&mut step);
-    let ParkedSave { doc: id, path, copy, record, format } = save;
+    let copy = save.copy_now(app);
+    let ParkedSave { doc: id, path, record, format, .. } = save;
     let Parked { copy_of, spot_plates } = match format {
         ParkedFormat::Pdf(waiting) => *waiting,
         _ => Parked::default(),

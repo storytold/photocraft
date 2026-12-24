@@ -12,7 +12,7 @@ use crate::theme::AppTheme;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const ROWS: [&str; 6] = ["Consolidate All to Here", "Close", "Close All", "Close Others", "New Document…", "Open Document…"];
+const ROWS: [&str; 7] = ["Consolidate All to Here", "Close", "Close All", "Close Others", "New Document…", "Open Document…", "Enable Content Credentials"];
 
 /// The app with documents A, B and C, and B, not the first tab, active.
 fn harness() -> H {
@@ -92,9 +92,9 @@ fn a_right_click_on_the_empty_bar_opens_its_menu_at_the_pointer() {
     let rows = rows(&h);
     let first = rows[0].2;
     assert!((first.left() - at.x).abs() < 40.0 && (first.top() - at.y).abs() < 40.0, "the menu {first:?} opens at {at:?}");
-    // Only the gap a separator takes is wider than the others: one, between Close Others and New Document….
+    // Only the gap a separator takes is wider than the others: before New Document… and before the credentials entry.
     let gaps: Vec<bool> = rows.windows(2).map(|pair| pair[1].2.top() - pair[0].2.bottom() > 2.0).collect();
-    assert_eq!(gaps, [false, false, false, true, false]);
+    assert_eq!(gaps, [false, false, false, true, false, true]);
 }
 
 #[test]
@@ -113,6 +113,17 @@ fn close_closes_the_active_document_after_its_save_prompt() {
     assert!(h.state().discard.is_some(), "an edited document asks first");
     assert_eq!(names(&h).len(), 2);
     assert_eq!(h.state().session.active_index(), active);
+}
+
+/// #27779: the credentials entry switches the active document, as Close closes it.
+#[test]
+fn the_credentials_entry_switches_the_active_document() {
+    let mut h = harness();
+    let at = empty_bar(&h);
+    right_click(&mut h, at);
+    pick(&mut h, "Enable Content Credentials");
+    let on: Vec<bool> = h.state().session.documents().iter().map(|st| st.doc.content_credentials).collect();
+    assert_eq!(on, [false, true, false]);
 }
 
 #[test]

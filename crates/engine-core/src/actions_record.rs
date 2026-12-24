@@ -163,6 +163,15 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         object.remove("center");
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // The tab menu always names the document by its position; on the active document the step follows whichever is
+    // active at replay (#27779).
+    if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
+        && let Some(index) = params.get("document").and_then(Value::as_u64)
+        && s.documents().iter().position(|st| st.doc.id == doc.id).is_some_and(|active| active as u64 == index)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("document");
+    }
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
         && params.get("center").is_none_or(Value::is_null)

@@ -320,8 +320,10 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
         return;
     };
     let count = app.session.documents().len();
-    let has_path = app.session.documents()[index].path.is_some();
-    let items = tab_context_items(id, index, count, can_consolidate(app), has_path);
+    let st = &app.session.documents()[index];
+    let (has_path, credentials) = (st.path.is_some(), st.doc.content_credentials);
+    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some();
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, busy);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     let mut separate = false;
     for (row, (label, command, _, enabled)) in items.iter().enumerate() {
@@ -357,6 +359,8 @@ pub(crate) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
     let others = views_of(app, key.doc).len() > 1;
     match command {
         "file.close" if others => close_tab(app, ctx, key),
+        // Turning them off asks first; a script or an automation request runs the command itself.
+        "file.setContentCredentials" if params["enabled"] == false => crate::dialogs::content_credentials_prompt::ask(app, key.doc),
         "window.arrange.floatInWindow" if others => run(app, ctx, command, json!({"document": key.doc.0, "view": key.view})),
         "file.closeAll" | "file.closeOthers" => {
             app.close_from_tab_menu = true;
@@ -386,9 +390,9 @@ pub(crate) fn can_consolidate(app: &PhotocraftApp) -> bool {
     view_count(app) > 1 && (windows.docked.len() > 1 || !windows.floating.is_empty())
 }
 
-/// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
-/// after Open Document…, as in the reference (#11403).
-pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
+/// Rows of the document tab menu after which a separator is drawn: after Move to New Window, after
+/// Open Document… (#11403) and before the Content Credentials entry (#27779), as in the reference.
+pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 3] = [4, 6, 7];
 
 /// The rows about one tab, which the menu on the empty part of the bar leaves out (#27776).
 const TAB_ONLY_COMMANDS: [&str; 2] = ["window.arrange.floatInWindow", "file.revealInFinder"];
@@ -399,8 +403,11 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
 /// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
+/// `credentials` is the clicked document's own Content Credentials state, which the last entry switches (#27779); while
+/// `busy`, a free transform in whichever document or a job running on the clicked one, that entry alone is greyed.
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool) -> [TabMenuItem; 8] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool, credentials: bool, busy: bool) -> [TabMenuItem; 9] {
+    let switch = if credentials { "Disable Content Credentials" } else { "Enable Content Credentials" };
     [
         ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
         ("Close", "file.close", json!({"document": index}), true),
@@ -410,6 +417,7 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
         ("New Document…", "file.new", json!({}), true),
         ("Open Document…", "file.open", json!({}), true),
         (crate::menus::reveal_label(), "file.revealInFinder", json!({"document": index}), has_path),
+        (switch, "file.setContentCredentials", json!({"document": index, "enabled": !credentials}), !busy),
     ]
 }
 

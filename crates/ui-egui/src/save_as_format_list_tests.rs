@@ -209,3 +209,22 @@ fn a_multichannel_document_without_a_layer_row_keeps_every_type() {
         assert!(save_as_keeps(&doc, id), "{id}");
     }
 }
+
+/// #27779: only .pcraft stores Content Credentials that are on, but Save As offers the same types as with them off
+/// (the save is a copy then), for a layered and for a flat document.
+#[test]
+fn content_credentials_take_no_type_off_the_list() {
+    let (mut app, _files) = app();
+    for layered in [false, true] {
+        if layered {
+            app.run("layer.new.layer", json!({})).unwrap();
+        }
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let kept = |doc: &photocraft_doc::Document| SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).filter(|id| save_as_keeps(doc, id)).collect::<Vec<_>>();
+        doc.content_credentials = false;
+        let off = kept(&doc);
+        doc.content_credentials = true;
+        assert!(off.contains(&"psd") && off.contains(&"tif"), "{off:?}");
+        assert_eq!(kept(&doc), off, "layered: {layered}");
+    }
+}

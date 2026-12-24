@@ -388,6 +388,24 @@ fn a_place_recorded_from_an_artboard_plays_in_another_document() {
 }
 
 #[test]
+fn content_credentials_switched_on_the_active_document_follow_the_active_document_at_replay() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Credentials on"})).unwrap();
+    s.execute("file.setContentCredentials", json!({"document": 0, "enabled": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Credentials on"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.documents().iter().map(|st| st.doc.content_credentials).collect::<Vec<_>>(), [false, true]);
+
+    let other = json!({"document": 0, "enabled": true});
+    let before = super::Before::capture(&s);
+    assert_eq!(super::portable(&s, "file.setContentCredentials", other.clone(), &before), other, "another document keeps its position");
+}
+
+#[test]
 fn a_recorded_calculation_follows_the_document_it_replays_on() {
     let mut s = session();
     let background = background(&s);
