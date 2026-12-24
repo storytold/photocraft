@@ -86,22 +86,26 @@ fn pixels_left_out_by_the_selection_do_not_count() {
     assert_eq!(b, Rect::from_xywh(225, 150, 50, 100), "the middle of the right half, 125 of 400, is 250 of 800");
 }
 
+/// It is pasted whole, so its part beyond the canvas counts too.
 #[test]
 fn a_type_layer_moves_like_pixels() {
     let bounds = |s: &Session| {
         let st = s.active().unwrap();
         st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
     };
-    let mut s = crate::session();
-    new_document(&mut s, SOURCE, 72.0);
-    s.execute("type.create", json!({"text": "Type", "x": 300, "y": 200})).unwrap();
-    let from = bounds(&s);
-    s.execute("edit.copy", json!({})).unwrap();
-    new_document(&mut s, (200, 150), 72.0);
-    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
-    let to = bounds(&s);
-    for (a, b) in [((from.x0, from.x1), (to.x0, to.x1)), ((from.y0, from.y1), (to.y0, to.y1))] {
-        assert!((mid(a.0, a.1) / 2.0 - mid(b.0, b.1)).abs() <= 1.0, "the middle of {from:?} is halfway as far in {to:?}");
+    for (x, crosses) in [(200, false), (385, true)] {
+        let mut s = crate::session();
+        new_document(&mut s, SOURCE, 72.0);
+        s.execute("type.create", json!({"text": "Type", "x": x, "y": 200})).unwrap();
+        let from = bounds(&s);
+        assert_eq!(from.x1 > SOURCE.0 as i32, crosses, "{from:?}");
+        s.execute("edit.copy", json!({})).unwrap();
+        new_document(&mut s, (200, 150), 72.0);
+        s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+        let to = bounds(&s);
+        for (a, b) in [((from.x0, from.x1), (to.x0, to.x1)), ((from.y0, from.y1), (to.y0, to.y1))] {
+            assert!((mid(a.0, a.1) / 2.0 - mid(b.0, b.1)).abs() <= 1.0, "the middle of {from:?} is halfway as far in {to:?}");
+        }
     }
 }
 
