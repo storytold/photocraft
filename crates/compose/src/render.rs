@@ -26,7 +26,7 @@ pub(crate) fn visible_layers(layers: &[Layer]) -> Vec<&Layer> {
 }
 
 /// Composite the whole document over `rect`, in parallel 256² tiles on
-/// native targets (single-threaded on wasm).
+/// native targets (one after another on wasm and with [`super::set_multithreaded`] off).
 pub fn render(doc: &Document, rect: Rect) -> Buffer {
     render_tiled(doc, rect, RENDER_TILE)
 }
@@ -381,7 +381,7 @@ fn tile_rects(rect: Rect, tile: i32) -> Vec<Rect> {
     out
 }
 
-fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
+pub(crate) fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     doc: &Document,
     rect: Rect,
     tile: i32,
@@ -491,7 +491,7 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     };
     let band_len = w.saturating_mul(tile as usize).min(out.px.len()).max(1);
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if super::multithreaded() {
         use rayon::prelude::*;
         let bands = rect.height().div_ceil(tile as u32) as usize;
         if bands >= 2 * rayon::current_num_threads() {
@@ -519,8 +519,8 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
                 })
             })?;
         }
+        return Ok(out);
     }
-    #[cfg(target_arch = "wasm32")]
     for (i, band) in out.px.chunks_mut(band_len).enumerate() {
         let y0 = rect.y0 + i as i32 * tile;
         for t in band_tiles(y0) {

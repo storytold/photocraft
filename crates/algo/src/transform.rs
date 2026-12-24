@@ -217,11 +217,60 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
     [far(1.0 + t), near(t), near(1.0 - t), far(2.0 - t)]
 }
 
+/// The weighted sum of the 4 × 4 pixels of `N` channels that start at `px[0]`, in rows of `width`
+/// pixels. It adds in the order of the clamped loop in [`sample_bicubic`], so both give the same bits.
+#[inline(always)]
+fn bicubic_rows<const N: usize>(px: &[f32], width: usize, wx: &[f64; 4], wy: &[f64; 4]) -> [f64; N] {
+    let mut sum = [0.0f64; N];
+    for (row, wyj) in px.chunks(width * N).zip(wy) {
+        for (p, wxi) in row[..4 * N].as_chunks::<N>().0.iter().zip(wx) {
+            let k = wxi * wyj;
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += f64::from(*v) * k;
+            }
+        }
+    }
+    sum
+}
+
+/// The [`bicubic`] sum of the source pixels around `(u, v)`. `px` holds the pixels of `foot`; where all
+/// 16 are inside, whole rows are read with one check each instead of clamping every pixel.
+#[inline]
+fn sample_bicubic([u, v]: [f64; 2], px: &[f32], foot: Rect, clamped: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
+    let n = acc.len();
+    let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+    let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
+    if ix > foot.x0 && iy > foot.y0 && ix < foot.x1.saturating_sub(2) && iy < foot.y1.saturating_sub(2) {
+        let width = foot.width() as usize;
+        let rows = &px[((iy - 1 - foot.y0) as usize * width + (ix - 1 - foot.x0) as usize) * n..];
+        match n {
+            2 => return acc.copy_from_slice(&bicubic_rows::<2>(rows, width, &wx, &wy)),
+            4 => return acc.copy_from_slice(&bicubic_rows::<4>(rows, width, &wx, &wy)),
+            5 => return acc.copy_from_slice(&bicubic_rows::<5>(rows, width, &wx, &wy)),
+            _ => {}
+        }
+    }
+    for (j, wyj) in wy.iter().enumerate() {
+        for (i, wxi) in wx.iter().enumerate() {
+            let k = wxi * wyj;
+            for (c, s) in acc.iter_mut().enumerate() {
+                *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+            }
+        }
+    }
+}
+
 /// Warp `src` (its content inside `src_rect`) by `h` (source → destination document space).
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
+}
+
+/// [`warp_surface`] for a smart object's cached image, moved because its source can't be drawn. Which
+/// scales have hard edges is only measured for pixel layers, so here only 8-bit reductions do (#25183).
+pub fn warp_smart_cache(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::SmartCache)
 }
 
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
@@ -742,6 +791,9 @@ enum WarpMode {
     /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
     /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
     Transform { canvas: Option<Rect> },
+    /// A smart object's cached image standing in for its source: Free Transform's sampling, with
+    /// hard scale edges only for an 8-bit reduction.
+    SmartCache,
     /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
     /// pre-reduction repeats the canvas edge (#18072).
     Crop { method: Resample, canvas: Option<Rect> },
@@ -900,6 +952,7 @@ fn warp(
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let (crop_method, canvas) = match mode {
         WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::SmartCache => (None, None),
         WarpMode::Crop { method, canvas } => (Some(method), canvas),
     };
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
@@ -948,12 +1001,28 @@ fn warp(
             }
         }
     }
-    // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
-    // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
-    // enlargements (not measured), pure
-    // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
-    // Perspective Crop's own samplers on their existing paths.
-    let hard_scale_edges = fmt.sample == photocraft_color::SampleType::U8
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
+    // moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
+    // A move written as a quad has a scale a rounding error off 1: only on whole pixels is it drawn
+    // like a scale, which leaves no ghost of that error. A fractional one keeps its soft edges.
+    let on_pixels = given.iter().all(|c| (c.0 - c.0.round()).abs() < 1e-6 && (c.1 - c.1.round()).abs() < 1e-6);
+    // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
+    // than soft fractional edge coverage, measured for reductions and enlargements at every depth
+    // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
+    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
+    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
+    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
+    // still lose them when no destination pixel centre falls in its thin footprint.
+    let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
+    let hard_edged = match mode {
+        WarpMode::SmartCache => reduced_8_bit,
+        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
+    };
+    let hard_scale_edges = hard_edged
         && canvas.is_none()
         && crop_method.is_none()
         && !crop_bilinear
@@ -969,14 +1038,7 @@ fn warp(
         && h.0[8].is_finite()
         && sx > 0.0
         && sy > 0.0
-        && sx <= 1.0
-        && sy <= 1.0
         && (sx != 1.0 || sy != 1.0);
-    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
-    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
-    // moves its own rectangle's edges.
-    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
-        .map(|(x, y)| h.apply(x as f64, y as f64));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -1019,7 +1081,7 @@ fn warp(
         let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
-            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
+            // A flipped reduction has hard edges too, so its colour must reach them (#25183).
             let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
                 crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
             };
@@ -1066,8 +1128,8 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
-    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // A box moved with a scale a rounding error above 1 antialiases only destination cells that
+    // intersect it. Evaluating the zero-coverage boundary in inverse coordinates can
     // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
     let exact_scale_support = !hard_scale_edges
         && clip.is_none()
@@ -1264,16 +1326,7 @@ fn warp(
                         if let Some(keys) = crop_keys {
                             sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
-                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                            let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
-                            for (j, wyj) in wy.iter().enumerate() {
-                                for (i, wxi) in wx.iter().enumerate() {
-                                    let k = wxi * wyj;
-                                    for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                        *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
-                                    }
-                                }
-                            }
+                            sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
                         }
                     }
                 }

@@ -10,9 +10,14 @@ use crate::{EngineError, Result};
 /// Params whose documented range is the dialog's, while commands still accept values outside
 /// it and clamp or place them: Lens Flare's centre may sit off the canvas; Camera Raw
 /// exposure and Selective Color ink sliders clamp ATN or legacy values to the documented range.
+/// A recorded or scripted Box Blur radius runs as the closest allowed one, which the reply holds (#27242).
 const DIALOG_RANGES: &[(&str, &str)] = &[
+    ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
+    ("filter.stylize.extrude", "size"),
+    ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
@@ -21,6 +26,9 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
+    ("filter.noise.dustAndScratches", "radius"),
+    ("filter.noise.dustAndScratches", "threshold"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery

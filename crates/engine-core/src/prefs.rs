@@ -56,7 +56,20 @@ choice!(
 );
 choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
-choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+choice!(
+    /// General › Image Interpolation: the reference application's six methods in its order (#25919). Preserve Details
+    /// is a method of Image Size only.
+    Interpolation { Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", BicubicAutomatic = "bicubicAutomatic" } default BicubicAutomatic
+);
+
+/// [`Interpolation`] as stored: the `preserveDetails` earlier versions offered loads as Bicubic Automatic (#25919).
+fn interpolation_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Interpolation, D::Error> {
+    let name = String::deserialize(d)?;
+    match name.as_str() {
+        "preserveDetails" => Ok(Interpolation::BicubicAutomatic),
+        other => Interpolation::parse(other).ok_or_else(|| serde::de::Error::unknown_variant(other, Interpolation::NAMES)),
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
@@ -407,6 +420,7 @@ impl PointSize {
 pub struct General {
     pub color_picker: ColorPicker,
     /// Default resampling for Image Size and transforms.
+    #[serde(deserialize_with = "interpolation_compat")]
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
     pub export_clipboard: bool,
@@ -426,6 +440,9 @@ pub struct General {
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
     pub auto_show_home_screen: bool,
+    /// Desktop: an open document whose file another program changed is read again by itself; one with unsaved
+    /// changes asks first (#25927). Off, no open document's file is watched.
+    pub auto_update_open_documents: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
 }
@@ -446,6 +463,7 @@ impl Default for General {
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
             auto_show_home_screen: true,
+            auto_update_open_documents: false,
             automatically_check_updates: true,
         }
     }
@@ -837,6 +855,8 @@ mod files;
 #[cfg(test)]
 mod guides_grid_defaults_tests;
 #[cfg(test)]
+mod image_interpolation_choices_tests;
+#[cfg(test)]
 mod legacy_channel_tests;
 #[cfg(test)]
 mod legacy_undo_tests;
@@ -1138,6 +1158,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Composite on several threads. Off: the CPU compositor works on one (the pixels are the same).
+    pub multithreaded_compositing: bool,
     /// Cache the stack above a repeatedly edited layer in the GPU compositor.
     pub foreground_composite_caching: bool,
 }
@@ -1224,6 +1246,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            multithreaded_compositing: true,
             foreground_composite_caching: true,
         }
     }
@@ -1632,11 +1655,20 @@ pub struct EnhancedControls {
     pub touch_gestures: bool,
     pub zoom_with_trackpad_pinch: bool,
     pub rotate_view_with_trackpad: bool,
+    /// Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move). Windows' own
+    /// haptic signals switch and intensity still apply on top.
+    pub haptic_feedback: bool,
 }
 
 impl Default for EnhancedControls {
     fn default() -> Self {
-        Self { scrubby_slider_acceleration: true, touch_gestures: true, zoom_with_trackpad_pinch: true, rotate_view_with_trackpad: false }
+        Self {
+            scrubby_slider_acceleration: true,
+            touch_gestures: true,
+            zoom_with_trackpad_pinch: true,
+            rotate_view_with_trackpad: false,
+            haptic_feedback: true,
+        }
     }
 }
 
@@ -2750,7 +2782,7 @@ impl Session {
     }
 
     /// Push engine-relevant preferences into live state: every document's history limit and
-    /// linearity, the transform and layer-effect cache budgets and the text engine's
+    /// linearity, the transform and layer-effect cache budgets, multithreaded compositing and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
@@ -2772,6 +2804,7 @@ impl Session {
             }
         }
         photocraft_compose::set_effect_cache_budget(budget);
+        photocraft_compose::set_multithreaded(self.prefs().performance.multithreaded_compositing);
         // Without waiting for the system font scan: this runs on the UI thread at launch.
         photocraft_text::set_shared_missing_glyph_protection(self.prefs().type_.missing_glyph_protection());
         for applied in &crate::registry::hooks().prefs_applied {

@@ -31,6 +31,9 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+#[cfg(test)]
+#[path = "duotone_to_grayscale_tests.rs"]
+mod duotone_to_grayscale_tests;
 pub mod gradient_projection;
 mod profile_dither;
 #[cfg(test)]
@@ -1257,12 +1260,20 @@ pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: Colo
     for l in &mut doc.layers {
         convert_layer_colors(l, from, &mut |c| convert_color(c, from, to, t));
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to, t));
 }
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, to, t);
+}
+
+/// Type keeps the RGB colour it was given in a Grayscale document, which draws it as a gray. That
+/// gray is what converts with the pixels: the RGB colour would come back on the next edit (#27090).
+fn drawn_type_color(c: &mut Color, from: ColorMode) {
+    if from == ColorMode::Grayscale {
+        *c = c.in_mode(from);
+    }
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
@@ -1346,9 +1357,9 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
     match &mut l.content {
         LayerContent::Fill(f) => convert_fill(f, from, cc),
         LayerContent::Text(tx) => {
-            cc(&mut tx.color);
-            for r in &mut tx.runs {
-                cc(&mut r.style.color);
+            for c in std::iter::once(&mut tx.color).chain(tx.runs.iter_mut().map(|r| &mut r.style.color)) {
+                drawn_type_color(c, from);
+                cc(c);
             }
         }
         LayerContent::Shape(sh) => {
@@ -1370,8 +1381,8 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
 
 /// Applies `cc` to every colour a type style sets (character styles, paragraph styles and Basic
 /// Paragraph), so type converted with its document still matches its styles instead of showing
-/// a local override.
-fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
+/// a local override. `from` as for [`convert_layer_colors`].
+fn convert_style_colors(st: &mut TextStyles, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let sets = st
         .character
         .iter_mut()
@@ -1380,6 +1391,7 @@ fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
     for attrs in sets {
         for v in attrs.values_mut().filter(|v| v.is_object()) {
             let Ok(mut c) = serde_json::from_value::<Color>(v.clone()) else { continue };
+            drawn_type_color(&mut c, from);
             cc(&mut c);
             if let Ok(n) = serde_json::to_value(c) {
                 *v = n;
@@ -1435,7 +1447,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
 
 /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
 /// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
-/// to a colour mode keeps the inks' look, as Photoshop converts them to their equivalents.
+/// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
     if doc.mode != ColorMode::Duotone {
@@ -1451,7 +1463,7 @@ fn ink_duotone(doc: &mut Document) {
             }
         });
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| {
+    convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
             let [r, g, b] = d.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
@@ -1480,10 +1492,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     let mut dp = vec![0.0f32; ds];
     ink(&s.default_pixel(), &mut dp);
     let mut out = Surface::with_default(to, &dp);
-    let tiles: Vec<_> = s.tiles().map(|(c, t)| (*c, t.clone())).collect();
-    let inked: Vec<Vec<u8>> = tiles
+    // Each distinct tile is inked once; coordinates that share a tile (a filled background)
+    // share the inked one.
+    let mut distinct: Vec<std::sync::Arc<photocraft_raster::Tile>> = Vec::new();
+    let mut slot: std::collections::HashMap<*const photocraft_raster::Tile, usize> = std::collections::HashMap::new();
+    let tiles: Vec<(photocraft_geom::TileCoord, usize)> = s
+        .tiles()
+        .map(|(c, tile)| {
+            let i = *slot.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| {
+                distinct.push(tile.clone());
+                distinct.len() - 1
+            });
+            (*c, i)
+        })
+        .collect();
+    let inked: Vec<Vec<u8>> = distinct
         .par_iter()
-        .map(|(_, t)| {
+        .map(|t| {
             let src = t.bytes();
             let n = src.len() / sf.bytes_per_pixel().max(1);
             let mut dst = vec![0u8; n * to.bytes_per_pixel()];
@@ -1500,10 +1525,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
             dst
         })
         .collect();
-    for ((c, _), bytes) in tiles.iter().zip(inked) {
-        let mut tile = out.tile_mut(*c).bytes_mut();
-        if tile.len() == bytes.len() {
-            tile.copy_from_slice(&bytes);
+    let shared: Vec<Option<std::sync::Arc<photocraft_raster::Tile>>> = inked
+        .iter()
+        .map(|bytes| {
+            let coord = photocraft_geom::TileCoord::new(0, 0);
+            let mut surface = Surface::new(to);
+            let mut tile = surface.tile_mut(coord).bytes_mut();
+            if tile.len() != bytes.len() {
+                return None;
+            }
+            tile.copy_from_slice(bytes);
+            drop(tile);
+            surface.tile(coord).cloned()
+        })
+        .collect();
+    for (coord, index) in tiles {
+        if let Some(Some(tile)) = shared.get(index) {
+            out.put_tiles([(coord, tile.clone())]);
         }
     }
     out
@@ -1609,6 +1647,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
+            }
+            // Image › Mode › Grayscale grays the printed colours, not the gray under the inks (#29017).
+            // Done here because Convert to Profile and opening a file keep that gray.
+            if mode == ColorMode::Grayscale {
+                ink_duotone(doc);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
@@ -2016,6 +2059,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    // An automation gate means the caller only holds directory capabilities, which do not cover a
+    // working space stored as a profile file (as in `convert_mode`).
+    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+        return Err(EngineError::Other(format!(
+            "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            Builtin::CoatedCmyk.id()
+        )));
+    }
     let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
@@ -2028,6 +2079,8 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
+    // Choosing a proof condition shows it, as the fixed presets do.
+    pv.enabled = true;
     Ok(
         json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
     )
@@ -2539,7 +2592,7 @@ mod tests {
         s.execute("view.proofSetup", json!({"profile": "coated-cmyk", "intent": "perceptual", "simulatePaper": true})).unwrap();
         let pv = s.color().proof(id);
         assert_eq!((pv.setup.intent, pv.setup.simulate_paper), (Intent::Perceptual, true));
-        s.execute("view.proofColors", json!({})).unwrap();
+        s.execute("view.proofColors", json!({"on": true})).unwrap();
         assert!(s.color().proof(id).enabled);
         let d = doc(&s).clone();
         let t = s.color().display_transform(&d).unwrap();

@@ -307,11 +307,32 @@ pub struct WarpGuideOptions {
     pub density: f32,
     /// Auto / Always / Never Show Guides.
     pub show: WarpGuideShow,
+    /// The last mode used other than Always: Toggle Guides swaps between it and Always (#28970).
+    pub other: WarpGuideShow,
+}
+
+impl WarpGuideOptions {
+    /// Picks a Show Guides mode, remembering the one it leaves for [`Self::toggle`].
+    pub fn set_show(&mut self, show: WarpGuideShow) {
+        if self.show != WarpGuideShow::Always {
+            self.other = self.show;
+        }
+        self.show = show;
+    }
+
+    /// Toggle Guides: Always becomes the last other mode, any other mode becomes Always.
+    pub fn toggle(&mut self) {
+        self.set_show(match (self.show, self.other) {
+            (WarpGuideShow::Always, WarpGuideShow::Never) => WarpGuideShow::Never,
+            (WarpGuideShow::Always, _) => WarpGuideShow::Auto,
+            _ => WarpGuideShow::Always,
+        });
+    }
 }
 
 impl Default for WarpGuideOptions {
     fn default() -> Self {
-        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always, other: WarpGuideShow::Auto }
     }
 }
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
@@ -324,8 +345,23 @@ pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
 pub struct ToolOptions {
-    pub tolerance: f32,
-    pub contiguous: bool,
+    /// Magic Wand: its own Tolerance, Contiguous and Anti-alias (#27099). The Paint Bucket and the
+    /// Magic Eraser have theirs below. Older settings shared one `tolerance`, `contiguous` and
+    /// `anti_alias`; `tool_memory::upgrade` hands those to every tool that used them.
+    pub magic_wand_tolerance: f32,
+    pub magic_wand_contiguous: bool,
+    pub magic_wand_anti_alias: bool,
+    /// Paint Bucket: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub bucket_tolerance: f32,
+    pub bucket_contiguous: bool,
+    pub bucket_anti_alias: bool,
+    /// Magic Eraser: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub magic_eraser_tolerance: f32,
+    pub magic_eraser_contiguous: bool,
+    pub magic_eraser_anti_alias: bool,
+    /// Anti-alias of the marquees, the lassos and Outline Fill, which share it. Stored under its own
+    /// key, so an older file's `anti_alias` (shared with the three tools above) is told apart.
+    #[serde(rename = "selection_anti_alias")]
     pub anti_alias: bool,
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
@@ -710,8 +746,8 @@ pub struct ToolOptions {
     /// Perspective Crop's Show Grid.
     #[serde(default = "yes")]
     pub perspective_crop_grid: bool,
-    /// Magic Eraser opacity % (tolerance, anti-alias and contiguous are shared with the Magic Wand
-    /// and Paint Bucket).
+    /// Magic Eraser opacity %. Its Tolerance, Contiguous and Anti-alias are the `magic_eraser_*`
+    /// fields above.
     pub magic_eraser_opacity: f32,
     /// Background Eraser: sampling (continuous | once | backgroundSwatch), limits (discontiguous |
     /// contiguous | findEdges), tolerance % and Protect Foreground Color.
@@ -1010,8 +1046,15 @@ impl ToolOptions {
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
-            tolerance: 32.0,
-            contiguous: true,
+            magic_wand_tolerance: 32.0,
+            magic_wand_contiguous: true,
+            magic_wand_anti_alias: true,
+            bucket_tolerance: 32.0,
+            bucket_contiguous: true,
+            bucket_anti_alias: true,
+            magic_eraser_tolerance: 32.0,
+            magic_eraser_contiguous: true,
+            magic_eraser_anti_alias: true,
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
             selection_modes: BTreeMap::new(),

@@ -279,8 +279,8 @@ fn channel_blend_modes(whole_pixel: bool) -> Vec<(BlendKeyEntry<String>, Label)>
         mode("linearLight", BlendMode::LinearLight, tl!("Linear Light")),
         mode("pinLight", BlendMode::PinLight, tl!("Pin Light")),
         mode("hardMix", BlendMode::HardMix, tl!("Hard Mix")),
-        (BlendKeyEntry::unlettered("add".to_owned()).heads_group(), Label::from(tl!("Add"))),
-        (BlendKeyEntry::unlettered("subtract".to_owned()), Label::from(tl!("Subtract"))),
+        (BlendKeyEntry::unlettered("add".to_owned()).heads_group().icon(crate::panels::blend_glyph(BlendMode::LinearDodge)), Label::from(tl!("Add"))),
+        (BlendKeyEntry::unlettered("subtract".to_owned()).icon(crate::panels::blend_glyph(BlendMode::Subtract)), Label::from(tl!("Subtract"))),
         mode("difference", BlendMode::Difference, tl!("Difference")),
         mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
         mode("divide", BlendMode::Divide, tl!("Divide")),
@@ -491,7 +491,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let st = app.session.active()?;
             let layer = st.active_layer?;
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
-            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2))])
+            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
@@ -1598,7 +1598,11 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             choice("operation", tl!("Operation"), operation(true), "new"),
         ],
         "select.loadSelection" => {
-            let first = d.channels.first().map_or_else(|| chans[0].clone(), |c| c.name.clone());
+            // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
+            // doesn't offer it; Apply Image and Calculations keep it as a source.
+            let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
+            let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+            let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             vec![
                 choice("channel", tl!("Channel"), channels(&load), &first),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
@@ -2650,7 +2654,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
     }
-    if !no_params(params) {
+    // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
+    // a `path` the engine writes it.
+    let named_export = id == "layer.smartObjects.exportContents" && params.get("path").is_none_or(Value::is_null);
+    if !no_params(params) && !named_export {
         return None;
     }
     if id == "file.export.layersToFiles"
@@ -2729,7 +2736,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.smartObjects.exportContents" => Some(export_contents(app)),
+        "layer.smartObjects.exportContents" => Some(export_contents(app, params)),
         "layer.smartObjects.relinkToFile" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
@@ -2916,10 +2923,15 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
-/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default.
-fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
+/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. It asks the
+/// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
+/// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
+fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if let Some(why) = app.session.disabled_reason_with("layer.smartObjects.exportContents", params) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
-    let layer = st.active_layer.ok_or("no layer selected")?;
+    let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
     // The contents as they were when asked, like Save a Copy.
     let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
     app.pick_save(&name.clone(), move |app, path| {
@@ -2967,3 +2979,7 @@ mod export_data_sets_folder_tests;
 #[cfg(test)]
 #[path = "batch_sticky_settings_tests.rs"]
 mod batch_sticky_settings_tests;
+
+#[cfg(test)]
+#[path = "interpret_footage_opening_tests.rs"]
+mod interpret_footage_opening_tests;

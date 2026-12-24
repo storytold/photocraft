@@ -6,14 +6,16 @@
 //! 2. Modify selection: an icon menu of Transform Selection, Select Border, Smooth Selection, Expand Selection,
 //!    Contract Selection, Feather Selection and Select and Mask, which run the Select menu's commands;
 //! 3. Invert selection (Select › Inverse);
-//! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
+//! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection), live on the Background too, which becomes
+//!    Layer 0 (#29027);
 //! 5. Fill (Edit › Fill…);
 //! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
 //! 7. the ••• menu (the bar's: Hide, Pin and Reset);
 //! 8. Deselect (Select › Deselect).
 //!
 //! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a
-//! text edit and the bars of shape layers, frames and the Adjustment Brush; it takes the image layer bar's place.
+//! text edit and the bars of type layers, frames and the Adjustment Brush; it takes the place of the image layer bar
+//! and of the shape layer bar (#29026).
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -22,6 +24,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
 use craft::ui::menu::Menu;
+use photocraft_color::ColorMode;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -48,10 +51,26 @@ fn wanted(app: &PhotocraftApp) -> bool {
         && app.ui.tool != Tool::Crop
         && app.ui.text_edit.is_none()
         && !crate::transform_task_bar::eligible(app)
-        && !crate::shape_task_bar::eligible(app)
         && !crate::tools::type_tool::task_bar::eligible(app)
         && crate::frame_tool::task_bar::wanted(app).is_none()
         && !crate::tools::adjustment_brush::task_bar_eligible(app)
+}
+
+/// Create mask from selection's command.
+const MASK: &str = "layer.layerMask.revealSelection";
+
+/// Whether Create mask from selection is live although the Layer menu greys its row: the Background is the one selected
+/// layer. The command turns it into Layer 0 with the mask (#29027), as the Layers panel's mask button does. Not in the
+/// modes that have no layers to mask, nor with Lock All on it: the command refuses a locked layer before it converts it.
+fn masks_background(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let [layer] = st.selected_layers() else { return false };
+    st.active_layer == Some(*layer)
+        && st.doc.is_background(*layer)
+        && !st.doc.effective_locks(*layer).all
+        && !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        && app.session.is_enabled(MASK)
+        && !crate::crop_ui::blocks(app, MASK)
 }
 
 /// The cache key of document `doc`'s selection bounds, the one the selection outline uses.
@@ -68,9 +87,12 @@ fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Re
 /// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
 /// so a bar that can no longer show does not report last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    if !wanted(app) {
-        return false;
-    }
+    wanted(app) && selected_on_canvas(app)
+}
+
+/// Whether the active document has a pixel selection with pixels on the canvas, one this bar can sit under. The
+/// shape layer's bar steps aside for it.
+pub(crate) fn selected_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
@@ -83,6 +105,13 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)>
     let selection = st.doc.selection.clone()?;
     let bounds = on_canvas(&selection, app.cached_bounds(bounds_key(doc), &selection), canvas);
     (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
+}
+
+/// Whether the layer selection lets Create mask from selection be live, on top of the command's own state: at most one
+/// layer selected, with no Lock all of its own or of a group around it, which the command would refuse (#29093). The
+/// Layer menu's row keeps its own rule, live while any selected layer can take a mask.
+fn one_unlocked_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.selected_layers().len() < 2 && !st.active_layer.is_some_and(|l| st.doc.effective_locks(l).all))
 }
 
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
@@ -106,15 +135,17 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         .filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"])
         .map(|(_, label, _, id)| if *id == "---" { Entry::separator() } else { Entry::new(*id, tl!(label).to_string()).enabled(enabled(id)) })
         .collect();
-    let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
+    let [invert, fill, deselect] = ["select.inverse", "edit.fill", "select.deselect"].map(enabled);
+    let mask = enabled(MASK) || masks_background(app);
     let mut place = app.ui.panels.task_bar;
+    let mask = mask && one_unlocked_layer(app);
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
         let mut picked = None;
         let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);
         picked = Menu::new(tl!("Modify selection").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &modify).picked.or(picked);
         for (icon, label, id, on) in [
             ("adjustment_invert", tl!("Invert selection"), "select.inverse", invert),
-            ("layer_mask", tl!("Create mask from selection"), "layer.layerMask.revealSelection", mask),
+            ("layer_mask", tl!("Create mask from selection"), MASK, mask),
             ("paint_bucket", tl!("Fill"), "edit.fill", fill),
         ] {
             if IconButton::new(IconId::new(icon)).label(label).enabled(on).show(ui).clicked() {

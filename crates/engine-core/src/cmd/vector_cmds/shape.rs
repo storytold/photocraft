@@ -21,8 +21,9 @@ pub(super) fn has_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.fill.as_ref().map(|_| ()).ok_or_else(|| "shape has no fill".into())
 }
 
+/// A shape without a stroke can be copied too: the copy holds "no stroke".
 pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
-    active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
+    active_shape(s).map(|_| ())
 }
 
 /// Whether the locks keep a shape layer's fill and stroke as they are.
@@ -66,8 +67,7 @@ pub(super) fn copy_shape_fill(s: &mut Session, _p: &Value) -> Result<Value> {
 
 pub(super) fn copy_shape_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
     let shape = active_shape(s).map_err(EngineError::Other)?;
-    let stroke = shape.stroke.clone().ok_or_else(|| EngineError::Other("shape has no stroke".into()))?;
-    s.path_stroke_clipboard = Some((stroke, shape.use_aligned_rendering));
+    s.path_stroke_clipboard = Some((shape.stroke.clone(), shape.use_aligned_rendering));
     Ok(Value::Null)
 }
 
@@ -85,7 +85,7 @@ pub(super) fn paste_shape_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, use_aligned_rendering) = s.path_stroke_clipboard.clone().ok_or_else(|| EngineError::Other("no shape stroke copied".into()))?;
     let id = layer_id(s, p)?;
     with_shape(s, id, "Paste Complete Stroke", |shape, _| {
-        shape.stroke = Some(stroke);
+        shape.stroke = stroke;
         shape.use_aligned_rendering = use_aligned_rendering;
         Ok(())
     })?;
@@ -827,6 +827,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
+pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -840,7 +843,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
+        Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", or \"Modify Color Fill Layer\" with `fill`")),
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {

@@ -644,7 +644,10 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
 /// the pass's moves, and again at the release; a second call in a pass with no new points feeds
 /// nothing.
 pub(super) fn feed_live_stroke(app: &mut PhotocraftApp, stroke: &PaintStroke) {
-    feed_live_stroke_waiting(app, stroke, LIVE_STROKE_WAIT);
+    // Still on the last frame's points, the stroke won't catch up in this one: don't wait longer.
+    let behind = app.live_stroke.as_ref().is_some_and(|l| l.paint.painting());
+    let rest_ms = if behind { 0.0 } else { app.slow_frames.rest_ms(app.perf.stage.t) };
+    feed_live_stroke_waiting(app, stroke, live_stroke_wait(rest_ms));
 }
 
 /// [`feed_live_stroke`], waiting at most `wait` for the stroke to paint (tests: not at all, to
@@ -677,8 +680,13 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
 /// brush is done well within it and shows them in the same frame, as when it painted on the UI
 /// thread; a heavy one shows them in a later frame instead of holding this one up. Tests wait for
 /// every step, so they see each one.
-const LIVE_STROKE_WAIT: std::time::Duration = if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(LIVE_STROKE_WAIT_MS) };
-const LIVE_STROKE_WAIT_MS: u64 = 6;
+///
+/// A step that misses the wait shows a whole frame later. So where frames are slow anyway
+/// (`rest_ms`, [`crate::frame_stages::SlowFrames::rest_ms`]) the wait is up to half of one. The
+/// upper limit keeps a heavy brush from freezing the cursor.
+fn live_stroke_wait(rest_ms: f64) -> std::time::Duration {
+    if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_secs_f64((rest_ms / 2.0).clamp(6.0, 200.0) / 1000.0) }
+}
 
 /// Record painted steps on the live stroke. A failed one drops the live stroke (the commit then
 /// renders the stroke itself), except the Mixer Brush's, which keeps its last valid preview.
@@ -846,7 +854,14 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
 pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
-    let d = stroke;
+    // All of it is the frame's stroke time: waiting for the stroke's thread, points it hasn't
+    // painted yet and the commit. Set, not added to: a feed in here has counted itself already.
+    let (started, before) = (crate::gpu_canvas::now_ms(), app.perf.stage.stroke_ms);
+    commit(app, stroke);
+    app.perf.stage.stroke_ms = before + crate::gpu_canvas::now_ms() - started;
+}
+
+fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     // Control can select a different tool and release before the next frame cancels the gesture.
     // Cancel before even recording a Shift-stroke anchor, including the preview fallback paths.
     if d.tool == Tool::MixerBrush && app.ui.tool != Tool::MixerBrush {
@@ -1030,9 +1045,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     {
         app.session.clear_live_stroke();
     }
-    let started = crate::gpu_canvas::now_ms();
     let result = app.run(stroke_command(app, d.tool), p);
-    app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
     let Ok(r) = result else { return (None, false) };
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
@@ -1052,11 +1065,21 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
 /// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
 pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
+    snap_press_tip(app, tool, false, x, y)
+}
+
+/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
+/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
+/// eraser's borrowed tip, so it snaps with the session brush's size.
+pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
     let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
     if !pencil {
         return (x, y);
     }
-    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, app.session.tools.brush.size);
+    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
+    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
 }
 

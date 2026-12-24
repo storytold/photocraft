@@ -35,7 +35,7 @@ pub use tool_options::{
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
-pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, cylinder_moved, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -143,6 +143,9 @@ pub struct View {
     /// Canvas camera rotation in degrees, wrapped to (−180, 180]. Turns the view, not the pixels.
     #[serde(default)]
     pub rotation: f32,
+    /// View › Flip Horizontal: this view is drawn mirrored; the document and its other views are untouched (#8461).
+    #[serde(default)]
+    pub flip_horizontal: bool,
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
@@ -209,6 +212,7 @@ impl Default for View {
             pending: View::first_fit(),
             doc_size: [0, 0],
             rotation: 0.0,
+            flip_horizontal: false,
             zoom_animating: false,
             zoom_jumping: false,
             zoom_anchor: None,
@@ -530,7 +534,7 @@ pub struct UiState {
     #[serde(skip)]
     pub gradient_opacity_stops: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
-    #[serde(skip)]
+    #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
@@ -781,6 +785,19 @@ const BRUSHES_DEFAULT_OPEN: DefaultOpen = DefaultOpen::All;
 fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
+    close_builtin_groups(&mut state);
+    Tracked::new(state)
+}
+
+/// The Brush Preset picker's state at start: the four built-in groups collapsed, as in the Brushes panel (#27093).
+pub(crate) fn brush_picker_start() -> Tracked<BrushPickerState<BrushKey>> {
+    let mut state = BrushPickerState::new();
+    close_builtin_groups(&mut state.browser);
+    Tracked::new(state)
+}
+
+/// Collapses the four built-in brush groups of a list that opens every group by default.
+fn close_builtin_groups(state: &mut PresetState<BrushKey>) {
     // `toggled` holds the groups whose state differs from the panel's default, so close each group
     // through the library rather than by inserting keys.
     let rows: Vec<PresetRow<BrushKey>> =
@@ -788,7 +805,6 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     for at in 0..rows.len() {
         state.set_open(&rows, at, BRUSHES_DEFAULT_OPEN, false);
     }
-    Tracked::new(state)
 }
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
@@ -839,7 +855,7 @@ impl Default for UiState {
             filter_mask_target: None,
             properties_layer: None,
             brush_picker: None,
-            brush_picker_state: Tracked::default(),
+            brush_picker_state: brush_picker_start(),
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,

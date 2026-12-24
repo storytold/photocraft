@@ -69,6 +69,8 @@ fn keeps_box_drag(id: &str) -> bool {
         photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
+        // Only how the Warp grid is drawn, and a refused call must not apply the box either.
+        "edit.transform.toggleWarpGuides",
         "updates.status",
     ];
     VIEW.contains(&id) || ["window.panel.", "window.toggle.", "type.panels."].iter().any(|prefix| id.starts_with(prefix))
@@ -650,7 +652,13 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         }
         "file.saveAs" => {
             let choices = crate::FormatChoices::from_params(params, id)?;
-            app.save_as_with(params.get("path").and_then(Value::as_str).map(str::to_string), choices)
+            let path = params.get("path").and_then(Value::as_str).map(str::to_string);
+            // A path whose type can't keep the whole document is refused: Save a Copy writes
+            // those (#26060). A recorded Save As replays as before (`replay_save`).
+            if let Some(refusal) = path.as_deref().and_then(|path| app.session.active().and_then(|st| crate::file_dialog::save_as_refusal(&st.doc, path))) {
+                return Err(refusal);
+            }
+            app.save_as_with(path, choices)
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::start(app, ctx),
         _ => return Ok(None),
@@ -719,7 +727,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),
@@ -738,6 +747,37 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
         Ok(None) => Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("This filter has no settings to change.").into() }),
         Err(e) => Err(EngineError::Other(e)),
     })
+}
+
+/// Runs Layer Content Options before Properties opens. The Layers panel comes here also where the menu entry is greyed:
+/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155). Parameters the
+/// command does not document are refused either way, as the engine refuses them before Properties shows.
+fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
+    if !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
+        photocraft_engine::check_command_parameter_keys(id, &params)?;
+        // No command runs here, so the reply the engine would give (the layer and its editor) is built from the
+        // active layer, and a failure shown earlier is cleared as a command's success does.
+        let reply = app.session.active().and_then(|st| {
+            use photocraft_doc::LayerContent as C;
+            let l = st.doc.layer(st.active_layer?)?;
+            let editor = match &l.content {
+                C::Adjustment(a) => format!("adjustment:{}", photocraft_engine::commands::adjustment_kind(a)),
+                C::Fill(_) => "fill".to_owned(),
+                C::Text(_) => "text".to_owned(),
+                C::Smart(_) => "smartObject".to_owned(),
+                C::Shape(_) => "shape".to_owned(),
+                C::Filter(f) => format!("filter:{}", f.command),
+                _ => return None,
+            };
+            Some(json!({"layer": l.id.0, "editor": editor}))
+        });
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
+        return Ok(reply.unwrap_or(Value::Null));
+    }
+    app.run_typed(id, params)
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
@@ -848,7 +888,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             if let Some(dialog) = crate::pattern_fill_ui::open(app) {
                 return Ok(dialog_reply(dialog));
             }
-            let r = app.run_typed(id, params)?;
+            let r = run_content_options(app, id, params)?;
             crate::panel_docking::show_panel(app, "properties", Some(true)).map_err(EngineError::Other)?;
             Ok(r)
         }
@@ -1414,6 +1454,12 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             crate::transform_tool::begin_warp(app, ctx)?;
             Ok(transform_reply(app))
         })()),
+        "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {
+            Err(tl!("Toggle Guides needs an open Warp grid: a Cylinder warp, Warp over type and a Warp being applied have none").into())
+        } else {
+            app.ui.tool_options.warp_guides.toggle();
+            Ok(json!({"showGuides": app.ui.tool_options.warp_guides.show}))
+        }),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
@@ -1519,9 +1565,15 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             Some(Ok(Value::Null))
         }
         "window.nextDocument" | "window.previousDocument" => Some((|| {
-            let count = app.session.documents().len();
             let active = app.session.active_index().ok_or("no document open")?;
-            let next = if id == "window.nextDocument" { (active + 1) % count } else { (active + count - 1) % count };
+            let current = app.session.active().ok_or("no document open")?.doc.id;
+            // Step through the documents in the order they opened, which dragging a tab does not change (#27775).
+            let order = app.session.document_opening_order();
+            let count = order.len();
+            let opened = order.iter().position(|&open| open == current).ok_or("no document open")?;
+            let step = if id == "window.nextDocument" { 1 } else { count - 1 };
+            let target = *order.get((opened + step) % count).ok_or("no such document")?;
+            let next = app.session.documents().iter().position(|st| st.doc.id == target).ok_or("no such document")?;
             if next != active {
                 app.run("document.activate", json!({"document": next}))?;
                 crate::canvas::document_windows::request_raise(app, ctx, false);
@@ -1584,6 +1636,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     let picked = app.run("layer.pickAt", json!({"x": x, "y": y, "target": "layer", "select": false}))?;
     if let Some(layer) = picked.get("layer").and_then(Value::as_u64) {
         app.run("layer.select", json!({"layer": layer, "mode": "replace"}))?;
+        crate::layer_filter_ui::settle::refuse_hidden_pick(app);
     }
     Ok(picked)
 }

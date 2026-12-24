@@ -38,9 +38,9 @@ pub struct SliceUi {
     /// the items it is given, so the gesture's value is fed back until it ends.
     #[serde(skip)]
     pub preview: Option<(usize, DocRect)>,
-    /// The open Slice Options dialog and the slice it is for.
+    /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
-    pub options: Option<(DialogId, SliceTarget)>,
+    pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
     /// The open Divide Slice dialog and the slice it is for.
     #[serde(skip)]
     pub divide: Option<(DialogId, SliceTarget)>,
@@ -424,8 +424,8 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     if kind == SliceKind::HtmlText {
         kinds.push(SliceKind::HtmlText);
     }
-    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options).kinds(&kinds));
-    app.ui.slices.options = Some((id, target));
+    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options.clone()).kinds(&kinds));
+    app.ui.slices.options = Some((id, target, options));
     Ok(id)
 }
 
@@ -445,7 +445,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 fn take_options(app: &mut PhotocraftApp) {
-    let Some((id, target)) = app.ui.slices.options else { return };
+    let Some(&(id, target, _)) = app.ui.slices.options.as_ref() else { return };
     if let Some(request) = app.framework.dialogs.get_mut_by_id::<SliceOptionsDialog>(id).and_then(|dialog| dialog.take_color_request()) {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
@@ -455,6 +455,10 @@ fn take_options(app: &mut PhotocraftApp) {
         dialog.answer_color(&key, color);
     }
     match app.framework.dialogs.take_by_id::<SliceOptionsDialog>(id) {
+        // OK with nothing changed is no edit: no history step, and an auto slice stays one.
+        Some(DialogResult::Ok(options)) if app.ui.slices.options.as_ref().is_some_and(|(_, _, opened)| *opened == options) => {
+            app.ui.slices.options = None;
+        }
         Some(DialogResult::Ok(options)) => {
             app.ui.slices.options = None;
             let mut params = target.params();
@@ -503,8 +507,10 @@ fn take_divide(app: &mut PhotocraftApp) {
                     _ => {}
                 }
             }
-            if let Err(e) = app.run("slice.divide", params) {
-                report(app, e);
+            match app.run("slice.divide", params) {
+                // The first piece takes over the divided slice's number: leave none of the pieces selected.
+                Ok(_) => app.ui.slices.selected = None,
+                Err(e) => report(app, e),
             }
         }
         Some(DialogResult::Cancel) => app.ui.slices.divide = None,
@@ -515,8 +521,14 @@ fn take_divide(app: &mut PhotocraftApp) {
 }
 
 #[cfg(test)]
+mod divide_selection_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]
 mod slice_auto_slice_overlay_tests;
+
+#[cfg(test)]
+mod options_unchanged_tests;

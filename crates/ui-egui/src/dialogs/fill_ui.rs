@@ -182,7 +182,8 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
             *row = row.clone().disabled_options(greyed);
         }
     }
-    rows
+    // Enter on a closed list is the dialog's OK, as in the reference application; Space and Alt+Down open the list.
+    rows.into_iter().map(|row| if matches!(row.key.as_str(), "contents" | "scriptName" | "mode") { row.choice_submits_on_enter(true) } else { row }).collect()
 }
 
 /// Photoshop's Fill defaults, which Alt+Reset restores instead of the last-used values; a forced Preserve Transparency
@@ -408,6 +409,8 @@ fn keep_mode(ctx: &egui::Context, key: &str, mode: String) {
 mod color_entry_tests;
 #[cfg(test)]
 mod content_aware_greyed_tests;
+#[cfg(test)]
+mod enter_confirms_tests;
 #[cfg(test)]
 #[path = "fill_history_greyed_tests.rs"]
 mod fill_history_greyed_tests;

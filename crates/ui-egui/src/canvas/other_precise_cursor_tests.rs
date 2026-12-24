@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover};
+use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
 fn other_cursor(h: &mut Harness<'static, Box<PhotocraftApp>>, value: &str) {
@@ -60,7 +60,10 @@ fn standard_eyedropper_and_unaffected_tools_keep_their_cursors() {
     window.set_caps_lock(Some(true));
     assert!(matches!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })), "Caps Lock alone gives the target");
     other_cursor(&mut h, "precise");
-    assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "Caps Lock still inverts the preference");
+    assert!(
+        matches!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })),
+        "Caps Lock leaves the Precise target alone (#28262)"
+    );
     window.set_caps_lock(Some(false));
 
     for tool in [Tool::Move, Tool::Type, Tool::Hand, Tool::Zoom] {
@@ -110,16 +113,12 @@ fn precise_other_cursors_keeps_the_sampling_ring() {
     }
 }
 
-/// #22807: the ⇧ sampler cursor is a crosshair, so its hotspot is the crosshair's centre, not a corner of the icon.
-#[test]
-fn shift_sampler_cursor_samples_at_the_crosshair_centre() {
-    let mut h = harness(Tool::Eyedropper);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    let shift = pointer(&mut h, Modifiers::SHIFT);
-    let Cursor::Painted(painted @ PaintedCursor::Tool { .. }) = shift else {
-        panic!("Shift should show the sampler cursor, got {shift:?}");
+/// The bitmap of the tool pointer `cursor`, drawn at `scale` device pixels per point, aims with the centre of its ink.
+fn assert_hotspot_on_drawn_centre(h: &Harness<'static, Box<PhotocraftApp>>, cursor: &Cursor, scale: f32) {
+    let Cursor::Painted(painted @ PaintedCursor::Tool { .. }) = cursor else {
+        panic!("the sampler icon should be the cursor, got {cursor:?}");
     };
-    let bitmap = painted_image(&Env::of_root(&h.ctx), &painted, 2.0).expect("the sampler cursor has a bitmap");
+    let bitmap = painted_image(&Env::of_root(&h.ctx), painted, scale).expect("the sampler cursor has a bitmap");
     let width = usize::from(bitmap.size[0]);
     let inked: Vec<(usize, usize)> =
         bitmap.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0).map(|(i, _)| (i % width, i / width)).collect();
@@ -129,5 +128,42 @@ fn shift_sampler_cursor_samples_at_the_crosshair_centre() {
     };
     let centre = [span(|p| p.0), span(|p| p.1)];
     let [hx, hy] = bitmap.hotspot.map(f32::from);
-    assert!((hx - centre[0]).abs() <= 1.5 && (hy - centre[1]).abs() <= 1.5, "the hotspot {:?} sits on the drawn crosshair's centre {centre:?}", bitmap.hotspot);
+    assert!(
+        (hx - centre[0]).abs() <= 1.5 && (hy - centre[1]).abs() <= 1.5,
+        "at scale {scale} the hotspot {:?} sits on the drawn crosshair's centre {centre:?}",
+        bitmap.hotspot
+    );
+}
+
+/// #22807: the ⇧ sampler cursor is a crosshair, so its hotspot is the crosshair's centre, not a corner of the icon.
+#[test]
+fn shift_sampler_cursor_samples_at_the_crosshair_centre() {
+    let mut h = harness(Tool::Eyedropper);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    let shift = pointer(&mut h, Modifiers::SHIFT);
+    assert_hotspot_on_drawn_centre(&h, &shift, 2.0);
+}
+
+/// #27042: the Color Sampler tool aims with its crosshair's centre at every display scaling, and a click places the
+/// point on the pixel under it at any zoom.
+#[test]
+fn color_sampler_places_its_point_at_the_crosshair_centre() {
+    let mut h = harness(Tool::ColorSampler);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    let idle = pointer(&mut h, Modifiers::NONE);
+    for scale in [1.0, 1.5, 2.0] {
+        assert_hotspot_on_drawn_centre(&h, &idle, scale);
+    }
+    for (zoom, x) in [(0.5, 120.5), (1.0, 160.5), (3.0, 240.5)] {
+        h.state_mut().ui.views[0].zoom = zoom;
+        h.run_steps(2);
+        hover(&mut h, x, 150.5, Modifiers::NONE);
+        let pos = screen(&h, x, 150.5);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let points = &h.state().session.active().unwrap().color_samplers;
+        assert_eq!(points.last(), Some(&[f64::from(x), 150.5]), "at zoom {zoom} the point is on the clicked pixel");
+    }
 }

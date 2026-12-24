@@ -264,6 +264,8 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
+    #[cfg(not(target_arch = "wasm32"))]
+    prompt!(crate::doc_watch::ReloadAsk, &[("reload", "proceed"), CANCEL]),
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[], with: None },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("saveAll", "save")], with: Some(save_all) },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("dontSaveAll", "dontSave")], with: Some(dont_save_all) },
@@ -341,6 +343,11 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     if is_unsaved(app, id) {
         return if choice == "cancel" { None } else { crate::discard_ui::pending_command(app) };
     }
+    // Reload replaces the unsaved changes with the file, as File › Revert does.
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_prompt::<crate::doc_watch::ReloadAsk>(app, id) {
+        return (!answers_cancel(app, id)).then(|| ("file.revert".into(), json!({})));
+    }
     // The grid change that OK on the Warp Grid question runs is judged as the command it stands for, by the answer the
     // question holds (a choice the request gave is set by now, one it left out is the one set before).
     if !answers_cancel(app, id)
@@ -369,6 +376,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // New Channel opened by Alt on Save selection as channel runs `select.saveSelection`, so it is judged as that.
+    if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some()
+        && let Some(command) = crate::channel_options_ui::save_selection_command(app, &key, &fields_of(app, id))
+    {
+        return Some(command);
     }
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {

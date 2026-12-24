@@ -52,8 +52,8 @@ pub struct CloneSource {
     pub rotation: f64,
     pub flip_h: bool,
     pub flip_v: bool,
-    /// The panel's W/H link (Maintain aspect ratio): setting one of W and H scales the other
-    /// by the same factor.
+    /// The panel's W/H link (Maintain aspect ratio): setting one of W and H sets the other to
+    /// the same value (#27606).
     #[serde(default)]
     pub linked: bool,
 }
@@ -71,7 +71,7 @@ impl Default for CloneSource {
             rotation: 0.0,
             flip_h: false,
             flip_v: false,
-            linked: false,
+            linked: true,
         }
     }
 }
@@ -460,11 +460,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(a) = p.get("scale").and_then(Value::as_array) {
         slot.scale = [a.first().and_then(Value::as_f64).unwrap_or(100.0), a.get(1).and_then(Value::as_f64).unwrap_or(100.0)];
     }
+    let was_linked = slot.linked;
     if let Some(b) = p.get("linked").and_then(Value::as_bool) {
         slot.linked = b;
     }
     let num = |k: &str| p.get(k).and_then(Value::as_f64);
-    let before = slot.scale;
     let (w, h) = (num("width"), num("height"));
     if let Some(w) = w {
         slot.scale[0] = w;
@@ -472,11 +472,13 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(h) = h {
         slot.scale[1] = h;
     }
-    // Linked W/H keep their ratio: the field that was not given follows the one that was.
+    // Linked W and H are equal: a lone one sets the other, and turning the link on sets H to W (#27606). A call that
+    // gives both stores them as given.
     if slot.linked {
         match (w, h) {
-            (Some(w), None) if before[0].abs() > 1e-9 => slot.scale[1] = before[1] * w / before[0],
-            (None, Some(h)) if before[1].abs() > 1e-9 => slot.scale[0] = before[0] * h / before[1],
+            (Some(w), None) => slot.scale[1] = w,
+            (None, Some(h)) => slot.scale[0] = h,
+            (None, None) if !was_linked && p.get("scale").is_none_or(Value::is_null) => slot.scale[1] = slot.scale[0],
             _ => {}
         }
     }
@@ -568,7 +570,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%? or "scale":[w%,h%]?,"linked":bool? (W/H link, on by default: a lone width or height sets the other to the same value, and turning it on sets the height to the width),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,
@@ -614,15 +616,15 @@ mod tests {
     }
 
     #[test]
-    fn linked_width_and_height_keep_their_ratio() {
+    fn linked_width_and_height_are_equal() {
         let mut s = crate::session();
-        s.execute("cloneSource.set", json!({"width": 50, "height": 200})).unwrap();
+        s.execute("cloneSource.set", json!({"linked": false, "width": 50, "height": 200})).unwrap();
         s.execute("cloneSource.set", json!({"width": 100})).unwrap();
         assert_eq!(s.presets().clone.active().scale, [100.0, 200.0], "unlinked: H stays");
         let r = s.execute("cloneSource.set", json!({"linked": true, "width": 150})).unwrap();
-        assert_eq!((r["width"].as_f64(), r["height"].as_f64(), r["linked"].as_bool()), (Some(150.0), Some(300.0), Some(true)));
+        assert_eq!((r["width"].as_f64(), r["height"].as_f64(), r["linked"].as_bool()), (Some(150.0), Some(150.0), Some(true)));
         s.execute("cloneSource.set", json!({"height": 60})).unwrap();
-        assert_eq!(s.presets().clone.active().scale, [30.0, 60.0], "linked: W follows H");
+        assert_eq!(s.presets().clone.active().scale, [60.0, 60.0], "linked: W follows H");
     }
 
     #[test]

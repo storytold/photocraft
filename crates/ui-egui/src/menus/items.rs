@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::facts::MenuFacts;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
-use super::state::{checked, is_enabled, reveal_label, translated_menu_label};
+use super::state::{checked, is_enabled, reveal_label, translated_menu_label, translated_reset_label};
 use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 
 /// Is `id` implemented by the engine or the shell (a live menu item)? Shared by the menus and
@@ -164,6 +164,20 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Layer › Vector Mask names what a pick does to the active layer's mask; without one it reads Enable and Unlink,
+/// greyed (#27091).
+fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let vector_mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.vector_mask.as_ref());
+    let enable = crate::panels::layers_tree::vector_mask_toggle_label(vector_mask.is_some_and(|m| m.enabled));
+    let link = if vector_mask.is_none_or(|m| m.linked) { tl_en!("Unlink Vector Mask") } else { tl_en!("Link Vector Mask") };
+    for (id, label) in [("layer.vectorMask.enabled", enable), ("layer.vectorMask.linked", link)] {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+            item.enabled = item.enabled && vector_mask.is_some();
+        }
+    }
+}
+
 /// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
@@ -296,6 +310,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = crate::layer_menu_ui::mask_toggle_label(mask.enabled).into();
     }
+    name_vector_mask_rows(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
@@ -371,7 +386,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window › Workspace: saved workspaces follow the presets, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.motion")
+        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.pixelArt")
     {
         let wp = ["Window", "Workspace"];
         let entries = set.saved.iter().map(|w| {
@@ -510,6 +525,13 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // Window › Workspace's reset entry names the built-in workspace it resets, as the switcher's does (#27190). A saved
+    // workspace's name in it was not measured, so it and the command lists keep "Reset Workspace".
+    if let Some(label) = crate::workspace_ui::reset_label(&app.workspaces.set)
+        && let Some(item) = find(&mut rows, "workspace.reset")
+    {
+        item.label = label;
+    }
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -709,9 +731,15 @@ fn build(app: &PhotocraftApp) -> Built {
         // The existing command's localized name describes the whole submenu, not its Custom row.
         let shown = if row.command.id == crate::analysis::SET_SCALE {
             crate::i18n::tr(lang, &row.label).to_string()
+        } else if row.command.id == "workspace.reset"
+            && let Some(name) = crate::workspace_ui::reset_name(&app.workspaces.set)
+        {
+            // The built-in workspace's name is translated here, in the language the menu is built in.
+            translated_reset_label(lang, name)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
+        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") { crate::workspace_ui::region_par_label(app, &row.label, shown) } else { shown };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }

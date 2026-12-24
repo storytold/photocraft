@@ -87,8 +87,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
-    // Hidden by itself or by a group around it: the shape is not on the canvas.
-    if !st.doc.shown_at(&st.doc.path_of(*id)?) {
+    // As in the reference, a hidden shape layer keeps its bar and one that Lock All or Lock Position holds, by itself or
+    // by a group around it, has none (#29097). A shape in a hidden group was not measured: it has none.
+    let path = st.doc.path_of(*id)?;
+    let locks = st.doc.locks_at(&path);
+    if locks.all || locks.position || !path.split_last().is_some_and(|(_, groups)| st.doc.shown_at(groups)) {
         return None;
     }
     let LayerContent::Shape(shape) = &layer.content else { return None };
@@ -96,13 +99,17 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
         return None;
     }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
+        return None;
+    }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
     let bounds = [x0, y0, x1, y1];
     if !bounds.iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
         return None;
     }
-    let locks = st.doc.effective_locks(*id);
-    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.all || locks.pixels })
+    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.pixels })
 }
 
 /// Whether the bar can show now.
@@ -404,5 +411,13 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 }
 
 #[cfg(test)]
+#[path = "../task_bar_shape_layer_hidden_locked_tests.rs"]
+mod task_bar_shape_layer_hidden_locked_tests;
+
+#[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;

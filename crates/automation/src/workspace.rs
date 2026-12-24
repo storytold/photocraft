@@ -115,6 +115,63 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
+    /// their families, sorted, with warnings for the files left out (#5464). The folder and its
+    /// fonts are read through a capability for the file's own folder, opened through the root that
+    /// holds the file, never through a pathname: a root link retargeted after launch grants
+    /// nothing new, and the folder and its fonts resolve only inside the document's folder, as the
+    /// app's open does.
+    pub fn activate_document_fonts(&self, path: &str) -> photocraft_engine::document_fonts::Activation {
+        use photocraft_engine::document_fonts as fonts;
+        let mut skipped = fonts::Skipped::default();
+        let Some((root, relative)) = self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some((root, relative))
+        }) else {
+            return fonts::Activation::default();
+        };
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let base = if parent.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(parent) };
+        let Ok(base) = base else {
+            return fonts::Activation::default();
+        };
+        let folder = Path::new(fonts::FOLDER);
+        let entries = match base.read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                skipped.folder = error.kind() != std::io::ErrorKind::NotFound;
+                return fonts::Activation { families: Vec::new(), warnings: skipped.warnings() };
+            }
+        };
+        let mut names: Vec<_> = entries.filter_map(|e| Some(e.ok()?.file_name())).filter(|name| fonts::is_font_file(Path::new(name))).collect();
+        names.sort();
+        let mut files = Vec::new();
+        for name in names {
+            match base.metadata(folder.join(&name)) {
+                Ok(metadata) if metadata.is_file() => files.push((metadata, name)),
+                Ok(_) => {}
+                Err(_) => skipped.unreadable += 1,
+            }
+        }
+        // Links to one font, hard or symbolic, are read once and take one place in the caps, as
+        // the app's open counts them.
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let mut seen = std::collections::HashSet::new();
+            files.retain(|(m, _)| seen.insert((m.dev(), m.ino())));
+        }
+        let files = fonts::select(files, |(metadata, _)| metadata.len(), &mut skipped);
+        let mut families = Vec::new();
+        for (metadata, name) in &files {
+            let key = root.path.join(parent).join(folder).join(name);
+            let stamp = font_stamp(metadata);
+            families.extend(skipped.take(fonts::register(key, stamp, || read_font_in(&base, &folder.join(name), stamp))));
+        }
+        fonts::Activation { families: fonts::sorted(families), warnings: skipped.warnings() }
+    }
+
     /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
     /// the write root as configured at launch while that spelling still names the held directory,
     /// else below the canonical root the handle was opened from, so a root given through a link
@@ -402,6 +459,41 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
+
+/// The file a document font's metadata describes, so a font replaced under the same name is read
+/// again rather than taken from the session's registrations.
+fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_fonts::Stamp {
+    #[cfg(unix)]
+    let id = {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
+}
+
+/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
+/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
+/// larger than a document font may be. The open does not wait on a FIFO or device that has no
+/// writer; the regular-file check on the opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let mut file = dir.open_with(path, &options).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || font_stamp(&metadata) != stamp || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
+        return None;
+    }
+    // A file that grew past the length checked is refused; one that shrank is short of it.
+    let bytes = read_to_observed_length(&mut file, metadata.len()).ok()?;
+    (bytes.len() as u64 == metadata.len()).then_some(bytes)
+}
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in
@@ -907,7 +999,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -927,12 +1019,17 @@ fn preferences_may_grant_ambient_paths(id: &str, params: &Value) -> bool {
     if id != "prefs.set" {
         return false;
     }
-    let direct = params.get("path").and_then(Value::as_str).is_some_and(preference_uses_ambient_filesystem);
-    let batch = params.get("values").and_then(Value::as_object).is_some_and(|values| values.keys().any(|path| preference_uses_ambient_filesystem(path)));
+    let direct = params.get("path").and_then(Value::as_str).is_some_and(|path| preference_uses_ambient_filesystem(path, params.get("value")));
+    let batch = params
+        .get("values")
+        .and_then(Value::as_object)
+        .is_some_and(|values| values.iter().any(|(path, value)| preference_uses_ambient_filesystem(path, Some(value))));
     direct || batch
 }
 
-fn preference_uses_ambient_filesystem(path: &str) -> bool {
+/// Whether setting the preference at `path` to `value` (`None` when the request gives none) may grant ambient file
+/// access.
+fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool {
     // The engine skips empty segments (`.scriptEvents.enabled` sets `scriptEvents.enabled`), so
     // judge the first non-empty one; no segment at all is the whole-preferences update.
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
@@ -940,9 +1037,17 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
+    // General's Auto-Update Open File-based Documents (#25927) makes the desktop read open documents' files
+    // again with its own file access, which a direct `file.revert` of the same document would not get: an
+    // agent must not switch it on (the setting stays saved after it disconnects). A whole-section update
+    // replaces the section, and a field it leaves out takes its default (off), so it is judged by its value:
+    // only an object that names the key can set it. Any other value (an array fills the fields in order) is
+    // refused rather than reasoned about.
     let key = segments.next();
+    let general_section_leaves_it = value.and_then(Value::as_object).is_some_and(|section| !section.contains_key("autoUpdateOpenDocuments"));
     matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
+        || (section == "general" && key.map_or(!general_section_leaves_it, |key| key == "autoUpdateOpenDocuments"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
 
@@ -1070,3 +1175,7 @@ mod tests;
 #[cfg(test)]
 #[path = "workspace/stack_mode_allowed_tests.rs"]
 mod stack_mode_allowed_tests;
+
+#[cfg(test)]
+#[path = "workspace/proof_setup_tests.rs"]
+mod proof_setup_tests;

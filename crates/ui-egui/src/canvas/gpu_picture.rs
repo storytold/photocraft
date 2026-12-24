@@ -97,7 +97,10 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_filter_preview(app, idx, ctx))
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
-        app.navigator_gpu.remove(&doc.id);
+        // Only the document's own canvas sets the Navigator's source, so another view's proxy leaves it alone.
+        if req.host.is_primary(app) {
+            app.navigator_gpu.remove(&doc.id);
+        }
         let k = k.max(1);
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);

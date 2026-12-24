@@ -60,6 +60,10 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+#[path = "eyedropper_drag_info_coordinates_tests.rs"]
+mod eyedropper_drag_info_coordinates_tests;
+
 /// Adds the time since `started` (ms), spent on `part` of this pass's picture, to `total`: what a Properties-panel drag
 /// step costs (`adjust_preview::live_drawn`).
 fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str, started: f64) {
@@ -74,6 +78,21 @@ fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str
 #[cfg(test)]
 pub(crate) fn picture_cost_trace_id() -> egui::Id {
     egui::Id::unique("trace-picture-cost")
+}
+
+/// The document point the Info panel reads after the pass of canvas `id`, whose pointer is over `hovered`.
+///
+/// An Eyedropper drag outside its view leaves the last point inside it there, over another view of the document too
+/// (#27174). The release arrives in this pass's input before the tools run, so the button still held decides, not the
+/// gesture the host ends later in the pass. A pass that releases the primary button ends the press even when a new one
+/// starts in the same pass: that new press did not begin on this view, so nothing is kept.
+fn info_point(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, primary: bool, hovered: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary));
+    match app.canvas_tools.eyedropper.sampling_on(ui.ctx()).filter(|_| held) {
+        Some(sampled) if sampled != id => app.hover_doc,
+        None if primary => hovered,
+        _ => hovered.or(app.hover_doc),
+    }
 }
 
 #[cfg(test)]
@@ -457,7 +476,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // A flipped or pixel-aspect-corrected view draws through the CPU path (the GPU canvas shader has no mirroring or
     // non-square pixels). Rotation stays on the GPU: it is a view uniform.
     let gpu_ok = crate::gpu_canvas::gpu_view_ok(pass.flip, view.rotation, pass.aspect);
-    if app.gpu.is_some() {
+    // The render path and the Navigator's picture are kept per document: its own canvas reports them. Another view of
+    // it may be mirrored when this one is not, and would turn them over and back on every repaint.
+    if app.gpu.is_some() && host.is_primary(app) {
         if gpu_ok {
             crate::render_path::view_ok(app, doc.id.0);
         } else {
@@ -505,6 +526,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
+    // The centred smart line is measured on the GPU canvas only; over a picture drawn on the CPU it stays opaque (#25436).
+    // A document the GPU canvas gives up on (too large for its textures) shows that only once its picture is prepared,
+    // after the lines: the canvas's last pass tells, and a line shows only while a drag goes on.
+    let cpu_key = id.with("cpu picture");
+    let on_cpu = app.gpu.is_none() || !gpu_ok || ctx.data(|data| data.get_temp::<bool>(cpu_key)).unwrap_or(false);
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -518,6 +544,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        .whole_pixel_smart_lines(on_cpu)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
@@ -549,7 +576,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
                 });
-            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            let next = info_point(app, ui, id, primary, hovered);
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
@@ -622,6 +649,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let current = app.session.documents().get(idx).map(|state| std::sync::Arc::clone(&state.doc));
         let doc = current.as_ref().unwrap_or(doc);
         let size = PixelSize::new(doc.size.width, doc.size.height);
+        // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
+        let overlay_started = crate::gpu_canvas::now_ms();
+        let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
+        if overlay.is_some() {
+            picture_cost(ctx, &mut picture_ms, "overlay", overlay_started);
+        }
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
         let picture_started = crate::gpu_canvas::now_ms();
         let picture = gpu_ok
@@ -632,6 +665,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             })
             .flatten();
         match &picture {
+            _ if !primary => {}
             Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
                 app.navigator_gpu.insert(doc.id, picture.params(&given));
             }
@@ -641,27 +675,35 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
-            None => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
+            None => {
+                // A mapped picture has no pixels past the document, and an overlay lies on the whole of it.
+                // The pixel grid reads the picture in document pixels where the zoom on screen (a zoom ease may run
+                // between the stored one and the target) is past its own threshold.
+                let grid_reads = app.ui.view.shows(app.ui.view.show.pixel_grid) && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+                let whole = pattern || crate::crop_ui::shows_beyond_canvas(app) || overlay.is_some() || grid_reads;
+                let shown = (!whole).then(|| (view.zoom, super::textures::redraw_focus(&given, &drawn)));
+                CompositePrep::in_view(app, ctx, idx, output, live.as_ref(), shown).map(Prepared::Cpu)
+            }
         };
-        if prepared.is_some() {
+        if let Some(prepared) = &prepared {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
+            ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
         }
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
             .then(|| CompositePrep::new(app, ctx, idx, output, None))
             .flatten();
-        // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
-        let overlay_started = crate::gpu_canvas::now_ms();
-        let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
-        if overlay.is_some() {
-            picture_cost(ctx, &mut picture_ms, "overlay", overlay_started);
-        }
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
         // tool hides everything outside its box (Show Cropped Area off). Both belong to the active document's frame.
         let cropped = app.session.active_index() == Some(idx);
         let beyond = cropped && crate::crop_ui::shows_beyond_canvas(app);
         let edge = border == PageBorder::Line && !beyond && !(cropped && crate::crop_ui::hides_canvas_edge(app));
         let region = beyond.then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
+            // An upright frame previews the pixels its crop keeps; a turned one all that it touches.
+            if frame.angle == 0.0 {
+                let [x, y, width, height] = crate::crop_ui::kept_pixels(frame.rect);
+                return PixelRect::new(x as i32, y as i32, (x + width) as i32, (y + height) as i32);
+            }
             let r = frame.turned_bounds();
             PixelRect::new(r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32)
         });
@@ -671,6 +713,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let one = photocraft_compose::Buffer::filled(DRect::from_xywh(0, 0, 1, 1), [c[0], c[1], c[2], 1.0]);
             super::display::display_image(display.as_deref(), &one).pixels.first().copied()
         });
+        // The layers' pixels in that region: the picture itself ends at the canvas.
+        let past_canvas = super::crop_past_canvas::shapes(app, ctx, host, output, &space.view, region.filter(|_| !pattern));
         let app: &PhotocraftApp = app;
         let (gpu, composite) = match prepared {
             Some(Prepared::Gpu(picture)) => (Some(picture), None),
@@ -679,7 +723,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         };
         let overlay = overlay.map(|prep| prep.source(app));
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
-        let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
+        let mapping = (bounds != doc.bounds() || composite.as_ref().is_some_and(|c| c.is_part())).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
         if let Some(picture) = &gpu {
             frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
@@ -702,6 +746,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             display.show_at(ui, body.rect);
             picture_cost(ctx, &mut picture_ms, "overlay display", started);
         }
+        space.paint_picture(ctx, past_canvas);
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
         space.paint_picture(ctx, transform_picture);
         space.paint_picture(ctx, clipping);
@@ -765,7 +810,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     if !measuring
         && primary
         && app.session.active_index() == Some(idx)
-        && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
+        && (app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) || app.canvas_tools.crop.canvas_focus_pending)
         && !app.dialog_open()
         && !ctx.any_popup_open()
         && !overlay_blocks_transform_focus(ctx)
@@ -786,6 +831,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if let Some(transform) = app.ui.transform.as_mut() {
             transform.canvas_focus_pending = false;
         }
+        app.canvas_tools.crop.canvas_focus_pending = false;
     }
     let response = hosted.unwrap_or_default();
     // The host also echoes the canvas's view (for example when rulers inset its rect). Only an actual tool

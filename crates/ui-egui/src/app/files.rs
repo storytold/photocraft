@@ -110,6 +110,20 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        self.open_bytes_placed_with(name, bytes, path, slot, order, Vec::new())
+    }
+
+    /// [`Self::open_bytes_placed`] with `extra` warnings from before the decode, shown and
+    /// returned with the import's own.
+    pub(crate) fn open_bytes_placed_with(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+        extra: Vec<String>,
+    ) -> Result<Vec<String>, String> {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
@@ -117,7 +131,7 @@ impl PhotocraftApp {
         // (warnings are shown then).
         if self.background_jobs {
             jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(extra);
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
@@ -138,7 +152,9 @@ impl PhotocraftApp {
                 Ok(result) => result,
                 Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
                     jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-                    return Ok(Vec::new());
+                    // The job decodes the bytes alone, so these are shown now.
+                    notices::io_warnings(self, name, &extra);
+                    return Ok(extra);
                 }
                 Err(error) => return Err(error.to_string()),
             };
@@ -158,7 +174,8 @@ impl PhotocraftApp {
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).
-        let warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        let mut warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        warnings.extend(extra);
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
@@ -269,8 +286,11 @@ impl PhotocraftApp {
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
-            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            // Contents with a file of their own are still unsaved there (#27790): go on to save that too.
+            if !self.session.active().is_some_and(|st| st.path.is_some() && st.is_dirty()) {
+                let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+                return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            }
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -830,12 +850,22 @@ impl PhotocraftApp {
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
                 if arm && app.session.active().is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let before = app.session.active().and_then(|st| st.path.clone());
+                        match kind {
+                            SaveKind::Automation => app.doc_watch.saved_by_automation(doc, path, before.as_deref()),
+                            SaveKind::User => app.doc_watch.saved_by_user(doc),
+                        }
+                    }
                     app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -907,11 +937,36 @@ impl PhotocraftApp {
         let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
         if let Some(own) = own {
             self.remember_stamp(doc, &own);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.automation_document_saved(doc);
         }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        self.record_disk_stamp(doc, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A background save's file may have been written again since its worker wrote it.
+            let wrote = self.doc_watch.take_wrote();
+            if let Some(wrote) = wrote {
+                self.record_disk_version(doc, path, wrote);
+            }
+            self.doc_watch.known_as(doc, path, wrote);
+        }
+    }
+
+    /// [`Self::record_disk_stamp`] of `version`, which the document read or wrote, whatever the file is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_disk_version(&mut self, doc: photocraft_doc::DocId, path: &str, version: craft::platform::watch::FileStamp) {
+        if self.services.file_stamp.is_some() {
+            let stamp = crate::services::FileStamp { len: version.len(), modified: version.modified() };
+            self.disk_stamps.insert(doc, (path.to_string(), stamp));
+        }
+    }
+
+    /// The part of [`Self::remember_stamp`] that File › Save's "changed on disk" question reads.
+    pub(crate) fn record_disk_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
         match self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)) {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),

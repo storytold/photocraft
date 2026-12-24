@@ -15,8 +15,8 @@ use craft::ui::form::Field;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::patterns::preferences::appearance::AppearanceGroup;
+use craft::ui::patterns::preferences::{PageSetting, PathSetting, setting_row};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
@@ -32,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
+    choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -123,6 +124,21 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// Whether the Agents page has the Let Agents Connect box.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offers_connect(&self) -> bool {
+        !self.mcp_flag && self.has_agent_link
+    }
+
+    /// The settings the Agents page draws, for the search's suggestions and results (#25898).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn agents_settings(&self, app: &str) -> Vec<PageSetting> {
+        let connect = PageSetting::new(CONNECT_AGENTS, Word::plain("Let Agents Connect"))
+            .description(Word::plain("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+        let rows = craft::automation::ui::agents::AgentsPage::settings(AGENTS_PAGE, app, self.mcp_flag);
+        self.offers_connect().then_some(connect).into_iter().chain(rows).collect()
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -184,6 +200,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
             NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // Always shown, on every platform (#25897).
+            HAPTIC_REQUIREMENTS => {
+                help(ui, tl!("A haptics-supporting device, Windows 11 build 28000 or later, and the Windows setting for Haptic Signals must all be present."))
+            }
             // The System alerts row has no control, but the ticket asks for the info glyph beside its
             // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
             // so it never becomes a tab stop.
@@ -249,8 +269,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         if page == AGENTS_PAGE {
             // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
             // (nightly) can't accept agents, so it has no box to tick.
-            if !self.mcp_flag && self.has_agent_link {
-                connect_agents_row(ui, draft, &self.agent_status);
+            if self.offers_connect() {
+                setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
@@ -1660,6 +1680,27 @@ pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
     Word::plain("The color of the preview shown while you edit a brush."),
 ];
 
+/// The settings [`cursors_rows`] draws, each in a `setting_row`, for the search's suggestions and results (#25898).
+pub(super) fn cursors_settings() -> Vec<PageSetting> {
+    let setting = |key: &str, label| PageSetting::new(key, Word::plain(label));
+    let described = |key: &str, label, description| setting(key, label).description(Word::plain(description));
+    vec![
+        setting(CURSOR_PAINTING, "Painting Cursors"),
+        described(CURSOR_OUTLINE, "Brush Tip Outline", "How thick the brush outline is drawn on the canvas."),
+        described(CURSOR_CROSSHAIR, "Show Crosshair in Brush Tip", "Draws a crosshair at the center of the brush outline."),
+        described(CURSOR_ONLY, "Show Only Crosshair While Painting", "Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+        described(CURSOR_HIDE, "No Cursor While Painting", "Hides the cursor during a stroke, which keeps large brushes responsive."),
+        described(
+            CURSOR_LEASH,
+            "Show Brush Leash While Smoothing",
+            "While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer.",
+        ),
+        described(CURSOR_LEASH_COLOR, "Brush Leash Color", "The color of the line that joins a smoothed stroke to the pointer."),
+        setting(CURSOR_OTHER, "Other Cursors"),
+        described(CURSOR_COLOR, "Brush Preview Color", "The color of the preview shown while you edit a brush."),
+    ]
+}
+
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
@@ -1668,30 +1709,34 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
             cursor_preview(ui, painting_preview(draft), true);
             let before = painting.clone();
-            RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    for (value, label, tooltip) in [
-                        ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
-                        ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
-                        ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
-                        ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
-                    ] {
-                        Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
-                    }
+            setting_row(ui, CURSOR_PAINTING, |ui| {
+                RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        for (value, label, tooltip) in [
+                            ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
+                            ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
+                            ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
+                            ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
+                        ] {
+                            Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
+                        }
+                    });
                 });
             });
             if painting != before {
                 draft.set(CURSOR_PAINTING, &painting);
             }
-            brush_tip_outline_row(ui, draft);
+            setting_row(ui, CURSOR_OUTLINE, |ui| brush_tip_outline_row(ui, draft));
             let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
             let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
             let mut checked = stored || painting == "precise";
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Crosshair in Brush Tip"))
-                .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
-                .enabled(enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_CROSSHAIR, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Crosshair in Brush Tip"))
+                    .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
+                    .enabled(enabled)
+                    .show(ui);
+            });
             if enabled && checked != stored {
                 draft.set(CURSOR_CROSSHAIR, &checked);
             }
@@ -1701,11 +1746,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let hide = !only && draft.get::<bool>(CURSOR_HIDE).unwrap_or(false);
             let only_enabled = enabled && !hide;
             let mut checked = only;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Only Crosshair While Painting"))
-                .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
-                .enabled(only_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_ONLY, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Only Crosshair While Painting"))
+                    .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
+                    .enabled(only_enabled)
+                    .show(ui);
+            });
             if only_enabled && checked != only {
                 draft.set(CURSOR_ONLY, &checked);
                 if !checked {
@@ -1715,11 +1762,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             }
             let hide_enabled = !only;
             let mut checked = hide;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("No Cursor While Painting"))
-                .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
-                .enabled(hide_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_HIDE, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("No Cursor While Painting"))
+                    .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
+                    .enabled(hide_enabled)
+                    .show(ui);
+            });
             if hide_enabled && checked != hide {
                 draft.set(CURSOR_HIDE, &checked);
             }
@@ -1727,34 +1776,40 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             // leash is off.
             let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
             let mut checked = stored;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Brush Leash While Smoothing"))
-                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
-                .show(ui);
+            setting_row(ui, CURSOR_LEASH, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Brush Leash While Smoothing"))
+                    .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                    .show(ui);
+            });
             if checked != stored {
                 draft.set(CURSOR_LEASH, &checked);
             }
             let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Brush Leash Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Leash Color"), color)
-                    .picker(CURSOR_LEASH_COLOR)
-                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
-                }
+            setting_row(ui, CURSOR_LEASH_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Brush Leash Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                        .picker(CURSOR_LEASH_COLOR)
+                        .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                    }
+                });
             });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
             cursor_preview(ui, other_preview(draft), false);
             let before = other.clone();
-            RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
-                    Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+            setting_row(ui, CURSOR_OTHER, |ui| {
+                RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
+                        Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+                    });
                 });
             });
             if other != before {
@@ -1764,15 +1819,17 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
         GroupBox::new(tl!("Brush Preview"), None).fill(false).show(ui, |ui, _| {
             let value: String = draft.get(CURSOR_COLOR).unwrap_or_else(|| "#ff0000".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 0, 0, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Preview Color"), color)
-                    .picker(CURSOR_COLOR)
-                    .tooltip(tl!("The color of the preview shown while you edit a brush."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
-                }
+            setting_row(ui, CURSOR_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Preview Color"), color)
+                        .picker(CURSOR_COLOR)
+                        .tooltip(tl!("The color of the preview shown while you edit a brush."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
+                    }
+                });
             });
         });
     });

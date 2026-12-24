@@ -335,6 +335,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
                 PathsFooterButton::Fill => {
+                    // The button ignores the Fill Path dialog's settings and resets them (#29250).
+                    crate::canvas_tool_menu::pen_dialogs::forget_fill(app.ctx());
                     run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
@@ -349,7 +351,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     }
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    // Shift adds the path to the selection, with or without Ctrl (#29270); without a selection that
+                    // selects the path. Alt is left to the Make Selection dialog (#29278).
+                    let params = if mods.shift && !mods.alt { with_params(base, json!({"mode": "add"})) } else { base };
+                    run(app, "path.toSelection", params);
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));

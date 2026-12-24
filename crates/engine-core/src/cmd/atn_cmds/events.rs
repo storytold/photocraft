@@ -1,7 +1,7 @@
 const DIFFUSE_MODE: &[(&str, &str)] = &[("Nrml", "normal"), ("DrkO", "darkenOnly"), ("LghO", "lightenOnly"), ("Anst", "anisotropic")];
 use super::adjustments::{adjustment_by_class, adjustment_steps, levels_from, levels_to, shadows_highlights_from, shadows_highlights_to};
 use super::descriptors::{
-    class, code, desc, get_bool, get_obj, get_ref, jbool, layer_ref, layer_target, path_text, path_value, ref_class, target_ref, trimmed,
+    class, code, desc, get_bool, get_list, get_obj, get_ref, jbool, layer_ref, layer_target, path_text, path_value, ref_class, target_ref, trimmed,
 };
 use super::fields::{F, Kind, Mapped, fields_from, fields_to, none, step};
 use super::steps_artboard::{artboard_edit_from, artboard_edit_to, artboard_from, artboard_to};
@@ -27,7 +27,7 @@ use super::steps_layer::{
 use super::steps_layer_style::{scale_from, style_to};
 use super::steps_make::{locking_from, locking_to, make_from, make_to, set_from, set_to};
 use super::steps_other::{DE_INTERLACE, HSB_HSL, bare_from, bare_to, custom_from, custom_to, enums_from, enums_to};
-use super::tables::{NOISE, OFFSET_FILL, SMART_BLUR_MODE, SMART_BLUR_QUALITY, TRIM};
+use super::tables::{NOISE, OFFSET_FILL, SMART_BLUR_MODE, SMART_BLUR_QUALITY, TRIM, channel_key};
 use super::{AtnEvent, D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, Value, json};
 
 /// An event: code (empty when Photoshop only has a string name), string name, the panel
@@ -152,6 +152,23 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
     }
     if get_bool(d, "AuCo") == Some(true) {
         return none("image.autoContrast");
+    }
+    // Auto picked in the dialog is a flag in the composite entry, with no input values. A file
+    // normally holds `auto` and `autoContrast` as their four-character codes.
+    if let Some([D::Descriptor(e)]) = get_list(d, "Adjs")
+        && channel_key(e) == Some(None)
+        && !["Inpt", "Gmm ", "Otpt"].iter().any(|k| e.get(k).is_some())
+    {
+        let on: Vec<&str> = ["Auto", "auto", "AuCo", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"]
+            .into_iter()
+            .filter(|k| get_bool(e, k) == Some(true))
+            .collect();
+        match on.as_slice() {
+            [] => {}
+            ["Auto" | "auto"] => return none("image.autoTone"),
+            ["AuCo" | "autoContrast"] => return none("image.autoContrast"),
+            _ => return Mapped::Unsupported { harmless: false },
+        }
     }
     match levels_from(d) {
         Some(p) => step("image.adjustments.levels", p),
@@ -1137,7 +1154,13 @@ pub(super) const EVENTS: &[Event] = &[
     // Selection.
     ev!("Invs", "inverse", "Inverse", "select.inverse", &[]),
     ev!("Fthr", "feather", "Feather", "select.modify.feather", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
-    ev!("Expn", "expand", "Expand", "select.modify.expand", &[F("By  ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Expn",
+        "expand",
+        "Expand",
+        "select.modify.expand",
+        &[F("By  ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!("Cntc", "contract", "Contract", "select.modify.contract", &[F("By  ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
     ev!("Smth", "smoothness", "Smooth", "select.modify.smooth", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
     ev!("Brdr", "border", "Border", "select.modify.border", &[F("Wdth", "radius", Kind::Px)]),

@@ -38,6 +38,11 @@ fn egui_mods(m: Mods) -> egui::Modifiers {
 /// The panel's own step after a row click on an artboard with the Move tool: the Artboard tool once the select landed.
 const ARTBOARD_TOOL_AFTER_ROW_CLICK: &str = "ui.artboardToolAfterRowClick";
 
+/// The panel's own step after a plain click on a masked artboard's name (#28376): the board's mask is targeted once the
+/// select landed on the board. A select that never landed (a refused `layer.select` over automation) leaves the layer
+/// that stays active as the click on a layer that was not active left it: its mask untargeted.
+const ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK: &str = "ui.artboardMaskTargetAfterRowClick";
+
 /// The Move tool is the tool shown and the one chosen: a spring-loaded Move over another tool, or another tool
 /// spring-loaded over Move, is not.
 fn move_is_current(app: &PhotocraftApp) -> bool {
@@ -261,14 +266,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 && frame.children().is_some_and(|children| !children.is_empty())
             {
                 // The frame tool selects the child here. A queued row selection would target the frame again.
-                target_on_click(app, frame, active == Some(frame.id), select.part, actions);
+                target_on_click(app, frame, active == Some(frame.id), select.part, false, actions);
                 return;
             }
             let plain_click = plain_row_click(&select);
             selection_actions(select.change, selection, actions);
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
-            target_on_click(app, l, active == Some(id), select.part, actions);
+            target_on_click(app, l, active == Some(id), select.part, plain_click, actions);
             artboard_tool_on_row_click(app, l, plain_click, actions);
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
@@ -448,7 +453,7 @@ fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions:
 
 /// A mask released with no drop targets its layer's composite (#20875).
 fn target_composite_on_release(app: &mut PhotocraftApp, l: &Layer, was_active: bool, actions: &mut Vec<Action>) {
-    target_on_click(app, l, was_active, Some(LayerPart::Pixels), actions);
+    target_on_click(app, l, was_active, Some(LayerPart::Pixels), false, actions);
     if l.frame.is_some() {
         // A frame row selects through the frame tool, which leaves the engine's channel target alone: a mask targeted
         // there would be targeted again by the next sync, and so would a mask shown in mask view. A layer or vector
@@ -474,8 +479,8 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
 }
 
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
-/// thumbnail clicks did; a frame's click picks the frame tool target.
-fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, actions: &mut Vec<Action>) {
+/// thumbnail clicks did; a frame's click picks the frame tool target. `plain_click`: see [`plain_row_click`].
+fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, plain_click: bool, actions: &mut Vec<Action>) {
     if l.frame.is_some() {
         let target = match part {
             Some(LayerPart::FrameShape) => crate::frame_tool::Target::Frame,
@@ -518,9 +523,30 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
+        // So does a plain click on a masked artboard's name (#28376). Keys, right-clicks, modified clicks and sub-rows
+        // are not measured and keep the rule below.
+        None if plain_click && l.artboard().is_some() && l.mask.is_some() => {
+            actions.push((ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK.into(), json!({"layer": l.id.0, "was_active": was_active})))
+        }
         None if !was_active => actions.push(("ui.maskTarget".into(), json!(false))),
         None => {}
     }
+}
+
+pub(crate) const CONTENT_OPTIONS: &str = "layer.layerContentOptions";
+
+/// Whether a double-click on the active layer's thumbnail and its Edit Adjustment… can open its content: always but
+/// during a crop. The menu entry for the same command is greyed for more layers (#27151, #27154, #27155).
+pub(crate) fn opens_content(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_)))
+        && !crate::perspective_crop_ui::blocks_menu(app, CONTENT_OPTIONS)
+        && !crate::crop_ui::blocks(app, CONTENT_OPTIONS)
+}
+
+/// Whether Edit Adjustment… in a row's menu is live: as [`opens_content`], but an open transform box greys it with the
+/// Layer menu (#27896). The double-click applies the box first.
+pub(crate) fn edits_adjustment(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_none() && opens_content(app)
 }
 
 /// A double click or Enter that isn't a rename.
@@ -578,7 +604,7 @@ fn activate(
                     return;
                 }
                 ActivateOn::Thumbnail(LayerPart::Pixels) if l.frame.is_none() => match &l.content {
-                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => "layer.layerContentOptions",
+                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => CONTENT_OPTIONS,
                     LayerContent::Smart(_) => "layer.smartObjects.editContents",
                     LayerContent::Text(_) => "type.editText",
                     _ => "layer.layerStyle.blendingOptions",
@@ -594,6 +620,9 @@ fn activate(
             if crate::menus::is_enabled_after_transform(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
+            } else if command == CONTENT_OPTIONS && opens_content(app) {
+                // Its menu entry is greyed for more layers than this double-click (#27151, #27154, #27155).
+                actions.push((CONTENT_OPTIONS.into(), Value::Null));
             }
         }
         LayerRowKey::Effects(id, index) => {
@@ -927,6 +956,43 @@ fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
     ran
 }
 
+/// Targets (`true`) or un-targets the active layer's mask, as `ui.maskTarget` does. `colour_rows_of_any_layer`: a
+/// targeted mask also takes a targeted colour channel off whatever the active layer is, not only a pixel layer.
+fn set_mask_target(app: &mut PhotocraftApp, target: bool, colour_rows_of_any_layer: bool) {
+    app.end_filter_mask_view();
+    app.ui.mask_target = target;
+    app.ui.vector_mask_target = false;
+    app.ui.filter_mask_target = None;
+    if app.ui.mask_target {
+        app.target_mask_over_colour_rows_of(colour_rows_of_any_layer);
+    } else if let Some(st) = app.session.active_mut()
+        && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
+    {
+        // A mask the engine targeted (Remove Background, an adjustment layer's mask before a
+        // click on its icon) is the channel target too; the sync below would target it again
+        // from there (#22233, #18822).
+        st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+    }
+    app.sync_mask_targets();
+}
+
+/// Targets the board's mask once the row click's select landed on it. A select that never landed behaves as the click
+/// did before: it untargets the mask unless the layer that stays active was active already.
+fn artboard_mask_target_after_row_click(app: &mut PhotocraftApp, p: &Value) {
+    let landed = p.get("layer").and_then(Value::as_u64).is_some_and(|board| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(board))));
+    if landed {
+        // A vector mask the engine targeted would be targeted again by the sync below, and the layer mask would not be.
+        if let Some(st) = app.session.active_mut()
+            && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask
+        {
+            st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+        }
+        set_mask_target(app, true, true);
+    } else if p.get("was_active").and_then(Value::as_bool) == Some(false) {
+        set_mask_target(app, false, false);
+    }
+}
+
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
@@ -976,21 +1042,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if id == "ui.maskTarget" {
-            app.end_filter_mask_view();
-            app.ui.mask_target = p.as_bool().unwrap_or(false);
-            app.ui.vector_mask_target = false;
-            app.ui.filter_mask_target = None;
-            if app.ui.mask_target {
-                app.target_mask_over_colour_rows();
-            } else if let Some(st) = app.session.active_mut()
-                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
-            {
-                // A mask the engine targeted (Remove Background, an adjustment layer's mask before a
-                // click on its icon) is the channel target too; the sync below would target it again
-                // from there (#22233, #18822).
-                st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
-            }
-            app.sync_mask_targets();
+            set_mask_target(app, p.as_bool().unwrap_or(false), false);
+            continue;
+        }
+        if id == ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK {
+            artboard_mask_target_after_row_click(app, &p);
             continue;
         }
         if id == "ui.vectorMaskTarget" {
@@ -1100,6 +1156,10 @@ mod layers_fill_row_target_tests;
 #[cfg(test)]
 #[path = "layers_artboard_row_tool_tests.rs"]
 mod layers_artboard_row_tool_tests;
+
+#[cfg(test)]
+#[path = "layers_artboard_mask_target_tests.rs"]
+mod layers_artboard_mask_target_tests;
 
 #[cfg(test)]
 #[path = "mask_drag_no_drop_select_tests.rs"]
