@@ -273,8 +273,8 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
-    // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
-    // (#13602).
+    // Normal is not clamped: a plain round tip under 5 points across shows at its own size inside the framework's
+    // small-tip arms (#13602, #28576), unless a tilted pen flattens it.
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
@@ -317,6 +317,14 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
         angle += point.rotation;
     }
     TipPose::pen(f64::from(angle), sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
+}
+
+/// How much shorter than 1 an axis of a pose that only turns the tip may come out.
+const TURN_ROUNDING: f64 = 1e-3;
+
+/// Whether `pose` shortens the tip (a tilted pen under Brush Projection) rather than only turning it.
+fn flattens(pose: &TipPose) -> bool {
+    [pose.x_axis, pose.y_axis].iter().any(|axis| axis.length() < 1.0 - TURN_ROUNDING)
 }
 
 /// Preferences › Cursors › Painting Cursors as the framework names it.
@@ -619,13 +627,13 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
     let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
-    // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
-    // Lock or a small tip give were not measured and stay as they are.
+    let pose = pose(brush, cx.pointer.as_ref().map(|p| p.sample));
+    // The brush the tip was built from: only a plain round one shows small under 5 points across (#28576). A ring standing
+    // in for a shaped tip, or one a tilted pen flattens, keeps the framework's limit of 3.
+    let plain = is_plain(painted_brush(app, tool)) && !flattens(&pose);
+    let cursor = BrushCursor::new(tip).round_brush(plain).pose(pose).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
+    // Quick Selection's sign takes the place of the ring's centre mark, and stands beside the arms of a small tip. The icon and
+    // crosshair the other Painting Cursors settings or Caps Lock give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
     match (cursor, crate::canvas::cursor_policy::quick_selection_badge(app, held)) {
         (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(false, Some(badge))),
@@ -647,6 +655,10 @@ mod sampled_cursor_hotspot_tests;
 #[cfg(test)]
 #[path = "brush_cursor_small_tip_limit_tests.rs"]
 mod brush_cursor_small_tip_limit_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_hard_small_tip_tests.rs"]
+mod brush_cursor_hard_small_tip_tests;
 
 #[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
