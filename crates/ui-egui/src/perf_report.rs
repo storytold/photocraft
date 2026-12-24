@@ -743,11 +743,14 @@ mod tests {
             PhotocraftApp::setup_context(&cc.egui_ctx, theme);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             app.run("file.new", json!({"width": 200, "height": 160, "background": "white", "name": "SECRET"})).unwrap();
-            crate::tool_memory::select(&mut app, Tool::Eraser);
-            crate::paint_mouse::sync_tool_brush(&mut app);
-            app.session.tools.brush.size = 77.0;
-            app.session.tools.current_preset = app.session.tools.presets.first().map(|p| p.name.clone());
-            app.session.tools.brush_changed();
+            // Both the tool in use and the one the run paints with have a preset.
+            for tool in [Tool::Brush, Tool::Eraser] {
+                crate::tool_memory::select(&mut app, tool);
+                crate::paint_mouse::sync_tool_brush(&mut app);
+                app.session.tools.brush.size = 77.0;
+                app.session.tools.current_preset = app.session.tools.presets.first().map(|p| p.name.clone());
+                app.session.tools.brush_changed();
+            }
             app
         });
         h.run_steps(5);
