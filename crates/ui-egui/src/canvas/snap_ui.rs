@@ -12,7 +12,7 @@ use craft::behavior::geometry::{SnapAnchor, SnapKind, SnapOptions, SnapTarget, S
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::geometry::shape::BoxPixels;
 use craft::imaging::ui::select::SelectPhase;
-use craft::ui::canvas::Snap;
+use craft::ui::canvas::{Snap, ToolHost};
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, LayerContent, LayerId};
@@ -21,6 +21,7 @@ use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, st
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
+use crate::canvas::document_windows;
 use crate::state::Tool;
 
 /// What the cached targets were built from.
@@ -151,6 +152,17 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
     app.session.active_index() == Some(idx) && crate::vector_ui::path_selection_skips_locked(app)
 }
 
+/// The zoom of the view a drag runs in: the front view's, or that of the active document's other view whose canvas has
+/// the gesture. A press that also brings a floating window forward drags in it while another view is still the front one.
+fn drag_zoom(app: &PhotocraftApp) -> f32 {
+    let views = app.session.active().map(|st| document_windows::views_of(app, st.doc.id)).filter(|views| views.len() > 1).unwrap_or_default();
+    let dragged = views
+        .into_iter()
+        .find(|key| document_windows::host_of(app, *key).is_some_and(|host| ToolHost::in_gesture(app.ctx(), host.canvas_id())))
+        .and_then(|key| document_windows::view_of(app, key));
+    dragged.map_or_else(|| app.current_zoom(), |view| view.zoom)
+}
+
 /// The box a Move-tool drag started from, `rect`, as targets that only mark: a single layer lines up with where it
 /// started, but is never pulled there (#28344), so they stay out of the targets that pull and the Move tool draws the
 /// lines of an exact match itself. `None` unless the Move tool drags one layer that is not a group, with no transform
@@ -201,7 +213,7 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
 /// layers, a dragged board and zooms other than 100 % are not measured and get none.
 pub(crate) fn board_points(app: &PhotocraftApp, rect: [f64; 4]) -> Vec<Point> {
     let Some(st) = app.session.active().filter(|st| st.doc.has_artboards()) else { return Vec::new() };
-    if app.ui.tool != Tool::Move || app.ui.transform.is_some() || app.current_zoom() != 1.0 {
+    if app.ui.tool != Tool::Move || app.ui.transform.is_some() || drag_zoom(app) != 1.0 {
         return Vec::new();
     }
     let doc = &st.doc;
