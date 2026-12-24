@@ -674,6 +674,10 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
+    // With a layer mask targeted (`"target":"mask"`, injected from the Channels panel target),
+    // Fill Path fills that mask, on a pixel or an adjustment layer (#29328). Other targets keep
+    // filling the layer's own pixels, as today.
+    let mask_target = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -694,6 +698,15 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(selection) = doc.selection.as_ref() {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
+        }
+        if mask_target {
+            // Edit › Fill's own compositing: one history step, the layer's locks checked the way it
+            // checks them on a mask target (Lock all refuses; pixel locks do not apply to a mask).
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
+            let coverage = sel::mask_to_surface(&cov, area);
+            crate::pixel_fill::blend_color_mask(surf, area, src, None, &coverage, mode, opacity, lock)?;
+            surf.prune();
+            return Ok(());
         }
         let locks = doc.effective_locks(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
