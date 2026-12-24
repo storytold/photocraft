@@ -102,6 +102,13 @@ fn active_video(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+fn replace_footage_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|st| st.selected_layers().len() > 1) {
+        return Err("select only one video layer".into());
+    }
+    active_video(s)
+}
+
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
@@ -953,7 +960,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,
-            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p))
+            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, replace_footage_enabled, |s, p| replace_footage(s, p))
         },
         CommandSpec {
             params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
@@ -983,3 +990,6 @@ mod render_video_alpha_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+mod replace_footage_enabled_tests;
