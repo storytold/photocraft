@@ -2,6 +2,7 @@
 //! around all of them and Done changes them together in one `Transform Path` step. Paths are selected with clicks in
 //! the real panel, beside the real canvas.
 
+use craft::behavior::kurbo::Rect;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -77,7 +78,7 @@ fn flipping_two_selected_paths_mirrors_both_about_their_common_centre_in_one_ste
         let (before, n) = (both(&h), steps(&h));
         click(&mut h, "Free Transform", Modifiers::NONE);
         let frame = h.state().ui.transform.as_ref().map(|t| t.session.rect());
-        assert_eq!(frame, Some(kurbo::Rect::new(150.0, 100.0, 700.0, 550.0)), "one box around both paths");
+        assert_eq!(frame, Some(Rect::new(150.0, 100.0, 700.0, 550.0)), "one box around both paths");
         flip(&mut h);
         crate::transform_tool::commit(h.state_mut());
         assert!(h.state().ui.transform.is_none(), "the box closed: {}", h.state().ui.status);
