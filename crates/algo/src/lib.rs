@@ -1943,6 +1943,8 @@ mod selected_alpha_tests {
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_patchwork_squares_tests;
+#[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
