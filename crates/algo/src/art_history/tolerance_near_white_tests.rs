@@ -83,7 +83,7 @@ fn partly_transparent_light_pixels_are_close_to_white_too() {
     let light = |a: f32| [240.0, 240.0, 240.0, a];
     let grey = |a: f32| [200.0, 200.0, 200.0, a];
     assert!(written(grey(1.0), light(1.0), 0.70, Some(&white)).iter().all(|&n| n > 0));
-    for (source, current) in [(grey(1.0), light(0.9)), (grey(0.9), light(1.0)), (grey(0.9), light(0.9))] {
+    for (source, current) in [(grey(1.0), light(0.9)), (grey(0.9), light(1.0)), (grey(0.9), light(0.9)), (grey(1.0), light(0.9996))] {
         assert!(written(source, current, 0.70, Some(&white)).iter().all(|&n| n > 0), "{source:?}, {current:?}");
         assert_eq!(written(source, current, 0.70, None), [0, 0], "{source:?}, {current:?}");
     }

@@ -64,8 +64,11 @@ fn each_mode_uses_its_own_white() {
 }
 
 #[test]
-fn a_stroke_on_one_colour_channel_compares_with_the_source_alone() {
+fn a_stroke_on_some_colour_channels_compares_with_the_source_alone() {
     let (source, current) = ([128.0 / 255.0; 3], [200.0 / 255.0; 3]);
     assert!(starts(&mut filled("rgb", &source, &current), 70, json!({})));
-    assert!(!starts(&mut filled("rgb", &source, &current), 70, json!({"target": {"color": 0}})));
+    for (colors, paints) in [(json!([0]), false), (json!([0, 1]), false), (json!([0, 1, 2]), true)] {
+        let extra = json!({"target": {"colors": colors}});
+        assert_eq!(starts(&mut filled("rgb", &source, &current), 70, extra.clone()), paints, "{extra}");
+    }
 }

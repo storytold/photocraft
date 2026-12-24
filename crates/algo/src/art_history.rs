@@ -988,9 +988,9 @@ const START_RADIUS: f32 = 2.5;
 /// scale, so their threshold is equivalent to Euclidean distance greater than Tolerance.
 const TOLERANCE_SCALE: f32 = 0.6;
 
-/// Alpha from which a pixel counts as opaque: above every lower 8-bit step, below the rounding of
-/// interpolated full coverage.
-const OPAQUE: f32 = 0.999;
+/// Alpha from which a pixel counts as opaque: full coverage, less only the rounding error of
+/// interpolating it.
+const OPAQUE: f32 = 1.0 - 1.0e-6;
 
 /// What Tolerance measures around a stroke's start.
 struct StartDiff {
