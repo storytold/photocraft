@@ -94,6 +94,8 @@ pub(crate) mod region_versions;
 pub(crate) mod registry;
 pub mod smart_ui;
 pub(crate) mod status_bar;
+#[cfg(test)]
+mod status_bar_profile_lab_bitmap_tests;
 pub mod swatches_ui;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
