@@ -646,8 +646,9 @@ impl LayerTree for PhotoLayers {
         p.locks = self.info(&l.id).locks;
         // A Background's blend and opacity are fixed; while its mask is shown alone in black and
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
-        // a filter mask's view leave them live.
-        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
+        // a filter mask's view leave them live. The layer's own Lock All greys them too, a partial lock does not
+        // (#31168).
+        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone && !l.locks.all;
         // An Indexed Color document takes no layer locks: the Lock row is greyed (#17606).
         p.locks_enabled = self.doc().mode != ColorMode::Indexed;
         Some(p)
@@ -1782,6 +1783,10 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_lock_all_greyed_fields_tests.rs"]
+mod layers_lock_all_greyed_fields_tests;
 
 #[cfg(test)]
 #[path = "layers_inherited_lock_icon_tests.rs"]
