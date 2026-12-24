@@ -1214,8 +1214,10 @@ impl Surface {
         self.read_samples_into(r, out);
     }
 
-    /// Copy samples into a zero-initialized buffer sized for `r`.
-    fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
+    /// [`Surface::read_region`] into `out`, which holds `r`'s samples (width × height × channels),
+    /// all zero to start with: missing tiles of a zero default pixel are left as they are.
+    /// Allocates nothing that grows with `r`.
+    pub fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
         let n = self.channels();
         let w = r.width() as usize;
         let mut stack = [0.0; 8];

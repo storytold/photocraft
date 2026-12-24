@@ -7,6 +7,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::primitives::Revision;
 use photocraft_engine::BrushSettings;
 
+use super::brush_panel::brushes::{BrushKey, preset_params};
 use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, section_cleared, section_flag, section_lock, section_usable};
 use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
@@ -88,8 +89,8 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
     });
     app.ui.brush_section = section;
-    if let Some(name) = reported.picked.take() {
-        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
+    if let Some((name, nth)) = reported.picked.as_ref().and_then(BrushKey::preset_name) {
+        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", preset_params(name, nth));
     }
     if let Some(mut out) = out.inner {
         // The bar controls effective Transfer while the toggle is on. Keep the stored checkbox
