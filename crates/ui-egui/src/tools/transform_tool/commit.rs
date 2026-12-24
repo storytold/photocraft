@@ -359,8 +359,9 @@ fn whole_if_noise(v: f64) -> f64 {
 /// Free Transform box ([`super::draw`]), where a layer's box stays open wherever the click lands (measured in the
 /// reference application, #28323). For what was not measured there (Transform Selection, a path or mask target,
 /// artboard documents, a turned box, the other modes) clicking the pasteboard or another layer's pixels commits, and
-/// a click where only the Background has pixels leaves the box open (#11100). The commit doesn't pick the layer under the click: as in the reference
-/// application, that takes a second click (#8208). A click moves nothing, so there is no box to restore.
+/// a click where only the Background has pixels leaves the box open (#11100). The commit
+/// doesn't pick the layer under the click: as in the reference application, that takes a second click (#8208). A click
+/// moves nothing, so there is no box to restore.
 pub fn apply_click(app: &mut PhotocraftApp, at: Point, near: bool) {
     let at = [at.x, at.y];
     let Some(t) = app.ui.transform.as_ref() else { return };

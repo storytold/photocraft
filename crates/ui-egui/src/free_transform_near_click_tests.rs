@@ -51,7 +51,7 @@ fn scale(app: &mut PhotocraftApp) {
 fn zoom(app: &mut PhotocraftApp, zoom: f64) {
     let index = app.session.active_index().unwrap();
     let pixels_per_point = app.ctx().pixels_per_point();
-    app.ui.views[index].set_zoom(zoom as _, pixels_per_point);
+    app.ui.views[index].set_zoom(zoom, pixels_per_point);
     app.ui.views[index].center = [150.0, 60.0];
     app.ui.views[index].clear_pending();
     testing::shown(app);
