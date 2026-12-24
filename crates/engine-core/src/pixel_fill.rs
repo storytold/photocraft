@@ -209,6 +209,9 @@ pub enum Source<'a> {
         rgba: [f32; 4],
         cmyk: [f32; 4],
     },
+    /// An opaque colour (straight RGBA) that fully covered pixels of an 8-bit Lab target store as
+    /// [`photocraft_color::lab8`] has it: Edit › Fill at 100 % in Normal mode (#28550).
+    Lab8([f32; 4]),
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
     /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
@@ -220,7 +223,7 @@ impl Source<'_> {
     /// The straight RGBA the pixel at (`x`, `y`) gets before blending.
     pub fn at(&self, x: i32, y: i32) -> [f32; 4] {
         match self {
-            Source::Color(c) => *c,
+            Source::Color(c) | Source::Lab8(c) => *c,
             Source::Cmyk { rgba, .. } => *rgba,
             Source::Pixels(r, px) => {
                 if !r.contains(x, y) {
@@ -240,9 +243,14 @@ pub fn encode_color(fmt: &photocraft_color::PixelFormat, source: &Source, enc: &
     let (rgba, cmyk) = match source {
         Source::Color(c) if c[3] >= 1.0 => (*c, None),
         Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk)),
+        Source::Lab8(c) => (*c, None),
         _ => return None,
     };
     let n = from_rgba_into(fmt, rgba, enc);
+    if matches!(source, Source::Lab8(_)) && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8) {
+        let levels = photocraft_color::lab8::stored_samples([enc[0], enc[1], enc[2]]);
+        enc[..3].copy_from_slice(&levels);
+    }
     if let Some(k) = cmyk
         && fmt.mode == photocraft_color::ColorMode::Cmyk
     {
@@ -814,7 +822,12 @@ impl<'a> LabMix<'a> {
             return None;
         }
         let mut enc = [0.0f32; 8];
-        let flat = encode_color(fmt, source, &mut enc).map(|_| enc);
+        // A partly covered pixel mixes with the colour itself, not with the level a covered one stores (#28550).
+        let flat = match source {
+            Source::Lab8(c) => encode_color(fmt, &Source::Color(*c), &mut enc),
+            source => encode_color(fmt, source, &mut enc),
+        }
+        .map(|_| enc);
         Some(LabMix { fmt, source, flat })
     }
 

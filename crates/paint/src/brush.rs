@@ -690,6 +690,10 @@ pub struct BrushSettings {
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// Pixels the stroke covers fully in Normal mode take [`photocraft_color::lab8`]'s stored levels in an 8-bit Lab
+    /// target (#28550). Set for the Pencil; the other tools were not measured.
+    #[serde(skip)]
+    pub lab8_levels: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -747,6 +751,7 @@ impl Default for BrushSettings {
             aliased: false,
             square: false,
             threshold_opacity: false,
+            lab8_levels: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),

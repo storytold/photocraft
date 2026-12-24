@@ -415,10 +415,11 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
+            let lab8 = lab8_source(surf, source, how);
             blend_into(
                 surf,
                 area,
-                source,
+                lab8.as_ref().unwrap_or(source),
                 sel.as_ref(),
                 Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
             )?;
@@ -433,6 +434,19 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
         })
     })?;
     Ok(())
+}
+
+/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
+/// (#28550). Partial opacity and the other modes were not measured.
+fn lab8_source(surf: &photocraft_raster::Surface, source: &Source, how: &How) -> Option<Source<'static>> {
+    let fmt = surf.format();
+    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || how.mode != BlendMode::Normal || how.opacity < 1.0 {
+        return None;
+    }
+    match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        _ => None,
+    }
 }
 
 /// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
