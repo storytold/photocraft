@@ -350,10 +350,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layerComp.rename";
-    let name = str_param(p, "name", cmd)?.to_string();
+    let name = str_param(p, "name", cmd)?.chars().take(64).collect();
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = comp_param(&d.doc, p, cmd)?;
-    s.edit("Rename Layer Comp", |doc, _| {
+    s.edit("Layer Comp Options", |doc, _| {
         let i = index_of(doc, id);
         doc.layer_comps[i].name = name;
         Ok(())
@@ -708,3 +708,6 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
 mod layer_comps_to_files_index_tests;
+
+#[cfg(test)]
+mod layer_comps_rename_limit_tests;
