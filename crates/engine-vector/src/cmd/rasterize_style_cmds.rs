@@ -41,8 +41,8 @@ fn render_area(doc: &photocraft_doc::Document, l: &Layer) -> photocraft_geom::Re
 /// buffer, so every size the compositor still renders keeps baking. On 32-bit targets, where a
 /// buffer past `isize::MAX` bytes cannot be allocated, each of the two buffers the bake holds (the
 /// render at 16 bytes a pixel and the converted data at 4 bytes a channel) must also fit one
-/// allocation, and both together must fit what the allocator can still give (on the web, the
-/// module's free linear memory).
+/// allocation (the allocator is asked for each separately, as a trial reservation cannot exceed
+/// `isize::MAX` bytes), and both together must fit what is left of the module's linear memory.
 fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
     const PURPOSE: &str = "Rasterize Layer Style";
     if area.is_empty() {
@@ -54,7 +54,16 @@ fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFo
     if cfg!(target_pointer_width = "32") {
         crate::allocation::check_dense_within(area, 16.max(channel_bytes), isize::MAX as u64, PURPOSE)?;
         let px = u64::from(area.width()) * u64::from(area.height());
-        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", px * bytes)?;
+        let (render, data) = (16 * px, channel_bytes * px);
+        // One trial reservation each, as the two buffers are allocated one after the other; one
+        // trial for their sum would fail past `isize::MAX` bytes whatever memory is free.
+        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", render)?;
+        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", data)?;
+        // Both are live at once: they must fit the linear memory left (a reading, not a reservation).
+        let both = render + data;
+        if photocraft_raster::headroom::below(both + photocraft_raster::headroom::RESERVE) {
+            return Err(crate::allocation::error(PURPOSE, &format!("about {} MB for the render and the converted pixels", both.div_ceil(1 << 20))));
+        }
     }
     Ok(())
 }
