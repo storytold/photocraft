@@ -321,12 +321,11 @@ struct AddImageFlyout {
 fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
     let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
-    let mut button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup);
-    // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place.
-    if !(flyout.open && opens_on_hover(app)) {
-        button = button.tooltip(tip.to_owned());
-    }
-    let button = button.show(ui).response;
+    let button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup);
+    // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place. The empty
+    // tooltip says so: a button without any shows its label.
+    let covered = flyout.open && opens_on_hover(app);
+    let button = button.tooltip(if covered { String::new() } else { tip.to_owned() }).show(ui).response;
     if measuring {
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
