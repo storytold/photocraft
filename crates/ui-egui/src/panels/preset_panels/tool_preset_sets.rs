@@ -11,6 +11,7 @@
 //! `tool.presets.save`), so the control channel and MCP do the same without the questions.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::EngineError;
 use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, saved_set_name};
 use serde_json::{Value, json};
 
@@ -118,12 +119,52 @@ fn go_on(app: &mut PhotocraftApp, then: Then) {
 /// Runs the command that puts `source` into the list in `mode`; a refusal shows in an alert.
 fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
     let result = match source {
-        Source::Defaults => app.run("tool.presets.reset", json!({"mode": mode})),
-        Source::Bundled(set) => app.run("tool.presets.loadSet", json!({"set": set, "mode": mode})),
-        Source::Saved(path) => app.run("tool.presets.load", json!({"path": path, "mode": mode})),
+        Source::Defaults => app.run_typed("tool.presets.reset", json!({"mode": mode})),
+        Source::Bundled(set) => app.run_typed("tool.presets.loadSet", json!({"set": set, "mode": mode})),
+        Source::Saved(path) => app.run_typed("tool.presets.load", json!({"path": path, "mode": mode})),
     };
     if let Err(error) = result {
-        alerts::alert(app, error);
+        let message = match source {
+            Source::Saved(path) if file_is_gone(path, &error) => {
+                crate::i18n::fmt(tl!("The {set} set could not be loaded: its file was not found."), &[("set", &saved_set_name(path))])
+            }
+            Source::Saved(path) => refusal(&saved_set_name(path), &error),
+            Source::Defaults | Source::Bundled(_) => reason(&error),
+        };
+        refuse(app, message);
+    }
+}
+
+/// Shows `message` in an alert and in the status bar, where the refused command left its own error.
+fn refuse(app: &mut PhotocraftApp, message: String) {
+    alerts::report_error(app, message.replace('\n', " "));
+    alerts::alert(app, message);
+}
+
+/// Whether loading the saved set at `path` failed because no file is there any more.
+fn file_is_gone(path: &str, error: &EngineError) -> bool {
+    matches!(error, EngineError::Other(_)) && matches!(std::path::Path::new(path).try_exists(), Ok(false))
+}
+
+/// Why a command refused, without its id: the control channel's text names the command, an alert must not.
+fn reason(error: &EngineError) -> String {
+    match error {
+        EngineError::BadParams { msg, .. } => msg.clone(),
+        EngineError::Disabled(_, why) => why.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The alert for a file or set `name` that `tool.presets.load` refused. A file that is no tool preset file gets one
+/// plain sentence; any other refusal keeps its reason, on a line of its own because `i18n::fmt` would fill a
+/// placeholder inside the name.
+fn refusal(name: &str, error: &EngineError) -> String {
+    let reason = reason(error);
+    if reason.starts_with("not a tool preset file") {
+        crate::i18n::fmt(tl!("{file} is not a tool preset file."), &[("file", name)])
+    } else {
+        let message = crate::i18n::fmt(tl!("{file} could not be loaded."), &[("file", name)]);
+        format!("{message}\n{reason}")
     }
 }
 
@@ -132,15 +173,14 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
 pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
     let picked = app.pick_file_bytes_filtered(&[SET_EXTENSION], move |app, name, bytes| {
         let data = photocraft_engine::paint::tile::b64_encode(&bytes);
-        match app.run("tool.presets.load", json!({"data": data, "mode": mode})) {
+        match app.run_typed("tool.presets.load", json!({"data": data, "mode": mode})) {
             Ok(reply) => {
                 app.ui.status_error = false;
                 app.ui.status = crate::i18n::fmt(tl!("Loaded tool presets from {file}"), &[("file", &crate::file_open::display_name(&name))]);
                 Ok(reply)
             }
             Err(error) => {
-                let message = crate::i18n::fmt(tl!("{file} is not a tool preset file."), &[("file", &crate::file_open::display_name(&name))]);
-                alerts::alert(app, format!("{message}\n{error}"));
+                refuse(app, refusal(&crate::file_open::display_name(&name), &error));
                 Ok(Value::Null)
             }
         }
@@ -187,3 +227,7 @@ fn report_pick(app: &mut PhotocraftApp, picked: Result<Value, String>) {
         alerts::report_error(app, error);
     }
 }
+
+#[cfg(test)]
+#[path = "tool_preset_set_errors_tests.rs"]
+mod tool_preset_set_errors_tests;
