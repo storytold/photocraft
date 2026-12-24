@@ -97,3 +97,20 @@ fn a_call_with_all_five_values_uses_them() {
     let (reply, _) = after(&[json!({"maxRadius": 12, "channel1": 50})], all);
     assert_eq!(used(&reply), json!([5.0, 1.0, 2.0, 3.0, 4.0]), "{reply}");
 }
+
+/// A played action step that leaves values out keeps the defaults, as before #27341: an action saved before it plays
+/// as it did, whatever the session ran last.
+#[test]
+fn a_played_action_step_keeps_the_defaults() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = doc();
+    s.execute(COMMAND, json!({"maxRadius": 12, "channel1": 50})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.actions_mut().list.push(Action::new("Saved halftone", vec![ActionStep::new(COMMAND, json!({}))])).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Saved halftone"})).unwrap();
+    assert!(played.get("failed").is_none_or(Value::is_null), "{played}");
+    let defaults = json!({"maxRadius": 8, "channel1": 108, "channel2": 162, "channel3": 90, "channel4": 45});
+    let (_, expected) = after(&[], defaults);
+    assert_eq!(pixels(&s), expected, "the same pixels as the defaults");
+}

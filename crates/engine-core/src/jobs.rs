@@ -2059,8 +2059,9 @@ impl Session {
         }
         let mut params = params;
         // Color Halftone fills the values a call leaves out from its last run, for the run and its journal entry, so
-        // the next call reads them there too (#27341).
-        if id == crate::filters::COLOR_HALFTONE {
+        // the next call reads them there too (#27341). A played action step keeps today's defaults for the values it
+        // leaves out: #27341 changes the scripted run, not actions saved before it.
+        if id == crate::filters::COLOR_HALFTONE && self.recording.playing == 0 {
             crate::filters::supply_last_halftone_values(&self.journal, &mut params);
         }
         if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
