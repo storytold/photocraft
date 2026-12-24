@@ -110,9 +110,8 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 /// stop's mode.
 ///
 /// A CMYK document with its own profile follows [`through_document_inks`] for the Smooth, Perceptual,
-/// Linear and Classic methods, whose stops it keeps in RGB. Stripes, a fill without a method and Classic
-/// stops given in inks are converted as above. `before` is the layer's
-/// fill that `f` is an edit of.
+/// Linear and Classic methods, whose stops it keeps in RGB. Stripes, a fill without a method and stops
+/// given in inks are converted as above. `before` is the layer's fill that `f` is an edit of.
 pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
     match photocraft_compose::cmyk_space(doc) {
         Some(space) => through_document_inks(f, before, &space),
@@ -132,8 +131,8 @@ pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
 fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpace>) -> Fill {
     if let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = &mut f
         && !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Stripes))
-        // Classic stops given in inks (from a file) were not measured (#28532): they stay as they are.
-        && (gradient_bake::interpolation_method(src) != Some(gradient_bake::Method::Classic) || src.stops.iter().all(|(_, c)| c.mode != ColorMode::Cmyk))
+        // Stops given in inks (from a file) were not measured (#28532): an edit keeps their inks.
+        && src.stops.iter().all(|(_, c)| c.mode != ColorMode::Cmyk)
         && gradient_bake::interpolation_matches(src, stops, opacity_stops)
     {
         let held = before.map(source_view);

@@ -751,19 +751,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // other gradients keep the built-in conversion (#28529). Read before the stops are baked.
     let profile_measured = dither == GradientDither::Off && smoothness >= 1.0 && stops.len() == 2 && stops.iter().all(|(_, c)| c[3] >= 1.0);
     // The Classic method blends inks between these two stops (#28532).
-    let ink_ends = match stops[..] {
-        [a, b]
-            if profile_measured
-                && classic_tool
-                && target == crate::channel_cmds::Target::Pixels
-                && mode == FillMode::Blend(photocraft_color::BlendMode::Normal)
-                && method == Some(photocraft_io::GradientMethod::Classic)
-                && a.0 < b.0 =>
-        {
-            Some([a, b])
-        }
-        _ => None,
-    };
+    let blends_inks = profile_measured && classic_tool && method == Some(photocraft_io::GradientMethod::Classic);
+    let ink_ends = classic_ink_ends(&stops, target, mode).filter(|_| blends_inks);
     // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
     // blend modes on a 32-bit mask were not measured and keep their path.
     let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
@@ -876,17 +865,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let cmyk = (profile_measured && s.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk && st.doc.depth != SampleType::F32))
         .then(|| crate::brush_cmds::doc_cmyk_space(s))
         .flatten();
-    let (stops, ink_stops) = match cmyk.as_ref().zip(ink_ends) {
-        Some((space, ends)) => {
-            let picked = match gradients::tool_stop_roles(s, p)?[..] {
-                [a, b] => [a, b].map(|role| role.and_then(|role| s.tools.picked_role_cmyk(role))),
-                _ => [None; 2],
-            };
-            let (rgb, inks) = classic_ink_stops(space, ends, picked);
-            (rgb, Some(inks))
-        }
-        None => (stops, None),
-    };
+    let (stops, ink_stops) = classic_ink_ramp(s, p, cmyk.as_ref(), ink_ends, stops)?;
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
@@ -937,6 +916,33 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The two stops a Classic gradient blends in inks (#28532): only Normal on a layer's pixels was measured.
+fn classic_ink_ends(stops: &[(f32, [f32; 4])], target: crate::channel_cmds::Target, mode: FillMode) -> Option<[(f32, [f32; 4]); 2]> {
+    let measured = target == crate::channel_cmds::Target::Pixels && mode == FillMode::Blend(photocraft_color::BlendMode::Normal);
+    match *stops {
+        [a, b] if measured && a.0 < b.0 => Some([a, b]),
+        _ => None,
+    }
+}
+
+/// The ramp as RGB, and as inks for a gradient that blends `ends` in a document's inks; otherwise
+/// `stops` as they are. An end that is the foreground or background keeps the inks it was picked as.
+fn classic_ink_ramp(
+    s: &Session,
+    p: &Value,
+    space: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    ends: Option<[(f32, [f32; 4]); 2]>,
+    stops: gradients::Stops,
+) -> Result<(gradients::Stops, Option<gradients::Stops>)> {
+    let Some((space, ends)) = space.zip(ends) else { return Ok((stops, None)) };
+    let picked = match gradients::tool_stop_roles(s, p)?[..] {
+        [a, b] => [a, b].map(|role| role.and_then(|role| s.tools.picked_role_cmyk(role))),
+        _ => [None; 2],
+    };
+    let (rgb, inks) = classic_ink_stops(space, ends, picked);
+    Ok((rgb, Some(inks)))
 }
 
 /// A Classic gradient's ramp in a CMYK document whose profile is `space` (#28532), as RGB and as inks.

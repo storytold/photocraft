@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_cms::Builtin;
 use photocraft_color::convert::{CmykSpace, rgb_to_cmyk, with_cmyk_space};
-use photocraft_color::{PixelFormat, SampleType};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -201,5 +201,27 @@ fn a_fill_layer_keeps_the_ink_blend_through_edits_and_a_save() {
     let d = photocraft_compose::composite_to_surface(&back, back.bounds(), PixelFormat::new(back.mode, SampleType::F32, true), None);
     for (x, want) in before.iter().enumerate() {
         assert!(far(&d.pixel(x as i32, 50), want) < 0.01, "x {x}: {:?} opened, {want:?} saved", d.pixel(x as i32, 50));
+    }
+}
+
+/// Stops a file gives in inks were not measured, so an unrelated edit leaves their inks alone.
+#[test]
+fn an_edit_keeps_stops_given_in_inks() {
+    use photocraft_doc::{Fill, LayerContent};
+    fn gradient(s: &mut Session) -> &mut Fill {
+        let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.layers.iter_mut().find_map(|l| if let LayerContent::Fill(f) = &mut l.content { Some(f) } else { None }).unwrap()
+    }
+    for method in ["classic", "smooth", "perceptual", "linear"] {
+        let mut s = session(16, fogra39());
+        fill_layer(&mut s, PAIRS[0], &json!({"method": method}));
+        let inks = [[0.0, 0.0, 0.0, 1.0], [0.0; 4]].map(|c| Color { mode: ColorMode::Cmyk, c, ..Color::BLACK });
+        let Fill::Gradient { stops, interpolation: Some(src), .. } = gradient(&mut s) else { panic!("no kept gradient") };
+        src.stops.iter_mut().zip(inks).for_each(|(stop, ink)| stop.1 = ink);
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(ColorMode::Cmyk))).collect();
+        s.execute("gradient.fill.set", json!({"angle": 30})).unwrap();
+        let Fill::Gradient { angle, interpolation: Some(src), .. } = gradient(&mut s) else { panic!("{method}: the kept gradient is gone") };
+        assert!((*angle - 30.0).abs() < 0.01, "{method}: the edit itself, {angle}");
+        assert!(src.stops.iter().zip(inks).all(|(stop, ink)| stop.1 == ink), "{method}: {:?}", src.stops);
     }
 }
