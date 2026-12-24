@@ -774,10 +774,12 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| {
                 has_filterable_layer(s)?;
-                last_filter(s).map(|_| ()).ok_or_else(|| "no filter applied yet".into())
+                let (id, _) = last_filter(s).ok_or("no filter applied yet")?;
+                draws_on_this_layer(s, &id, &Value::Null)
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
+                draws_on_this_layer(s, &id, p).map_err(EngineError::Other)?;
                 if let Some(target) = p.get("target") {
                     if params.is_null() {
                         params = json!({});
@@ -794,14 +796,33 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Flame, Picture Frame and Tree draw on a layer instead of changing its pixels, so [`params_for`] does not know them.
+/// Last Filter repeats them too (#30312, #31609, #32289).
+const DRAWING_FILTERS: [&str; 3] = ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"];
+
+/// Whether Last Filter may repeat `id` on the layer that `params` name, or on the active one. A drawing filter adds a
+/// layer of its own where it finds no pixels to draw on, and a repeat must not.
+fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
+    if !DRAWING_FILTERS.contains(&id) {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
+    match s.active().and_then(|state| state.doc.layer(layer)) {
+        Some(layer) if matches!(layer.content, LayerContent::Raster(_)) && layer.generative.is_none() => Ok(()),
+        _ => Err("this filter draws on a pixel layer only".into()),
+    }
+}
+
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
-    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| params_for(id, &Value::Null).is_some() && id.starts_with("filter.")).cloned()?;
+    let repeats = |id: &str| (params_for(id, &Value::Null).is_some() && id.starts_with("filter.")) || DRAWING_FILTERS.contains(&id);
+    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| repeats(id)).cloned()?;
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
+        m.remove("newLayer");
     }
     Some((id, params))
 }
@@ -809,12 +830,13 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
 /// action, faded and run as a job like that filter, so a recorded step replays the same filter
 /// anywhere (#3089), as Transform Again records its transform (#1440). The `target` and `layer` it
-/// was called with carry over. With no filter yet it runs itself and fails its precondition.
+/// was called with carry over. With no filter yet, or one that can't draw on the layer, it runs itself and fails its
+/// precondition.
 pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Option<(String, Value)> {
     if id != "filter.lastFilter" {
         return None;
     }
-    let (filter, mut p) = last_filter(s).filter(|(f, _)| f != id)?;
+    let (filter, mut p) = last_filter(s).filter(|(f, _)| f != id && draws_on_this_layer(s, f, params).is_ok())?;
     for key in ["target", "layer"] {
         if let Some(value) = params.get(key) {
             if p.is_null() {
