@@ -214,6 +214,8 @@ pub(super) fn reset_gradient_rows(values: &mut Value, factory: &Value) {
             o.insert(key.into(), value.clone());
         }
     }
+    // The factory values leave Smoothness out, and a loaded stroke keeps its recorded one for a missing key.
+    o.entry("smoothness").or_insert_with(|| json!(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS));
 }
 
 /// The page values of stroke `s`'s Fill Type and of its type's rows, over the factory values in `values`.
