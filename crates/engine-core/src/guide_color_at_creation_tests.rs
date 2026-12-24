@@ -71,8 +71,8 @@ fn layouts_and_shapes_capture_colours_without_recolouring_existing_guides() {
     s.execute("shape.create", json!({"kind": "rect", "rect": [100, 200, 40, 60]})).unwrap();
     s.execute("view.newGuidesFromShape", json!({})).unwrap();
     assert_eq!(guides(&s).color(true, 100.0), Some(RED));
-    assert_eq!(guides(&s).color(true, 120.0), Some(GREEN));
-    assert_eq!(guides(&s).color(false, 230.0), Some(GREEN));
+    assert_eq!(guides(&s).color(true, 140.0), Some(GREEN));
+    assert_eq!(guides(&s).color(false, 260.0), Some(GREEN));
 
     s.execute("view.newGuideLayout", json!({"columns": 1, "clearExisting": true, "color": "#123456"})).unwrap();
     assert_eq!(guides(&s).color(true, 0.0), Some([0x12, 0x34, 0x56]));

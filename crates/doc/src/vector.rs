@@ -164,6 +164,36 @@ impl Path {
         let first = it.next()?;
         Some(it.fold((first.x, first.y, first.x, first.y), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))))
     }
+    /// Bounds of the curve itself `(x0, y0, x1, y1)`: a handle that lies outside it does not count.
+    pub fn curve_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let ((x0, x1), (y0, y1)) = (self.curve_range(|p| p.x)?, self.curve_range(|p| p.y)?);
+        Some((x0, y0, x1, y1))
+    }
+    /// The lowest and highest coordinate `of` the curve's points.
+    fn curve_range(&self, of: fn(Point) -> f64) -> Option<(f64, f64)> {
+        let mut range: Option<(f64, f64)> = None;
+        let mut add = |v: f64| range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+        for sub in &self.subpaths {
+            let n = sub.knots.len();
+            sub.knots.iter().for_each(|k| add(of(k.anchor)));
+            for i in 0..if sub.closed { n } else { n.saturating_sub(1) } {
+                let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
+                turning_values([of(a.anchor), of(a.out_ctrl), of(b.in_ctrl), of(b.anchor)]).for_each(&mut add);
+            }
+        }
+        range
+    }
+}
+
+/// The values of the cubic with these control values where it turns back between its ends.
+fn turning_values([p0, p1, p2, p3]: [f64; 4]) -> impl Iterator<Item = f64> {
+    // The roots of the slope, 3 (a t^2 + 2 b t + c). One that does not exist is not a number, which no range holds.
+    let (a, b, c) = (p3 - 3.0 * p2 + 3.0 * p1 - p0, p2 - 2.0 * p1 + p0, p1 - p0);
+    let q = -(b + (b * b - a * c).sqrt().copysign(b));
+    [q / a, c / q].into_iter().filter(|t| *t > 0.0 && *t < 1.0).map(move |t| {
+        let u = 1.0 - t;
+        u * u * u * p0 + 3.0 * u * t * (u * p1 + t * p2) + t * t * t * p3
+    })
 }
 
 /// A document-level path (Paths panel entry).

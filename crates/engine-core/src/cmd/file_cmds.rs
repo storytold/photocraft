@@ -242,15 +242,15 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
-    let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    let (x0, y0, x1, y1) = sh.path.curve_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
     let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
-        for x in [x0, (x0 + x1) / 2.0, x1] {
+        for x in [x0, x1] {
             push_unique(&mut guides.vertical, x);
         }
-        for y in [y0, (y0 + y1) / 2.0, y1] {
+        for y in [y0, y1] {
             push_unique(&mut guides.horizontal, y);
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);

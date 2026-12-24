@@ -3958,8 +3958,8 @@ fn guide_layouts() {
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20]})).unwrap();
     s.execute("view.newGuidesFromShape", json!({})).unwrap();
     let g = &doc(&s).guides;
-    assert_eq!(g.vertical, vec![10.0, 30.0, 50.0]);
-    assert_eq!(g.horizontal, vec![10.0, 20.0, 30.0]);
+    assert_eq!(g.vertical, vec![10.0, 50.0]);
+    assert_eq!(g.horizontal, vec![10.0, 30.0]);
 }
 
 #[test]
