@@ -2160,7 +2160,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
 /// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
-/// apply.
+/// apply (a double click there renames, see `apply`).
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::NewToolPreset);
@@ -2298,6 +2298,12 @@ mod gradient_folder_move_tests {
     }
 }
 
+/// Whether the pointer takes part in the running pass: a button went down or up in it, or is held.
+fn by_pointer(ctx: &egui::Context) -> bool {
+    let state = craft::ui::runtime::pointer::press_state(ctx);
+    state.press.is_some() || state.release.is_some() || !state.buttons.is_empty()
+}
+
 /// Runs `events` for `panel`, in order, and keeps the panel's selection and folder order. `rows` are the keys of the
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
@@ -2337,6 +2343,16 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             && !key.is_empty()
             && app.session.presets().tool_presets.iter().any(|preset| preset.name.is_empty())
         {
+            continue;
+        }
+        // The first click of a double click on a tool preset has applied it; the second opens its rename (#31437). Enter
+        // on a row reports the same event and still applies the preset. A fast second press is reported a pass late, with
+        // its release or the held button, so any of the three tells the pointer from the key.
+        if panel.id == TOOL_PRESETS.id
+            && let PresetEvent::Activate { key: key @ PresetKey::Item(_), .. } = &event
+            && by_pointer(ctx)
+        {
+            PresetBrowser::request_rename(ctx, browser_id(panel), key);
             continue;
         }
         let Some(act) = panel_act(app, panel, &event).or_else(|| act(panel, &event, rows, selected.as_deref())) else { continue };
@@ -3149,3 +3165,7 @@ mod custom_shape_picker_tests;
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]
 mod tool_presets_inline_rename_empty_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_double_click_tests.rs"]
+mod tool_presets_double_click_tests;
