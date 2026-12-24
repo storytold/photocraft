@@ -1112,12 +1112,13 @@ fn warp(
     if crop_keys.is_none() && reducer(interp).is_some() {
         // Each shrinking axis is first reduced with its filter, as Image Size reduces it; the
         // sampling below then reads the reduced image at about 1:1.
+        // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
+        // reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
+        // keeps its colour and opacity (#18072); other warps keep transparent outside.
         let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
-            // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
-            // reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
-            // keeps its colour and opacity (#18072); other warps keep transparent outside.
+            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
             let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
                 crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
             };
