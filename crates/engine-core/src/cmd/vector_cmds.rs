@@ -459,3 +459,6 @@ mod stroke_path_refusal_tests;
 
 #[cfg(test)]
 mod stroke_path_pencil_hard_tests;
+
+#[cfg(test)]
+mod paste_fill_history_name_tests;
