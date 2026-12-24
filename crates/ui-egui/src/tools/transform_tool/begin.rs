@@ -169,10 +169,17 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     begin_with(app, ctx, Entry::Command)
 }
 
-/// [`begin`] for Edit > Transform > Scale and Rotate: the Background among several selected layers is refused with
-/// the "Could not transform ..." alert, as the reference does (#28316). Another locked layer keeps Free Transform's text.
+/// [`begin`] for Edit > Transform > Scale: the Background among several selected layers, or linked to one, is refused
+/// with the "Could not transform ..." alert, as the reference does (#28316, #28317). Another locked layer keeps Free
+/// Transform's text.
 pub fn begin_scaling(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin_with(app, ctx, Entry::Scaling)
+}
+
+/// [`begin_scaling`] for Edit > Transform > Rotate, which was not measured with a link to the Background: it still
+/// opens the box over the selected layer.
+pub fn begin_rotating(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    begin_with(app, ctx, Entry::Rotating)
 }
 
 /// [`begin`] for Edit > Transform > Skew, Distort and Perspective: a locked layer among several selected
@@ -188,8 +195,12 @@ pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     Command,
-    /// The menu's Scale and Rotate: [`Entry::Command`] with its own alert for the Background among several layers.
+    /// The menu's Scale: [`Entry::Command`] with its own alert for the Background among several layers.
     Scaling,
+    /// The menu's Rotate: [`Entry::Scaling`] that ignores a link to the Background.
+    Rotating,
+    /// The box Warp starts from: [`Entry::Command`] that ignores a link to the Background.
+    Warp,
     /// The menu's Skew, Distort and Perspective: [`Entry::Command`] with its own locked-layer alert.
     Distorting,
     Controls,
@@ -207,6 +218,28 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
     let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), tl!(message)).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
     crate::dialogs::alerts::show(app, alert);
     message.into()
+}
+
+/// The alert that refuses `entry` because of a layer linked to `targets`, the selected layers (#28317). The entries
+/// and locks not measured in the reference give `None`.
+fn linked_refusal(doc: &Document, targets: &[LayerId], entry: Entry) -> Option<&'static str> {
+    use photocraft_engine::transform_cmds as tc;
+    match entry {
+        Entry::Command => tc::linked_layer_locked(doc, targets).then_some(LINKED_LOCKED),
+        Entry::Scaling => tc::linked_background(doc, targets).map(|_| TRANSFORM_LINKED_LOCKED),
+        _ => None,
+    }
+}
+
+/// Whether Edit > Free Transform or Transform > Scale (`command`) would refuse the selected layers for a linked one:
+/// asked before the video layer prompt, whose answer converts the layer.
+pub(crate) fn refuses_linked(app: &PhotocraftApp, command: &str) -> bool {
+    let entry = match command {
+        "edit.freeTransform" => Entry::Command,
+        "edit.transform.scale" => Entry::Scaling,
+        _ => return false,
+    };
+    app.session.active().is_some_and(|st| linked_refusal(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st), entry).is_some())
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
@@ -237,6 +270,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let id = st.active_layer.ok_or("no active layer")?;
     // Several layers selected: one box moves them all, as in Photoshop (#6501).
     let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    if let Some(message) = linked_refusal(&doc, &targets, entry) {
+        return Err(refuse_locked(app, message));
+    }
     // The selection takes its linked layers along, as `edit.transform` does: in Photoshop the box
     // over one linked layer frames and moves the whole link group (#11217), but not a linked
     // Background (`box_targets`). Unlinked, unchanged.
@@ -380,7 +416,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
-        Entry::Command | Entry::Scaling | Entry::Distorting => {
+        Entry::Command | Entry::Scaling | Entry::Rotating | Entry::Warp | Entry::Distorting => {
             let plan = AbovePlan::new(&doc, id);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
@@ -565,7 +601,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     if background || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
         let message = match entry {
             Entry::Distorting => crate::canvas::CONTROLS_LOCKED,
-            Entry::Scaling if background => crate::canvas::CONTROLS_LOCKED,
+            Entry::Scaling | Entry::Rotating if background => crate::canvas::CONTROLS_LOCKED,
             _ => LOCKED,
         };
         return Err(refuse_locked(app, message));
@@ -703,7 +739,9 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         && app.session.active().is_some_and(|st| {
             let lone = lone_surface(st, &json!({ "target": target }));
             let targets = photocraft_engine::transform_cmds::selection_targets(st);
-            matches!(lone, Ok(None)) && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
+            matches!(lone, Ok(None))
+                && (photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
+                    || photocraft_engine::transform_cmds::linked_background(&st.doc, &targets).is_some())
         });
     if linked {
         return begin(app, ctx);
@@ -1086,7 +1124,7 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         if let Some(why) = opening_warp_refusal(app) {
             return Err(why.into());
         }
-        begin(app, ctx)?;
+        begin_with(app, ctx, Entry::Warp)?;
         if let Some(preparing) = app.transform_preparing.as_mut() {
             preparing.warp = true;
             return Ok(());
@@ -1353,7 +1391,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
             // and has not answered yet.
             return Err(if committing(app).is_some() { STILL_APPLYING.into() } else { app.ui.status.clone() });
         }
-        if let Err(e) = begin(app, ctx) {
+        if let Err(e) = begin_with(app, ctx, Entry::Warp) {
             app.ui.status = e.clone();
             return Err(e);
         }

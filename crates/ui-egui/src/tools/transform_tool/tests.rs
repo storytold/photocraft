@@ -1303,10 +1303,10 @@ fn free_transform_of_an_unlinked_layer_boxes_that_layer_alone() {
     assert!(app.transform_preview.as_ref().unwrap().several.is_none());
 }
 
-/// #11217 review: a layer linked to the Background opens the one-layer box: the link doesn't pull
-/// the Background into the box, as the selection doesn't either (#6501).
+/// #11217 review: a layer linked to the Background opens the one-layer box where the link is not refused (Rotate,
+/// see `linked_locked_tests`): the link doesn't pull the Background into the box.
 #[test]
-fn free_transform_of_a_layer_linked_to_the_background_boxes_that_layer_alone() {
+fn rotate_of_a_layer_linked_to_the_background_boxes_that_layer_alone() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let a = app.session.active().unwrap().active_layer.unwrap();
     let bg = app.session.active().unwrap().doc.layers[0].id;
@@ -1315,7 +1315,7 @@ fn free_transform_of_a_layer_linked_to_the_background_boxes_that_layer_alone() {
     assert_eq!(app.session.execute("layer.linkLayers", json!({})).unwrap()["linked"], true);
     app.session.execute("layer.select", json!({"layer": a.0})).unwrap();
     let app_ctx = app.ctx().clone();
-    begin(&mut app, &app_ctx).unwrap();
+    begin_rotating(&mut app, &app_ctx).unwrap();
     let t = open(&app);
     assert_eq!((t.layer, rect_of(t)), (a.0, [8.0, 8.0, 24.0, 24.0]), "the box frames A, not the canvas-sized Background");
     assert!(t.layers.is_empty(), "a one-layer session");
@@ -1331,7 +1331,7 @@ fn a_locked_linked_layer_refuses_the_box_over_its_link_group() {
     let (mut app, a, b, _) = linked_layers_app();
     app.session.execute("layer.setProps", json!({"layer": b.0, "locks": {"position": true}})).unwrap();
     app.session.execute("layer.select", json!({"layer": a.0})).unwrap();
-    assert_eq!(begin(&mut app, &egui::Context::default()), Err(LOCKED.to_string()));
+    assert_eq!(begin(&mut app, &egui::Context::default()), Err(LINKED_LOCKED.to_string()));
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
 }
 

@@ -334,6 +334,9 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
 /// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
 pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
 pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+/// What Rotate 180° and Flip Horizontal say when a selected layer is linked to the Background (#28317).
+pub const ROTATE_LINKED_LOCKED: &str = "Could not rotate because linked layers are locked.";
+pub const FLIP_LINKED_LOCKED: &str = "Could not flip because linked layers are locked.";
 
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
@@ -371,6 +374,14 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             if crate::transform_cmds::background_among(&d.doc, &ids).is_some() {
                 let flip = matches!(kind, "flipHorizontal" | "flipVertical");
                 return Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()));
+            }
+            // A layer the caller names turns alone. The other three entries were not measured with a link and still run.
+            if explicit.is_none() && crate::transform_cmds::linked_background(&d.doc, &ids).is_some() {
+                match kind {
+                    "rotate180" => return Err(EngineError::Other(ROTATE_LINKED_LOCKED.into())),
+                    "flipHorizontal" => return Err(EngineError::Other(FLIP_LINKED_LOCKED.into())),
+                    _ => {}
+                }
             }
             let bounds = crate::transform_cmds::transform_frame_of(&d.doc, &ids);
             let params = match explicit {
