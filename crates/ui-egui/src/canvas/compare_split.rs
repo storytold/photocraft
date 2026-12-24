@@ -43,6 +43,9 @@ use crate::view_cmds::DocInstance;
 /// The View menu's entry, which starts and ends the mode.
 pub(crate) const COMMAND: &str = "view.compareWithOriginal";
 
+/// Where egui's memory keeps the widget id of the line, for [`control_focused`].
+const LINE_ID: &str = "pc-compare-line-widget";
+
 /// How far to each side of the line a press takes it, in points.
 const REACH: f32 = 8.0;
 
@@ -109,6 +112,8 @@ pub struct CompareSplit {
     document: DocInstance,
     /// The tool the mode gives back.
     tool_before: Tool,
+    /// The view `position` belongs to. The view shown is the remembered one, which a preference write also changes.
+    view: CompareView,
     /// Where the line is, as a share of the canvas's width from its left edge, or of its height from its top for a
     /// level line; `None` until a canvas has shown the document, which puts it at the image's centre.
     position: Option<f64>,
@@ -134,6 +139,15 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
 /// The part of the canvas's version the mode holds: whether it shows, how, and where its line is.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>)> {
     shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits)))
+}
+
+/// Drops the place of a line of another view than the remembered one, so that the new view's line starts at the centre.
+fn follow_view(app: &mut PhotocraftApp) {
+    let view = Remembered::of(app).view;
+    if let Some(compare) = app.ui.compare_split.as_mut().filter(|compare| compare.view != view) {
+        compare.view = view;
+        compare.position = None;
+    }
 }
 
 /// The tool to remember while the mode has the Hand or Zoom tool: the one it gives back.
@@ -192,6 +206,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
     if let Some(view) = view {
         show_as(app, view);
     }
+    follow_view(app);
     if let (Some(at), Some(compare)) = (position, app.ui.compare_split.as_mut()) {
         compare.position = Some(at);
     }
@@ -202,7 +217,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
 /// `ui.inspect` lists it.
 pub(crate) fn report(app: &PhotocraftApp) -> Value {
     let view = Remembered::of(app).view;
-    let position = shown(app).filter(|_| view != CompareView::Single).and_then(|compare| compare.position);
+    let position = shown(app).filter(|compare| view != CompareView::Single && compare.view == view).and_then(|compare| compare.position);
     json!({"on": on(app), "position": position, "view": view})
 }
 
@@ -215,6 +230,7 @@ pub(crate) fn show_as(app: &mut PhotocraftApp, view: CompareView) {
     Remembered { view, ..now }.store(app);
     let position = centre_share(app, view);
     if let Some(compare) = app.ui.compare_split.as_mut() {
+        compare.view = view;
         compare.position = position;
     }
     // The regions that ran before the change show it in the next pass.
@@ -247,7 +263,7 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     let Remembered { view, zoom } = Remembered::of(app);
     crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
     let position = centre_share(app, view);
-    app.ui.compare_split = Some(CompareSplit { document, tool_before, position });
+    app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
     changed(app, tl!("Comparing with the original image."));
     Ok(())
 }
@@ -263,6 +279,9 @@ pub(crate) fn end(app: &mut PhotocraftApp) {
     } else if let Some(spring) = app.ui.spring.as_mut().filter(|spring| matches!(spring.previous, Tool::Hand | Tool::Zoom)) {
         // A held letter ended the mode: its release gives back the tool from before the mode.
         spring.previous = compare.tool_before;
+    } else if let Some(tool) = app.stylus.tool_before_eraser.as_mut().filter(|tool| matches!(tool, Tool::Hand | Tool::Zoom)) {
+        // The pen's eraser end did: its tip gives back that tool.
+        *tool = compare.tool_before;
     }
     changed(app, tl!("Comparison closed."));
 }
@@ -331,7 +350,8 @@ fn runs_while_on(id: &str) -> bool {
                     || matches!(name, "list" | "info" | "get" | "inspect" | "fonts" | "hitTest" | "profileInfo" | "installedProfiles" | "revealInFinder")
                     || matches!(id, "view.moveGuide" | "view.editGuide" | "view.deleteGuide")
             } else {
-                !matches!(group, "edit" | "image" | "layer" | "type" | "select" | "filter" | "history" | "actions" | "paint" | "path" | "shape")
+                id != "ui.symmetryTransform"
+                    && !matches!(group, "edit" | "image" | "layer" | "type" | "select" | "filter" | "history" | "actions" | "paint" | "path" | "shape")
             }
         }
     }
@@ -363,9 +383,9 @@ pub(crate) fn holds_panel(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
     true
 }
 
-/// Enter ends the mode, unless a field, a popup, a dialog or a focused button has the key.
+/// Enter ends the mode, unless a popup, a dialog or a focused control other than the line has the key.
 pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if on(app) && idle(app, ctx) && !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    if on(app) && idle(app, ctx) && !control_focused(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
         end(app);
     }
 }
@@ -419,6 +439,12 @@ pub(crate) fn escape_key(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
         end(app);
     }
     ends
+}
+
+/// Whether a control other than the canvas and the comparison's line has the keyboard: Enter is its key.
+fn control_focused(ctx: &egui::Context) -> bool {
+    let line = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(LINE_ID)));
+    ctx.memory(|memory| memory.focused()).is_some() && !focus::document_focused(ctx) && !line.is_some_and(|line| focus::has(ctx, line))
 }
 
 /// No dialog, menu, picker or search waits for the key.
@@ -500,6 +526,7 @@ pub(crate) struct CompareCanvas<'a> {
 /// The opened image left of the line or above it, and the line, over the picture of the active document's own canvas; in
 /// the single view the opened image alone. `frame` gives the display the canvas picture's grid and edge.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
+    follow_view(app);
     let Some(compare) = shown(app).copied() else { return };
     let Some(state) = app.session.active() else { return };
     let view = Remembered::of(app).view;
@@ -539,7 +566,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let mut next = position;
     let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next));
     let line = if view.level() { line.level(centre.x) } else { line };
-    line.show_at(ui, canvas.rect);
+    let line = line.show_at(ui, canvas.rect);
+    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(LINE_ID), line.response.id));
     if compare.position != Some(next)
         && let Some(compare) = app.ui.compare_split.as_mut()
     {

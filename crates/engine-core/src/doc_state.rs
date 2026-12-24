@@ -241,10 +241,14 @@ impl DocState {
     /// Trim the history to its budget, counting the tiles only History panel snapshots and the kept opened document
     /// ([`Self::before_image`]) hold against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        let before = self.before.documents();
+        // The before image last made costs no undo state: it can be made again, so it goes when memory is short.
         let snaps: Vec<&Document> =
-            self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain(before.iter().map(|d| &**d)).collect();
-        self.history.trim_with(&self.inputs.doc, &snaps)
+            self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain([&**self.before.opened()]).collect();
+        let dropped = self.history.trim_with(&self.inputs.doc, &snaps);
+        if dropped > 0 {
+            self.before.release();
+        }
+        dropped
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its

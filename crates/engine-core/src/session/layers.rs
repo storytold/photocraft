@@ -69,12 +69,11 @@ impl Session {
             // The kept opened document gets the same refresh ([`DocState::before_image`]): it shares the snapshot's or
             // the open document's while it still is one of them.
             let opened = st.before.opened().clone();
-            if !Arc::ptr_eq(&opened, &st.doc) && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, &opened)) {
-                let mut all = ids(true);
-                all.extend(ids(false));
-                if let Some(doc) = refresh_text_layers(&opened, &all) {
-                    st.before.redrawn(Arc::new(doc));
-                }
+            if !Arc::ptr_eq(&opened, &st.doc)
+                && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, &opened))
+                && let Some(doc) = refresh_text_layers(&opened, &ids(true))
+            {
+                st.before.redrawn(Arc::new(doc));
             }
             // The first snapshot is the document as opened (#2966, #6087): it was taken before the
             // font arrived, so its type layers get the same refresh, or returning to it brings the

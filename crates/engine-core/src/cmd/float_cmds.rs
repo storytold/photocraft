@@ -468,6 +468,9 @@ fn keeps_floating(id: &str) -> bool {
             | "select.drop"
             | "file.export.saveForWebLegacy"
             | "layer.copyToDocument"
+            // They read the document as opened, never the open one (#28251).
+            | "document.before"
+            | "document.openBefore"
             | "file.scripts.imageProcessor"
             | "brush.mixer.sample"
             | "brush.mixer.load"
