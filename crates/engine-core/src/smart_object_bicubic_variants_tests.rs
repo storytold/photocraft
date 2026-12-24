@@ -1,5 +1,7 @@
 //! #28339: a smart object is drawn with Bicubic Smoother, Sharper and Automatic as the Image Interpolation preference says.
-//! The sample rows were read from the reference application's own renders of this document.
+//! The sample rows are the table in issue #28339, measured for that specification on this generated document. The border
+//! levels and the per-axis, group and 16-bit cases were measured on the same document while this change was written (see
+//! the pull request, #30913).
 
 use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;

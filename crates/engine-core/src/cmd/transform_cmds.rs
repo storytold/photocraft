@@ -1059,7 +1059,7 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
     let src = surf.content_bounds();
     // Convert to Layers scales with a bicubic variant as the smart object's placement does. Content past the canvas would be
     // lost there, so it takes the general path, onto the same whole pixels.
-    if let Some(canvas) = interp.canvas.filter(|c| c.contains_rect(&src))
+    if let Some(canvas) = interp.canvas.filter(|c| !src.is_empty() && c.contains_rect(&src))
         && let Some(scaled) = photocraft_algo::warp::scale_with_variant(surf, canvas, h, pixel_interp)?
     {
         return Ok(scaled);
