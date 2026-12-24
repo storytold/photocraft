@@ -287,26 +287,35 @@ fn a_layer_on_an_artboard_activated_while_the_copy_is_made_does_not_change_the_r
     }
 }
 
-/// What a linked mask shows of the layer decides, as for centring: the whole layer is so large that no board takes a
-/// tenth of it.
+/// What a mask shows of the layer decides, linked or not: the whole layer is so large that no board takes a tenth of it.
 #[test]
 fn the_part_a_mask_shows_picks_the_artboard() {
-    let mut scene = scene();
-    scene.s.set_active(0);
-    let layer = add(&mut scene.s, "Copy", Rect::from_xywh(0, 0, 4000, 4000));
-    let shown = Rect::from_xywh(350, 150, 20, 20);
-    scene
-        .s
-        .edit("mask", |doc, _| {
-            let mut mask = photocraft_doc::LayerMask::hide_all();
-            mask.surface.fill_rect(shown, &[1.0]);
-            doc.layer_mut(layer).unwrap().mask = Some(mask);
-            Ok(())
-        })
-        .unwrap();
-    let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
-    assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
-    assert_eq!(bounds(&scene.s, id), shown);
+    for (linked, vector) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut scene = scene();
+        scene.s.set_active(0);
+        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(0, 0, 4000, 4000));
+        let shown = Rect::from_xywh(350, 150, 20, 20);
+        scene
+            .s
+            .edit("mask", |doc, _| {
+                let l = doc.layer_mut(layer).unwrap();
+                if vector {
+                    let mut mask = photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(350.0, 150.0, 20.0, 20.0));
+                    mask.linked = linked;
+                    l.vector_mask = Some(mask);
+                } else {
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface.fill_rect(shown, &[1.0]);
+                    mask.linked = linked;
+                    l.mask = Some(mask);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+        assert_eq!(siblings(&scene.s, id).0, Some(scene.two), "linked {linked}, vector {vector}");
+        assert_eq!(bounds(&scene.s, id), shown, "linked {linked}, vector {vector}");
+    }
 }
 
 #[test]

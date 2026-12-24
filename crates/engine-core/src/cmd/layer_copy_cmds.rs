@@ -780,7 +780,16 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (Rect::EMPTY, Rect::EMPTY, false)
     };
-    let by_place = (by_place && !placed.is_empty()).then_some(placed);
+    let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
+    // At an unchanged place an unlinked mask, too, shows what it shows in the source, so that part picks the artboard. An
+    // explicit placement leaves the mask behind, and a shape's cache does not reach past the canvas.
+    let by_place = match copies.layers.as_slice() {
+        [l] if by_place && !placed.is_empty() => {
+            let cached = !matches!(l.content, LayerContent::Shape(_)) || sdoc.bounds().contains_rect(&placed);
+            if placed_by_params || !cached { Some(placed) } else { shown_bounds_with(l, false) }
+        }
+        _ => None,
+    };
     let outside = outside && by_place.is_none();
     let (dx, dy) = if let Some((_, b)) = board {
         let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
@@ -811,7 +820,6 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Artboards duplicated on their own get a place beside what the destination holds (#28103); other layers copied along
     // (not measured), a drag and an explicit placement keep the one above.
-    let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
     let boards: Option<Vec<Rect>> = copies.layers.iter().map(|l| l.artboard().map(|b| b.rect)).collect();
     let beside = match boards {
         Some(boards) if center_outside && !placed_by_params => {
