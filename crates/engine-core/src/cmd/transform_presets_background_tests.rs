@@ -110,3 +110,33 @@ fn several_layers_without_the_background_still_turn_together() {
         assert!(s.active().unwrap().doc.is_background(background), "{id}: the Background stays");
     }
 }
+
+/// Selected pixels moved but not dropped yet stay so: dropping them would add a History step and move the selection.
+#[test]
+fn a_refusal_leaves_a_floating_selection_floating() {
+    let (mut s, background, a) = session();
+    select(&mut s, [background, a]);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let floating = |s: &Session| s.active().is_some_and(|st| crate::float_cmds::floating(st).is_some());
+    assert!(floating(&s));
+    all_refused(&mut s, &json!({}));
+    assert!(floating(&s), "the piece still floats");
+}
+
+/// The layer's mask, targeted and unlinked, turns by itself: the Background among the selected layers doesn't matter.
+#[test]
+fn a_targeted_unlinked_mask_still_turns() {
+    for id in PRESETS {
+        let (mut s, background, a) = session();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("unlink", |doc, _| {
+            doc.layer_mut(a).unwrap().mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        select(&mut s, [background, a]);
+        s.execute(id, json!({"target": "mask"})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(s.active().unwrap().doc.is_background(background), "{id}: the Background stays");
+    }
+}
