@@ -32,8 +32,10 @@ fn type_edit_keeps_the_windows_methods_and_refuses_unknown_ones() {
 
     // A floating selection drops when a command runs, so a refused call must be refused before that.
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let states = s.active().unwrap().history.entries().len();
     for value in [json!("Windows"), json!("blurry"), json!(3)] {
         let refused = s.execute("type.edit", json!({"layer": id, "text": "B", "antialias": value}));

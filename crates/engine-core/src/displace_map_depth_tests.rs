@@ -107,8 +107,9 @@ fn last_filter_refused_for_a_replaced_map_leaves_a_floating_selection_floating()
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // Filled whole, so that the displaced layer still has pixels in the selection: only those float (#27188).
     s.edit("pattern", |doc, active| {
-        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 12, 12), &[1.0, 0.0, 0.0, 1.0]);
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 32), &[1.0, 0.0, 0.0, 1.0]);
         Ok(())
     })
     .unwrap();

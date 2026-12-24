@@ -30,8 +30,10 @@ fn state(s: &Session) -> (Surface, Option<Surface>, usize, Option<(i32, i32)>) {
 fn a_refused_copy_or_cut_leaves_a_floating_selection_of_transparent_pixels_floating() {
     for (id, name) in [("edit.copy", "Copy"), ("edit.cut", "Cut")] {
         let mut s = session();
+        // Transparent pixels cannot float (#27188); the mask over them can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 0, "y": 16, "width": 8, "height": 8})).unwrap();
-        s.execute("select.float", json!({"dx": 4, "dy": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 4, "dy": 4, "target": "mask"})).unwrap();
         let before = state(&s);
         assert_eq!(before.3, Some((4, 4)));
         let error = s.execute(id, json!({})).unwrap_err().to_string();
@@ -45,8 +47,10 @@ fn a_refused_copy_or_cut_leaves_a_floating_selection_of_transparent_pixels_float
 fn a_call_naming_the_pixels_target_refuses_before_the_piece_drops() {
     for (id, name) in [("edit.copy", "Copy"), ("edit.cut", "Cut")] {
         let mut s = session();
+        // Transparent pixels cannot float (#27188); the mask over them can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 0, "y": 16, "width": 8, "height": 8})).unwrap();
-        s.execute("select.float", json!({"dx": 4, "dy": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 4, "dy": 4, "target": "mask"})).unwrap();
         let before = state(&s);
         let error = s.execute(id, json!({"target": "pixels"})).unwrap_err().to_string();
         assert!(error.contains(name) && error.contains("empty"), "{id}: {error}");

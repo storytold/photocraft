@@ -30,8 +30,10 @@ fn name_of(s: &Session, id: u64) -> String {
 #[test]
 fn an_empty_or_used_name_is_refused_and_nothing_changes() {
     let (mut s, ids) = session("type.characterStyle", &["Strong", "Other"]);
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let before = state(&s);
     for (name, says) in [("", "empty"), ("   ", "empty"), ("Other", "Other"), (" Other ", "Other")] {
         for (command, params) in [
