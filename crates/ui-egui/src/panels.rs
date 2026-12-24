@@ -237,6 +237,9 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod history_menu_snapshot_tests;
+
+#[cfg(test)]
 mod layers_empty_group_drop_tests;
 #[cfg(test)]
 mod layers_replace_mask_tests;

@@ -14,8 +14,7 @@ pub const ITEMS: &[Option<&str>] = &[
     Some("history.stepForward"),
     Some("history.stepBackward"),
     None,
-    // Takes a Full Document snapshot at once; switches to the New Snapshot dialog when that
-    // lands (#3567).
+    // Opens the New Snapshot dialog whatever Show New Snapshot Dialog by Default says (#3567).
     Some("history.newSnapshot"),
     Some("history.deleteState"),
     Some("history.clear"),
@@ -71,9 +70,10 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
-/// Runs the item `command` and reports whether it is one of this menu's. History Options… opens its
-/// dialog, as the menu bar's command does. Step Backward/Forward over a Pen path step it as Edit ›
-/// Undo/Redo do (`vector_ui::pen_history_step`).
+/// Runs the item `command` and reports whether it is one of this menu's. New Snapshot opens its dialog
+/// at once, whatever Show New Snapshot Dialog by Default says (the camera button only does so on ⌥-click
+/// or with that option on). History Options… opens its dialog, as the menu bar's command does.
+/// Step Backward/Forward over a Pen path step it as Edit › Undo/Redo do (`vector_ui::pen_history_step`).
 // PLAN: the sheet's `run_fired(app, cmd)` has no context, but the registry's `PanelEntry::run` and
 // `CommandSource::run` (pn.PC1, cx.P1) take one, so this follows pn.PC12 and ignores it.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
@@ -83,6 +83,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     // New Document is the footer button's action: both choose the state in the picker (outside a recording).
     if command.id == "history.newDocument" {
         crate::panels::history::apply(app, craft::ui::patterns::panels::HistoryEvent::NewDocument);
+        return true;
+    }
+    // New Snapshot… asks for its name and source; the dialog stays shut while a Free Transform is open
+    // (`snapshot_dialog::open`, #6087), and the menu item is greyed out then anyway.
+    if command.id == "history.newSnapshot" {
+        crate::snapshot_dialog::open(app);
         return true;
     }
     let snapshot = crate::panels::selected_snapshot(app);
