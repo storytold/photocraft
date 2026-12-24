@@ -1463,6 +1463,11 @@ pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &P
     entries
 }
 
+/// Says why a pick in the tool preset picker's row menu did nothing: the presets changed after the menu opened.
+pub(crate) fn report_stale_tool_preset(app: &mut PhotocraftApp) {
+    crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again."));
+}
+
 /// Runs the row `command` of the tool preset picker's row menu for the preset `name` (#19787). The right-click applied
 /// and selected that preset, so New, Rename and Delete take the Tool Presets panel menu's paths (its dialogs and
 /// confirmation), and Convert to Brush Preset the panel row menu's.
@@ -1470,6 +1475,7 @@ pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Co
     // The picker sends the browser row key, including its occurrence for duplicate names.
     // Bind menu actions to that row even if the selection event arrived on another frame.
     if tool_presets::row_index(app, name).is_none() {
+        report_stale_tool_preset(app);
         return;
     }
     tool_presets::remember_selection(app, name);
@@ -1542,7 +1548,7 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
                 } else {
                     crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", &display), ("tool", tl!(tool.label()))])
                 }),
-                None if name.is_empty() => row.accessible_name(tool.clone()),
+                None if display.is_empty() => row.accessible_name(tool.clone()),
                 None => row,
             }
             .tooltip(display)

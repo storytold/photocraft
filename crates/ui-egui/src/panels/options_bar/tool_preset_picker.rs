@@ -40,7 +40,8 @@ use craft::ui::runtime::overlay::CloseReason;
 
 use crate::PhotocraftApp;
 use crate::panels::preset_browser::{
-    PresetKey, ToolPresetsCommand, tool_preset_picker_row_items, tool_preset_picker_row_run, tool_preset_rows, tool_presets_menu_entries, tool_presets_run,
+    PresetKey, ToolPresetsCommand, report_stale_tool_preset, tool_preset_picker_row_items, tool_preset_picker_row_run, tool_preset_rows,
+    tool_presets_menu_entries, tool_presets_run,
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
@@ -530,6 +531,8 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         PickerEvent::RowMenu(name, command, revision) => {
             if revision == tool_presets::revision(app) {
                 tool_preset_picker_row_run(app, ctx, &name, &command);
+            } else {
+                report_stale_tool_preset(app);
             }
         }
         PickerEvent::Size(size) => app.ui.tool_preset_picker_size = Some(size),
@@ -567,6 +570,7 @@ mod tests {
         let command = CommandRef::from(ToolPresetsCommand::Delete).id.to_string();
         apply(&mut app, &ctx, PickerEvent::RowMenu(key, command.clone(), revision));
         assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"));
+        assert!(app.ui.status_error, "the dropped pick is reported");
         let revision = tool_presets::revision(&app);
         apply(&mut app, &ctx, PickerEvent::RowMenu("Ink".into(), command, revision));
         assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Ink"));

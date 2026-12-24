@@ -290,9 +290,9 @@ fn requested_index(presets: &[ToolPreset], name: &str, p: &Value, cmd: &str) -> 
 
 /// Replace installs the set. Append inserts each row at the end or in tool order when sorting is on.
 /// Every preset keeps its name, also one the list already has: a row is addressed by its name and occurrence
-/// (see [`preset_index`]). `sort_replace` is off for the print-size set, whose Replace keeps its own order.
+/// (see [`preset_index`]).
 /// A list that would pass `MAX_PRESETS` is refused and nothing changes.
-fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, sort_replace: bool) -> Result<usize> {
+fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Result<usize> {
     let added = set.len();
     let before = if mode == Mode::Replace { 0 } else { s.presets().tool_presets.len() };
     if before + added > MAX_PRESETS {
@@ -302,7 +302,7 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, sort_re
     let presets = match mode {
         Mode::Replace => {
             let mut presets = set;
-            if sorted && sort_replace {
+            if sorted {
                 sort(&mut presets);
             }
             presets
@@ -327,14 +327,13 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, sort_re
 /// row in its order (see [`take_in`]).
 fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.loadSet";
-    let set_id = req_str(p, "set", CMD)?;
-    let set = match set_id {
+    let set = match req_str(p, "set", CMD)? {
         PRINT_SIZE_SET => print_size_set(),
         TYPE_SET => type_set(),
         other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\", \"{TYPE_SET}\")"))),
     };
     let mode = mode_param(p, CMD, None)?;
-    let added = take_in(s, set, mode, CMD, set_id != PRINT_SIZE_SET)?;
+    let added = take_in(s, set, mode, CMD)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -369,7 +368,6 @@ pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
 /// can't make the list unbounded). What the file leaves out stays. A sorted list the file left out (the built-in set,
 /// in its own order) comes back sorted.
 pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorted: Option<bool>, sets: Option<Vec<String>>) {
-    let has_presets = presets.is_some();
     if let Some(presets) = presets {
         st.tool_presets = load(presets);
     }
@@ -382,10 +380,7 @@ pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorte
         sets.drain(..over);
         st.tool_preset_sets = sets;
     }
-    // Keep the authored Print Size replacement in its original order. Other saved lists
-    // retain the established behavior of sorting on restore when Sort by Tool is on.
-    let authored_print_size = has_presets && st.tool_presets == print_size_set();
-    if st.tool_presets_sorted && !authored_print_size {
+    if st.tool_presets_sorted {
         sort(&mut st.tool_presets);
     }
 }
@@ -460,19 +455,23 @@ fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set.push(preset);
     }
-    let added = take_in(s, set, mode, CMD, true)?;
+    let added = take_in(s, set, mode, CMD)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let filter = str_param(p, "tool").map(norm);
-    let items: Vec<Value> = s
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
-        .map(|t| json!({"name": t.name, "tool": t.tool}))
-        .collect();
+    // Counted over the whole list, as [`preset_index`] counts, also when `tool` leaves rows out.
+    let mut seen = HashMap::<&str, usize>::new();
+    let mut items = Vec::new();
+    for t in &s.presets().tool_presets {
+        let count = seen.entry(&t.name).or_default();
+        let occurrence = *count;
+        *count += 1;
+        if filter.as_ref().is_none_or(|f| norm(&t.tool) == *f) {
+            items.push(json!({"name": t.name, "tool": t.tool, "occurrence": occurrence}));
+        }
+    }
     let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
     Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
 }
@@ -934,7 +933,7 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.reset";
     let mode = mode_param(p, CMD, Some(Mode::Replace))?;
-    let added = take_in(s, builtin(), mode, CMD, true)?;
+    let added = take_in(s, builtin(), mode, CMD)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -963,7 +962,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
             enabled: always,
             run: list,
             journal: false,

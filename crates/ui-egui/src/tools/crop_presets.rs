@@ -200,7 +200,7 @@ impl StackDialog for DeleteCropPreset {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({"selected": self.selected.items}))
+        Some(json!({"selected": self.selected.items, "presets": self.names}))
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -210,7 +210,7 @@ impl StackDialog for DeleteCropPreset {
         let picked: Vec<String> = value
             .as_array()
             .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect())
-            .ok_or_else(|| format!("field `selected` takes a list of preset names, got {value}"))?;
+            .ok_or_else(|| format!("field `selected` takes a list of the row keys in `presets`, got {value}"))?;
         // Names that are no saved preset are dropped, as the list could not select them.
         let items: Vec<String> = self.names.iter().filter(|n| picked.contains(n)).cloned().collect();
         self.selected = Selection::new(items, None, None);
@@ -375,12 +375,13 @@ mod tests {
             tool: "crop".into(),
             options: json!({"toolOptions": {"crop_ratio": ratio}}),
         });
-        for (picked, left) in [(vec![1], vec![0, 2]), (vec![0, 1], vec![2]), (vec![0], vec![1, 2])] {
+        for (picked, left) in [(vec![1_usize], vec![0, 2]), (vec![0, 1], vec![2]), (vec![0], vec![1, 2])] {
             let mut app = app_over(&files);
             let ctx = app.ctx().clone();
             app.session.presets_mut().tool_presets = two.to_vec();
-            let keys: Vec<String> = picked.iter().map(|&n| tool_presets::row_key("Poster", n)).collect();
             let id = open_delete(&mut app).unwrap();
+            let fields = app.framework.dialogs.get::<DeleteCropPreset>().unwrap().json_fields().unwrap();
+            let keys: Vec<Value> = picked.iter().map(|&n| fields["presets"][n].clone()).collect();
             set(&mut app, &ctx, id, "selected", json!(keys)).unwrap();
             confirm(&mut app, &ctx, id).unwrap();
             let expected: Vec<ToolPreset> = left.iter().map(|&n| two[n].clone()).collect();

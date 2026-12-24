@@ -113,3 +113,38 @@ fn a_new_preset_still_gets_a_numbered_name() {
     let r = s.execute("tool.presets.new", json!({"name": "Ink", "tool": "brush", "options": {}})).unwrap();
     assert_eq!(r["name"], "Ink 2");
 }
+
+#[test]
+fn the_list_gives_the_occurrence_that_addresses_each_row_also_when_filtered() {
+    let mut s = crate::session();
+    let crop = ToolPreset { name: "Ink".into(), tool: "crop".into(), options: json!({}) };
+    s.presets_mut().tool_presets = vec![ink(20.0), crop, ink(80.0)];
+    for (tool, rows) in [("crop", 1), ("brush", 2)] {
+        let listed = s.execute("tool.presets.list", json!({"tool": tool})).unwrap()["presets"].as_array().unwrap().clone();
+        assert_eq!(listed.len(), rows);
+        for row in listed {
+            let picked = s.execute("tool.presets.select", json!({"preset": row["name"], "occurrence": row["occurrence"]})).unwrap();
+            assert_eq!(picked["tool"], tool, "{row}");
+        }
+    }
+}
+
+#[test]
+fn export_and_import_keep_same_named_presets() {
+    let id = "edit.presets.exportImportPresets";
+    let crop = ToolPreset { name: "Ink".into(), tool: "crop".into(), options: json!({}) };
+    let source_rows = vec![ink(20.0), crop.clone(), ink(80.0)];
+    let mut source = crate::session();
+    source.presets_mut().tool_presets = source_rows.clone();
+    let data = source.execute(id, json!({"action": "export", "kinds": ["tools"]})).unwrap()["data"].clone();
+    let cases = [(vec![], source_rows.clone()), (vec![ink(5.0)], source_rows.clone()), (vec![crop.clone(), ink(5.0)], vec![crop, ink(20.0), ink(80.0)])];
+    for (before, after) in cases {
+        let mut s = crate::session();
+        s.presets_mut().tool_presets = before;
+        // Importing the same file again replaces its own rows.
+        for _ in 0..2 {
+            s.execute(id, json!({"action": "import", "kinds": ["tools"], "data": data})).unwrap();
+            assert_eq!(rows(&s), after);
+        }
+    }
+}
