@@ -494,7 +494,19 @@ pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<
     load_manifest(src, opts, &m)
 }
 
+/// [`load`], leaving unreadable tiles blank and saying where (see [`crate::load_from_bytes_salvaging`]).
+pub(crate) fn load_salvaging(src: &dyn ByteSource, opts: &LoadOptions) -> Result<(Document, Vec<crate::Damage>)> {
+    let m = read_manifest(src, opts)?;
+    let mut salvage = convert::Salvage::default();
+    let (doc, _) = load_manifest_with(src, opts, &m, Some(&mut salvage))?;
+    Ok((doc, salvage.damage))
+}
+
 pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
+    load_manifest_with(src, opts, m, None)
+}
+
+fn load_manifest_with(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest, salvage: Option<&mut convert::Salvage>) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
     let mut loader = Loader {
@@ -504,6 +516,7 @@ pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manife
         contents_id_map: HashMap::new(),
         legacy_linked_contents: HashMap::new(),
         tiles: HashMap::new(),
+        salvage,
     };
     let document = loader.document(&m.document)?;
     Ok((document, fetch.total))
