@@ -420,6 +420,8 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod add_noise_lab_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
