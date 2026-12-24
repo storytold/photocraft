@@ -217,11 +217,14 @@ fn session_in(mode: &str) -> Session {
     s
 }
 
-/// A one-ink Multichannel document keeps the legacy Composite target, which reaches the paint guard.
+/// A one-ink Multichannel document as opened from a file: its target is still the composite, which reaches the paint
+/// guard, until a channel is picked.
 fn single_ink_session() -> Session {
-    let mut s = session_in("grayscale");
+    let s = session_in("grayscale");
     assert_eq!(tones(&s, 20, 20).len(), 1, "Grayscale converts to one ink");
-    s.execute("channel.target.composite", json!({})).unwrap();
+    let opened = s.active().unwrap().doc.clone();
+    let mut s = crate::session();
+    s.add_document(photocraft_doc::Document::clone(&opened), None);
     let view = &s.active().unwrap().channel_view;
     assert_eq!(view.target, ChannelTarget::Composite);
     assert!(!view.all_inks);
