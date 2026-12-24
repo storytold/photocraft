@@ -6,11 +6,9 @@ use std::borrow::Cow;
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
-use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::list::ListRow;
-use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
@@ -68,7 +66,7 @@ impl Page {
                 StyleAttribute::UprightRoman,
             ],
             Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
-            Page::OpenType => &[],
+            Page::OpenType => &[StyleAttribute::OpenType],
         }
     }
 }
@@ -248,9 +246,6 @@ impl StackDialog for CharacterStyleOptions {
                             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                                 edits.extend(edit_of(&entry, false, after));
                             }
-                        }
-                        if shown_page.rows().is_empty() {
-                            Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
                         }
                     },
                 );

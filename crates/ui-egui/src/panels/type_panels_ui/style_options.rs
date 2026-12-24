@@ -8,7 +8,8 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, FontFeature, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::feature_on;
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -277,6 +278,45 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
     })
 }
 
+/// The tags of the OpenType page's boxes.
+const OPENTYPE_BOXES: [&str; 10] = ["liga", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
+
+/// The `features` list of a style's own attributes.
+fn stored_features(attrs: &Value) -> Vec<FontFeature> {
+    attrs.get("features").and_then(|list| serde_json::from_value(list.clone()).ok()).unwrap_or_default()
+}
+
+/// The OpenType boxes that are ticked for a style with the attributes `attrs`. A feature the style does not set is
+/// off, Standard Ligatures too, although text has them by default.
+fn ticked_features(attrs: &Value) -> Vec<&'static str> {
+    let on = |key: &str| attrs.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let own = CharStyle {
+        ligatures: on("ligatures"),
+        discretionary_ligatures: on("discretionary_ligatures"),
+        features: stored_features(attrs),
+        ..CharStyle::default()
+    };
+    OPENTYPE_BOXES.into_iter().filter(|tag| feature_on(&own, tag)).collect()
+}
+
+/// The attributes that switch the OpenType feature `tag` in a style with the attributes `attrs`. The command replaces
+/// `features` as a whole, so the list keeps its other entries; off is stored as 0. The first entry of a tag is the
+/// switch ([`feature_on`]).
+fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
+    match tag {
+        "liga" => json!({ "ligatures": on }),
+        "dlig" => json!({ "discretionary_ligatures": on }),
+        _ => {
+            let mut features = stored_features(attrs);
+            match features.iter_mut().find(|feature| feature.tag == tag) {
+                Some(feature) => feature.value = u16::from(on),
+                None => features.push(FontFeature { tag: tag.to_owned(), value: u16::from(on) }),
+            }
+            json!({ "features": features })
+        }
+    }
+}
+
 /// Where the engine keeps the inherited value of `attribute` in a style list entry.
 fn resolved(style: &Value, paragraph: bool, attribute: StyleAttribute) -> &Value {
     if is_paragraph_attribute(attribute) {
@@ -316,6 +356,10 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 json!({ "clear": clear })
             }))
         }
+        StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) => {
+            let own = if paragraph { &style["characterAttrs"] } else { &style["attrs"] };
+            Some(Edit::Set(json!({ "attrs": feature_attrs(own, tag, *on) })))
+        }
         // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so an old
         // number goes.
         StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
@@ -349,6 +393,9 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
     // The check is off until the style sets the alignment, although its text stands upright by default.
     if !values.includes(StyleAttribute::UprightRoman) {
         values.character.upright_roman = Some(false);
+    }
+    if rows.contains(&StyleAttribute::OpenType) {
+        values.character.opentype = ticked_features(char_attrs);
     }
     (values, char_style)
 }
