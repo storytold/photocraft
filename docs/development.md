@@ -192,7 +192,7 @@ git -C ../craft-i18n checkout "$(tr -d '[:space:]' < craft-i18n.rev)"
 CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 ```
 
-- Use an absolute path: `crates/ui-egui/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-egui/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
+- Use an absolute path: `crates/ui-base/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-base/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
 - The web build embeds the same catalogs, raw: they ship inside the gzipped wasm parts (`packaging/web/package.sh`), so only the download grows with them.
 - Tests that need a translation skip with a note when `CRAFT_I18N` is empty; CI builds with it, so they run there.
 - A PR here adds English only; translations are added in craft-i18n and reach PhotoCraft when `craft-i18n.rev` moves (a test keeps both flatpak manifests on the same commit). `cargo xtask i18n-report` lists what each language lacks.
@@ -483,12 +483,12 @@ intents, black point compensation). It ships CC0 built-in profiles, including a 
 
 ## Menu parity
 
-`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-egui/src/menu_catalog.rs`) with
+`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-base/src/menu_catalog.rs`) with
 the live command registry (`menus::is_live`) and rewrites [`docs/parity-checklist.md`](parity-checklist.md). The test
 `parity::tests::parity_does_not_regress` fails if the live count drops below `parity::FLOOR`.
 
 `cargo xtask i18n-report` prints the UI translation coverage for each language in the
-`crates/ui-egui/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
+`crates/ui-base/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
 `CRAFT_I18N_DIR` names (the one the build embeds; without it the report says it was skipped). Its
 English-key set is derived from UI `tl!` literals and `trn` forms, the menu catalog and UI command
 table, and menu command labels in the engine source; each key is looked up as the app does (the

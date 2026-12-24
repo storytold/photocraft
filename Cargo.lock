@@ -7505,6 +7505,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-ui-base"
+version = "0.24.6"
+dependencies = [
+ "craft",
+ "craft-i18n",
+ "egui",
+ "log",
+]
+
+[[package]]
 name = "photocraft-ui-egui"
 version = "0.24.6"
 dependencies = [
@@ -7540,6 +7550,7 @@ dependencies = [
  "photocraft-raw",
  "photocraft-testkit",
  "photocraft-text",
+ "photocraft-ui-base",
  "photocraft-vector",
  "rayon",
  "robius-share",

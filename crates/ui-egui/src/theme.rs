@@ -962,6 +962,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     install_font_stack(ctx, &fonts);
 }
 
+/// Apply a committed language to this context. Font caches are rebuilt only on a language
+/// change, so Han glyphs follow the selected script even when the previous font covered them.
+pub(crate) fn sync_language(ctx: &egui::Context, language: &str) {
+    if crate::i18n::set_context_language(ctx, language) {
+        install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
 /// PhotoCraft's faces as the craft framework's font stack: Inter for the interface with its
 /// `medium` and `semibold` families, JetBrains Mono for numbers. The framework puts egui's default
 /// faces after them, for symbols Inter lacks, and orders the craft-fonts faces this build embeds

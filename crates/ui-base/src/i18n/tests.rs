@@ -462,14 +462,6 @@ fn bundled_catalogs_are_consistent() {
     if !problems.is_empty() {
         println!("{} catalog rows are skipped (they show in English):\n{problems:#?}", problems.len());
     }
-    for (code, _, app) in CRAFT_I18N {
-        for line in app.lines().filter(|l| l.starts_with("@id\t")) {
-            let id = line.split('\t').nth(1).unwrap_or_default();
-            if id != "language.name" && !(crate::menus::is_live(id) || crate::menu_catalog::CATALOG.iter().any(|m| m.3 == id)) {
-                println!("{code}: @id row for a command PhotoCraft doesn't have: {id:?}");
-            }
-        }
-    }
 }
 
 #[test]

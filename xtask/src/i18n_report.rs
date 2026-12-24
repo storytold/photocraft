@@ -21,7 +21,7 @@ struct Language {
 /// on a missing translation: that string shows in English, and translators fill it in craft-i18n.
 /// Without `CRAFT_I18N_DIR` it says so and passes.
 pub fn run(root: &Path) -> Result<(), String> {
-    let registry_path = root.join("crates/ui-egui/src/i18n.rs");
+    let registry_path = root.join("crates/ui-base/src/i18n.rs");
     let registry = fs::read_to_string(&registry_path).map_err(|e| format!("{}: {e}", registry_path.display()))?;
     let languages = registered_languages(&registry)?;
     let Some(dir) = std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) else {
@@ -96,7 +96,8 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn source_keys(root: &Path) -> Result<BTreeSet<Key>, String> {
-    let ui_sources = source_files(&root.join("crates/ui-egui/src"))?;
+    let mut ui_sources = source_files(&root.join("crates/ui-egui/src"))?;
+    ui_sources.extend(source_files(&root.join("crates/ui-base/src"))?);
     let mut engine_sources = Vec::new();
     for dir in engine_source_dirs(root)? {
         engine_sources.extend(source_files(&dir)?);
@@ -104,7 +105,7 @@ fn source_keys(root: &Path) -> Result<BTreeSet<Key>, String> {
     let mut keys = tl_keys(&ui_sources);
     keys.extend(plural_keys(&ui_sources));
 
-    let catalog_path = root.join("crates/ui-egui/src/menu_catalog.rs");
+    let catalog_path = root.join("crates/ui-base/src/menu_catalog.rs");
     let catalog = fs::read_to_string(&catalog_path).map_err(|e| format!("{}: {e}", catalog_path.display()))?;
     keys.extend(menu_catalog_keys(&catalog));
 
@@ -239,7 +240,7 @@ fn source_files(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
 fn tl_keys(sources: &[(PathBuf, String)]) -> BTreeSet<Key> {
     let mut keys = BTreeSet::new();
     for (path, source) in sources {
-        if path.ends_with("ui-egui/src/i18n.rs") {
+        if path.ends_with("ui-base/src/i18n.rs") {
             continue;
         }
         let code = without_test_modules(source);
@@ -269,7 +270,7 @@ fn tl_keys(sources: &[(PathBuf, String)]) -> BTreeSet<Key> {
 fn plural_keys(sources: &[(PathBuf, String)]) -> BTreeSet<Key> {
     let mut keys = BTreeSet::new();
     for (path, source) in sources {
-        if path.ends_with("ui-egui/src/i18n.rs") {
+        if path.ends_with("ui-base/src/i18n.rs") {
             continue;
         }
         let code = without_test_modules(source);

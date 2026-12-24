@@ -2,6 +2,9 @@
 //! menu tree, in order, with separators ("---"). Items whose id matches an engine or UI command are
 //! live; others render disabled until implemented. Generated from the recorded menu structure.
 
+pub const SET_SCALE: &str = "image.analysis.setMeasurementScale";
+pub const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+
 /// (menu path, label or "---", default shortcut, command id)
 pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "New…", Some("Cmd+N"), "file.new"),
@@ -249,8 +252,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image"], "---", None, "---"),
     (&["Image"], "Trap…", None, "image.trap"),
     (&["Image"], "---", None, "---"),
-    (&["Image", "Analysis", "Set Measurement Scale"], "Default", None, crate::analysis::DEFAULT_SCALE),
-    (&["Image", "Analysis", "Set Measurement Scale"], "Custom…", None, crate::analysis::SET_SCALE),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Default", None, DEFAULT_SCALE),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Custom…", None, SET_SCALE),
     (&["Image", "Analysis", "Select Data Points"], "Custom…", None, "image.analysis.selectDataPoints"),
     (&["Image", "Analysis"], "Record Measurements", None, "image.analysis.recordMeasurements"),
     (&["Image", "Analysis"], "---", None, "---"),
@@ -892,23 +895,3 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];
-
-#[cfg(test)]
-#[path = "stack_mode_none_position_tests.rs"]
-mod stack_mode_none_position_tests;
-
-#[cfg(test)]
-#[path = "menus/type_menu_groups_tests.rs"]
-mod type_menu_groups_tests;
-
-#[cfg(test)]
-#[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
-mod convert_to_frame_entry_tests;
-
-#[cfg(test)]
-#[path = "menu_catalog/customize_save_formats_position_tests.rs"]
-mod customize_save_formats_position_tests;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "edit_menu_search_entry_tests.rs"]
-mod edit_menu_search_entry_tests;

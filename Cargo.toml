@@ -45,6 +45,7 @@ photocraft-engine = { path = "crates/engine" }
 photocraft-engine-core = { path = "crates/engine-core" }
 photocraft-engine-paint = { path = "crates/engine-paint" }
 photocraft-engine-vector = { path = "crates/engine-vector" }
+photocraft-ui-base = { path = "crates/ui-base" }
 photocraft-ui-egui = { path = "crates/ui-egui" }
 photocraft-testkit = { path = "crates/testkit" }
 # Pen tablet input on every desktop (craft-libs `craft-tablet`; its `unsafe` platform calls live in craft-appkit,
@@ -83,7 +84,7 @@ craft-crs = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47a
 craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 craft-develop-model = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 # Interface translations: lookup, fallback, CLDR plurals and language names over the craft-i18n
-# catalogs that `crates/ui-egui/build.rs` embeds from `CRAFT_I18N_DIR` (storytold/craft-i18n, at
+# catalogs that `crates/ui-base/build.rs` embeds from `CRAFT_I18N_DIR` (storytold/craft-i18n, at
 # the commit in `craft-i18n.rev`). Already in the tree through craft.
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
@@ -188,6 +189,8 @@ debug = "line-tables-only"
 # Measured on CI: Windows build 18.9 -> 15.4 min, test run 10.0 -> 10.5. `cargo run` and
 # `cargo build` use the dev profile and are unaffected.
 [profile.test.package.photocraft-ui-egui]
+opt-level = 0
+[profile.test.package.photocraft-ui-base]
 opt-level = 0
 
 # Test builds compile the engine without optimization. Every test job compiles it, and at 0 its

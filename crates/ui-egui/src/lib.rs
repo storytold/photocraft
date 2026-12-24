@@ -18,12 +18,10 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::PHOTOCRAFT
 };
 
-/// Translate a string literal into the current UI language: `tl!("Image Size…")`.
-macro_rules! tl {
-    ($s:expr) => {
-        $crate::i18n::t($s)
-    };
-}
+/// `tl!("Image Size…")`: a string literal in the current UI language.
+#[macro_use(tl)]
+extern crate photocraft_ui_base;
+
 mod agent_panel;
 pub(crate) mod automation_preview;
 mod brush_mode_menu;
@@ -49,7 +47,13 @@ mod gpu_tests {
 }
 mod history_keys;
 pub mod home_recent_ui;
-pub mod i18n;
+/// The interface translations (`photocraft-ui-base`).
+pub mod i18n {
+    pub use photocraft_ui_base::i18n::*;
+
+    #[cfg(test)]
+    mod live_tests;
+}
 mod icon_data;
 pub mod icons;
 mod import_data_set_dialog;
@@ -58,7 +62,30 @@ pub(crate) mod last_brush;
 pub mod levels_clipping;
 pub mod links;
 pub mod memory_warning;
-pub mod menu_catalog;
+/// The menu tree (`photocraft-ui-base`), with the tests that need the live menus.
+pub mod menu_catalog {
+    pub use photocraft_ui_base::menu_catalog::*;
+
+    #[cfg(test)]
+    #[path = "../stack_mode_none_position_tests.rs"]
+    mod stack_mode_none_position_tests;
+
+    #[cfg(test)]
+    #[path = "../menus/type_menu_groups_tests.rs"]
+    mod type_menu_groups_tests;
+
+    #[cfg(test)]
+    #[path = "convert_to_frame_entry_tests.rs"]
+    mod convert_to_frame_entry_tests;
+
+    #[cfg(test)]
+    #[path = "customize_save_formats_position_tests.rs"]
+    mod customize_save_formats_position_tests;
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[path = "../edit_menu_search_entry_tests.rs"]
+    mod edit_menu_search_entry_tests;
+}
 pub mod menus;
 mod modifier_keys;
 pub mod monitor_status;

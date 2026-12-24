@@ -67,9 +67,9 @@ PhotoCraft is a native image editor in Rust (egui/eframe on wgpu; the web build 
 
 Layout, by layer (`cargo xtask layers` checks it; register new crates in `xtask/src/layers.rs`):
 
-- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-egui automation`: L6, the egui shell and MCP server. `testkit` and `oil-round-proof` are test helpers.
+- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-base ui-egui automation`: L6, the translations and menu tree, the egui shell and the MCP server. `testkit` and `oil-round-proof` are test helpers.
 - `apps/photocraft` (desktop), `apps/photocraft-cli` (headless CLI, MCP), `apps/photocraft-web`, `xtask/`.
-- Every action is an engine command; ids match `crates/ui-egui/src/menu_catalog.rs`, which makes the menu item live. Panels dispatch command ids.
+- Every action is an engine command; ids match `crates/ui-base/src/menu_catalog.rs`, which makes the menu item live. Panels dispatch command ids.
 
 Checks for the crates you changed:
 

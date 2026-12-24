@@ -18,7 +18,9 @@ chrono = { workspace = true, features = ["clock"] }
 craft-print = { workspace = true }
 craft-xml = { workspace = true }
 craft = { workspace = true, features = ["agent", "ui", "layers", "color-ui", "draw", "imaging", "window", "keymap", "automation", "theme-store", "print", "menu", "timeline", "text", "text-font-picker", "font-catalog", "font-manager", "quit", "cms", "tracked-serde"] }
-# Interface translations over the embedded craft-i18n catalogs (`build.rs`, `src/i18n.rs`).
+# The interface translations and the menu tree (photocraft#15701).
+photocraft-ui-base = { workspace = true }
+# Digits and path direction in translated text.
 craft-i18n = { workspace = true }
 # Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move); played by the desktop app.
 craft-haptics = { workspace = true }
@@ -87,6 +89,8 @@ core-graphics = "=0.23.2"
 x11rb = { version = "=0.13.2", features = ["randr"] }
 
 [dev-dependencies]
+# Fixture catalogs, and a system language that does not depend on the computer.
+photocraft-ui-base = { workspace = true, features = ["testing"] }
 photocraft-io = { workspace = true, features = ["testgen"] }
 # egui's own default fonts in tests, so contexts made with `Context::default()` (no
 # install_fonts) can lay out text.
