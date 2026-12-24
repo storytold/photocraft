@@ -2,12 +2,14 @@
 //! picture fills the canvas, a smaller one lies fully inside it. Floating windows, panes, the full-screen modes and
 //! Overscroll off keep their views.
 
+use craft::automation::actions::ActionStep;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use egui::accesskit::Role;
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::actions_cmds::{Action as RecordedAction, ActionsExt};
 use serde_json::json;
 
 use crate::canvas::document_display::active_view;
@@ -99,6 +101,22 @@ fn every_command_that_activates_a_tab_limits_its_view() {
         near(picture(shown).left(), shown.rect.left());
         near(picture(shown).top(), shown.rect.top());
     }
+}
+
+#[test]
+fn an_action_step_that_activates_a_tab_limits_its_view() {
+    let mut h = harness();
+    set_view(&mut h, 1, [0.0, 0.0], 2.0, 0.0);
+    let app = h.state_mut();
+    let step = ActionStep::new("document.activate", json!({"document": 1}));
+    app.session.actions_mut().list.push(RecordedAction::new("Switch", vec![step])).unwrap();
+    let played = app.run("actions.play", json!({"action": "Switch"})).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(1));
+    let shown = active_view(h.state()).unwrap();
+    near(picture(shown).left(), shown.rect.left());
+    near(picture(shown).top(), shown.rect.top());
 }
 
 /// An action can open a document and go back to a tab before the new one is drawn.
