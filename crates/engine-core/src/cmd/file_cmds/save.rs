@@ -296,6 +296,18 @@ pub struct PdfParams {
 }
 
 impl PdfParams {
+    /// Whether a save that names no file, so writes the document's own file `path`, can take these
+    /// choices. A print standard asked for there must not end as a file of another format.
+    pub fn check_own_file(&self, path: &str) -> std::result::Result<(), String> {
+        match self.standard {
+            Some(standard) if photocraft_io::extension(path) != "pdf" => Err(format!(
+                "{} was asked for, but the document's own file `{path}` is not a PDF; nothing was written. Pass the `path` of a PDF",
+                standard.name()
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// A plain PDF, chosen rather than left unset.
     pub const PLAIN: PdfParams = PdfParams { standard: None, profile: None, bleed_mm: 0.0, convert: true };
 

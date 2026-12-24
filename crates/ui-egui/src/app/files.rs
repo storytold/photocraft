@@ -412,6 +412,9 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        if let Some(pdf) = &choices.pdf {
+            pdf.check_own_file(&path)?;
+        }
         let r = self.write_save(path, None, &choices)?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
@@ -1045,6 +1048,7 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
+        let own_file = path.is_none();
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
@@ -1067,6 +1071,9 @@ impl PhotocraftApp {
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
+        if own_file && let Some(pdf) = &choices.pdf {
+            pdf.check_own_file(&target).map_err(invalid)?;
+        }
         let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
         let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
         if let Some(quality) = quality_percent {

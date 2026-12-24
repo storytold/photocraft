@@ -168,7 +168,7 @@ impl Headless {
         }
     }
 
-    fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
+    pub(crate) fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
         use photocraft_engine::error::AutomationErrorCode;
         let missing = |message| AutomationError::Engine(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::NoDocument, message });
         match index {

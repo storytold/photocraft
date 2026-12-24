@@ -360,6 +360,22 @@ fn a_control_client_does_not_open_the_dialog() {
     assert!(e.contains("app.save") && h.state().parked_save.is_none(), "{e}");
 }
 
+/// A recorded File › Save writes the file of the document it is played on: a print standard in it is
+/// refused for a PSD, not dropped, as it is for a control client's save without a path.
+#[test]
+fn a_print_standard_is_not_dropped_for_the_documents_own_psd() {
+    let (mut h, writes) = pdf_app("unused.pdf");
+    let app = h.state_mut();
+    app.session.active_mut().unwrap().path = Some("own.psd".into());
+    let step = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk"});
+    let played = app.replay_save("file.save", &step).unwrap_err();
+    let asked = app.save_automation_with(None, FormatChoices::from_params(&step, "app.save").unwrap()).unwrap_err();
+    assert!(played.contains("PDF/X-4") && asked.contains("PDF/X-4"), "{played} / {asked}");
+    assert!(writes.borrow().is_empty());
+    app.replay_save("file.save", &json!({"pdfStandard": "none"})).unwrap();
+    assert_eq!(writes.borrow().len(), 1, "a step without a standard saves the PSD");
+}
+
 /// The person who picked the file answers the dialog: a control client neither changes nor confirms
 /// it, by request or by injected keys.
 #[test]
