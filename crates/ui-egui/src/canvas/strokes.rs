@@ -376,7 +376,7 @@ impl LiveStroke {
     }
 
     /// The document as the stroke last painted it.
-    pub(super) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
+    pub(crate) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
         &self.paint.shown().doc
     }
 
@@ -554,14 +554,21 @@ pub(super) fn brush_seed(app: &PhotocraftApp, d: &PaintStroke) -> Option<u64> {
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
 pub(super) fn begin_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
-    begin_live_stroke_gated(app, d, None, None)
+    let gate = press_gate(app);
+    begin_live_stroke_gated(app, d, None, gate)
 }
 
-/// [`begin_live_stroke`] under the automation gate when automation drives the stroke: the commit takes the preview's
-/// pixels, so the preview must not read what the commit may not (a Color Settings profile file). `held` is the gate of
-/// the preview this one replaces.
-fn begin_live_stroke_gated(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>, held: Option<AutomationGate>) -> Option<LiveStroke> {
-    let gate = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }).or(held);
+/// The gate of a stroke whose press this pass runs: automation's for an injected press, none for the person's, also
+/// when an injected step shares the pass.
+fn press_gate(app: &PhotocraftApp) -> Option<AutomationGate> {
+    if super::tools::press_is_injected(app.ctx()) { app.services.automation_authorize } else { None }
+}
+
+/// [`begin_live_stroke`] under the stroke's automation gate: the commit takes the preview's pixels, so the preview of a
+/// stroke automation drives must not read what the commit may not (a Color Settings profile file). A preview that
+/// replaces another passes the gate of the one it replaces: who drives the stroke is settled at the press.
+fn begin_live_stroke_gated(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>, gate: Option<AutomationGate>) -> Option<LiveStroke> {
+    let gate = app.session.authorize.or(gate);
     let saved = std::mem::replace(&mut app.session.authorize, gate);
     let live = begin_live_stroke_seeded(app, d, seed);
     app.session.authorize = saved;
@@ -811,7 +818,7 @@ pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintSt
     let refresh_mixer = stroke.tool == Tool::MixerBrush && peak > p[2];
     p[2] = p[2].max(peak);
     if refresh_mixer {
-        let gate = app.live_stroke.as_ref().and_then(|l| l.gate);
+        let gate = app.live_stroke.as_ref().map_or_else(|| press_gate(app), |l| l.gate);
         app.live_stroke = begin_live_stroke_gated(app, stroke, None, gate);
     }
 }
