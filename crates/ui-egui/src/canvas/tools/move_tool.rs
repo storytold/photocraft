@@ -488,6 +488,9 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
     snap_ui::move_snap_targets_from(app, idx, options, false, start).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
 }
 
+/// The way a snap target runs, and the part of an offset that moves a box across it.
+type AcrossAxis = (Axis, fn(kurbo::Vec2) -> f64);
+
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
 fn snap_moving_type(
@@ -545,9 +548,9 @@ fn snap_moving_type(
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
     // What each candidate moves: a target pulls it only where this lies within the target's own length.
     let shapes = [Some(glyphs), box_rect.map(|[x0, y0, x1, y1]| kurbo::Rect::new(x0, y0, x1, y1) + delta), Some(kurbo::Rect::from_points(origin, origin))];
-    let axes: [(Axis, fn(kurbo::Vec2) -> f64); 2] = [(Axis::Y, |d| d.x), (Axis::X, |d| d.y)];
+    let axes: [AcrossAxis; 2] = [(Axis::Y, |d| d.x), (Axis::X, |d| d.y)];
     // An axis's candidate, its correction and whether it is an equal gap alone; `gaps` false leaves those out.
-    let pick = |(along, distance): (Axis, fn(kurbo::Vec2) -> f64), gaps: bool, dropped: [bool; 3]| {
+    let pick = |(along, distance): AcrossAxis, gaps: bool, dropped: [bool; 3]| {
         let mut best: Option<(usize, f64, bool)> = None;
         for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
