@@ -16,8 +16,8 @@ use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TipShape, render_brush_clear_stroke_clipped,
-    render_stroke_clipped,
+    BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TargetColor, TipShape,
+    render_brush_clear_stroke_clipped, render_stroke_clipped,
 };
 // The sampled-tip tile type, which the tests build tips from.
 #[cfg(test)]
@@ -296,38 +296,37 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
-/// The grey level the Pencil writes for `c` onto a mask or channel of an RGB document (#28555): in 8 bit
-/// [`mask_rgb_gray`], in 16 and 32 bit the same weights without the 8-bit rounding (blue 0,0,255 writes 7208
-/// of 65535 and 0.1100) and without a gamma step. Neutral greys stay as they are.
-fn pencil_mask_gray(depth: photocraft_color::SampleType, c: [f32; 4]) -> [f32; 4] {
-    if depth == photocraft_color::SampleType::U8 || (c[0] == c[1] && c[1] == c[2]) {
-        return mask_rgb_gray(c);
+/// The grey level the Pencil writes for `c` onto a 16- or 32-bit mask or channel of an RGB document
+/// (#28555): the weights of [`mask_rgb_gray`] without its 8-bit rounding (blue 0,0,255 writes 7208 of 65535
+/// and 0.1100) and without a gamma step. Neutral greys stay as they are.
+fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
     }
     let g = (0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])).clamp(0.0, 1.0) as f32;
     [g, g, g, c[3]]
 }
 
-/// The colour a Pencil stroke of `p` paints for `c` on an [`is_measured_mask_target`]: its grey level by the
-/// RGB formula ([`pencil_mask_gray`]) in an RGB document and by colour management
-/// ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `c` on other targets, in other modes and in
-/// 32-bit CMYK and Lab, which were not measured.
-fn pencil_color_on_target(s: &Session, p: &Value, c: [f32; 4]) -> [f32; 4] {
+/// The conversion into the grey level a Pencil stroke of `p` paints on an [`is_measured_mask_target`]: by the
+/// RGB formula in an RGB document ([`mask_rgb_gray`] in 8 bit, else [`mask_rgb_gray_deep`]) and by colour
+/// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `None`, the colour stays, on other
+/// targets, in other modes, in 32-bit CMYK and Lab, which were not measured, and when the transform can't be built.
+fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
     use photocraft_color::{ColorMode, SampleType};
-    match s.active() {
-        Some(st) if is_measured_mask_target(s, p) => match st.doc.mode {
-            ColorMode::Rgb => pencil_mask_gray(st.doc.depth, c),
-            ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc, c),
-            ColorMode::Cmyk | ColorMode::Lab if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc, c),
-            _ => c,
-        },
-        _ => c,
+    let st = s.active().filter(|_| is_measured_mask_target(s, p))?;
+    match st.doc.mode {
+        ColorMode::Rgb if st.doc.depth == SampleType::U8 => Some(TargetColor::new(mask_rgb_gray)),
+        ColorMode::Rgb => Some(TargetColor::new(mask_rgb_gray_deep)),
+        ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc),
+        ColorMode::Cmyk | ColorMode::Lab if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc),
+        _ => None,
     }
 }
 
-/// The grey level the Pencil writes for `c` onto a mask or channel of a non-RGB document (#28556), at full
-/// precision: in the document's own gray profile in Grayscale and in the working gray space in CMYK and Lab,
-/// which have none. 32-bit Grayscale stores it linear whatever the profile. A failed conversion keeps the colour.
-fn pencil_managed_mask_gray(s: &Session, doc: &photocraft_doc::Document, c: [f32; 4]) -> [f32; 4] {
+/// The conversion into the grey level the Pencil writes onto a mask or channel of a non-RGB document (#28556),
+/// at full precision: in the document's own gray profile in Grayscale and in the working gray space in CMYK and
+/// Lab, which have none. 32-bit Grayscale stores it linear whatever the profile.
+fn pencil_managed_mask_gray(s: &Session, doc: &photocraft_doc::Document) -> Option<TargetColor> {
     use crate::color_cmds::ColorExt;
     use photocraft_color::{ColorMode, SampleType};
     let dst = if doc.depth == SampleType::F32 {
@@ -337,26 +336,35 @@ fn pencil_managed_mask_gray(s: &Session, doc: &photocraft_doc::Document, c: [f32
     } else {
         s.color().working(ColorMode::Grayscale)
     };
-    rgb_to_gray_profile(s, &dst, c).unwrap_or(c)
+    rgb_to_gray_profile(s, &dst)
 }
 
-/// `c` (straight RGB in the RGB working space) converted to the gray profile `dst` (relative colorimetric,
-/// black point compensation), as equal R, G and B; `None` when the conversion fails.
-fn rgb_to_gray_profile(s: &Session, dst: &std::sync::Arc<craft_cms::Profile>, c: [f32; 4]) -> Option<[f32; 4]> {
+/// The conversion of a straight RGB colour in the RGB working space into the gray profile `dst` (relative
+/// colorimetric, black point compensation), as equal R, G and B; `None` when the transform can't be built. A
+/// colour it fails on stays as it is.
+fn rgb_to_gray_profile(s: &Session, dst: &std::sync::Arc<craft_cms::Profile>) -> Option<TargetColor> {
     use crate::color_cmds::ColorExt;
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let t = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), dst, opts).ok()?;
-    let mut out = [0.0f32; 16];
-    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
-    let g = out[0].is_finite().then(|| out[0].clamp(0.0, 1.0))?;
-    Some([g, g, g, c[3]])
+    Some(TargetColor::new(move |c| {
+        let mut out = [0.0f32; 16];
+        if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+            return c;
+        }
+        let g = out[0].clamp(0.0, 1.0);
+        [g, g, g, c[3]]
+    }))
 }
 
-/// The background colour Pencil Auto Erase paints on the target of `p`: the same grey level as the
-/// foreground gets there, so the stroke after a colour swap still finds it.
-fn auto_erase_background_color(s: &Session, p: &Value, erase: bool) -> [f32; 4] {
+/// The background colour Pencil Auto Erase paints on the target of `p` with `brush`: the same grey level as
+/// the foreground gets there, so the stroke after a colour swap still finds it. With Color Dynamics
+/// (`target_color`) it stays as picked, as the foreground does, and each dab takes the grey.
+fn auto_erase_background_color(s: &Session, p: &Value, brush: &BrushSettings) -> [f32; 4] {
     let bg = s.tools.background;
-    if erase { bg } else { pencil_color_on_target(s, p, bg) }
+    if brush.erase || brush.target_color.is_some() {
+        return bg;
+    }
+    pencil_gray_on_target(s, p).map_or(bg, |gray| gray.apply(bg))
 }
 
 /// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555,
@@ -493,10 +501,10 @@ pub(super) fn stroke_into(s: &mut Session, cmd: &str, p: &Value, label: &str, br
 fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>, auto_erase: bool) -> Result<Value> {
     let brush_clear = clear_mode(p);
     let raw_bg = s.tools.background;
-    let auto_erase_bg = auto_erase_background_color(s, p, brush.erase);
+    let auto_erase_bg = auto_erase_background_color(s, p, &brush);
     let bg_inks = s.tools.picked_role_cmyk(1);
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
-    let fg = brush.color;
+    let fg = brush.on_target(brush.color);
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
     // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
@@ -760,8 +768,15 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     // A mask, an alpha channel or Quick Mask takes the reference grey level (#28555, #28556).
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
-        if !brush.erase {
-            brush.color = pencil_color_on_target(s, p, brush.color);
+        if !brush.erase
+            && let Some(gray) = pencil_gray_on_target(s, p)
+        {
+            // Color Dynamics mixes and jitters the colours as picked, and each result takes the grey.
+            if brush.color_dynamics.enabled {
+                brush.target_color = Some(gray);
+            } else {
+                brush.color = gray.apply(brush.color);
+            }
         }
         return Ok(brush);
     }
@@ -809,7 +824,7 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
         return c;
     }
     let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
-    rgb_to_gray_profile(s, &dst, c).unwrap_or(c)
+    rgb_to_gray_profile(s, &dst).map_or(c, |gray| gray.apply(c))
 }
 
 /// The Brush's colour on a mask or channel target:
@@ -1267,8 +1282,8 @@ impl LiveStroke {
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
-        let (seed, fg) = (brush.seed, brush.color);
-        let auto_erase_bg = auto_erase_background_color(s, p, brush.erase);
+        let (seed, fg) = (brush.seed, brush.on_target(brush.color));
+        let auto_erase_bg = auto_erase_background_color(s, p, &brush);
         // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
         if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
             return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
