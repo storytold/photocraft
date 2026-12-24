@@ -106,16 +106,36 @@ fn the_line_tool_keeps_its_menu() {
 
 #[test]
 fn a_pick_in_the_popover_sets_the_tools_shape() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = custom_shape();
     let current = h.state().ui.presets_ui.shape().to_string();
-    let other = photocraft_engine::presets::shapes::all_groups(&h.state().session)
+    let (group, other) = photocraft_engine::presets::shapes::all_groups(&h.state().session)
         .iter()
-        .flat_map(|g| g.items.iter().map(|s| s.name.clone()))
-        .find(|n| *n != current)
+        .flat_map(|g| g.items.iter().map(move |s| (g.name.clone(), s.name.clone())))
+        .find(|(_, name)| *name != current)
         .expect("another shape");
     let p = screen_of(h.state(), [150.0, 100.0]);
     right_click(&mut h, p, Modifiers::NONE);
+    // This is thumbnail-selection setup, so use the grid's explicit Expand action on its actual header.
+    let headers: Vec<_> = h
+        .query_all_by_label(&group)
+        .filter(|node| {
+            matches!(node.accesskit_node().role(), egui::accesskit::Role::Heading | egui::accesskit::Role::ListBoxOption)
+                && node.accesskit_node().data().is_expanded().is_some()
+        })
+        .collect();
+    assert_eq!(headers.len(), 1, "one actual expandable folder");
+    assert_eq!(headers[0].accesskit_node().data().is_expanded(), Some(false), "the folder starts closed");
+    let (target_node, target_tree) = headers[0].accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Expand,
+        target_node,
+        target_tree,
+        data: None,
+    }));
+    h.run_steps(3);
+    let expansion = h.query_all_by_label(&group).find_map(|node| node.accesskit_node().data().is_expanded());
+    assert_eq!(expansion, Some(true), "the folder responds to AccessKit Expand");
     h.query_all_by_label(&other).next().unwrap_or_else(|| panic!("{other} is listed")).click();
     h.run_steps(3);
     assert_eq!(h.state().ui.presets_ui.shape(), other, "the picked shape is the tool's");

@@ -279,6 +279,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if unscaled || live.shown.as_ref().is_some_and(|(k, _)| *k == want) || live.failed.as_ref() == Some(&want) {
         return;
     }
+    let cmyk = app.session.active().and_then(|st| photocraft_compose::cmyk_space(&st.doc));
     let preview = match ContentAwareScalePreview::new(&app.session, &want, PROXY_SIDE) {
         Ok(p) => p,
         Err(e) => {
@@ -298,7 +299,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let surf = preview.run(&work).map_err(|e| e.to_string())?;
             let [w, h] = preview.size();
-            Ok(crate::transform_tool::read_surface(&surf, photocraft_geom::Rect::from_xywh(0, 0, w, h), usize::MAX).image)
+            Ok(crate::transform_tool::read_surface(&surf, photocraft_geom::Rect::from_xywh(0, 0, w, h), usize::MAX, cmyk.as_ref()).image)
         }))
         .unwrap_or_else(|_| Err("Content-Aware Scale preview failed".into()));
         let _ = tx.send(result);

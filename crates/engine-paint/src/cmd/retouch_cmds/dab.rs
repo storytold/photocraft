@@ -1177,7 +1177,12 @@ impl LiveDab {
         // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
         let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
         let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);
-        let generator = if half_tip { generator.for_background_eraser() } else { generator };
+        let generator = match cmd {
+            "paint.backgroundEraser" if half_tip => generator.for_background_eraser(),
+            // The commit leaves the stroke's very end open (#12524).
+            "paint.colorReplacement" => generator.for_color_replacement(),
+            _ => generator,
+        };
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),
