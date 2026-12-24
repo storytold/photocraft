@@ -1,15 +1,48 @@
 //! Character Styles and Paragraph Styles panels: the framework's `TextStylesPanel` over the
 //! engine's `type.{character,paragraph}Style.*` commands.
 
-use craft::text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
+use std::sync::Arc;
+
+use craft::text::ui::style_panel::{TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
 
-/// The panel menu's rows.
+/// The Type menu's commands that the Character Styles panel menu lists as well.
+const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
+
+/// The Character Styles panel menu's rows, in the reference application's groups (#27590). Rename Style (#27589) goes
+/// after Delete Style and Load Character Styles… (#27577) after Redefine Style.
+pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let command = |command: TextStyleCommand| PanelRow::Command(command.into());
+    let mut rows = vec![
+        PanelRow::Labelled(tl!("New Character Style").to_string().into(), TextStyleCommand::New.into()),
+        command(TextStyleCommand::Options),
+        PanelRow::Separator,
+        command(TextStyleCommand::Duplicate),
+        command(TextStyleCommand::Delete),
+        command(TextStyleCommand::Redefine),
+        PanelRow::Separator,
+        command(TextStyleCommand::ClearOverride),
+        PanelRow::Separator,
+    ];
+    rows.extend(DEFAULT_TYPE_STYLES.map(|id| PanelRow::Command(CommandRef::new(id))));
+    rows
+}
+
+/// The states of the [`DEFAULT_TYPE_STYLES`] rows, as the Type menu greys them; the panel publishes the other rows' own.
+pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let enabled = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
+    derived_states(app, name, &enabled, || {
+        DEFAULT_TYPE_STYLES.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect()
+    })
+}
+
+/// The Paragraph Styles panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     TextStylesPanel::panel_rows()
 }

@@ -245,7 +245,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
+        rows: super::type_panels_ui::styles::character_panel_rows,
+        states: super::type_panels_ui::styles::character_source_states,
         run: super::type_panels_ui::styles::run_fired,
         ..floating(
             "characterStyles",
