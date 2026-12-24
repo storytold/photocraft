@@ -408,16 +408,24 @@ pub fn replayable(id: &str) -> bool {
 }
 
 /// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
-/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
-/// writes a file, so that call is recorded. Neither is a Filter Gallery catalogue query, which would
-/// also become the filter Last Filter repeats (#30204).
+/// `apply: false`, #23793) and File Info's template operations (`file.fileInfo` with `template`:
+/// list, apply and export) are not steps of the action being recorded. An export that writes a
+/// template file is not a document edit either: replaying it would write that path again without
+/// asking. Only the accepted File Info edit is a step. Saving to a path still writes a file, so
+/// that call is recorded. Neither is a Filter Gallery catalogue query, which would also become the
+/// filter Last Filter repeats (#30204).
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
     if crate::gallery_cmds::is_catalogue_query(id, params) {
         return true;
     }
-    id == "edit.toolbar"
-        && params.get("apply").and_then(Value::as_bool) == Some(false)
-        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
+    match id {
+        "edit.toolbar" => {
+            let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
+            params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
+        }
+        "file.fileInfo" => params.get("template").is_some() || params.as_object().is_none_or(serde_json::Map::is_empty),
+        _ => false,
+    }
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
