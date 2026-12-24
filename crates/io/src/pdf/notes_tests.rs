@@ -212,6 +212,21 @@ fn an_unusable_annots_entry_does_not_end_the_notes() {
     }
 }
 
+/// CodeRabbit on #14798: what one PDF's notes may hold is bounded. A page lists one annotation as often as it likes, so
+/// the count and the strings are limited, not only the file's size.
+#[test]
+fn too_many_or_too_long_notes_are_refused() {
+    let listed = |times: usize, contents: usize| {
+        let annot = format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents ({}) >>", "a".repeat(contents));
+        read_notes(&hand_made_with(format!("[{}]", "4 0 R ".repeat(times)).as_bytes(), annot.as_bytes())).map(|(notes, _)| notes.len())
+    };
+    assert_eq!(listed(MAX_READ_NOTES, 1).unwrap(), MAX_READ_NOTES);
+    assert!(listed(MAX_READ_NOTES + 1, 1).is_err());
+    let each = MAX_READ_NOTE_BYTES / 16;
+    assert_eq!(listed(16, each).unwrap(), 16);
+    assert!(listed(17, each).is_err());
+}
+
 /// CodeRabbit on #14798: a string without a byte-order mark is PDFDocEncoding, which differs from
 /// Latin-1 at 0x18–0x1F, 0x80–0x9E and 0xA0 (the euro sign, the dashes, curly quotes, …).
 #[test]

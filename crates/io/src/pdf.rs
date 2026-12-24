@@ -515,16 +515,26 @@ fn written_page_height(pdf: &[u8]) -> Option<f64> {
     (v.len() == 4).then(|| (v[3] - v[1]).abs())
 }
 
+/// The most notes one PDF gives, and the most bytes their text, authors and dates hold together. A
+/// page can list one annotation any number of times, so a small file could otherwise ask for far
+/// more memory than its own size.
+const MAX_READ_NOTES: usize = 10_000;
+const MAX_READ_NOTE_BYTES: usize = 16 << 20;
+
 /// The text annotations on a PDF's first page, read back as notes (#11796), and the page's
 /// height. Positions are in points from the page's top-left (its crop box), y down, so
 /// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
 /// Text, author, colour, open state and date come from `/Contents`, `/T`, `/C`, `/Open` and `/M`;
 /// the popup rectangle from the annotation's `/Popup`. Other annotation types are skipped. A PDF
-/// that can't be read is an error; one without text annotations gives no notes.
+/// that can't be read is an error ([`IoError::OutOfMemory`] when it is for lack of memory), and so
+/// is one with more than 10,000 notes or 16 MiB of their strings; one without text annotations
+/// gives no notes.
 pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
     use craft_pdf::syntax::object::{Array, Dict, Name, Object, Rect, String as PdfString};
-    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default())
-        .map_err(|e| IoError::Unsupported(format!("the PDF could not be read: {e:?}")))?;
+    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(|e| match e {
+        craft_pdf::OpenError::Allocation => IoError::OutOfMemory("not enough memory to read the PDF".into()),
+        e => IoError::Unsupported(format!("the PDF could not be read: {e:?}")),
+    })?;
     let pages = pdf.pages();
     let Some(page) = pages.first() else {
         return Err(IoError::Unsupported("the PDF has no pages".into()));
@@ -534,6 +544,7 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
     let height = (bounds.y1 - bounds.y0).abs();
     let to_note_space = |r: &Rect| [r.x0.min(r.x1) - left, top - r.y0.max(r.y1), r.x0.max(r.x1) - left, top - r.y0.min(r.y1)];
     let mut notes = Vec::new();
+    let mut string_bytes = 0_usize;
     let Some(annots) = page.raw().get::<Array>(b"Annots") else {
         return Ok((notes, height));
     };
@@ -557,14 +568,19 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
             |c| photocraft_color::Color::rgb(c[0].clamp(0.0, 1.0) as f32, c[1].clamp(0.0, 1.0) as f32, c[2].clamp(0.0, 1.0) as f32),
         );
         let popup = a.get::<Dict>(b"Popup").and_then(|p| p.get::<Rect>(b"Rect")).map(|r| to_note_space(&r)).filter(|r| r.iter().all(|v| v.is_finite()));
+        let (author, contents, modified) = (text(b"T"), text(b"Contents"), text(b"M"));
+        string_bytes = string_bytes.saturating_add(author.len()).saturating_add(contents.len()).saturating_add(modified.len());
+        if notes.len() >= MAX_READ_NOTES || string_bytes > MAX_READ_NOTE_BYTES {
+            return Err(IoError::Unsupported("the PDF's notes are too many or too long to import".into()));
+        }
         notes.push(photocraft_doc::Note {
-            author: text(b"T"),
+            author,
             color,
-            text: text(b"Contents"),
+            text: contents,
             position: [x0, y0],
             popup: popup.unwrap_or([x0, y0, x0, y0]),
             open: a.get::<bool>(b"Open").unwrap_or(false),
-            modified: text(b"M"),
+            modified,
         });
     }
     Ok((notes, height))

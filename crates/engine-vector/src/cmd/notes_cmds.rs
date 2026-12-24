@@ -230,12 +230,12 @@ pub fn import_notes_from(s: &mut Session, name: &str, bytes: &[u8], now: &str) -
     // with the import, as the reference application does (#11796). PSD, PSB and .pcraft keep
     // their own dates.
     let target_height = f64::from(s.active().ok_or(EngineError::NoDocument)?.doc.size.height);
+    crate::allocation::checkpoint("importing document")?;
     let (src_notes, source_height) = if is_pdf(name, bytes) {
-        let (notes, height) = photocraft_io::pdf::read_notes(bytes).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
+        let (notes, height) = photocraft_io::pdf::read_notes(bytes).map_err(|e| source_error(name, e))?;
         (pdf_notes_for_canvas(notes, now, target_height / height), height)
     } else {
         // The steps of `file_cmds::import`, with the io error still typed for `source_error`.
-        crate::allocation::checkpoint("importing document")?;
         let src = photocraft_io::import_for_open(name, bytes, &photocraft_io::ImportOptions::default()).map_err(|e| source_error(name, e))?.0.document;
         (src.notes, f64::from(src.size.height))
     };
