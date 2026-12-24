@@ -1223,15 +1223,14 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     // with the brightest channel, which keeps colors' hue.
     let peak = col[0].max(col[1]).max(col[2]);
     let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) } else { 0.0 };
-    let scale = (1.0 + shading).max(0.0);
+    // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
+    // its own value, so huge values cannot overflow.
+    let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
     let lit_col = map(col, |ch| ch * scale + lift);
     // A bright rim can push a channel over 1: scale all channels down together instead of
-    // clipping them one by one, which would shift the hue. A color already over 1 (32-bit float)
-    // is only scaled back to its own brightest channel, not down to 1.
-    let limit = peak.max(1.0);
+    // clipping them one by one, which would shift the hue.
     let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
-    // Divide first: `ch * limit` can overflow to infinity for huge HDR values.
-    if top > limit { map(lit_col, |ch| ch * (limit / top)) } else { lit_col }
+    if peak <= 1.0 && top > 1.0 { map(lit_col, |ch| ch / top) } else { lit_col }
 }
 
 /// Stylize and Texture filters.

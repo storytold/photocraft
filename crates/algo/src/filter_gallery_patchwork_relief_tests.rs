@@ -92,3 +92,10 @@ fn colors_over_one_are_not_pulled_down_to_one() {
         }
     }
 }
+
+#[test]
+fn huge_float_colors_stay_finite() {
+    // A rim must not push a finite channel near the top of the f32 range to infinity and then NaN.
+    let out = patchwork([2.5e38, 0.5, 0.0], 25.0);
+    assert!(out.iter().all(|v| v.is_finite()), "not finite");
+}
