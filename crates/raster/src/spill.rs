@@ -884,7 +884,9 @@ fn maybe_evict() {
     let worker = MAINTENANCE.load(Ordering::Acquire) > 0;
     // Far over budget (or no worker thread): this thread helps.
     if !worker || resident > budget.saturating_add(budget / 4) {
-        M.sweep(low_water(budget), 1 << 16);
+        // Beside the worker one pass is enough: when all that is left is in use, searching every
+        // tile again for each one read back only keeps the readers waiting for the registry.
+        M.sweep(low_water(budget), if worker { 4096 } else { 1 << 16 });
     }
 }
 
