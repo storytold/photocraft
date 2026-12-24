@@ -131,30 +131,35 @@ fn a_theme_change_from_elsewhere_shows_at_once_and_survives_an_unrelated_apply()
 
 /// A choice made outside the window while it previews starts from the saved theme: the unsaved mode and theme must not
 /// reach the settings through it, so Cancel still finds the saved mode.
+fn assert_a_choice_starts_from_the_saved_theme(choose: impl FnOnce(&mut PhotocraftApp, &egui::Context), chosen: &AppTheme) {
+    let mut h = window();
+    let ctx = h.ctx.clone();
+    let light = h.state().session.prefs().interface.light_theme.clone();
+    assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    choose(h.state_mut(), &ctx);
+    h.run_steps(2);
+    let saved = &h.state().session.prefs().interface;
+    assert_eq!((saved.appearance_mode, saved.light_theme.as_str()), (AppearanceMode::Dark, light.as_str()));
+    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, chosen);
+}
+
+/// From the saved Medium Gray, Darken Interface goes to the darkest theme.
 #[test]
-fn a_choice_from_elsewhere_during_a_preview_starts_from_the_saved_theme() {
-    let step = |app: &mut PhotocraftApp, ctx: &egui::Context| crate::prefs_ui::step_brightness(app, ctx, false).unwrap();
+fn darken_interface_during_a_preview_steps_from_the_saved_theme() {
+    assert_a_choice_starts_from_the_saved_theme(|app, ctx| crate::prefs_ui::step_brightness(app, ctx, false).unwrap(), &AppTheme::pro());
+}
+
+#[test]
+fn a_theme_id_set_during_a_preview_goes_to_the_saved_mode() {
     let set = |app: &mut PhotocraftApp, ctx: &egui::Context| {
         let (request, _rx) = crate::control::ControlRequest::new("ui.set", json!({"theme": "craft.studio"}));
         assert!(matches!(crate::control::handle(app, ctx, &request), crate::control::Reply::Done(reply) if reply["ok"] == true));
     };
-    // From the saved Medium Gray, Darken Interface goes to the darkest theme.
-    let cases: [(&dyn Fn(&mut PhotocraftApp, &egui::Context), AppTheme); 2] = [(&step, AppTheme::pro()), (&set, AppTheme::studio())];
-    for (choose, chosen) in cases {
-        let mut h = window();
-        let ctx = h.ctx.clone();
-        let light = h.state().session.prefs().interface.light_theme.clone();
-        assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
-        h.run_steps(2);
-        assert_shows(&h, &AppTheme::classic());
-        choose(h.state_mut(), &ctx);
-        h.run_steps(2);
-        let saved = &h.state().session.prefs().interface;
-        assert_eq!((saved.appearance_mode, saved.light_theme.as_str()), (AppearanceMode::Dark, light.as_str()));
-        crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
-        h.run_steps(2);
-        assert_shows(&h, &chosen);
-    }
+    assert_a_choice_starts_from_the_saved_theme(set, &AppTheme::studio());
 }
 
 /// An installed theme no app uses yet is in the suite's library but not loaded.
