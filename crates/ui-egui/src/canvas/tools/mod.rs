@@ -17,6 +17,8 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod hand_zoom_scrubby_off_tests;
+#[cfg(test)]
 mod momentary_zoom_other_tile_tests;
 #[cfg(test)]
 mod momentary_zoom_scrubby_tests;
@@ -1013,12 +1015,20 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // and an actual held Space command still routes independently inside Momentary.
     let hand_hud_press =
         primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
+    let hand_zooms = tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press;
+    tools.momentary.hand_selected(hand_zooms);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);
+        let held = tools.momentary.held();
         // Use the same held Space and modifiers as ToolHost. ZoomDrag keeps this choice from the pointer press.
-        if (mods.cmd || mods.ctrl) && !mods.alt && tools.momentary.held() != Some(MomentaryCommands::ZoomOut) && keys::held(&ctx).contains(&Key::Space) {
+        let draws = if keys::held(&ctx).contains(&Key::Space) {
+            (mods.cmd || mods.ctrl) && !mods.alt && held != Some(MomentaryCommands::ZoomOut)
+        } else {
+            // The selected Hand's own zoom, with no key held: Cmd draws the rectangle, Alt steps out on release.
+            hand_zooms && held.is_none()
+        };
+        if draws {
             momentary_navigation.scrubby_zoom = false;
         }
     }
