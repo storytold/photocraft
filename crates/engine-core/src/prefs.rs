@@ -733,6 +733,10 @@ pub struct Workspace {
     pub open_documents_as_tabs: bool,
     pub enable_floating_document_window_docking: bool,
     pub large_tabs: bool,
+    /// Align UI according to OS settings (#26021): the menu bar's menus open to the left of their title's right edge
+    /// while Windows is set to right-handed menus. A menu with no room there, and every menu while this is off or on
+    /// another system, opens from its title's left edge.
+    pub align_ui_to_os_settings: bool,
     pub enable_narrow_options_bar: bool,
     pub remember_workspace_changes: bool,
 }
@@ -745,6 +749,7 @@ impl Default for Workspace {
             open_documents_as_tabs: true,
             enable_floating_document_window_docking: true,
             large_tabs: false,
+            align_ui_to_os_settings: false,
             enable_narrow_options_bar: false,
             remember_workspace_changes: true,
         }
