@@ -895,8 +895,9 @@ fn with_blend_mode(s: &Session, mut b: BrushSettings, p: &Value, target_fallback
     b
 }
 
-/// A layer mask and transparency-protected pixels refuse the stored mode. RGB/32 Behind and
-/// separate channel targets retain their existing rendering. `behind` is Behind, otherwise Clear.
+/// A layer mask, an alpha channel, the Quick Mask, the Background and transparency-protected pixels
+/// refuse the stored mode (#17552, #28569). RGB/32 Behind on a protected layer and separate colour
+/// channels retain their existing rendering. `behind` is Behind, otherwise Clear.
 /// The canvas asks this at a Pencil press: a refused mode paints as Normal, so the stroke takes
 /// Normal's Auto Erase ⇧-click chain.
 pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
@@ -904,13 +905,11 @@ pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
     use photocraft_color::{ColorMode, SampleType};
 
     let Some(st) = s.active() else { return false };
-    if behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32 {
-        return false;
-    }
+    let rgb32_behind = behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32;
     match target_of(p) {
-        Target::Mask => true,
+        Target::Mask | Target::Alpha(_) | Target::QuickMask => true,
         Target::Pixels if crate::color_channels::target(s, p).is_ok_and(|channels| channels.is_none()) => {
-            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency)
+            layer_id(s, p).is_ok_and(|id| if rgb32_behind { st.doc.is_background(id) } else { st.doc.effective_locks(id).transparency })
         }
         _ => false,
     }
@@ -2818,6 +2817,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../pencil_behind_clear_refused_stroke_tests.rs"]
 mod pencil_behind_clear_refused_stroke_tests;
+
+#[cfg(test)]
+#[path = "../pencil_behind_clear_channel_target_tests.rs"]
+mod pencil_behind_clear_channel_target_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
