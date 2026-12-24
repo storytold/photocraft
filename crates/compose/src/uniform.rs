@@ -2,9 +2,9 @@
 //!
 //! A new document is a canvas of one shared white tile (or no tiles at all), and a sparse one is
 //! mostly that. When every layer composites pixel by pixel from its own pixels (no effects,
-//! feathered masks, dissolve, dithering or layer kinds laid out on the canvas), an area over which
-//! every surface holds one value composites to one colour: one pixel of it is composited and
-//! stands for the rest. The reduced canvas of a gigapixel document (#4017) then costs what its
+//! feathered masks, dissolve, dithering, frame strokes or layer kinds laid out on the canvas),
+//! an area over which every surface holds one value composites to one colour: one pixel of it
+//! is composited and stands for the rest. The reduced canvas of a gigapixel document (#4017) then costs what its
 //! painted tiles cost, not a composite of every document pixel.
 
 use std::collections::HashMap;
@@ -35,7 +35,10 @@ impl<'a> UniformAreas<'a> {
         // Hidden layers are not composited: one with an effect must not rule the shortcut out.
         for l in crate::visible_layers(&doc.layers) {
             let effects = crate::effects::has_effects(l);
-            if effects || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled) || l.video.is_some() || l.blend == BlendMode::Dissolve {
+            // A frame's stroke is drawn along its outline (`shape_split::frame_stroke`), so it
+            // depends on where a pixel sits, not on any surface's value there.
+            let frame_stroke = l.frame.as_ref().is_some_and(|frame| frame.stroke.is_some());
+            if effects || frame_stroke || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled) || l.video.is_some() || l.blend == BlendMode::Dissolve {
                 return None;
             }
             if let Some(m) = l.mask.as_ref().filter(|mask| mask.enabled) {
