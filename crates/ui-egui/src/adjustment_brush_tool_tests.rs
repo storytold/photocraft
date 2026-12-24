@@ -141,7 +141,7 @@ fn subtract_and_add_swap_the_colours_and_the_paint() {
 #[test]
 fn a_stroke_that_makes_a_layer_adds_whatever_the_mask_mode_was() {
     const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
-    let mut app = app();
+    let app = app();
     let pixels = active(&app).id.0;
     let swatches = (app.session.tools.foreground, app.session.tools.background);
     let mut h = bar(app);
