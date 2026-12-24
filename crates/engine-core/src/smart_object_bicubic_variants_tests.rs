@@ -253,3 +253,27 @@ fn a_converted_mask_stays_on_its_pixels() {
         assert!((got - want).abs() < 0.2, "x {x}: {got}, the smart object had {want}");
     }
 }
+
+/// A smart object's own linked mask moves onto the whole pixels its content is drawn in: the mask's edge is the content's.
+#[test]
+fn a_smart_objects_linked_mask_follows_its_whole_pixel_box() {
+    let mut s = smart_lined("rgb", 8);
+    s.edit("Mask", |doc, active| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(100, 75, 300, 225), &[1.0]);
+        doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    prefer(&mut s, Pref::BicubicAutomatic);
+    s.execute("edit.transform", json!({"matrix": [0.555, 0, 0, 0.555, 20.3, 20.3]})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let mask = &layer.mask.as_ref().expect("the object keeps its mask").surface;
+    let b = layer.surface().unwrap().content_bounds();
+    let (x, y) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    for (inside, outside) in [((b.x0, y), (b.x0 - 1, y)), ((b.x1 - 1, y), (b.x1, y)), ((x, b.y0), (x, b.y0 - 1)), ((x, b.y1 - 1), (x, b.y1))] {
+        let (i, o) = (mask.pixel(inside.0, inside.1)[0], mask.pixel(outside.0, outside.1)[0]);
+        assert!(i > 0.9 && o < 0.05, "the mask is {i} on the object's edge pixel {inside:?} and {o} next to it at {outside:?}");
+    }
+}
