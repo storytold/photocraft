@@ -17,7 +17,7 @@ fn changed_by_drag(command: &str, mode: &Value, smoothing: Value) -> Vec<bool> {
     stroke.as_object_mut().unwrap().extend(mode.as_object().unwrap().clone());
     s.execute(command, stroke).unwrap();
     let surface = crate::active_layer_of(&s).unwrap().surface().unwrap();
-    surface.read_region(CANVAS).chunks_exact(4).map(|px| px != [1.0, 0.0, 0.0, 1.0]).collect()
+    surface.read_region(CANVAS).as_chunks::<4>().0.iter().map(|px| *px != [1.0, 0.0, 0.0, 1.0]).collect()
 }
 
 fn at(mask: &[bool], x: i32, y: i32) -> bool {
