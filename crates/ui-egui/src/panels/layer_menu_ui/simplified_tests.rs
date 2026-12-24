@@ -17,8 +17,9 @@ use crate::panels::registry;
 
 const KEY: &str = "interface.simplifiedLayerMenus";
 
-/// The measured block, `None` a separator, without the entries PhotoCraft has no command for.
-const SHORT: [Option<&str>; 30] = [
+/// The measured block, `None` a separator, without the entries PhotoCraft has no command for, and with AI Blend into
+/// Scene, its command for the reference's Harmonize (#19634).
+const SHORT: [Option<&str>; 31] = [
     Some("New Layer…"),
     Some("New Group…"),
     Some("Duplicate Layer…"),
@@ -36,6 +37,7 @@ const SHORT: [Option<&str>; 30] = [
     Some("Hide Layers"),
     None,
     Some("Blending Options…"),
+    Some("AI Blend into Scene"),
     None,
     Some("New Group from Layers…"),
     Some("Frame from Layers…"),
