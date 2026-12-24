@@ -339,6 +339,22 @@ impl TipProfile {
         if self.power == 2.0 { soft_exp(x * x) } else { soft_exp(x.powf(self.power)) }
     }
 
+    /// Whether rows of this tip are computed with [`gaussian`](Self::gaussian). Not on the web: that build has no vector
+    /// instructions, and there [`falloff`](Self::falloff) is quicker for skipping the solid core.
+    #[inline]
+    pub(crate) fn has_gaussian_rows(self) -> bool {
+        !cfg!(target_arch = "wasm32") && self.power == 2.0
+    }
+
+    /// [`falloff`](Self::falloff) of a Gaussian tip, the same bits without a branch: a loop over a
+    /// row computes several pixels at a time.
+    #[inline(always)]
+    pub(crate) fn gaussian(self, d: f32) -> f32 {
+        let x = (d - self.core) / self.shoulder;
+        let soft = soft_exp(x * x);
+        if d <= self.core { 1.0 } else { soft }
+    }
+
     #[inline]
     pub(crate) fn coverage(self, d: f32) -> f32 {
         if d.is_nan() || d >= self.reach + 0.5 {
