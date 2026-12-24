@@ -635,6 +635,27 @@ fn a_layer_clipped_to_a_fill_or_adjustment_base_places_the_group() {
     }
 }
 
+/// #28931: a mask on the base also limits the layer clipped to it, so what that mask hides does not place the group.
+#[test]
+fn a_mask_on_a_fill_or_adjustment_base_limits_the_layer_clipped_to_it() {
+    use photocraft_doc::{Adjustment, Fill, LayerContent};
+    let cases = [
+        (LayerContent::Fill(Fill::Solid(photocraft_color::Color::rgb(0.0, 1.0, 0.0))), [-170, -110]),
+        // The pixel layer above the clipping group is placed together with the mask.
+        (LayerContent::Adjustment(Adjustment::Invert), [-195, -145]),
+    ];
+    for (base, offset) in cases {
+        let beside = matches!(base, LayerContent::Adjustment(_));
+        let (mut s, ids) = docs(&[("Base", 0, 0, 40, 40), ("Clipped", 0, 0, 400, 300), ("Beside", 300, 200, 40, 40)]);
+        let picked: Vec<u64> = ids.iter().take(if beside { 3 } else { 2 }).map(|id| id.0).collect();
+        s.execute("layer.select", json!({"layers": picked})).unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+        change(&mut s, ids[0], |l| (l.content, l.mask) = (base.clone(), Some(mask_showing(Rect::new(250, 150, 290, 170)))));
+        change(&mut s, ids[1], |l| l.clipped = true);
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "{base:?}");
+    }
+}
+
 /// A smart object counts like the pixels it shows.
 #[test]
 fn a_smart_object_in_a_group_counts() {

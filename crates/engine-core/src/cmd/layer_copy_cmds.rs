@@ -467,7 +467,7 @@ fn shift_boards(copies: &mut Document, destination: &Document, shifts: &[(i32, i
 fn counts_for_placement(layer: &Layer) -> bool {
     match &layer.content {
         LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
-        LayerContent::Group(g) => layer.visible && placed_children(&g.children).any(|(c, counts)| counts && counts_for_placement(c)),
+        LayerContent::Group(g) => layer.visible && placed_children(&g.children).any(|(c, counts, _)| counts && counts_for_placement(c)),
         _ => true,
     }
 }
@@ -475,14 +475,21 @@ fn counts_for_placement(layer: &Layer) -> bool {
 /// A group's children, each with whether it can help decide where the group lands (#27850): a hidden layer, or one
 /// clipped to a layer below it, only follows. The lowest layer has nothing to clip to and counts either way, and so
 /// does a layer clipped to a visible fill or adjustment layer, which shows its own pixels, as in [`shown_children`].
-fn placed_children(children: &[Layer]) -> impl Iterator<Item = (&Layer, bool)> {
+/// A linked mask on such a base limits what shows: a fill's mask already places the group, so the clipped layer only
+/// follows, and an adjustment's mask comes with the clipped layer as the bounds it can be placed within.
+fn placed_children(children: &[Layer]) -> impl Iterator<Item = (&Layer, bool, Option<Rect>)> {
     let mut base: Option<&Layer> = None;
     children.iter().map(move |c| {
-        let follows = base.filter(|_| c.clipped).is_some_and(|b| !(b.visible && matches!(b.content, LayerContent::Fill(_) | LayerContent::Adjustment(_))));
+        let (follows, limit) = match base.filter(|_| c.clipped) {
+            Some(b) if b.visible && matches!(b.content, LayerContent::Adjustment(_)) => (false, linked_mask_bounds(b)),
+            Some(b) if b.visible && matches!(b.content, LayerContent::Fill(_)) => (linked_mask_bounds(b).is_some(), None),
+            Some(_) => (true, None),
+            None => (false, None),
+        };
         if !c.clipped {
             base = Some(c);
         }
-        (c, c.visible && !follows)
+        (c, c.visible && !follows, limit)
     })
 }
 
@@ -498,6 +505,25 @@ fn placed_pixels(layer: &Layer, bounds: Rect, canvas: Rect) -> Option<Rect> {
 /// The pixels of a layer that only follows the others, which move with them all the same.
 fn moving_pixels(layer: &Layer, doc: &Document, paints: &photocraft_compose::shape_paint::ShapePaints<'_>) -> Rect {
     crate::damage::align_bounds_with(layer, doc, paints, doc.pixel_format().sample).unwrap_or(Rect::EMPTY)
+}
+
+/// `bounds` grown by the reach of a mask's feather.
+fn feathered(bounds: Rect, radius: f32) -> Rect {
+    let sigma = photocraft_vector::feather::feather_sigma(radius);
+    if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma) } else { bounds }
+}
+
+/// The bounds outside which `layer`'s linked masks hide everything: `None` when no linked mask limits it.
+fn linked_mask_bounds(layer: &Layer) -> Option<Rect> {
+    let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
+    let vector = layer
+        .vector_mask
+        .as_ref()
+        .filter(|m| m.enabled && m.linked && m.density >= 1.0 && !m.path.inverted)
+        .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
+    let pixel = pixel.map(|m| feathered(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
+    let vector = vector.map(|(m, (x0, y0, x1, y1))| feathered(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
+    [pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b))
 }
 
 enum CopyPlacement {
@@ -524,10 +550,6 @@ fn copy_placement(
     paints: &photocraft_compose::shape_paint::ShapePaints<'_>,
     measured: &mut Rect,
 ) -> Option<CopyPlacement> {
-    let feather = |bounds, radius| {
-        let sigma = photocraft_vector::feather::feather_sigma(radius);
-        if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma) } else { bounds }
-    };
     // A stationary mask can clip the translated content even when its own bounds
     // are not finite. Keep the canvas fallback in the joint placement decision.
     let fixed_mask = matches!(&layer.content, LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Group(_))
@@ -536,7 +558,7 @@ fn copy_placement(
             m.enabled
                 && !m.linked
                 && m.density > 0.0
-                && (m.surface.default_pixel().first() != Some(&1.0) || !feather(m.surface.content_bounds(), m.feather).intersect(&dest).is_empty())
+                && (m.surface.default_pixel().first() != Some(&1.0) || !feathered(m.surface.content_bounds(), m.feather).intersect(&dest).is_empty())
         }) || layer.vector_mask.as_ref().is_some_and(|m| {
             // An inverted path hides only its own area, and without knots everything; an upright one
             // hides everything else, and without knots nothing.
@@ -551,7 +573,7 @@ fn copy_placement(
         LayerContent::Fill(_) | LayerContent::Adjustment(_) => (Rect::EMPTY, true),
         LayerContent::Group(g) => {
             let (mut bounds, mut unbounded, mut stationary) = (Rect::EMPTY, false, false);
-            for (child, counts) in placed_children(&g.children) {
+            for (child, counts, limit) in placed_children(&g.children) {
                 if matches!(child.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
                     *measured = measured.union(&moving_pixels(child, doc, paints));
                     continue;
@@ -564,11 +586,15 @@ fn copy_placement(
                     // What counts in a group that only follows still tells whether the group's own fixed mask has
                     // anything to clip.
                     _ if !counts => {}
-                    CopyPlacement::Unbounded(rect) => {
-                        unbounded = true;
-                        bounds = bounds.union(&rect);
-                    }
-                    CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
+                    // Clipped to a masked adjustment: it shows only inside that mask, even with no bounds of its own.
+                    CopyPlacement::Unbounded(rect) => match limit {
+                        Some(mask) => bounds = bounds.union(&mask),
+                        None => {
+                            unbounded = true;
+                            bounds = bounds.union(&rect);
+                        }
+                    },
+                    CopyPlacement::Bounds(rect) => bounds = bounds.union(&limit.map_or(rect, |mask| rect.intersect(&mask))),
                 }
             }
             if stationary {
@@ -589,15 +615,7 @@ fn copy_placement(
         return Some(CopyPlacement::Stationary);
     }
     // A linked mask moves with the group and clips the union of its children.
-    let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
-    let vector = layer
-        .vector_mask
-        .as_ref()
-        .filter(|m| m.enabled && m.linked && m.density >= 1.0 && !m.path.inverted)
-        .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
-    let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
-    let vector = vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
-    let bounds = match [pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)) {
+    let bounds = match linked_mask_bounds(layer) {
         Some(mask) if unbounded => mask,
         Some(mask) => mask.intersect(&content),
         None if unbounded => return Some(CopyPlacement::Unbounded(content)),
