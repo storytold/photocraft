@@ -140,6 +140,10 @@ fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: imp
             }
         }
     };
+    // The CMYK profile is thread-local: each task enters the caller's, so a row converts the same
+    // on whichever worker it lands (and not through a profile another task left active there).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let row = |item: (usize, &mut [f32])| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || row(item));
     if worth_threads(r) {
         rows.par_chunks_mut(stride).enumerate().for_each(row);
     } else {
@@ -321,6 +325,10 @@ fn tone_stroke(
                 }
             }
         };
+        // The CMYK profile is thread-local: each band enters the caller's, so a row converts the
+        // same on whichever worker it lands (and not through a profile another task left active).
+        let cmyk = photocraft_color::convert::active_cmyk_space();
+        let tone_band = |band: &mut (i32, i32, Vec<(i32, Cell)>, &mut [f32])| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || tone_band(band));
         if worth_threads(r) {
             bands.par_iter_mut().for_each(tone_band);
         } else {
