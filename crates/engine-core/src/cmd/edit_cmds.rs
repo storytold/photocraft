@@ -905,8 +905,12 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
     let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
     // The painted pixels count, not the empty border of the selection they were copied with. Around
     // them the copy keeps the colour of clear pixels, which does not count either. A layer copied
-    // whole (`takes_whole`) is pasted with what lies beyond the canvas, which `surface` leaves out.
-    let whole = clip.layers.as_ref().and_then(|copied| copied.layers.first()?.surface()).map(Surface::covered_bounds);
+    // whole (`takes_whole`) is pasted with what lies beyond the canvas, which `surface` leaves out,
+    // and for a shape its cache too.
+    let whole = clip.layers.as_deref().and_then(|copied| match copied.layers.first()? {
+        Layer { content: LayerContent::Shape(shape), .. } => crate::damage::shape_pixel_bounds(shape, copied, copied.depth),
+        layer => layer.surface().map(Surface::covered_bounds),
+    });
     let b = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
     if b.is_empty() {
         return (0, 0);

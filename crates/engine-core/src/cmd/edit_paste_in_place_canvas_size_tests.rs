@@ -109,6 +109,24 @@ fn a_type_layer_moves_like_pixels() {
     }
 }
 
+/// A shape's cache ends at the canvas, so its path tells where the whole shape went.
+#[test]
+fn a_shape_across_the_canvas_edge_moves_as_a_whole() {
+    let bounds = |s: &Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+        shape.path.control_bounds().unwrap()
+    };
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    s.execute("shape.create", json!({"kind": "rect", "rect": [350, 50, 100, 100], "fill": "#ff0000"})).unwrap();
+    assert_eq!(bounds(&s), (350.0, 50.0, 450.0, 150.0));
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    assert_eq!(bounds(&s), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
+}
+
 #[test]
 fn the_same_size_and_unmeasured_cases_keep_the_coordinates() {
     type Setup = fn(&mut Session);
