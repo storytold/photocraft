@@ -2523,3 +2523,34 @@ fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
     fast_checkbox_drag(&mut h, [left, bottom, top]);
     assert_eq!(states(h.state()), [true; 4]);
 }
+
+const DE_INTERLACE: &str = "filter.video.deInterlace";
+const EMPTY_AREA_FRENCH: &str = "Impossible d'exécuter la commande car la zone sélectionnée est vide.";
+
+/// #28016: OK in the De-Interlace dialog on an empty layer shows the refusal in the interface language, in the status
+/// bar and in the notice, while the command's own error stays the stable English text.
+#[test]
+fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
+    let catalog = "\tCould not complete the command because the selected area is empty.\t\
+                   Impossible d'exécuter la commande car la zone sélectionnée est vide.\n";
+    let frame = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let language = crate::i18n::fixture_lang("fr", catalog);
+    let dialog = open(&mut app, DE_INTERLACE).expect("the dialog opens");
+    frame(&mut app);
+    frame(&mut app);
+    let ctx = app.ctx().clone();
+    crate::i18n::with_language(language, || {
+        crate::dialogs::confirm(&mut app, &ctx, dialog).ok();
+        frame(&mut app);
+    });
+    assert_eq!(app.ui.status, EMPTY_AREA_FRENCH);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
+}
