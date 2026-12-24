@@ -170,13 +170,14 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let missing_layer_mask = active.is_none_or(|l| l.mask.is_none());
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
     let multichannel = st.doc.mode == ColorMode::Multichannel;
+    let lone_ink = is_lone_ink(&st.doc);
     let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
         // Outside Quick Mask the only ink is the picture, so its eye is on (#28410): the canvas
         // could not tell it from an ink hidden in Quick Mask otherwise.
-        if !quick && is_lone_ink(&st.doc) {
+        if !quick && lone_ink {
             v.set_alpha_visible(0, true);
         }
         if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
