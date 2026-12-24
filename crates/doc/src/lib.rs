@@ -1202,8 +1202,8 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
-    /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): a new
-    /// document starts with them on when the preference says so. Saving one cannot attach them yet (#1050).
+    /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
+    /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
     pub content_credentials: bool,
     /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
     /// artboard. The render still lays their effects out as inside one (see
