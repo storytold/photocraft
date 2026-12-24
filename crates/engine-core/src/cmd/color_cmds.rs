@@ -1082,7 +1082,22 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
         return c;
     }
-    swatch_to_gray(target, c).unwrap_or(c)
+    swatch_to_gray(&working_profile(ColorMode::Rgb), target.profile(), c).unwrap_or(c)
+}
+
+/// The background colour as the Eraser paints it where it can't remove opacity (the Background, a layer with locked
+/// transparency). In a Duotone document with one or two inks that is the colour's gray in the document's gray profile
+/// (Working Gray when untagged): RGB 0,200,0 becomes 171 with Gray Gamma 2.2 and 153 with Dot Gain 20 %, whatever the
+/// inks (#28503, measured). Every other document, three and four inks (not measured) included, takes
+/// [`swatch_in_doc`], as Edit › Fill does.
+pub fn eraser_swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    s.active()
+        .filter(|st| st.doc.mode == ColorMode::Duotone && st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2)))
+        .and_then(|st| {
+            let gray = embedded_profile(&st.doc).unwrap_or_else(|| s.color().working(ColorMode::Grayscale));
+            swatch_to_gray(&s.color().working(ColorMode::Rgb), &gray, c)
+        })
+        .unwrap_or_else(|| swatch_in_doc(s, c))
 }
 
 /// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
@@ -1091,14 +1106,14 @@ pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
     if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
         return None;
     }
-    swatch_to_gray(Builtin::SGray, c)
+    swatch_to_gray(&working_profile(ColorMode::Rgb), Builtin::SGray.profile(), c)
 }
 
-/// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
-/// equal R, G and B; None when the conversion fails.
-fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
+/// A swatch colour of the RGB space `rgb` converted to the gray profile `target` (relative colorimetric with black
+/// point compensation), as equal R, G and B; None when the conversion fails.
+fn swatch_to_gray(rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
     let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
+    let t = craft_cms::cached(rgb, &Arc::new(target.clone()), opts).ok()?;
     let mut out = [0.0f32; 16];
     t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];

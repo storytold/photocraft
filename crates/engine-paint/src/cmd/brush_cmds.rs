@@ -389,6 +389,12 @@ fn is_short_low_flow(brush: &BrushSettings, pts: &[StrokePoint]) -> bool {
     pts.len() == 1 && brush.flow < 0.5
 }
 
+/// The background colour a stroke on locked pixels paints: the Eraser's own conversion to the document, or
+/// the shared one for the Clear mode of the Brush and Pencil.
+fn stroke_background(s: &Session, p: &Value, brush: &BrushSettings, c: [f32; 4]) -> [f32; 4] {
+    if brush.erase && !clear_mode(p) { crate::color_cmds::eraser_swatch_in_doc(s, c) } else { crate::color_cmds::swatch_in_doc(s, c) }
+}
+
 /// Erasing a layer with locked transparency (e.g. the Background) can't remove opacity, so it
 /// paints the background colour instead (Photoshop).
 fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Option<[f32; 4]>) {
@@ -417,7 +423,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let brush_clear = clear_mode(p);
     let raw_bg = s.tools.background;
     let bg_inks = s.tools.picked_role_cmyk(1);
-    let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
+    let bg = stroke_background(s, p, &brush, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
@@ -1212,7 +1218,7 @@ impl LiveStroke {
         if bitmap_eraser {
             brush.aliased = true;
         }
-        let bg = if bitmap_erase { bitmap_erase_bg(s, s.tools.background) } else { crate::color_cmds::swatch_in_doc(s, s.tools.background) };
+        let bg = if bitmap_erase { bitmap_erase_bg(s, s.tools.background) } else { stroke_background(s, p, &brush, s.tools.background) };
         let bg_inks = s.tools.picked_role_cmyk(1);
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
@@ -2921,6 +2927,10 @@ mod brush_indexed_command_modes_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../eraser_duotone_grey_level_tests.rs"]
+mod eraser_duotone_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../eraser_color_channel_tests.rs"]
