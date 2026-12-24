@@ -10,7 +10,7 @@
 //! A menu click is a fired command ([`poll`] fires it with `FireSource::Menu`); the runtime's
 //! drain runs it like any other fired command, so the menu has no command path of its own.
 
-use craft::menu::{Layout, LayoutOptions, NativeMenu, mac_layout};
+use craft::menu::{Layout, LayoutOptions, NativeMenu, Node, mac_layout};
 use craft::ui::runtime::commands::{FireSource, fire, holder};
 use craft::ui::runtime::windows::WindowHost;
 
@@ -26,15 +26,37 @@ pub const APP_NAME: &str = "PhotoCraft";
 pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
     let lang = Lang::from_pref(&app.session.prefs().interface.language);
     let _language = language_scope(lang);
-    layout(items::model(app, ctx), ctx, lang)
+    let keyless = greyed_but_runnable(app);
+    layout(items::model(app, ctx), ctx, lang, keyless)
 }
 
-fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang) -> Layout {
+/// Pixel Aspect Ratio Correction while its row is greyed but its command may still run (square pixels, #27926). AppKit
+/// matches a key equivalent against the item it was laid out with, and a greyed item swallows the press, so the row
+/// keeps no key equivalent then and the press reaches egui as a key press.
+fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
+    const ID: &str = "view.pixelAspectRatioCorrection";
+    crate::menus::can_run(app, ID) && !crate::menus::is_enabled(app, ID)
+}
+
+fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, keyless: bool) -> Layout {
+    fn clear(nodes: &mut [Node]) {
+        for node in nodes {
+            match node {
+                Node::Item(item) if item.command.id == "view.pixelAspectRatioCorrection" => item.shortcut = None,
+                Node::Submenu { children, .. } => clear(children),
+                _ => {}
+            }
+        }
+    }
     let label = |english: &'static str| tr(lang, english).to_string();
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    mac_layout(model.source(), &options)
+    let mut laid = mac_layout(model.source(), &options);
+    if keyless {
+        laid.bar.menus.iter_mut().for_each(|menu| clear(&mut menu.children));
+    }
+    laid
 }
 
 /// Installs the macOS menu bar; `None` where there is none (every other platform).
@@ -77,9 +99,11 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let lang = Lang::from_pref(&app.session.prefs().interface.language);
     let _language = language_scope(lang);
     let keymap = app.framework.keymap_inputs();
+    let keyless = greyed_but_runnable(app);
     let model = items::model(app, ctx);
-    let shown = (model.bar.revision(), keymap);
-    for c in native.sync_with(&shown, || layout(model, ctx, lang)) {
+    // The row's shortcut also follows `keyless`, which can change while the row stays greyed (a pending crop ends).
+    let shown = (model.bar.revision(), keymap, keyless);
+    for c in native.sync_with(&shown, || layout(model, ctx, lang, keyless)) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }
     app.services.native_menu = Some(native);
