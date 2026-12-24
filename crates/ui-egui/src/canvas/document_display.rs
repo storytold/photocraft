@@ -34,8 +34,8 @@ use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
 #[cfg(test)]
-#[path = "checker_alpha_linear_tests.rs"]
-mod checker_alpha_linear_tests;
+#[path = "checker_alpha_linear_gpu_tests.rs"]
+mod checker_alpha_linear_gpu_tests;
 #[cfg(test)]
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
@@ -660,8 +660,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
         }
         // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
-        // checkerboard mixed in has the cells' colours.
-        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked.is_some() || matches!(prepared, Some(Prepared::Gpu(_)))))
+        // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
+        let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
             .then(|| CompositePrep::new(app, ctx, idx, output, live.as_ref().filter(|_| matches!(prepared, Some(Prepared::Cpu(_))))))
             .flatten();
         // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.

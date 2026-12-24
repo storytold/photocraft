@@ -13,8 +13,10 @@
 //!
 //! Per frame the shader draws, in *device pixels*, the document's pixels alone, premultiplied: sampled trilinearly
 //! when zoomed out, bilinearly between 1× and 2×, and with an anti-aliased "sharp nearest" filter at integer scales
-//! and ≥ 2×. The framework canvas's `RasterDisplay` draws the checkerboard under them and the edge around them, and
-//! its pixel grid draws over them.
+//! and ≥ 2×. With a [`CheckerUnder`] ([`GpuCanvas::paint_over`]) it mixes them with the checkerboard's cells in linear
+//! light instead and draws the document's area opaque; without one, as in the Navigator, they blend over what the
+//! framework canvas's `RasterDisplay` draws under them. `RasterDisplay` also draws the edge around them, and its pixel
+//! grid draws over them.
 //!
 //! GPU resources live in the renderer's `callback_resources` type map; the per-frame callback only
 //! carries plain view parameters, so it is `Send + Sync` on every target (including wasm).
