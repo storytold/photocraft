@@ -498,60 +498,66 @@ impl Turn {
 /// Every pixel surface a canvas turn moves: content, rendered caches (type, shape, smart object,
 /// fill), stored video frames (current and original), masks (layer, smart filter), alpha
 /// channels, Quick Mask and the selection.
-fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
-    fn rec(layers: &mut [Layer], map: &dyn Fn(i32, i32) -> (i32, i32)) {
-        let re = |s: &mut Surface| *s = remap_surface(s, map);
+fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) -> crate::Result<()> {
+    fn rec(layers: &mut [Layer], map: &dyn Fn(i32, i32) -> (i32, i32)) -> crate::Result<()> {
+        let re = |s: &mut Surface| -> crate::Result<()> {
+            *s = remap_surface(s, map)?;
+            Ok(())
+        };
         for l in layers {
             if let Some(m) = &mut l.mask {
-                re(&mut m.surface);
+                re(&mut m.surface)?;
             }
             if let Some(fc) = &mut l.fill_cache {
-                re(&mut fc.surface);
+                re(&mut fc.surface)?;
             }
             // Frames away from the playhead come back on scrubbing; they turn with the canvas (#4956).
             if let Some(v) = &mut l.video {
-                v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
+                v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).try_for_each(re)?;
             }
             // A generative layer's other variations turn with it, as its shown pixels do (#17243).
             if let Some(g) = &mut l.generative {
-                Arc::make_mut(g).variations.iter_mut().for_each(re);
+                Arc::make_mut(g).variations.iter_mut().try_for_each(re)?;
             }
             match &mut l.content {
-                LayerContent::Raster(s) => re(s),
-                LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
-                LayerContent::Shape(sh) => sh.cache.iter_mut().for_each(re),
+                LayerContent::Raster(s) => re(s)?,
+                LayerContent::Text(t) => t.cache.iter_mut().try_for_each(re)?,
+                LayerContent::Shape(sh) => sh.cache.iter_mut().try_for_each(re)?,
                 LayerContent::Smart(sm) => {
-                    sm.cache.iter_mut().for_each(re);
+                    sm.cache.iter_mut().try_for_each(re)?;
                     if let Some(m) = &mut sm.filter_mask {
-                        re(&mut m.surface);
+                        re(&mut m.surface)?;
                     }
                 }
-                LayerContent::Group(g) => rec(&mut g.children, map),
+                LayerContent::Group(g) => rec(&mut g.children, map)?,
                 _ => {}
             }
         }
+        Ok(())
     }
-    rec(&mut doc.layers, map);
+    rec(&mut doc.layers, map)?;
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-        ch.surface = remap_surface(&ch.surface, map);
+        ch.surface = remap_surface(&ch.surface, map)?;
     }
     if let Some(sel) = &doc.selection {
-        doc.selection = Some(remap_surface(sel, map));
+        doc.selection = Some(remap_surface(sel, map)?);
     }
+    Ok(())
 }
 
 /// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
 /// is re-rendered; vector geometry follows through the matching affine map.
-pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
+pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) -> crate::Result<()> {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
-    remap_pixels(doc, &map);
+    remap_pixels(doc, &map)?;
     crate::image_cmds::clear_psd_rects(&mut doc.layers);
     let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
     if turn.swaps() {
         doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
     }
     transform_geometry(doc, &a);
+    Ok(())
 }
 
 #[cfg(test)]
