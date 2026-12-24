@@ -336,7 +336,7 @@ impl Pane<'_> {
                     });
                 });
             });
-        } else if self.blank && d.control == Control::Fade {
+        } else if self.blank && !ui.is_enabled() && d.control == Control::Fade {
             // The row's Fade steps field always shows a number, so the greyed page draws its own, empty.
             Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {

@@ -182,26 +182,36 @@ fn the_move_tool_shows_every_page_greyed_with_empty_value_fields() {
     assert_eq!(h.state().session.tools.brush, stored, "a greyed page keeps the stored settings");
 }
 
-/// The strip's picture is a texture of the strip's size, uploaded when the picture changes.
+/// The strip keeps its picture as a texture of its own, uploaded when the picture changes. The frames run without the
+/// harness, which takes the uploads out of its output.
 #[test]
 fn the_move_tool_empties_the_stroke_preview() {
-    let mut h = panel(Tool::Brush);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, AppTheme::pro_medium());
+    // The fonts are there from the second frame on.
+    ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     let mut drawn = |tool: Tool| {
-        h.state_mut().ui.tool = tool;
+        app.ui.tool = tool;
         let mut picture = None;
-        for _ in 0..3 {
-            h.step();
-            let size = h.get_by_label("Stroke preview").rect().size() * h.ctx.pixels_per_point();
-            let size = [size.x.round() as usize, size.y.round() as usize];
-            for delta in h.output().textures_delta.set.values().flatten() {
-                let egui::ImageData::Color(image) = &delta.image;
-                if image.size == size {
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 820.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| (crate::panels::registry::entry("brushSettings").expect("the Brush Settings panel").body)(&mut app, ui));
+            let textures = ctx.tex_manager();
+            for (id, deltas) in &out.textures_delta.set {
+                if !textures.read().meta(*id).is_some_and(|meta| meta.name.contains("brush-stroke-strip")) {
+                    continue;
+                }
+                for delta in deltas {
+                    let egui::ImageData::Color(image) = &delta.image;
                     picture = Some(image.pixels.iter().any(|pixel| pixel.a() > 0));
                 }
             }
+            out.textures_delta.clear();
         }
         picture.unwrap_or_else(|| panic!("{tool:?}: a new stroke preview"))
     };
+    assert!(drawn(Tool::Brush), "the Brush shows its stroke");
     assert!(!drawn(Tool::Move), "the Move tool has no stroke to show");
-    assert!(drawn(Tool::Pencil), "a painting tool shows its stroke");
+    assert!(drawn(Tool::Pencil), "a painting tool shows its stroke again");
 }
