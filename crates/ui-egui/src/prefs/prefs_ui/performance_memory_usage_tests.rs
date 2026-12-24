@@ -126,11 +126,20 @@ fn the_bar_runs_from_the_least_amount_to_the_whole_machine() {
     assert!(disabled(&h, MORE) && !disabled(&h, LESS), "+ is greyed at the maximum");
 }
 
+/// The least amount is a stop of its own, so it can be reached from a stored 1 % too.
+#[test]
+fn the_bar_reaches_the_least_amount_from_one_percent() {
+    let mut h = rows(Some(RAM_MB), 1);
+    assert_eq!(amount(&h), 120.0);
+    drag_to_end(&mut h, false);
+    assert_eq!((amount(&h), percent(&h)), (96.0, 1));
+}
+
 /// Left and Right on the bar move the setting by one percent each, from a stored percent, from a typed amount between
-/// two, and away from the least amount. On 19200 MB the least amount is half a percent, on 8192 MB more than one.
+/// two, and away from the least amount: 96 MB is more than one percent of 8192 MB and less than one of the others.
 #[test]
 fn an_arrow_key_on_the_bar_moves_one_percent() {
-    for ram in [8192, RAM_MB, 19200] {
+    for (ram, after_least) in [(8192, 2), (RAM_MB, 1), (19200, 1)] {
         let mut h = rows(Some(ram), 34);
         let key = |h: &mut Rows, key, expected: u32| {
             h.get_by_role_and_label(Role::Slider, AMOUNT).focus();
@@ -148,7 +157,7 @@ fn an_arrow_key_on_the_bar_moves_one_percent() {
         key(&mut h, egui::Key::ArrowRight, 50);
         drag_to_end(&mut h, false);
         assert_eq!(amount(&h), 96.0);
-        key(&mut h, egui::Key::ArrowRight, 2);
+        key(&mut h, egui::Key::ArrowRight, after_least);
     }
 }
 

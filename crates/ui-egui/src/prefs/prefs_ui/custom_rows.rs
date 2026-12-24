@@ -1342,15 +1342,16 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
         };
         button(ui, "minus", tl!("Use Less Memory"), tl!("Lowers the amount by 1% of the available RAM."), stored > MEMORY_LEAST_MB, -step);
         // The bar works in whole percents, so a key or wheel step moves the setting by exactly one, also from a typed
-        // amount between two. Its left end is the least amount.
-        let least = f64::from(memory_percent_of(MEMORY_LEAST_MB, available));
-        let thumb = f64::from(percent).max(least);
+        // amount between two. Its left end is the least amount, one stop before the first percent above it.
+        let first = (1..=100_u32).find(|p| available * f64::from(*p) / 100.0 > MEMORY_LEAST_MB).unwrap_or(100);
+        let end = f64::from(first - 1);
+        let thumb = if stored <= MEMORY_LEAST_MB { end } else { f64::from(percent.max(first)) };
         let mut at = thumb;
-        Slider::new(Bind::bound(&mut at), least..=100.0).label(label).step(1.0).value_text(format!("{} MB", whole(whole_mb(stored)))).tooltip(tip).show(ui);
+        Slider::new(Bind::bound(&mut at), end..=100.0).label(label).step(1.0).value_text(format!("{} MB", whole(whole_mb(stored)))).tooltip(tip).show(ui);
         button(ui, "plus", tl!("Use More Memory"), tl!("Raises the amount by 1% of the available RAM."), stored < available, step);
         let at = at.round();
         if at != thumb {
-            mb = if at <= least { MEMORY_LEAST_MB } else { (available * at / 100.0).clamp(MEMORY_LEAST_MB, available) };
+            mb = if at <= end { MEMORY_LEAST_MB } else { (available * at / 100.0).clamp(MEMORY_LEAST_MB, available) };
         }
     });
     if mb != stored {

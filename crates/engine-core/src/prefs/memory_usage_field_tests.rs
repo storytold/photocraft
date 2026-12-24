@@ -84,6 +84,26 @@ fn the_last_of_the_two_keys_set_is_the_limit() {
     assert_eq!(u64::from(p.performance.effective_memory_usage_mb()), (ram / 100 * 95) >> 20, "the transform and GPU budgets read the same limit");
 }
 
+/// Both limits in one `prefs.set` leave the lower one, as a file with both does, however the request spells them.
+#[test]
+fn one_request_with_both_limits_keeps_the_lower_one() {
+    let Some(ram) = ram() else { return };
+    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
+    let pair = |mb: u32, percent: u8| json!({"memoryUsageMb": mb, "memoryUsagePercent": percent});
+    for (request, kept) in [
+        (json!({"path": "performance", "value": pair(mb, 70)}), 25),
+        (json!({"path": "performance", "value": pair(mb, 10)}), 10),
+        (json!({"path": "performance", "value": pair(8192, 70)}), 70), // 8192 MB is no limit
+        (json!({"path": "", "value": {"performance": pair(mb, 70)}}), 25),
+        (json!({"values": {"performance.memoryUsageMb": mb, "performance.memoryUsagePercent": 70}}), 25),
+    ] {
+        let mut s = crate::session();
+        s.execute("prefs.set", request.clone()).unwrap();
+        assert_eq!(s.prefs().performance.memory_usage_percent, Some(kept), "{request}");
+        assert_eq!(s.prefs().performance.history_budget_bytes(), budget(ram / 100 * u64::from(kept)), "{request}: no MB limit stays behind");
+    }
+}
+
 /// A script can write the whole section: an MB limit in it must not stay behind, where the page never shows it.
 #[test]
 fn a_limit_in_mb_inside_the_whole_section_becomes_the_percent() {
