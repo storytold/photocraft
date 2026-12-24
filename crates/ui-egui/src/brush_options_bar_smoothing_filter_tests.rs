@@ -10,12 +10,12 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The Brush's options bar with Smoothing at 50 %, reading numbers as `region` does, with the dialog
-/// host that draws its alerts.
+/// The Brush's options bar with Smoothing at 50 %, reading numbers as `region` does.
 fn bar(region: &str) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
@@ -25,13 +25,10 @@ fn bar(region: &str) -> H {
     app.framework.use_number_region(region);
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(2400.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        move |ui, app: &mut Box<PhotocraftApp>| {
-            crate::panels::options_bar(app, ui);
-            crate::dialogs::run(app, ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(2400.0, 300.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_app(|ui, app: &mut PhotocraftApp| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
     h
 }
