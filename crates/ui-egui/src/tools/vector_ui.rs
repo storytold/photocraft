@@ -253,6 +253,9 @@ mod pen_resume_tests;
 mod stroke_path_tool_brush_tests;
 
 #[cfg(test)]
+mod paths_stroke_active_tool_tests;
+
+#[cfg(test)]
 mod pen_enter_deselects_tests;
 
 #[cfg(test)]
