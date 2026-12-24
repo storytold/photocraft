@@ -77,6 +77,8 @@ pub struct WebSettings {
     pub quality: u8,
     /// WebP: lossless instead of lossy at `quality`.
     pub lossless: bool,
+    /// GIF: how far a pixel may move to the colour before it to make the file smaller, 0..=100 (0 is lossless).
+    pub lossy: u8,
     pub progressive: bool,
     pub optimized: bool,
     pub embed_icc: bool,
@@ -100,6 +102,7 @@ impl Default for WebSettings {
             web_snap: 0.0,
             quality: 60,
             lossless: false,
+            lossy: 0,
             progressive: false,
             optimized: true,
             embed_icc: false,
@@ -188,6 +191,9 @@ impl WebSettings {
         if let Some(q) = p.get("quality").and_then(Value::as_f64) {
             st.quality = q.clamp(0.0, 100.0).round() as u8;
         }
+        if let Some(l) = p.get("lossy").and_then(Value::as_f64).filter(|l| l.is_finite()) {
+            st.lossy = l.clamp(0.0, 100.0).round() as u8;
+        }
         if let Some(m) = s("metadata") {
             st.metadata = match m {
                 "none" => WebMetadata::None,
@@ -258,7 +264,7 @@ impl WebSettings {
             WebMetadata::All => "all",
         };
         let matte = self.matte.map_or("none".to_string(), |c| format!("#{:02x}{:02x}{:02x}", to8(c[0]), to8(c[1]), to8(c[2])));
-        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
+        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "lossy": self.lossy, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
         if let Some(table) = &self.color_table {
             p["colorTable"] = json!(table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>());
         }
