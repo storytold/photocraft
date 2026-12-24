@@ -308,8 +308,12 @@ struct AddImageFlyout {
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
 /// corner mark and that tooltip. A left or a right click opens its flyout to the button's right, holding the
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
-/// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
-/// row is. The ticket marks a shortcut not measured, so the button has none.
+/// Escape or a click outside closes the flyout and changes nothing. While the preference
+/// [`opens_on_hover`] is on (the default), the pointer alone opens the flyout and it closes once the pointer has
+/// left; a left click on a flyout the pointer opened closes it and does not open it again, while a right click
+/// opens it to stay. The open flyout takes the tooltip's place, so the tooltip is only there while the flyout is
+/// closed or the preference is off. The entry is disabled while the File menu's row is. The ticket marks a
+/// shortcut not measured, so the button has none.
 ///
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
