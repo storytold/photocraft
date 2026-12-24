@@ -28,7 +28,7 @@ fn panel(locked: bool) -> Harness<'static, Box<PhotocraftApp>> {
         *section_lock(&mut app.session.tools.brush, i).expect(name) = locked;
     }
     let mut ready = false;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 820.0)).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 820.0)).with_step_dt(0.25).build_ui_state(
         move |ui, app| {
             if !ready {
                 PhotocraftApp::setup_context(ui.ctx(), AppTheme::pro_medium());
@@ -47,9 +47,10 @@ fn panel(locked: bool) -> Harness<'static, Box<PhotocraftApp>> {
 fn tooltip(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) -> String {
     let at = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("the panel shows {label}")).rect().center();
     h.event(egui::Event::PointerGone);
-    h.run_steps(45);
+    h.run_steps(2);
     h.hover_at(at);
-    h.run_steps(45);
+    // The harness clock steps a quarter of a second, so a few steps pass the tooltip delay.
+    h.run_steps(6);
     h.query_all_by_role(Role::Tooltip).find_map(|node| node.accesskit_node().label()).unwrap_or_else(|| panic!("{label} has a tooltip"))
 }
 
