@@ -1486,8 +1486,10 @@ pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<Laye
     }
     let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
     discard(&mut doc.layers);
+    // No other layer becomes active, so the Adjustment Brush doesn't paint into one (#28451). In a
+    // group, which was not measured, the group does.
     if active.is_some_and(|id| doc.layer(id).is_none()) {
-        *active = parent.or_else(|| doc.layers.last().map(|layer| layer.id));
+        *active = parent;
     }
 }
 
