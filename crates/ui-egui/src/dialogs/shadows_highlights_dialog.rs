@@ -16,7 +16,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::Alert;
 use craft::ui::form::{SliderField, SliderFieldLayout};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{self, SaveKey};
 use craft::ui::text::RangeAlert;
@@ -173,9 +173,42 @@ pub(crate) fn show_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("PhotoCraft"), &alert, &env));
 }
 
-/// The Show more options check box, from the form's start. The state the box shows is kept at once, however it came
-/// to show it (a click, a value set by automation, Reset or the dialog's undo), so the next opening shows the same
-/// form whether this one ends with OK or Cancel.
+/// Keeps the box's state when `dialog` closes by OK or Cancel, whatever way it came to show it. A value set by
+/// automation or Reset changes only the dialog's fields, and the dialog may close before another frame draws the box.
+pub(crate) fn remember_on_close(dialog: HostedParamDialog) -> HostedParamDialog {
+    dialog.on_close_values(|ctx, fields, _| {
+        if let Some(on) = fields.bool(SHOW_MORE)
+            && memory::saved_value::<bool>(ctx, &SHOW_MORE_MEMORY) != on
+        {
+            memory::set_saved_value(ctx, &SHOW_MORE_MEMORY, on);
+        }
+    })
+}
+
+/// Whether the recorded `values` of a step hold a row the compact form hides.
+pub(crate) fn carries_hidden_rows(values: &serde_json::Value) -> bool {
+    let Some(object) = values.as_object() else { return false };
+    ["shadowTone", "shadowRadius", "highlightTone", "highlightRadius", COLOR, MIDTONE, "blackClip", "whiteClip"].iter().any(|key| object.contains_key(*key))
+}
+
+/// Rounds and clamps the Color and Midtone `fields` to whole numbers in [`SIGNED`], as their rows show them: values
+/// laid straight into the fields (a smart filter's recorded ones) are not edited through the row, so nothing else
+/// rounds them. A value that is not a finite number is left as it is.
+pub(crate) fn whole_signed(fields: &mut DialogFields) {
+    let (min, max) = SIGNED;
+    for key in [COLOR, MIDTONE] {
+        if let Some(v) = fields.number(key).filter(|v| v.is_finite()) {
+            let whole = v.round().clamp(min, max);
+            if whole != v {
+                fields.set(key, whole);
+            }
+        }
+    }
+}
+
+/// The Show more options check box, from the form's start. The state the box shows is kept as it is drawn, however it
+/// came to show it (a click, a value set by automation, Reset or the dialog's undo), and again when the dialog closes
+/// ([`remember_on_close`]), so the next opening shows the same form whether this one ends with OK or Cancel.
 fn show_more_row() -> Param {
     Param::custom(SHOW_MORE, Label::Empty, |ui, fields, _| {
         let mut on = fields.bool(SHOW_MORE).unwrap_or(false);

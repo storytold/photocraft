@@ -1489,6 +1489,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    // The rows show Color and Midtone as whole numbers, so OK sends what they show.
+    if command == super::shadows_highlights_dialog::COMMAND {
+        super::shadows_highlights_dialog::whole_signed(&mut opening);
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {

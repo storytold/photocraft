@@ -339,6 +339,51 @@ fn color_and_midtone_typed_past_the_range_raise_the_range_alert() {
 }
 
 #[test]
+fn a_recorded_step_with_hidden_row_values_opens_expanded_and_keeps_them() {
+    let mut h = harness();
+    let id = open(&mut h);
+    assert!(!checked(&h), "the remembered form is compact");
+    cancel(&mut h, id);
+
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &json!({"shadowTone": 40, "color": -30})).unwrap();
+    h.run_steps(4);
+    assert!(checked(&h), "the step's hidden rows are shown");
+    let applied = crate::dialogs::filter_dialog::command_params(COMMAND, h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
+    assert_eq!(applied["shadowTone"].as_f64(), Some(40.0), "{applied}");
+    assert_eq!(applied["color"].as_f64(), Some(-30.0), "{applied}");
+    cancel(&mut h, id);
+
+    // A step with only the two amounts leaves the remembered form as it was.
+    let _ = crate::dialogs::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    h.run_steps(4);
+    assert!(checked(&h), "the form the recorded step showed is remembered");
+}
+
+#[test]
+fn a_set_box_is_remembered_when_the_dialog_closes_before_it_is_drawn_again() {
+    let mut h = harness();
+    let id = open(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, super::SHOW_MORE, json!(true)).unwrap();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+    h.run_steps(4);
+    let id = open(&mut h);
+    assert!(checked(&h), "the form set just before Cancel is remembered");
+    cancel(&mut h, id);
+}
+
+#[test]
+fn a_smart_filter_edit_rounds_a_recorded_color_and_midtone_to_the_whole_numbers_shown() {
+    let mut h = harness();
+    let recorded = json!({"color": 33.5, "midtone": -12.4}).as_object().cloned().unwrap();
+    let id = crate::dialogs::filter_dialog::open_smart_edit(h.state_mut(), COMMAND, &recorded, Value::Null).unwrap();
+    h.run_steps(4);
+    assert_eq!(val(&h, id, "color"), 34.0);
+    assert_eq!(val(&h, id, "midtone"), -12.0);
+    cancel(&mut h, id);
+}
+
+#[test]
 fn reset_restores_the_remembered_form_with_the_box() {
     let mut h = harness();
     let id = open(&mut h);
