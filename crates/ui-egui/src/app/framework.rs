@@ -139,6 +139,9 @@ pub struct Framework {
     pub dialogs: DialogHost,
     /// The per-open state each open parameter dialog's family needs when its answer comes back, by dialog key.
     pub captured: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The row and path Browse… last answered in each open parameter dialog, by dialog key: the value alone doesn't say
+    /// that the user picked the file it already named.
+    pub(crate) browsed: std::collections::BTreeMap<String, (String, std::path::PathBuf)>,
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
@@ -465,6 +468,7 @@ impl Framework {
             lang,
             dialogs: DialogHost::new(),
             captured: Default::default(),
+            browsed: Default::default(),
             overrides: Arc::new(Overrides::new()),
             overrides_key: None,
             overrides_generation: 0,
