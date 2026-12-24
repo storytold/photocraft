@@ -335,3 +335,45 @@ fn character_style_refuses_sizes_outside_the_type_range() {
     assert_eq!(s.active().unwrap().history.entries().len(), before);
     assert!(s.execute("type.characterStyle.new", json!({"attrs": {"size": 0.01}, "fromSelection": false})).is_ok());
 }
+
+#[test]
+fn duplicate_style_ids_list_the_first_and_warn() {
+    let (mut s, _) = session("Hello");
+    let r = s.execute("type.characterStyle.new", json!({"attrs": {"size": 30}, "fromSelection": false})).unwrap();
+    let id = r["id"].as_u64().unwrap() as u32;
+    let dup = CharacterStyleDef { id, name: "Copy".into(), attrs: Default::default() };
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles.character.push(dup);
+    let l = s.execute("type.characterStyle.list", json!({})).unwrap();
+    assert_eq!(l["styles"].as_array().unwrap().len(), 2, "the second entry with the id is not listed");
+    assert_eq!(l["styles"][1]["name"], "Character Style 1");
+    assert!(l["warnings"][0].as_str().unwrap().contains("duplicate style id"));
+}
+
+#[test]
+fn a_stored_paragraph_style_with_the_reserved_id_is_not_listed_and_warns() {
+    let (mut s, _) = session("Hello");
+    let basic = s.active().unwrap().doc.text_styles.basic.id;
+    let extra = ParagraphStyleDef { id: basic, name: "Shadow".into(), ..Default::default() };
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles.paragraph.push(extra);
+    let l = s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    assert_eq!(l["styles"].as_array().unwrap().len(), 1, "only Basic Paragraph: the stored style could not be applied");
+    assert!(l["warnings"][0].as_str().unwrap().contains("Shadow"));
+}
+
+#[test]
+fn a_basic_paragraph_with_a_stored_id_reserves_id_zero_not_that_id() {
+    let (mut s, _) = session("Hello");
+    {
+        let ts = &mut std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles;
+        ts.basic.id = 7;
+        // Id 7 is a selectable style; id 0 is Basic Paragraph and can't be a stored style's id.
+        ts.paragraph.push(ParagraphStyleDef { id: 7, name: "Seven".into(), ..Default::default() });
+        ts.paragraph.push(ParagraphStyleDef { id: 0, name: "Zero".into(), ..Default::default() });
+    }
+    let l = s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    let names: Vec<_> = l["styles"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["Basic Paragraph", "Seven"]);
+    assert_eq!(l["styles"][0]["id"], 0);
+    assert_eq!(l["styles"][1]["id"], 7);
+    assert!(l["warnings"][0].as_str().unwrap().contains("Zero"));
+}
