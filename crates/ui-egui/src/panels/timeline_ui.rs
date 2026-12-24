@@ -20,7 +20,7 @@ use craft::ui::value_drag::Slider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::PhotocraftApp;
+use crate::{DocId, PhotocraftApp};
 
 /// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -28,6 +28,10 @@ pub struct TimelineUi {
     /// Drives playback; the playhead follows its position while it runs.
     #[serde(skip)]
     clock: PlaybackClock,
+    /// The document Play was pressed on. The clock is the app's, so playback ends when another document is the
+    /// active one: it would move that document's playhead.
+    #[serde(skip)]
+    doc: Option<DocId>,
 }
 
 /// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
@@ -82,6 +86,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
 
+    let doc = app.session.active().map(|d| d.doc.id);
+    if app.ui.timeline.playing() && app.ui.timeline.doc != doc {
+        stop(app);
+    }
     let rate = FrameRate::from_f64(f64::from(tl.fps));
     let duration = tl.duration as i64;
     let current = tl.current as i64;
@@ -170,6 +178,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.timeline.clock.stop(now);
     } else if toggle {
         app.ui.timeline.clock.toggle(now, rate.tick_of(current));
+        app.ui.timeline.doc = doc;
     }
     if let Some((cmd, p)) = act {
         let _ = app.run(cmd, p);
@@ -329,6 +338,36 @@ mod tests {
         assert!(h.state().ui.timeline.playing());
         assert!(frame(&h) > before, "the playhead moved on from frame {before}: {seen:?}");
         assert!(seen.windows(2).all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1), "one frame at a time while the passes keep up: {seen:?}");
+    }
+
+    /// A pass that comes late skips the frames it missed instead of slowing playback down, and at the timeline's end
+    /// the playhead goes back to its start.
+    #[test]
+    fn late_passes_skip_frames_and_playback_wraps_at_the_end() {
+        // Three frames per pass.
+        let mut h = playing_panel(0.3);
+        let seen = watch(&mut h, 6);
+        assert!(seen.windows(2).all(|pair| pair[1] > pair[0] + 1), "frames are skipped: {seen:?}");
+        // Longer than the timeline.
+        let seen = watch(&mut h, 40);
+        assert!(seen.windows(2).any(|pair| pair[1] < pair[0]), "the playhead went back to the start: {seen:?}");
+        assert!(h.state().ui.timeline.playing(), "and playback goes on");
+    }
+
+    /// The clock is the app's, not the document's: started on one document, it moved the playhead of whichever
+    /// document was the active one.
+    #[test]
+    fn playback_ends_when_another_document_is_the_active_one() {
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+        app.run("timeline.create", json!({"duration": 100, "fps": 10.0})).unwrap();
+        app.run("timeline.setFrame", json!({"frame": 40})).unwrap();
+        let before = frame(&h);
+        let seen = watch(&mut h, 12);
+        assert!(seen.iter().all(|at| *at == before), "the other document's playhead stays where it is: {seen:?}");
+        assert!(!h.state().ui.timeline.playing(), "and nothing plays");
     }
 
     /// A playhead that moves under a running job (a filter that takes a while) changes the document the job works on,
