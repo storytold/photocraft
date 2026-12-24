@@ -3152,6 +3152,9 @@ mod path_selection_states_tests;
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
+mod clipping_path_reopen_tests;
+
+#[cfg(test)]
 mod fill_path_remembered_tests;
 
 #[cfg(test)]
