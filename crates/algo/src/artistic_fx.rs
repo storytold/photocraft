@@ -1223,7 +1223,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 }
             }
             blur3(&mut e3, w, h, g("edgeWidth") * 0.4);
-            let k = 2.0 + g("edgeBrightness") * 1.2;
+            // Proportional to the slider; the gain makes a small step about three times as strong at the default 6.
+            let k = g("edgeBrightness") * 2.3;
             for (p, q) in win.c.iter_mut().zip(&e3) {
                 *p = map(*q, |v| clamp01(v * k));
             }
