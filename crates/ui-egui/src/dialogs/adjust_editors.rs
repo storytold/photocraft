@@ -19,7 +19,7 @@ use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, Gradie
 use craft::imaging::ui::adjust::{
     AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannel, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
@@ -276,6 +276,9 @@ pub struct EditorSetup {
     /// The top of the Curves Input and Output fields' scale when it is not 0..=255 (#4657): 32768 in a 16-bit
     /// document ([`curve_field_levels`]).
     pub curve_field_levels: Option<u32>,
+    /// The document's bit depth: Levels' Auto follows the default algorithm only at 8 bits, where #25741 measured it
+    /// ([`levels_auto_composite`]).
+    pub depth: SampleType,
 }
 
 impl Default for EditorSetup {
@@ -292,6 +295,7 @@ impl Default for EditorSetup {
             curves_current: None,
             white_balance: None,
             curve_field_levels: None,
+            depth: SampleType::U8,
         }
     }
 }
@@ -360,6 +364,41 @@ fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAs
 /// own 0..=32768 levels; 8-bit and 32-bit documents keep 0..=255.
 pub fn curve_field_levels(depth: SampleType) -> Option<u32> {
     (depth == SampleType::U16).then_some(32768)
+}
+
+/// Levels' Auto for the composite of an 8-bit RGB document (#25741): the black input, gamma and white input the
+/// default algorithm finds from the red, green and blue histograms, written over a row whose outputs stay. `None` for
+/// any other shown channel (a channel row, grey, CMYK, Lab, an isolated channel) and for 16-bit and 32-bit documents,
+/// which the issue did not measure: those keep the panel's own Auto.
+fn levels_auto_composite(setup: &EditorSetup, shown: usize) -> Option<impl Fn(Levels) -> Levels + Copy> {
+    let channels = setup.channels.as_slice();
+    if setup.depth != SampleType::U8 || !matches!(channels.get(shown), Some(ToneChannel::Composite(ToneSpace::Rgb))) {
+        return None;
+    }
+    let of = |wanted: ToneChannel| channels.iter().position(|channel| *channel == wanted).and_then(|at| setup.histograms.get(at)).copied();
+    let found = photocraft_algo::tone::auto_levels::brightness_contrast(&[of(ToneChannel::Red)?, of(ToneChannel::Green)?, of(ToneChannel::Blue)?]);
+    // The editor's rows count in levels 0..=255, like the analysis.
+    Some(move |mut row: Levels| {
+        (row.in_black, row.gamma, row.in_white) = (f64::from(found.in_black), f64::from(found.gamma), f64::from(found.in_white));
+        row
+    })
+}
+
+/// The panel's events with `row` over channel `shown` of what its Auto `Set` sets. The value before stays the one
+/// the panel reported: the rows the document held.
+fn levels_auto_events(events: EditEvents<Vec<Levels>>, shown: usize, row: impl Fn(Levels) -> Levels) -> EditEvents<Vec<Levels>> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Set { before, mut after, label, doc_key, .. } if label.as_ref() == "Auto" => {
+                if let Some(levels) = after.get_mut(shown) {
+                    *levels = row(*levels);
+                }
+                EditEvent::set(before, after, label, doc_key)
+            }
+            event => event,
+        })
+        .collect()
 }
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
@@ -451,7 +490,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
-            let mut panel = LevelsPanel::new("Levels", Bind::bound(levels), setup.channels.clone())
+            let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
@@ -477,7 +516,17 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if changed != Some(false) {
                 *cx.clipping = out.clipping;
             }
-            lifted(out.edit, |levels| AdjustValue::Levels { levels })
+            // Auto on the RGB composite is the default algorithm (#25741), not the panel's 0.1 % clip.
+            let auto = out.edit.iter().any(|event| matches!(event, EditEvent::Set { label, .. } if label.as_ref() == "Auto"));
+            let composite = auto.then(|| levels_auto_composite(setup, out.channel)).flatten();
+            if let (Some(row), Some(shown)) = (composite, levels.get_mut(out.channel)) {
+                *shown = row(*shown);
+            }
+            let edit = match composite {
+                Some(row) => levels_auto_events(out.edit, out.channel, row),
+                None => out.edit,
+            };
+            lifted(edit, |levels| AdjustValue::Levels { levels })
         }
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
