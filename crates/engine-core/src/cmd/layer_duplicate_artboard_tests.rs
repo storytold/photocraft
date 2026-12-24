@@ -354,6 +354,38 @@ fn a_masked_fill_is_centred_on_the_destination_board_and_keeps_the_source_active
     assert_eq!(mask.y0 - rect.y0, rect.y1 - mask.y1);
 }
 
+/// Clear pixels that keep a colour are not part of what shows, but the copy moves them: a board or an offset that would
+/// push them past the coordinates a layer can have refuses the copy, though the visible pixels would fit. The offset is
+/// one `point` accepts (within 10⁷ pixels), so the clear pixels lie near the limit.
+#[test]
+fn clear_pixels_with_a_colour_past_the_coordinate_limit_refuse_the_copy() {
+    let (mut s, _) = session();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    for (clear, place) in
+        [(Rect::from_xywh(380, 40, 20, 20), json!({"artboard": "Far"})), (Rect::from_xywh(2_140_000_000, 40, 20, 20), json!({"offset": [10_000_000, 0]}))]
+    {
+        s.set_active(0);
+        let id = LayerId(s.execute("layer.new.layer", json!({"name": "Clear"})).unwrap()["layer"].as_u64().unwrap());
+        paint(&mut s, id, Rect::from_xywh(10, 10, 10, 10));
+        s.edit("clear colour", |doc, _| {
+            let surf = doc.layer_mut(id).and_then(photocraft_doc::Layer::surface_mut).ok_or_else(|| crate::EngineError::Other("no surface".into()))?;
+            let px: Vec<f32> = [1.0, 0.0, 0.0, 0.0].into_iter().take(surf.channels()).cycle().take(surf.channels() * 400).collect();
+            surf.write_region(clear, &px);
+            Ok(())
+        })
+        .unwrap();
+        let shown = super::layer_copy_cmds::shown_bounds(s.documents()[0].doc.layer(id).unwrap()).unwrap();
+        assert_eq!(shown, Rect::from_xywh(10, 10, 10, 10), "{place}: only the opaque pixels show");
+        let mut p = json!({"document": 1, "layers": [id.0]});
+        p.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+        let err = s.execute("layer.copyToDocument", p).unwrap_err();
+        assert!(err.to_string().contains("outside the coordinates"), "{place}: {err}");
+        assert_eq!(ab(&s).layer_count(), count, "{place}: nothing is copied");
+    }
+}
+
 /// A hidden layer in a group has no say in where the group lands, but it moves with it: a board that would push it past
 /// the coordinates a layer can have refuses the copy.
 #[test]

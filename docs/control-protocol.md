@@ -661,8 +661,10 @@ stdio, and a value that is not a port is a usage error naming the variable. Impl
 surface and no rendered pixels returns `[0, 0, 0, 0]`. If the text layer has no surface,
 the value is `null`. Their legacy `bounds` field holds the same value. The layer entries in `doc.inspect` and
 `document.inspect` keep `bounds` as `[x, y, width, height]` or `null`.
-Layer `bounds` are the layer's pixels as stored: layer effects (a drop shadow, a stroke), the layer's masks and a
-clipping base are not applied, so they are not the visible extent. `layer.list` gives a group the union of its
+Layer `bounds` are the layer's own pixels. A pixel layer counts those with any opacity: a fully transparent pixel is
+not part of them, also when it still holds a colour (after the Eraser, or from a PNG), and a layer with no other pixels
+has `null`. Layer effects (a drop shadow, a stroke), the layer's masks and a clipping base are not applied, so `bounds`
+are not always the visible extent. `layer.list` gives a group the union of its
 children's bounds; `layer.setPosition` places a layer by these bounds.
 
 An `index` targets that one call: `doc.place`, `doc.exportLayers`, `doc.exportDataSets`,
