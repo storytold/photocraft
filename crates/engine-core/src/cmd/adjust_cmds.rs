@@ -901,13 +901,17 @@ pub(crate) fn threshold_enabled(s: &Session) -> std::result::Result<(), String> 
 
 /// Threshold's precondition for a call with `p`, its target filled in from the Channels panel, as
 /// the reference application has it (#26665): greyed in a 32-bit document and on a hidden pixel
-/// layer (the active one or the one `"layer"` names); otherwise [`has_adjustable`]'s. `None` for a
-/// layer mask, a filter mask, an alpha channel, the Quick Mask and single colour channels: they
-/// were not measured and keep their own checks, as do a layer inside a hidden group and a hidden
-/// smart object.
+/// layer (the active one or the one `"layer"` names); otherwise [`has_adjustable`]'s. An alpha
+/// channel, the Quick Mask and single colour channels were not measured and keep
+/// [`has_adjustable`], as do a layer inside a hidden group and a hidden smart object; `None` for a
+/// layer mask or a filter mask, which keep their own checks.
 pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
-    if !threshold_edits_whole_pixels(s, p) {
+    use crate::channel_cmds::Target;
+    if matches!(crate::channel_cmds::target_of(p), Target::Mask | Target::FilterMask) {
         return None;
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Some(has_adjustable(s));
     }
     let d = s.active()?;
     let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));

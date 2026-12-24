@@ -269,10 +269,9 @@ fn clipped_target_preview_composites_on_the_gpu_like_the_command() {
         [(SampleType::U8, false), (SampleType::U16, true), (SampleType::F32, false), (SampleType::U8, true), (SampleType::U16, false), (SampleType::F32, true)];
     for (mode, offset) in [(ColorMode::Rgb, 0), (ColorMode::Grayscale, 3)] {
         for (i, kind) in photocraft_ui_egui::adjust_editors::KINDS.into_iter().enumerate() {
-            let (depth, selection) = PAIRS[(i + offset) % PAIRS.len()];
-            if command_refuses(kind, mode, depth) {
-                continue;
-            }
+            // A kind the command refuses at its pair's depth takes the next pair it accepts, so it keeps its case here.
+            let mut pairs = PAIRS.iter().cycle().skip((i + offset) % PAIRS.len()).take(PAIRS.len());
+            let Some(&(depth, selection)) = pairs.find(|(depth, _)| !command_refuses(kind, mode, *depth)) else { continue };
             let (doc, target) = clipped_document(mode, depth, selection);
             let params = sample(kind);
             let preview = match preview_document(&doc, target, kind, &params) {

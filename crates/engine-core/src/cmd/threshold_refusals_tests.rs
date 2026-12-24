@@ -129,6 +129,25 @@ fn masks_and_channels_keep_working() {
     }
 }
 
+/// A channel the call names is judged as itself while the Channels panel is on the composite, whose
+/// pixels are refused.
+#[test]
+fn naming_a_channel_works_while_the_composite_is_refused() {
+    for (depth, visible) in [(32, true), (8, false)] {
+        for target in [json!({"channel": 0}), json!({"colors": [0]}), json!("mask")] {
+            let mut s = painted(depth);
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("channel.new", json!({"fill": "white"})).unwrap();
+            s.execute("layer.setProps", json!({"visible": visible})).unwrap();
+            s.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+            let before = steps(&s);
+            assert!(!s.is_enabled(THRESHOLD), "the composite @{depth}");
+            s.execute(THRESHOLD, json!({"level": 128, "target": target})).unwrap_or_else(|e| panic!("{target} @{depth}: {e}"));
+            assert_eq!(steps(&s), before + 1, "{target} @{depth}");
+        }
+    }
+}
+
 /// The empty-layer refusal comes before a floating piece drops: dropping it would move the
 /// selection and add a history state for a command that then does nothing.
 #[test]
