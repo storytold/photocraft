@@ -10,7 +10,7 @@ use photocraft_doc::DocId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{COMMAND, FileInfoDialog, Label, Notice, NoticeLayout, PhotocraftApp, Tone, command_params, initial_fields};
+use super::{COMMAND, FileInfoDialog, Label, Notice, NoticeLayout, Pages, PhotocraftApp, Tone, command_params, initial_fields};
 
 const IMPORT: &str = "file.fileInfo.importOptions";
 const LAST_TEMPLATE: SaveKey = SaveKey::new("photocraft.fileInfo.template");
@@ -26,8 +26,56 @@ enum Choice {
     Empty,
 }
 
+/// One import the draft holds: the template packet, how it was merged, and the read-only pages that
+/// merge left.
+#[derive(Clone, Debug)]
+struct Import {
+    mode: String,
+    packet: std::sync::Arc<str>,
+    pages: std::sync::Arc<Pages>,
+}
+
+/// What the draft imported, in order. OK sends these, not the packet they made, and Undo and Reset
+/// restore them with the draft's packet.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Imports(std::sync::Arc<Vec<Import>>);
+
+impl PartialEq for Imports {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+            || (self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|(a, b)| a.mode == b.mode && a.packet == b.packet))
+    }
+}
+
+impl Eq for Imports {}
+
+impl Imports {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// These imports and one more.
+    fn then(&self, import: Import) -> Self {
+        let mut list = self.0.as_ref().clone();
+        list.push(import);
+        Self(std::sync::Arc::new(list))
+    }
+
+    /// The pages the last import left; none before any import.
+    pub(super) fn pages(&self) -> Option<std::sync::Arc<Pages>> {
+        self.0.last().map(|import| import.pages.clone())
+    }
+
+    /// The `imports` parameter of `file.fileInfo`.
+    pub(super) fn to_json(&self) -> Value {
+        Value::Array(self.0.iter().map(|import| json!({"packet":import.packet.as_ref(),"mode":import.mode})).collect())
+    }
+}
+
 pub(super) struct State {
+    /// The packet the imports made, for the Raw Data page and Export.
     pub packet: Option<std::sync::Arc<str>>,
+    pub imports: Imports,
     folder: Option<String>,
     files: Vec<(String, String)>,
     selected: Choice,
@@ -48,7 +96,7 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         let folder = None;
         let selected = saved_value(app.ctx(), &LAST_TEMPLATE);
-        let mut state = Self { packet: None, folder, files: Vec::new(), selected, pending: None, error: None };
+        let mut state = Self { packet: None, imports: Imports::default(), folder, files: Vec::new(), selected, pending: None, error: None };
         // An automation client that only opened the dialog did not ask for the list, so a refusal is not its error.
         let automated = app.automation_input || app.session.authorize.is_some();
         if let Err(error) = state.refresh(app)
@@ -65,13 +113,14 @@ impl State {
 
     fn refresh(&mut self, app: &mut PhotocraftApp) -> Result<(), String> {
         let Some(folder) = &self.folder else { return Ok(()) };
-        let listed = app.run(COMMAND, json!({"template":{"action":"list","folder":folder}}))?;
-        self.files = listed["templates"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((entry["name"].as_str()?.to_owned(), entry["path"].as_str()?.to_owned())))
-            .collect();
+        let params = json!({"template":{"action":"list","folder":folder}});
+        // Ask the gates first: a refused listing through `app.run` would put a red message in the
+        // status bar of a client that only opened the dialog. Its list stays empty.
+        if refused_by_gates(app, &params) {
+            return Ok(());
+        }
+        let listed = app.run(COMMAND, params)?;
+        self.files = listed_files(&listed);
         Ok(())
     }
 
@@ -106,6 +155,26 @@ impl State {
         }
         operation
     }
+}
+
+/// The (name, path) of each template a `list` reply names.
+fn listed_files(listed: &Value) -> Vec<(String, String)> {
+    listed["templates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["name"].as_str()?.to_owned(), entry["path"].as_str()?.to_owned())))
+        .collect()
+}
+
+/// Whether a gate on this session refuses `params`: the one a control request installs on the
+/// session, the automation services' during injected input, and the command policy of either.
+/// Nothing is run or reported; the caller leaves out what the client may not do.
+fn refused_by_gates(app: &PhotocraftApp, params: &Value) -> bool {
+    let automated = app.automation_input || app.session.authorize.is_some();
+    let gate = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
+    gate.is_some_and(|gate| gate(COMMAND, params).is_err())
+        || (automated && app.services.automation_command.as_ref().is_some_and(|gate| gate(COMMAND, params).is_err()))
 }
 
 #[derive(Clone, Copy)]
@@ -236,21 +305,15 @@ fn choose(app: &mut PhotocraftApp, owner: Owner, choice: Choice) -> Result<(), S
                     let mut operation = operation;
                     operation["path"] = json!(path);
                     run(app, owner, operation)?;
-                    let folder = app
-                        .framework
-                        .dialogs
-                        .get_by_id::<FileInfoDialog>(owner.id)
-                        .and_then(|dialog| dialog.templates.folder.clone())
-                        .ok_or("the template folder is unavailable")?;
-                    let listed = run(app, owner, json!({"action":"list","folder":folder}))?;
+                    // The template is written. The listing below only refreshes the dropdown, so a
+                    // folder that cannot be listed keeps the old list and the export still succeeds.
+                    let folder = app.framework.dialogs.get_by_id::<FileInfoDialog>(owner.id).and_then(|dialog| dialog.templates.folder.clone());
+                    let listed = folder.and_then(|folder| run(app, owner, json!({"action":"list","folder":folder})).ok());
                     // Refresh only the list, never replace the captured draft or last pick.
                     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id) {
-                        dialog.templates.files = listed["templates"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|entry| Some((entry["name"].as_str()?.to_owned(), entry["path"].as_str()?.to_owned())))
-                            .collect();
+                        if let Some(listed) = listed {
+                            dialog.templates.files = listed_files(&listed);
+                        }
                         dialog.templates.error = None;
                     }
                     Ok(json!({"ok":true}))
@@ -305,10 +368,13 @@ fn import(app: &mut PhotocraftApp, owner: Owner, packet: &str, mode: &str) -> Re
     operation["packet"] = json!(packet);
     operation["mode"] = json!(mode);
     let result = run(app, owner, operation)?;
-    let packet = result["packet"].as_str().ok_or_else(|| tl!("The metadata template has no packet.").to_owned())?;
+    let merged = result["packet"].as_str().ok_or_else(|| tl!("The metadata template has no packet.").to_owned())?;
+    let pages = Pages { camera: result["camera"].clone(), gps: result["gps"].clone(), history: result["history"].as_str().unwrap_or_default().to_owned() };
     let dialog = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id).ok_or_else(changed)?;
     dialog.fields = initial_fields(&result["fields"]);
-    dialog.templates.packet = Some(packet.into());
+    dialog.templates.packet = Some(merged.into());
+    dialog.templates.imports = dialog.templates.imports.then(Import { mode: mode.to_owned(), packet: packet.into(), pages: std::sync::Arc::new(pages) });
+    dialog.show_pages();
     *dialog.raw.borrow_mut() = None;
     dialog.templates.error = None;
     dialog.held.clear_refusal();

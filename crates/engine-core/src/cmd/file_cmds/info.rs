@@ -653,6 +653,12 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 /// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
 /// for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
+    // Imports merge into `xmp` as the step does when it runs.
+    if let Some(imports) = info.get("imports").filter(|imports| !imports.is_null())
+        && let Ok(Some(merged)) = templates::import_all(xmp, imports)
+    {
+        return templates::write_basic(Some(&merged), info).unwrap_or(merged);
+    }
     if let Some(packet) = info.get("packet").and_then(Value::as_str) {
         return templates::write_basic(Some(packet), info).unwrap_or_else(|_| packet.to_owned());
     }
@@ -753,17 +759,40 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     x
 }
 
+/// Camera Data, GPS Data and History, the read-only pages of File Info, for the packet `xmp` and the
+/// document's EXIF block.
+fn insert_read_only_pages(m: &mut serde_json::Map<String, Value>, exif: Option<&[u8]>, xmp: Option<&str>) {
+    m.insert("camera".into(), camera_data(exif, xmp));
+    m.insert("gps".into(), super::info_gps::gps_data(exif, xmp));
+    m.insert("history".into(), json!(file_history(xmp)));
+}
+
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(operation) = p.get("template") {
         return templates::operation(s, operation);
     }
-    let packet = p
-        .get("packet")
-        .map(|packet| {
-            let packet = packet.as_str().ok_or_else(|| EngineError::Other("File Info packet must be text".into()))?;
-            templates::write_basic(Some(packet), p)
-        })
-        .transpose()?;
+    // Imported template packets merge into the metadata the document has when this runs, so a
+    // recorded step played on another document keeps that document's own properties.
+    let imported = match p.get("imports") {
+        None | Some(Value::Null) => None,
+        Some(imports) => {
+            let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+            templates::import_all(xmp.as_deref(), imports)?
+        }
+    };
+    if imported.is_some() && p.get("packet").is_some() {
+        return Err(EngineError::Other("File Info takes imports or a packet, not both".into()));
+    }
+    let packet = match imported {
+        Some(merged) => Some(templates::write_basic(Some(&merged), p)?),
+        None => p
+            .get("packet")
+            .map(|packet| {
+                let packet = packet.as_str().ok_or_else(|| EngineError::Other("File Info packet must be text".into()))?;
+                templates::write_basic(Some(packet), p)
+            })
+            .transpose()?,
+    };
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
     let edits = packet.is_some() || p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
@@ -780,9 +809,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
-        m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
-        m.insert("gps".into(), super::info_gps::gps_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
-        m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
+        insert_read_only_pages(m, d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref());
     }
     Ok(info)
 }

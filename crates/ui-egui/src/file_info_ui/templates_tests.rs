@@ -68,6 +68,24 @@ fn file_info_templates_export_uses_unsaved_draft_picker_folder_and_full_packet()
 }
 
 #[test]
+fn an_export_is_not_reported_as_failed_when_the_list_cannot_be_refreshed_after_it() {
+    let (mut app, dir, files) = app();
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Export).unwrap();
+    // The folder cannot be listed any more by the time the file is written elsewhere.
+    let folder = dir.path().join("Metadata Templates");
+    std::fs::remove_dir(&folder).unwrap();
+    std::fs::write(&folder, "not a folder").unwrap();
+    let path = dir.path().join("Elsewhere.xmp");
+    app.ui.status_error = false;
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert!(path.exists(), "the template was written");
+    assert!(draft(&app).templates.error.is_none());
+    assert!(!app.ui.status_error);
+}
+
+#[test]
 fn file_info_templates_import_cancel_keeps_the_draft_and_ok_waits_for_parent_ok() {
     let (mut app, dir, files) = app();
     let ctx = app.ctx().clone();
@@ -363,6 +381,54 @@ fn opening_file_info_and_importing_records_no_action_steps() {
     assert_eq!(app.session.journal.len(), recorded, "only the accepted File Info edit is a step");
     crate::dialogs::confirm(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
     assert_eq!(app.session.journal.len(), recorded + 1);
+    // The step names what was imported, never the packet it made: played on another document it
+    // merges into that document's own metadata.
+    let (id, params) = app.session.journal.last().unwrap();
+    assert_eq!(id, COMMAND);
+    assert!(params.get("packet").is_none());
+    assert_eq!(params["imports"][0]["mode"], "replaceAll");
+    assert!(params["imports"][0]["packet"].as_str().unwrap().contains("Imported"));
+}
+
+/// The opening document's metadata with Photoshop History text, which a template may not have.
+fn history_packet() -> String {
+    packet("Opening", "<photoshop:History>Old history</photoshop:History>")
+        .replace("xmlns:test=", "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:test=")
+}
+
+#[test]
+fn an_import_and_its_undo_move_the_history_page_with_the_draft() {
+    let (mut app, dir, _) = app();
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    app.session
+        .edit("History text", |doc, _| {
+            doc.metadata.xmp = Some(history_packet().into());
+            Ok(())
+        })
+        .unwrap();
+    crate::file_info_ui::open(&mut app).unwrap();
+    assert_eq!(draft(&app).history, "Old history");
+    let path = dir.path().join("Without history.xmp");
+    std::fs::write(&path, packet("Imported", "")).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_max_steps(64)
+        .build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let owner = owner(h.state()).unwrap();
+    import_path(h.state_mut(), owner, path.to_str().unwrap().into()).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog_id(IMPORT)).unwrap();
+    h.run_steps(4);
+    assert_eq!(draft(h.state()).history, "", "Clear existing properties leaves no History text to show");
+    assert_eq!(draft(h.state()).json_fields().unwrap()["history"], "");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert!(draft(h.state()).templates.imports.is_empty());
+    assert_eq!(draft(h.state()).history, "Old history", "Undo goes back to the document's own pages");
 }
 
 #[test]
@@ -377,6 +443,28 @@ fn a_client_that_may_not_list_templates_opens_file_info_without_an_error() {
             },
         ));
     app.automation_input = true;
+    app.ui.status_error = false;
     crate::file_info_ui::open(&mut app).unwrap();
     assert!(draft(&app).templates.error.is_none());
+    assert!(!app.ui.status_error, "the refused listing is not reported in the status bar");
+}
+
+fn deny_templates(_: &str, params: &Value) -> photocraft_engine::Result<()> {
+    if params.get("template").is_some() { Err(photocraft_engine::EngineError::Other("ambient filesystem paths".into())) } else { Ok(()) }
+}
+
+#[test]
+fn a_control_client_whose_session_gate_refuses_the_listing_leaves_no_status_error() {
+    let (mut app, _, _) = app();
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    // A control request installs the gate on the session without marking the input as automated.
+    app.session.authorize = Some(deny_templates);
+    app.automation_input = false;
+    app.ui.status_error = false;
+    crate::file_info_ui::open(&mut app).unwrap();
+    app.session.authorize = None;
+    assert!(draft(&app).templates.files.is_empty());
+    assert!(draft(&app).templates.error.is_none());
+    assert!(!app.ui.status_error);
 }

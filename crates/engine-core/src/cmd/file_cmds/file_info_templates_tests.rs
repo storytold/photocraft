@@ -309,6 +309,20 @@ fn file_info_templates_native_export_list_and_capped_utf8_import() {
     }
     let listed = session.execute("file.fileInfo", json!({"template":{"action":"list","folder":dir.path()}})).unwrap();
     assert_eq!(listed["templates"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B"]);
+    // A template linked in from another folder is listed; a link whose target is gone or is a folder is not.
+    #[cfg(unix)]
+    {
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("target.xmp"), "linked").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("target.xmp"), dir.path().join("Linked.xmp")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("missing.xmp"), dir.path().join("Dangling.xmp")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("Folder.xmp")).unwrap();
+        let listed = session.execute("file.fileInfo", json!({"template":{"action":"list","folder":dir.path()}})).unwrap();
+        assert_eq!(listed["templates"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B", "Linked"]);
+        for name in ["Linked.xmp", "Dangling.xmp", "Folder.xmp"] {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
+    }
     let bad = dir.path().join("bad.xmp");
     for bytes in [vec![0xff, 0xfe, 0x00], vec![b' '; MAX_TEMPLATE_BYTES + 1]] {
         std::fs::write(&bad, bytes).unwrap();
@@ -490,4 +504,154 @@ fn file_info_reads_and_clears_fields_spread_over_two_subjects() {
     let cleared = session.execute("file.fileInfo", json!({"title":"","copyrightStatus":"publicDomain"})).unwrap();
     assert_eq!((&cleared["title"], &cleared["author"], &cleared["copyrightStatus"]), (&json!(""), &json!("Author"), &json!("publicDomain")));
     assert!(!super::copyright_marked(session.active().unwrap().doc.metadata.xmp.as_deref()));
+}
+
+/// The older writer's packets: the file's own metadata under `uuid:x`, and the one title edit
+/// under an empty subject, which is what this version's File Info shows as the selected one.
+fn split_subjects() -> String {
+    let named = packet(
+        "<dc:creator><rdf:Seq><rdf:li>Author</rdf:li></rdf:Seq></dc:creator><dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">Copyright 2026</rdf:li></rdf:Alt></dc:rights><dc:description>Described</dc:description><dc:title>Older title</dc:title><fixture:opaque>Keep me</fixture:opaque>",
+    )
+    .replace("rdf:about=\"\"", "rdf:about=\"uuid:x\"");
+    let edited = r#"<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Edited name</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF>"#;
+    named.replace("</rdf:RDF>", edited)
+}
+
+#[test]
+fn every_reader_of_file_info_sees_fields_stored_under_a_second_subject() {
+    let source = split_subjects();
+    let shown = read_file_info(Some(&source));
+    assert_eq!(
+        (&shown["title"], &shown["author"], &shown["copyright"], &shown["description"]),
+        (&json!("Edited name"), &json!("Author"), &json!("Copyright 2026"), &json!("Described"))
+    );
+    let mut session = session();
+    session
+        .edit("Two subjects", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let copyright = crate::web_cmds::web_xmp(&doc, crate::web_cmds::WebMetadata::CopyrightAndContact).unwrap();
+    assert!(copyright.contains("Copyright 2026") && copyright.contains("Author") && !copyright.contains("Edited name"));
+    // An unchanged field is not written again: the edit leaves the stored subjects as they were.
+    let edited =
+        session.execute("file.fileInfo", json!({"title":"Edited name","author":"Author","copyright":"Copyright 2026","description":"Described"})).unwrap();
+    assert_eq!(edited["author"], "Author");
+    assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(source.as_str()));
+    // A cleared field is gone from the subject that would show in its place, and others stay.
+    let cleared = session.execute("file.fileInfo", json!({"title":"","description":""})).unwrap();
+    assert_eq!((&cleared["title"], &cleared["description"], &cleared["author"]), (&json!(""), &json!(""), &json!("Author")));
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(!stored.contains("Older title") && !stored.contains("Described") && stored.contains("<fixture:opaque>Keep me</fixture:opaque>"));
+    assert_eq!(read_file_info(Some(stored))["copyright"], "Copyright 2026");
+}
+
+#[test]
+fn clearing_a_field_removes_it_from_every_subject_whatever_prefix_it_is_written_with() {
+    let source = packet("<dc:title>Own title</dc:title>").replace(
+        "</rdf:RDF>",
+        r#"<rdf:Description rdf:about="uuid:aliased" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:rights="http://ns.adobe.com/xap/1.0/rights/"><d:title>Other title</d:title><d:description>Aliased description</d:description><rights:Marked>True</rights:Marked></rdf:Description></rdf:RDF>"#,
+    );
+    assert_eq!(read_file_info(Some(&source))["description"], "Aliased description");
+    assert!(super::copyright_marked(Some(&source)), "the tab's © reads the same alias");
+    let mut session = session();
+    session
+        .edit("Aliased subject", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    let after = session.execute("file.fileInfo", json!({"title":"","description":"","copyrightStatus":"unknown"})).unwrap();
+    assert_eq!((&after["title"], &after["description"], &after["copyrightStatus"]), (&json!(""), &json!(""), &json!("unknown")));
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(!stored.contains("Other title") && !stored.contains("Own title") && !stored.contains("Aliased description") && !stored.contains("rights:Marked"));
+    assert!(!super::copyright_marked(Some(stored)));
+}
+
+#[test]
+fn clearing_a_field_also_removes_its_attribute_form_on_another_subject() {
+    let source = packet("<dc:title>Own title</dc:title>").replace(
+        "</rdf:RDF>",
+        r#"<rdf:Description rdf:about="uuid:attributes" xmlns:d="http://purl.org/dc/elements/1.1/" d:description="Attribute form" d:format="kept"/></rdf:RDF>"#,
+    );
+    assert_eq!(read_file_info(Some(&source))["description"], "Attribute form");
+    let mut session = session();
+    session
+        .edit("Attribute subject", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.execute("file.fileInfo", json!({"description":""})).unwrap()["description"], "");
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(!stored.contains("Attribute form") && stored.contains(r#"d:format="kept""#));
+}
+
+#[test]
+fn public_domain_wins_over_a_copyrighted_mark_on_another_subject() {
+    let source = packet("<dc:title>Own title</dc:title>").replace(
+        "</rdf:RDF>",
+        r#"<rdf:Description rdf:about="urn:other" xmlns:rights="http://ns.adobe.com/xap/1.0/rights/"><rights:Marked>True</rights:Marked></rdf:Description></rdf:RDF>"#,
+    );
+    assert!(super::copyright_marked(Some(&source)));
+    let edited = super::file_info_preview(Some(&source), &json!({"copyrightStatus":"publicDomain"}));
+    assert_eq!(read_file_info(Some(&edited))["copyrightStatus"], "publicDomain");
+    assert!(!super::copyright_marked(Some(&edited)));
+}
+
+#[test]
+fn a_recorded_import_merges_into_the_metadata_of_the_document_it_is_played_on() {
+    let mut session = session();
+    let template = packet("<dc:title>Imported</dc:title><fixture:imported>From the template</fixture:imported>");
+    // What File Info's OK sends after an import: the Basic fields the merge shows, and what was imported.
+    let applied = session.execute("file.fileInfo", json!({"template":{"action":"apply","packet":template,"mode":"replaceMatching"}})).unwrap();
+    let mut step = applied["fields"].clone();
+    step["imports"] = json!([{"packet":template,"mode":"replaceMatching"}]);
+    session.execute("actions.record", json!({"name":"Import template"})).unwrap();
+    session.execute("file.fileInfo", step).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let first = session.active().unwrap().doc.metadata.xmp.clone().unwrap();
+    assert!(first.contains("From the template") && first.contains("Retain"));
+
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session
+        .edit("Second document metadata", |doc, _| {
+            doc.metadata.xmp = Some(packet("<dc:title>Second</dc:title><fixture:second>Only on the second</fixture:second>").into());
+            Ok(())
+        })
+        .unwrap();
+    session.execute("actions.play", json!({"action":"Import template"})).unwrap();
+    let played = session.active().unwrap().doc.metadata.xmp.clone().unwrap();
+    assert_eq!(read_file_info(Some(&played))["title"], "Imported");
+    assert!(played.contains("Only on the second"), "the document keeps its own property");
+    assert!(played.contains("From the template"));
+    assert!(!played.contains("Retain"), "nothing of the first document's metadata is copied");
+
+    // An import and a finished packet are two ways to say the same thing: one is enough.
+    assert!(session.execute("file.fileInfo", json!({"imports":[{"packet":template,"mode":"append"}],"packet":template})).is_err());
+    assert!(session.execute("file.fileInfo", json!({"imports":"template"})).is_err());
+}
+
+#[test]
+fn applying_a_template_also_returns_the_pages_of_the_merged_metadata() {
+    let mut session = session();
+    session
+        .edit("History text", |doc, _| {
+            doc.metadata.xmp = Some(
+                packet("<dc:title>Opening</dc:title><photoshop:History>Old history</photoshop:History>")
+                    .replace("xmlns:dc=", "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:dc=")
+                    .into(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["history"], "Old history");
+    let template = packet("<dc:title>Imported</dc:title>");
+    let cleared = session.execute("file.fileInfo", json!({"template":{"action":"apply","packet":template,"mode":"replaceAll"}})).unwrap();
+    assert_eq!(cleared["history"], "");
+    let kept = session.execute("file.fileInfo", json!({"template":{"action":"apply","packet":template,"mode":"replaceMatching"}})).unwrap();
+    assert_eq!(kept["history"], "Old history");
+    assert!(cleared["camera"].is_object() && cleared["gps"].is_object());
 }

@@ -561,6 +561,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
     let (gps_params, gps_fields) = gps_rows(&info["gps"]);
+    let opening_pages =
+        Arc::new(Pages { camera: info["camera"].clone(), gps: info["gps"].clone(), history: info["history"].as_str().unwrap_or_default().to_owned() });
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
         templates,
@@ -574,6 +576,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         gps_params,
         gps_fields,
         history: info["history"].as_str().unwrap_or_default().to_owned(),
+        opening_pages,
         xmp,
         raw: RefCell::new(None),
         category,
@@ -596,6 +599,8 @@ struct FileInfoDialog {
     gps_params: Vec<Param>,
     gps_fields: DialogFields,
     history: String,
+    /// The read-only pages as the dialog opened, which the draft goes back to when it has no import.
+    opening_pages: Arc<Pages>,
     /// The document's packet when the dialog opened, which OK edits.
     xmp: Option<Arc<str>>,
     /// The Raw Data text, built when shown or inspected and again after a Basic edit.
@@ -606,18 +611,37 @@ struct FileInfoDialog {
     control_refusal: Option<EngineError>,
 }
 
+/// The read-only pages of File Info: Camera Data, GPS Data and History, as the engine reports them.
+#[derive(Debug)]
+struct Pages {
+    camera: Value,
+    gps: Value,
+    history: String,
+}
+
 #[derive(Clone)]
 struct Answer {
     fields: DialogFields,
-    packet: Option<Arc<str>>,
+    imports: templates::Imports,
     programmatic: bool,
 }
 
 impl FileInfoDialog {
+    /// Camera Data, GPS Data and History show the metadata the draft leaves: what its last import
+    /// merged, or the document's own while it has no import. Import, Undo and Reset all end here.
+    fn show_pages(&mut self) {
+        let pages = self.templates.imports.pages().unwrap_or_else(|| self.opening_pages.clone());
+        (self.camera_params, self.camera_fields) = camera_rows(&pages.camera);
+        (self.gps_params, self.gps_fields) = gps_rows(&pages.gps);
+        self.camera = pages.camera.clone();
+        self.gps = pages.gps.clone();
+        self.history = pages.history.clone();
+    }
+
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
             self.control_refusal = None;
-            self.held.file(Answer { fields: self.fields.clone(), packet: self.templates.packet.clone(), programmatic });
+            self.held.file(Answer { fields: self.fields.clone(), imports: self.templates.imports.clone(), programmatic });
         }
     }
 }
@@ -649,7 +673,7 @@ impl StackDialog for FileInfoDialog {
         if !measuring && self.held.finish().is_some() {
             return Some(DialogResult::Ok(()));
         }
-        let before = (self.fields.clone(), self.templates.packet.clone());
+        let before = (self.fields.clone(), self.templates.packet.clone(), self.templates.imports.clone());
         let old_category = self.category;
         let mut selected = self.category;
         let mut reset_scroll = self.reset_scroll;
@@ -657,10 +681,10 @@ impl StackDialog for FileInfoDialog {
         let error = self.held.refusal().map(|(error, _)| error.clone());
         let template_error = self.templates.error.clone();
         // Reset and Undo must restore opaque metadata even if the visible fields did not change.
-        let mut draft = (self.fields.clone(), self.templates.packet.clone());
+        let mut draft = (self.fields.clone(), self.templates.packet.clone(), self.templates.imports.clone());
         let rows = basic_rows();
         let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut draft))
-            .opening((self.opening.clone(), None))
+            .opening((self.opening.clone(), None, templates::Imports::default()))
             .history(true)
             .collection_body(true)
             .accept_stays_open(true)
@@ -678,7 +702,7 @@ impl StackDialog for FileInfoDialog {
                     overlay.size(egui::vec2(900.0, 640.0)).min_size(egui::vec2(560.0, 360.0))
                 })
             })
-            .show(ui, |ui, _, (fields, template_packet)| {
+            .show(ui, |ui, _, (fields, template_packet, _)| {
                 Row::new().fill().enabled(!waiting).show(ui, |ui, _| {
                     let list = List::<String>::new(tl!("File Info Categories"))
                         .select(SelectMode::Single)
@@ -755,13 +779,21 @@ impl StackDialog for FileInfoDialog {
         if measuring {
             return None;
         }
-        (self.fields, self.templates.packet) = draft;
+        (self.fields, self.templates.packet, self.templates.imports) = draft;
+        // Undo and Reset move the imports with the packet: the pages follow.
+        if self.templates.imports != before.2 {
+            self.show_pages();
+        }
         self.reset_scroll = false;
         self.category = selected;
         if selected != old_category {
             set_saved_value(ui.ctx(), &LAST_CATEGORY, selected.to_owned());
         }
-        if self.fields != before.0 || !same_packet(self.templates.packet.as_ref(), before.1.as_ref()) || selected != old_category {
+        if self.fields != before.0
+            || !same_packet(self.templates.packet.as_ref(), before.1.as_ref())
+            || self.templates.imports != before.2
+            || selected != old_category
+        {
             self.held.clear_refusal();
         }
         if shown.picked == Some(0) || shown.accepted.is_some() {
@@ -848,8 +880,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     });
     if let Some((id, serial, document, answer)) = pending {
         let mut params = command_params(&answer.fields);
-        if let Some(packet) = &answer.packet {
-            params["packet"] = json!(packet.as_ref());
+        // What was imported, not the packet it made: the step merges it into the metadata the
+        // document has when it runs, so a recording played on another document keeps that one's own.
+        if !answer.imports.is_empty() {
+            params["imports"] = answer.imports.to_json();
         }
         let result = app
             .with_document(document, |app| {
