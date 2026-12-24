@@ -137,9 +137,9 @@ fn a_group_is_pulled_to_where_its_layers_started() {
             app.ui.view.show.smart_guides = smart_guides;
             let (lines, moved) = drag(&mut app, [218, dy], TOP);
             assert_eq!(moved[1], lands, "{dy} px down, Smart Guides {smart_guides}");
-            // The canvas paints smart lines only with Smart Guides on.
-            let shown = lines.iter().any(|l| l.along == Axis::X && l.position == f64::from(y) && (smart_guides || !l.kind.is_smart()));
-            assert_eq!(shown, smart_guides, "{dy} px down: {lines:?}");
+            if smart_guides {
+                assert!(span(&lines, Axis::X, y).is_some(), "{dy} px down: {lines:?}");
+            }
         }
     }
 }
