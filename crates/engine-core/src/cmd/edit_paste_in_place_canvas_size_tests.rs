@@ -135,6 +135,23 @@ fn a_shape_across_the_canvas_edge_moves_as_a_whole() {
     assert_eq!(pixels, Rect::from_xywh(725, 150, 50, 100));
 }
 
+/// A group's own surface is the composite cut at the canvas, so what it holds tells where it went.
+#[test]
+fn a_group_across_the_canvas_edge_moves_like_its_shape() {
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    s.execute("shape.create", json!({"kind": "rect", "rect": [350, 50, 100, 100], "fill": "#ff0000"})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().is_group());
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let group = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let LayerContent::Shape(shape) = &group.children().unwrap()[0].content else { panic!("a shape layer") };
+    assert_eq!(shape.path.control_bounds().unwrap(), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
+}
+
 #[test]
 fn the_same_size_and_unmeasured_cases_keep_the_coordinates() {
     type Setup = fn(&mut Session);

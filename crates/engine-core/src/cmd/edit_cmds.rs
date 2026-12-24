@@ -906,16 +906,40 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
     // The painted pixels count, not the empty border of the selection they were copied with. Around
     // them the copy keeps the colour of clear pixels, which does not count either. A layer copied
     // whole (`takes_whole`) is pasted with what lies beyond the canvas, which `surface` leaves out,
-    // and for a shape its cache too. Only modes with layers take it whole.
-    let whole = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(doc.mode)).and_then(|copied| match copied.layers.first()? {
-        Layer { content: LayerContent::Shape(shape), .. } => crate::damage::shape_pixel_bounds(shape, copied, copied.depth),
-        layer => layer.surface().map(Surface::covered_bounds),
-    });
+    // and for a shape its cache too; a group counts with the layers it holds, measured the same
+    // way, as its own surface is the composite cut at the canvas. Only modes with layers take it
+    // whole.
+    let whole = clip
+        .layers
+        .as_deref()
+        .filter(|_| crate::layer_copy_cmds::layered(doc.mode))
+        .and_then(|copied| copied.layers.first().map(|layer| whole_layer_bounds(layer, copied)));
     let b = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
     if b.is_empty() {
         return (0, 0);
     }
     (scaled_shift(b.x0, b.x1, from.width(), to.width()), scaled_shift(b.y0, b.y1, from.height(), to.height()))
+}
+
+/// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
+/// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
+/// a group from the visible layers it holds, any other layer from its own surface. Empty when
+/// nothing is found, and then the clipboard pixels are measured. A shape that shows everywhere has
+/// no extent of its own: alone it leaves the measure to the clipboard pixels, in a group it counts
+/// with its cache.
+fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
+    fn bounds(layer: &Layer, copied: &Document, in_group: bool) -> Rect {
+        match &layer.content {
+            LayerContent::Shape(shape) => crate::damage::shape_pixel_bounds(shape, copied, copied.depth)
+                .or_else(|| in_group.then(|| layer.surface().map(Surface::covered_bounds)).flatten())
+                .unwrap_or(Rect::EMPTY),
+            LayerContent::Group(group) => {
+                group.children.iter().filter(|child| child.visible).fold(Rect::EMPTY, |all, child| all.union(&bounds(child, copied, true)))
+            }
+            _ => layer.surface().map_or(Rect::EMPTY, Surface::covered_bounds),
+        }
+    }
+    bounds(layer, copied, false)
 }
 
 /// [`in_place_offset`] of the span `b0..b1` along one axis; the new edge's fraction is cut off
