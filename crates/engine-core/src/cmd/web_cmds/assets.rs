@@ -322,7 +322,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let mut one = built.map_err(|e| scratch.check().err().unwrap_or(e))?;
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
-                // The layer's own size spec wins; default variants scale on top of it.
+                // The layer's own size wins over the scale of a set (#29966). A set with a width or height was not
+                // measured and still sets that.
                 let mut k = spec.scale.unwrap_or(1.0);
                 let (mut tw, mut th) = (w0 * k, h0 * k);
                 match (spec.width, spec.height) {
@@ -331,7 +332,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     (None, Some(h)) => (tw, th) = (w0 * h / h0, h),
                     _ => {}
                 }
-                k = v.scale.unwrap_or(1.0);
+                let own_size = spec.scale.is_some() || spec.width.is_some() || spec.height.is_some();
+                k = v.scale.filter(|_| !own_size).unwrap_or(1.0);
                 tw *= k;
                 th *= k;
                 match (v.width, v.height) {
