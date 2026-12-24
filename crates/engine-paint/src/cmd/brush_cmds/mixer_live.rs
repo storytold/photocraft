@@ -23,6 +23,12 @@ const MAX_TILES: usize = 256;
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
 
+/// The most pixels one previewed or sampled dab may cover. A tip a leaning pen stretches covers
+/// more for the same size, so it gets that much more.
+fn max_footprint(dab: &Dab) -> u64 {
+    (4_194_304.0 * f64::from(dab.height_factor())) as u64
+}
+
 fn interpolate_preview_point(start: &StrokePoint, point: &StrokePoint, f: f64) -> StrokePoint {
     let ff = f as f32;
     StrokePoint {
@@ -98,8 +104,8 @@ impl Core {
                 continue;
             }
             let full = self.ctx.dab_rect(dab, false);
-            if self.preview_limits && u64::from(full.width()).saturating_mul(u64::from(full.height())) > 4_194_304 {
-                return Err(bad(CMD, "Mixer Brush footprint exceeds 4194304 pixels"));
+            if self.preview_limits && u64::from(full.width()).saturating_mul(u64::from(full.height())) > max_footprint(dab) {
+                return Err(bad(CMD, format!("Mixer Brush footprint exceeds {} pixels", max_footprint(dab))));
             }
             // Float working tiles avoid repeated integer-depth quantization. Initialize only
             // touched tiles, keeping unchanged source tiles shared by the document snapshots.
@@ -439,7 +445,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     let dab = dabs.first().ok_or_else(|| bad("brush.mixer.sample", "brush has no contact"))?;
     let ctx = BrushContext::new(&brush);
     let rect = ctx.dab_rect(dab, false);
-    if u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > 4_194_304 {
+    if u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > max_footprint(dab) {
         return Err(bad("brush.mixer.sample", "sampling footprint is too large"));
     }
     let fp = ctx.footprint(dab, 0);

@@ -55,3 +55,35 @@ fn a_stroke_too_large_once_stretched_is_refused_live_as_at_the_commit() {
         }
     }
 }
+
+/// Brush Pose tilts the dabs of tools that take no tilt from the pen: their previews stop at the
+/// extent the release refuses too.
+#[test]
+fn a_pose_stretched_stroke_too_large_for_the_commit_is_refused_live() {
+    for cmd in ["paint.dodge", "paint.blur", "paint.smudge"] {
+        let mut s = session(500);
+        s.execute("tools.setBrush", json!({"smoothing": {"amount": 0.0}, "pose": {"enabled": true, "tiltX": 60.0, "overrideTiltX": true}})).unwrap();
+        for (end, fits) in [(8150.0, true), (8600.0, false)] {
+            let live = LiveDab::begin(&s, cmd, &json!({"points": [[1000, 1000, 1.0]]})).unwrap();
+            assert_eq!(live.admit_extent(&[StrokePoint::new(end, end, 1.0)]).is_ok(), fits, "{cmd} to {end}");
+            if !fits {
+                let err = s.execute(cmd, json!({"points": [[1000, 1000, 1.0], [end, end, 1.0]]})).unwrap_err().to_string();
+                assert!(err.contains("stroke too large"), "{cmd}: {err}");
+            }
+        }
+    }
+}
+
+/// Color Replacement leaves the stroke's very end open, so a dab that is never painted there does
+/// not count against the limit.
+#[test]
+fn a_color_replacement_stroke_is_measured_by_the_dabs_it_paints() {
+    let mut s = session(2000);
+    s.execute("tools.setBrush", json!({"spacing": 1.0})).unwrap();
+    // The fourth 2000 px step lands exactly on the end; tilt 45 doubles the height.
+    let (dx, dy) = (4800.0, 6400.0);
+    let p = json!({"points": [[0, 0, 1.0, 45.0, 0]]});
+    let live = live(&s, "paint.colorReplacement", &p);
+    let end = StrokePoint { tilt_x: 45.0, ..StrokePoint::new(dx, dy, 1.0) };
+    assert!(live.admit_extent(&[end]).is_ok());
+}
