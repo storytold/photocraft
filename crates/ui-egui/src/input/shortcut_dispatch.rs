@@ -24,7 +24,7 @@ use craft::ui::patterns::presets::PresetItemCommands;
 use craft::ui::rails::{LastUsed, RailTool};
 use craft::ui::runtime::commands::{AppCatalog, ChromeCommand, CommandRef, CommandSet, EditCommands, FirePhase, FireSource, Fired};
 use craft::ui::runtime::frame::ChromeToggle;
-use craft::ui::shell::ScreenModeCommands;
+use craft::ui::shell::{ScreenModeCommands, ScreenModeSet};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -816,6 +816,9 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
 
 /// Why `id` can't run now (the engine's reason when it has one).
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
+    if crate::transform_tool::greys_layer_menu(app, id) {
+        return crate::transform_tool::COMMIT_FIRST.into();
+    }
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
@@ -875,6 +878,64 @@ pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Conte
 pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {
     let (_, bridged) = RUNTIME_COMMANDS.iter().find(|(row, _)| *row == id)?;
     Some(craft::ui::runtime::commands::fire(ctx, bridged.command(), FireSource::Menu))
+}
+
+/// The instances of the "window" command scope PhotoCraft's parts were last shown in. The main shell is one, and so is
+/// every floating window that can be moved or resized; only the main shell carries out screen mode commands.
+#[derive(Default)]
+pub(crate) struct WindowInstances {
+    main: Option<egui::Id>,
+    /// The window each panel and bar was last shown in: the main one while it is docked.
+    parts: std::collections::BTreeMap<String, egui::Id>,
+    /// The document windows shown this pass. They are noted anew in each pass, so a closed one leaves nothing behind.
+    documents: Vec<egui::Id>,
+}
+
+impl WindowInstances {
+    fn around(ui: &egui::Ui) -> Option<egui::Id> {
+        craft::ui::runtime::env::Env::of(ui).view().command_chain().innermost(ScreenModeCommands::SCOPE.name())
+    }
+
+    /// Notes the main shell's instance, from inside its body.
+    pub(crate) fn note_main(&mut self, ui: &egui::Ui) {
+        self.main = Self::around(ui);
+    }
+
+    /// Notes a floating document window, from inside it.
+    pub(crate) fn note_document(&mut self, ui: &egui::Ui) {
+        self.documents.extend(Self::around(ui));
+    }
+
+    /// Notes the window `part` shows in, from inside the part.
+    pub(crate) fn note(&mut self, part: &str, ui: &egui::Ui) {
+        let Some(id) = Self::around(ui) else { return };
+        match self.parts.get_mut(part) {
+            Some(held) => *held = id,
+            None => {
+                self.parts.insert(part.to_owned(), id);
+            }
+        }
+    }
+}
+
+/// Runs the screen mode commands the runtime routed to a floating window, on the application's screen mode. The runtime
+/// sends a window command to the window around the focus, so after a click in a floating panel F, the menu rows and
+/// automation reach that panel's window, which has no screen mode of its own (#27051).
+pub(crate) fn run_floating_screen_modes(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::ui::runtime::commands::{CommandChain, take_around};
+
+    let WindowInstances { main, parts, documents } = &mut app.framework.windows;
+    let floating: Vec<egui::Id> = parts.values().copied().chain(documents.drain(..)).filter(|id| Some(*id) != *main).collect();
+    for window in floating {
+        // A window that closed is no instance any more, and holds no command.
+        while let Some((command, fired)) = take_around::<ScreenModeCommands>(ctx, window, &CommandChain::default()) {
+            if fired.source == FireSource::Menu && crate::dialogs::full_screen_notice::native_selection(app, &fired.command) {
+                continue;
+            }
+            app.ui.view.screen_mode = command.apply(app.ui.view.screen_mode, ScreenModeSet::Panels);
+            ctx.request_repaint();
+        }
+    }
 }
 
 /// Records each view row of [`RUNTIME_COMMANDS`] a canvas ran from the runtime since the last frame, by its chord or its
@@ -1177,7 +1238,6 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
@@ -1185,7 +1245,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
         }
+        crate::dialogs::canvas_input::tool_chosen(app);
     }
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own

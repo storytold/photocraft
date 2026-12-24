@@ -38,7 +38,32 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
-const POSTERIZE_LAYER: &str = "layer.newAdjustmentLayer.posterize";
+
+/// The fill layers the footer's new-adjustment menu lists under its adjustments.
+const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, "layer.newFillLayer.gradient", "layer.newFillLayer.pattern"];
+
+/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
+/// Adjustments panel's kinds, Clarity and Dehaze and Grain. A RAW Develop layer is made by command only until the RAW
+/// Develop window edits it (#1755).
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
+    const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
+    photocraft_engine::command_specs().iter().filter_map(|c| {
+        let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
+        let icon = adjustment_key_icon(key)?;
+        Some((c.id, c.label, icon))
+    })
+}
+
+/// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with the
+/// command's reason when it gives one (#26481).
+fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, Option<String>)> {
+    footer_adjustments()
+        .map(|(id, ..)| id)
+        .chain(FOOTER_FILLS)
+        .filter(|id| !crate::menus::is_enabled(app, id))
+        .map(|id| (id, app.session.disabled_reason(id)))
+        .collect()
+}
 
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
@@ -105,8 +130,8 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     new_layer_enabled: bool,
-    solid_color_enabled: bool,
-    posterize_enabled: bool,
+    /// The footer menu's commands the active document refuses ([`footer_refused`]).
+    footer_refused: Vec<(&'static str, Option<String>)>,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -156,8 +181,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-        solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
-        posterize_enabled: app.session.is_enabled(POSTERIZE_LAYER),
+        footer_refused: footer_refused(app),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -225,8 +249,8 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     new_layer_enabled: bool,
-    solid_color_enabled: bool,
-    posterize_enabled: bool,
+    /// The footer menu's commands the active document refuses ([`footer_refused`]).
+    footer_refused: Vec<(&'static str, Option<String>)>,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -289,8 +313,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-            solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
-            posterize_enabled: app.session.is_enabled(POSTERIZE_LAYER),
+            footer_refused: footer_refused(app),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -337,14 +360,17 @@ impl PhotoLayers {
     pub(crate) fn selected_filter(&self) -> Option<crate::smart_ui::FilterDrag> {
         let picked = self.picked?;
         let layer = LayerId(picked.0);
-        let mut at = Some(layer);
-        while let Some(id) = at {
-            at = self.parent(&id);
-            if at.is_some_and(|p| !self.is_open(&p)) {
-                return None;
+        let filter = &self.filter;
+        // A filter that lists what closed groups hold shows the row in one too.
+        if !(filter.active() && filter.lists_closed_contents()) {
+            let mut at = Some(layer);
+            while let Some(id) = at {
+                at = self.parent(&id);
+                if at.is_some_and(|p| !self.is_open(&p)) {
+                    return None;
+                }
             }
         }
-        let filter = &self.filter;
         (self.sub_rows_open(&layer, SubRowGroup::Effects) && (!filter.active() || self.listed(&layer, filter))).then_some(picked)
     }
 
@@ -543,7 +569,7 @@ impl LayerTree for PhotoLayers {
                 }),
                 _ => false,
             },
-            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, id),
+            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, self.doc(), id),
             // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
             FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
@@ -667,16 +693,8 @@ impl LayerTree for PhotoLayers {
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
-            const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
-            let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
-                .iter()
-                // The Adjustments panel's kinds: a RAW Develop layer is made by command only until the RAW Develop
-                // window edits it (#1755).
-                .filter_map(|c| {
-                    let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
-                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
-                })
+            let mut adjustments: Vec<Entry<String>> = footer_adjustments()
+                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -690,13 +708,16 @@ impl LayerTree for PhotoLayers {
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
             (adjustments, styles)
         });
-        footer.adjustment_menu = adjustments;
-        // The language cache is shared across documents. Only disable this document's copy.
-        for (command, enabled) in [(SOLID_COLOR, self.solid_color_enabled), (POSTERIZE_LAYER, self.posterize_enabled)] {
-            if !enabled && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == command)) {
-                *entry = entry.clone().enabled(false);
-            }
-        }
+        // The language cache is shared across documents. Only this document's copy greys the entries whose command it
+        // refuses, as the Layer menu does, and names the command's reason (#26481, #26555, #26584, #26900).
+        footer.adjustment_menu = adjustments
+            .into_iter()
+            .map(|entry| match entry.value().and_then(|id| self.footer_refused.iter().find(|(refused, _)| refused == id)) {
+                Some((_, Some(why))) => entry.disabled_reason(tl!(why).to_string()),
+                Some((_, None)) => entry.enabled(false),
+                None => entry,
+            })
+            .collect();
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
@@ -971,7 +992,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
-        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze) can't be a replacement.
+        // Kinds the menu shows greyed for lack of a command can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
@@ -1255,18 +1276,35 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, dots for Grain, a camera for RAW Develop (#1755), which the
-/// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
+/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
+/// glyph, for the local contrast it adds (#22746).
+pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
+
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
+/// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
+fn adjustment_key_icon(key: &str) -> Option<IconId> {
+    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+        Some(kind) => Some(kind.icon()),
+        None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
+        None if key == "grain" => Some(GRAIN_GLYPH),
+        None => None,
+    }
+}
+
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
+/// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
+/// kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
+        Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
         Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Grain and RAW Develop, which the
-/// Adjustments panel doesn't offer.
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Clarity and Dehaze, Grain and
+/// RAW Develop, which the Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1285,7 +1323,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

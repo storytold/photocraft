@@ -74,7 +74,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup…",
             r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
+        (
+            "clarityDehaze",
+            "Clarity and dehaze…",
+            r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
+        ),
     ];
+    /// Kinds that exist only as an adjustment layer: Clarity and Dehaze (#22746) reads the pixels
+    /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise
+    /// adds grain to pixels.
+    const LAYER_ONLY: &[&str] = &["clarityDehaze", "grain"];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
@@ -94,9 +103,6 @@ pub fn specs() -> Vec<CommandSpec> {
             _ => format!("{doc}{composed}"),
         }
     }
-
-    /// Kinds offered only as adjustment layers.
-    const LAYER_ONLY: &[&str] = &["grain"];
 
     for &(kind, label, params) in ADJ {
         let layer_id: &'static str = Box::leak(format!("layer.newAdjustmentLayer.{kind}").into_boxed_str());
@@ -183,7 +189,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
                         ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
-                        _ if s.active().is_some_and(|d| d.doc.depth == SampleType::F32) => Err("not available in 32-bit mode".into()),
+                        _ if s.active().is_some_and(|d| d.doc.depth == SampleType::F32) => Err("not available in 32-bit documents".into()),
                         _ => Ok(()),
                     }
                 },
@@ -229,7 +235,7 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: true,
         });
-        // Grain is a layer only: Image › Adjustments has no destructive Grain (Filter › Noise adds noise to pixels).
+        // Image › Adjustments has no destructive command for these.
         if LAYER_ONLY.contains(&kind) {
             continue;
         }
@@ -264,6 +270,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
+                // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
+                "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -279,6 +287,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "hueSaturation" {
                     crate::adjust_cmds::hue_saturation_refusal(s, p)?;
+                }
+                if kind == "selectiveColor" {
+                    crate::adjust_cmds::selective_color_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

@@ -18,6 +18,8 @@ use crate::PhotocraftApp;
 
 #[path = "black_white_layer_history_merge_tests.rs"]
 mod black_white_layer_history_merge_tests;
+#[path = "clarity_dehaze_ui_tests.rs"]
+mod clarity_dehaze_ui_tests;
 #[path = "../color_balance_layer_reset_tests.rs"]
 mod color_balance_layer_reset_tests;
 #[path = "grain_controls_tests.rs"]
@@ -49,7 +51,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
         || (matches!(kind, "vibrance" | "posterize") && depth == 32)
 }
 
-const ALL_KINDS: [&str; 17] = [
+const ALL_KINDS: [&str; 18] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -66,11 +68,12 @@ const ALL_KINDS: [&str; 17] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "clarityDehaze",
     "grain",
 ];
 
 /// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
-const SLIDER_KINDS: [&str; 12] = [
+const SLIDER_KINDS: [&str; 13] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -82,6 +85,7 @@ const SLIDER_KINDS: [&str; 12] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "clarityDehaze",
     "grain",
 ];
 
@@ -189,6 +193,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
         "gradientMap" => json!({"reverse": true}),
         "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
         "colorLookup" => json!({"lut": "warm"}),
+        "clarityDehaze" => json!({"clarity": 30, "dehaze": 20}),
         "grain" => json!({"amount": 40}),
         other => panic!("unhandled adjustment kind: {other}"),
     })
@@ -328,7 +333,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 }
 
 /// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
-/// The 12 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
+/// The 13 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
 /// change, one history step and the end of the preview. The other kinds are only checked for what
 /// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
 /// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
@@ -336,6 +341,8 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
     let mut h = app_harness(ALL_KINDS[0], "rgb", 8);
+    // The kinds share one document: past the default limit the oldest state would go and the count stay.
+    h.state_mut().session.active_mut().unwrap().history.max_states = 200;
     for (i, kind) in ALL_KINDS.into_iter().enumerate() {
         if i > 0 {
             let (previous, _) = layer(&h);
@@ -779,7 +786,8 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
         edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
         let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
         let live = values::to_params(&edited, &vcx, true);
-        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, id).unwrap();
+        let opening = h.state().session.active().unwrap().opening;
+        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
         let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
         assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
         p["layer"] = json!(id.0);

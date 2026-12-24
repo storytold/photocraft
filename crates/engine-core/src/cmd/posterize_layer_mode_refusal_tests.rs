@@ -19,8 +19,9 @@ fn unsupported_modes_refuse_the_layer_without_changing_the_document_or_history()
     let mut multichannel = document("rgb", 8);
     multichannel.execute("image.mode.multichannel", json!({})).unwrap();
     let float = document("rgb", 32);
+    let gray_float = document("grayscale", 32);
 
-    for mut s in [bitmap, indexed, multichannel, float] {
+    for mut s in [bitmap, indexed, multichannel, float, gray_float] {
         let before = s.active().unwrap();
         let doc = before.doc.clone();
         let steps = before.history.past_len();

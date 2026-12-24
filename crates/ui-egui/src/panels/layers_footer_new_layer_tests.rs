@@ -31,16 +31,3 @@ fn the_new_layer_button_is_greyed_where_the_command_is_greyed() {
         assert_eq!(button, command, "{mode}: the button follows the command");
     }
 }
-
-/// #25886: the footer's Posterize adjustment entry is greyed where the command is refused.
-#[test]
-fn the_posterize_entry_is_greyed_in_a_32_bit_document() {
-    for (depth, enabled) in [(8, true), (32, false)] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": depth})).unwrap();
-        let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
-        let menu = tree.footer().adjustment_menu;
-        let entry = menu.iter().find(|e| e.value().is_some_and(|id| id == "layer.newAdjustmentLayer.posterize")).unwrap();
-        assert_eq!(entry.is_enabled(), enabled, "{depth}-bit");
-    }
-}

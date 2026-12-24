@@ -296,7 +296,7 @@ fn a_minimized_window_keeps_the_unmeasured_focus_path_while_hidden() {
 }
 
 fn pending_return(document: DocId) -> ScreenModeReturn {
-    ScreenModeReturn { view: ViewKey::first(document), eligible: true, opening_frame: None, requested_frame: None }
+    ScreenModeReturn { view: ViewKey::first(document), eligible: true, layout: (2, 2), opening_frame: None, requested_frame: None }
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn a_release_after_a_second_view_closed_activates_what_the_focused_window_shows_
     h.state_mut().session.set_active(0);
     let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&ViewKey::first(small))).unwrap().0.id;
     steps(&mut h, &desktop, 2);
-    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, opening_frame: Some(0), requested_frame: Some(0) };
+    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, layout: (2, 2), opening_frame: Some(0), requested_frame: Some(0) };
     let facts = ReturnWindowFacts { windows_ready: true, focused_view: Some(closed), focused_window: Some(window), ..Default::default() };
     let ctx = h.ctx.clone();
     finish_screen_mode_return(h.state_mut(), &ctx, Some(returning), egui::Id::unique("screen mode floating document return"), facts);

@@ -26,7 +26,7 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let params = adjust_params::to_params(&base);
     assert_eq!(adjust_params::from_params("grain", &params, None, ColorMode::Rgb).unwrap(), base);
     let preview = |amount| {
-        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, layer).unwrap();
+        let adj = adjust_params::layer_from_params("grain", &json!({"amount": amount}), &base, ColorMode::Rgb, (s.active().unwrap().opening, layer)).unwrap();
         adjust_params::to_params(&adj)["seed"].as_i64().unwrap()
     };
     let assigned = preview(49);
@@ -51,6 +51,36 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let copied = LayerId(copied["layer"].as_u64().unwrap());
     assert_ne!(copied, layer);
     assert_eq!(adjustment_of(&s, copied), adjustment_of(&s, layer));
+}
+
+/// A file keeps its document and layer ids, so neither the file opened again, nor a copy open beside it, nor
+/// another session may get the first edit's seed a second time (#25442).
+#[test]
+fn a_first_edit_in_another_opening_of_the_layer_gets_its_own_seed() {
+    let mut s = session(8, "rgb");
+    let layer = grain(&mut s, json!({}));
+    let file = photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap();
+    let id = doc(&s).id;
+    s.execute("file.close", json!({})).unwrap();
+
+    let first_edit = |s: &mut Session| {
+        s.add_document(photocraft_format::load_from_bytes(&file).unwrap(), None);
+        assert_eq!(seed(s, layer), 0, "the file has the layer under its id, without a seed");
+        s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 50})).unwrap();
+        seed(s, layer)
+    };
+    let first = first_edit(&mut s);
+    assert_eq!(doc(&s).id, id);
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+    let again = first_edit(&mut s);
+    assert_eq!(doc(&s).id, id, "opened again under the same id");
+    assert_ne!(again, first, "opened again");
+    let beside = first_edit(&mut s);
+    assert_ne!(beside, again, "a copy open beside it");
+    let mut other = crate::session();
+    let elsewhere = first_edit(&mut other);
+    assert_eq!(doc(&other).id, id);
+    assert!(![first, again, beside].contains(&elsewhere), "another session");
 }
 
 #[test]
