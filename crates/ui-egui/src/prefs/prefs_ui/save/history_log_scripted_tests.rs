@@ -229,5 +229,18 @@ fn a_view_shortcut_a_control_client_presses_is_not_logged_and_the_users_is() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
     h.run_steps(4);
     history_log(h.state_mut());
-    assert_ne!(*log.borrow(), "", "the user's own view shortcut is logged");
+    assert_eq!(*log.borrow(), "view.fitOnScreen\n", "the user's own view shortcut is logged, alone");
+}
+
+#[test]
+fn a_canvas_click_a_control_client_sends_is_not_logged() {
+    let (mut h, transport, log) = window();
+    let journaled = h.state().session.journal.len();
+    let events = json!([{"kind": "down", "x": 4.0, "y": 4.0}, {"kind": "up", "x": 4.0, "y": 4.0}]);
+    let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", json!({"tool": "PaintBucket", "events": events}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(6);
+    assert!(h.state().session.journal[journaled..].iter().any(|(id, _)| id == "paint.bucket"), "the click filled: {:?}", h.state().session.journal);
+    history_log(h.state_mut());
+    assert_eq!(*log.borrow(), "", "the client's click is not logged");
 }
