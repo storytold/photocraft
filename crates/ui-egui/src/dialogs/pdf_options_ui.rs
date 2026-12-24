@@ -147,6 +147,8 @@ struct Facts {
     saves: (bool, bool),
     /// The names of the spot channels, which PDF/X has no plate for.
     spots: Vec<String>,
+    /// The save was asked to keep the spot plates (`"pdfSpotPlates": true`).
+    needs_plates: bool,
     /// The page in points, which the bleed has to leave a trim in.
     page_pt: (f64, f64),
 }
@@ -181,6 +183,10 @@ impl Facts {
             return Some(tl!("A PDF can't hold this document's color mode. Convert the document with Image > Mode and save again.").to_string());
         }
         let standard = work.standard?;
+        if self.needs_plates {
+            let template = tl!("This save was asked to keep the spot plates, and {standard} has none. Choose None to keep them.");
+            return Some(crate::i18n::fmt(template, &[("standard", standard.name())]));
+        }
         // As the file writes it: the trim box is rounded there.
         if pdf_x_trim_box(self.page_pt, millimetres_to_points(work.bleed_mm)).is_none() {
             let (w, h) = self.page_mm();
@@ -214,14 +220,15 @@ impl Facts {
         if self.problem(work).is_some() {
             return None;
         }
-        let spec = self.candidates.get(work.profile).map(|c| c.spec.clone());
+        let chosen = self.candidates.get(work.profile);
+        let spec = chosen.map(|c| c.spec.clone());
         let convert = Self::converts(work);
         let params = match work.standard {
             None => PdfParams::PLAIN,
             Some(_) => PdfParams { standard: work.standard, profile: spec.clone(), bleed_mm: work.bleed_mm.clamp(0.0, MAX_BLEED_MM), convert },
         };
         let id = work.standard.map_or("none", PdfXStandard::id).to_owned();
-        Some(Answer { params, remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour) })
+        Some(Answer { params, output: chosen.map(|c| c.profile.clone()), remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour) })
     }
 }
 
@@ -229,6 +236,8 @@ impl Facts {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     params: PdfParams,
+    /// The output profile as the dialog showed it.
+    output: Option<Arc<Profile>>,
     remembered: Remembered,
 }
 
@@ -559,7 +568,7 @@ pub struct Parked {
 }
 
 /// The dialog for a save of `doc`, on the last answer.
-fn dialog(app: &PhotocraftApp, doc: &Document) -> PdfOptionsDialog {
+fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptionsDialog {
     let facts = Facts {
         candidates: candidates(app, doc),
         source: app.session.color().document_profile(doc),
@@ -567,6 +576,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document) -> PdfOptionsDialog {
         embedded: embedded_profile(doc).is_some(),
         saves: (pdf_saves(doc, false), pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
+        needs_plates,
         page_pt: pdf_page_size(doc),
     };
     // The document's own condition when every standard takes it, else the first that fits.
@@ -587,9 +597,10 @@ fn dialog(app: &PhotocraftApp, doc: &Document) -> PdfOptionsDialog {
 pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting: Parked) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
+    let needs_plates = waiting.spot_plates == Some(true);
     let dialog = match &waiting.copy_of {
-        Some(copy) => dialog(app, copy),
-        None => dialog(app, &app.session.active().ok_or("no document")?.doc),
+        Some(copy) => dialog(app, copy, needs_plates),
+        None => dialog(app, &app.session.active().ok_or("no document")?.doc, needs_plates),
     };
     format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
 }
@@ -608,7 +619,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Save PDF: writes the parked save with the answer and journals it.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
-    let Answer { params, remembered } = answer;
+    let Answer { params, output, remembered } = answer;
     let mut settings = save.settings(app);
     let mut step = save.step();
     params.record(&mut step);
@@ -617,17 +628,26 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
         ParkedFormat::Pdf(waiting) => *waiting,
         _ => Parked::default(),
     };
-    // PDF/X has no spot plates to choose.
+    // PDF/X has no spot plates to choose; the dialog refuses it when they were asked for.
     let spot_plates = spot_plates.filter(|_| params.standard.is_none());
     if let Some(plates) = spot_plates {
         settings.pdf_spot_plates = plates;
         step["pdfSpotPlates"] = plates.into();
     }
+    // The document may have been closed meanwhile; the write below reports that.
+    let doc = copy_of.clone().or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
+    if let (Some(doc), Some(output)) = (doc, output) {
+        let request = PdfRequest::resolve_shown(app.session.color(), &params, output);
+        match request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
+            Ok(Some(options)) => settings.pdf = options,
+            Ok(None) => {}
+            Err(error) => return failed(app, &error.to_string()),
+        }
+    }
     if let Some(doc) = copy_of {
-        let choices = crate::FormatChoices { pdf: Some(params), pdf_spot_plates: spot_plates, ..Default::default() };
         let written = app.with_document(id, |app| {
             app.record_copy_overwrite(id, &path, &mut step);
-            crate::view_cmds::write_copy(app, &doc, &path, choices)
+            crate::view_cmds::write_copy_with(app, &doc, &path, &settings)
         });
         match written {
             Ok(_) => {
@@ -638,14 +658,6 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
         }
         set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
         return;
-    }
-    // The document may have been closed meanwhile; the write below reports that.
-    if let Some(doc) = app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()) {
-        match PdfRequest::resolve(app.session.color(), &params).and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
-            Ok(Some(options)) => settings.pdf = options,
-            Ok(None) => {}
-            Err(error) => return failed(app, &error.to_string()),
-        }
     }
     set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
     // Decided again: a save meanwhile can have given the document a layered file, which a flat PDF

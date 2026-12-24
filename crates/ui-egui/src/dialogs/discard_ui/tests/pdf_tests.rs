@@ -341,6 +341,50 @@ fn the_spot_plate_choice_waits_with_the_save() {
     assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(false));
 }
 
+/// Plates asked for by name aren't dropped for PDF/X: the dialog refuses the standard, as a save
+/// that names both does.
+#[test]
+fn plates_asked_for_rule_out_pdf_x() {
+    let (mut h, writes) = pdf_app("plates.pdf");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"pdfSpotPlates": true})).unwrap();
+    h.run_steps(3);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("spot plates")));
+    press(&mut h, Key::Enter);
+    assert!(open(&h) && writes.borrow().is_empty(), "still asking, nothing written");
+    set(&mut h, "pdfStandard", json!("none"));
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().as_slice(), &[("plates.pdf".to_string(), None)]);
+    assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(true));
+}
+
+/// The file gets the output profile the dialog showed, also when its name stands for another one
+/// by the time of Save PDF.
+#[test]
+fn the_profile_shown_is_the_one_written() {
+    for command in ["file.saveAs", "file.saveACopy"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, _writes) = pdf_app_with("shown.pdf", |app| v2_working_cmyk(app, dir.path()));
+        let shown = h.state().session.color().working(photocraft_doc::ColorMode::Cmyk);
+        let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let exported = seen.clone();
+        h.state_mut().services.export = Some(Box::new(move |_, _, settings| {
+            exported.borrow_mut().push(settings.pdf.x.as_ref().is_some_and(|x| x.profile == shown.to_bytes()));
+            Ok((b"null".to_vec(), Vec::new()))
+        }));
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(3);
+        set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+        set(&mut h, "pdfStandard", json!("x4-2008"));
+        h.state_mut().run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+        press(&mut h, Key::Enter);
+        assert_eq!(seen.borrow().as_slice(), [true], "{command}");
+    }
+}
+
 /// A document that got a layered file while the dialog was open keeps it: the PDF is a copy then.
 #[test]
 fn a_layered_file_saved_meanwhile_stays_the_documents_own() {

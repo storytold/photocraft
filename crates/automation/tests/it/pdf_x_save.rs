@@ -39,7 +39,7 @@ fn doc_save_writes_pdf_x_and_reads_no_ungranted_profile_file() {
         assert!(saved(&mut headless, &work.path().join(format!("{trusted}.png")), unknown.clone()).is_ok(), "a PNG");
         assert!(saved(&mut headless, &work.path().join(format!("{trusted}-bleed.png")), json!({"pdfBleedMm": 3})).is_ok(), "a PNG with a PDF's bleed");
         assert!(saved(&mut headless, &pdf, unknown.clone()).is_err(), "a PDF");
-        for format in ["pdf", ".pdf", "report.pdf"] {
+        for format in ["pdf", ".pdf", "report.pdf", "print/pdf", "print\\pdf"] {
             let mut by_format = unknown.clone();
             by_format["format"] = format.into();
             assert!(saved(&mut headless, &work.path().join(format!("{trusted}.out")), by_format).is_err(), "a PDF by `format` {format}");

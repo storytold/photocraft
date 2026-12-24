@@ -421,27 +421,36 @@ impl PdfRequest {
     /// `None` for a plain PDF. Under an automation authorization no profile file is read, as for
     /// [`Self::resolve_automated`].
     pub fn resolve(color: &crate::color_cmds::ColorState, params: &PdfParams) -> Result<Option<Self>> {
-        Self::resolve_for(color, params, crate::jobs::authorization_installed())
+        Self::resolve_for(color, params, crate::jobs::authorization_installed(), None)
+    }
+
+    /// [`Self::resolve`] with the output profile the user was shown: the file or the working space
+    /// `params` name may hold another one by now.
+    pub fn resolve_shown(color: &crate::color_cmds::ColorState, params: &PdfParams, output: Arc<craft_cms::Profile>) -> Result<Option<Self>> {
+        Self::resolve_for(color, params, crate::jobs::authorization_installed(), Some(output))
     }
 
     /// [`Self::resolve`] for a save an automation client asked for. A profile named by its file is
     /// refused, and so is a working space of Color Settings that is one, once a document needs it:
     /// reading it would bypass the granted paths, and its bytes go into the PDF.
     pub fn resolve_automated(color: &crate::color_cmds::ColorState, params: &PdfParams) -> Result<Option<Self>> {
-        Self::resolve_for(color, params, true)
+        Self::resolve_for(color, params, true, None)
     }
 
-    fn resolve_for(color: &crate::color_cmds::ColorState, params: &PdfParams, automated: bool) -> Result<Option<Self>> {
+    fn resolve_for(color: &crate::color_cmds::ColorState, params: &PdfParams, automated: bool, shown: Option<Arc<craft_cms::Profile>>) -> Result<Option<Self>> {
         let Some(standard) = params.standard else { return Ok(None) };
         let output = match params.profile.as_deref() {
-            None | Some("document") => None,
+            None | Some("document") => shown,
             Some(spec) if automated && (names_a_profile_file(spec) || color.working_reads_file(Some(spec), ColorMode::Cmyk)) => {
                 return Err(EngineError::BadParams {
                     cmd: "pdfOutputProfile".into(),
                     msg: format!("\"{spec}\": an automated save can't read a profile file; pass a built-in id or \"document\""),
                 });
             }
-            Some(spec) => Some(color.resolve(spec, None, Some(ColorMode::Cmyk))?),
+            Some(spec) => Some(match shown {
+                Some(profile) => profile,
+                None => color.resolve(spec, None, Some(ColorMode::Cmyk))?,
+            }),
         };
         let working = |mode| WorkingSpace::of(color, mode, automated);
         Ok(Some(PdfRequest {

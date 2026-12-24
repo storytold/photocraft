@@ -1318,7 +1318,8 @@ pub fn is_svg_input(name: &str, bytes: &[u8]) -> bool {
     matches!(photocraft_formats::detect(name, bytes), Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz))
 }
 
-fn extension(name_or_ext: &str) -> String {
+/// The format [`export`] reads in a file name, path or bare extension, in lower case.
+pub fn extension(name_or_ext: &str) -> String {
     name_or_ext.rsplit(['.', '/', '\\']).next().unwrap_or(name_or_ext).to_ascii_lowercase()
 }
 
