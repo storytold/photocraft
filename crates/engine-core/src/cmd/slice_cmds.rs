@@ -565,20 +565,39 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
     if rect.is_empty() {
         return Err(EngineError::Other("Could not create a layer based slice because the layer is empty".into()));
     }
-    let id = s.edit("New Layer Based Slice", |doc, _| {
-        let id = doc.slices.next_id().ok_or_else(exhausted_id)?;
+    // Keep the active slice first so the returned id and bounds still describe it.
+    let mut bounds = vec![(layer, rect)];
+    for other in crate::layer_multi_cmds::targets(s, p)? {
+        if other == layer {
+            continue;
+        }
+        let l = d.doc.layer(other).ok_or(EngineError::NoLayer(other))?;
+        let r = layer_bounds(l);
+        // Mixed selections with an ineligible layer retain the single-layer behaviour.
+        if r.is_empty() || d.doc.is_background(other) || d.doc.slices.list.iter().any(|sl| sl.layer == Some(other)) {
+            bounds.truncate(1);
+            break;
+        }
+        bounds.push((other, r));
+    }
+    let label = if bounds.len() > 1 { "New Slices From Layers" } else { "New Slice From Layer" };
+    let id = s.edit(label, |doc, _| {
+        let first = doc.slices.next_id().ok_or_else(exhausted_id)?;
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        doc.slices.list.push(Slice {
-            id,
-            origin: SliceOrigin::Layer,
-            layer: Some(layer),
-            rect,
-            name: text("name"),
-            url: text("url"),
-            alt: text("alt"),
-            ..Default::default()
-        });
-        Ok(id)
+        let mut ids = first..=u32::MAX;
+        for (layer, rect) in bounds {
+            doc.slices.list.push(Slice {
+                id: ids.next().ok_or_else(exhausted_id)?,
+                origin: SliceOrigin::Layer,
+                layer: Some(layer),
+                rect,
+                name: text("name"),
+                url: text("url"),
+                alt: text("alt"),
+                ..Default::default()
+            });
+        }
+        Ok(first)
     })?;
     Ok(json!({"slice": id, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
@@ -692,3 +711,7 @@ mod history_name_tests;
 #[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]
 mod select_history_names_tests;
+
+#[cfg(test)]
+#[path = "slices_from_layers_tests.rs"]
+mod slices_from_layers_tests;
