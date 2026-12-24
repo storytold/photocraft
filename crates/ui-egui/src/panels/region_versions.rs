@@ -302,11 +302,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::type_tool::box_size_key(app),
             ),
         ),
-        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
-        // from the library's patterns.
+        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode and whether the document is in
+        // Bitmap mode, and its Texture section picks from the library's patterns.
         "brushSettings" => {
             let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
-            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+            let bitmap = super::brush_panel::bitmap_document(app);
+            settings(app, (brush(app), app.ui.tool, eraser_mode, bitmap, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
         }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),

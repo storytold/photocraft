@@ -49,31 +49,45 @@ pub const SECTIONS: [(&str, bool); 13] = [
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
 
-/// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode.
+/// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode and `bitmap` whether the
+/// active document is in Bitmap mode. A greyed page's name is dimmed and its check box and lock take no input.
 ///
-/// The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges (name dimmed, check box
-/// greyed, not clickable). The Eraser in Pencil mode greys Color Dynamics, Wet Edges and Build-up,
-/// and in Block mode, which erases a fixed square, every page (#25421). Other tools keep every page
-/// live. Stored flags are unchanged either way.
-pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
+/// - The Move tool greys every page (#27445).
+/// - The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges.
+/// - The Eraser greys Color Dynamics and Wet Edges in Brush mode (#27445), Build-up too in Pencil mode, and every page
+///   in Block mode, which erases a fixed square (#25421).
+/// - The Clone Stamp greys Color Dynamics and Smoothing, the Pencil Wet Edges, and the Brush Wet Edges in a Bitmap
+///   document (#27445).
+///
+/// Other tools keep every page live. Stored flags are unchanged either way.
+pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap: bool, i: usize) -> bool {
     use crate::state::Tool;
     match (tool, eraser_mode) {
+        (Tool::Move, _) | (Tool::Eraser, "block") => false,
         (Tool::MixerBrush, _) => !matches!(i, 4 | 5 | 8 | 9),
         (Tool::Eraser, "pencil") => !matches!(i, 5 | 9 | 10),
-        (Tool::Eraser, "block") => false,
+        (Tool::Eraser, _) => !matches!(i, 5 | 9),
+        (Tool::CloneStamp, _) => !matches!(i, 5 | 11),
+        (Tool::Pencil, _) => i != 9,
+        (Tool::Brush, _) => !(bitmap && i == 9),
         _ => true,
     }
 }
 
 /// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
-/// Eraser's Pencil mode, and every page in its Block mode (#25421). The flag itself is kept, so
-/// the Brush mode shows it again.
+/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the Move tool (#27445).
+/// The flag itself is kept, so a tool or mode that uses the page shows it again.
 pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
     match (tool, eraser_mode) {
         (crate::state::Tool::Eraser, "pencil") => i == 10,
-        (crate::state::Tool::Eraser, "block") => true,
+        (crate::state::Tool::Eraser, "block") | (crate::state::Tool::Move, _) => true,
         _ => false,
     }
+}
+
+/// Whether the active document is in Bitmap mode, where the Brush has no Wet Edges ([`section_usable`]).
+pub(super) fn bitmap_document(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
 }
 
 /// The enable flag behind section `i` (None for Brush Tip Shape).
