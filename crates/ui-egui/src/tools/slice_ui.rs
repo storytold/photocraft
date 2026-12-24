@@ -417,7 +417,10 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     options.message = text("message");
     options.alt = text("alt");
     options.cell_text = text("cellText");
-    options.background = v["background"].as_str().and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color);
+    options.background = match v["background"].as_str() {
+        Some("matte") => SliceBackground::Matte,
+        color => color.and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color),
+    };
     let target = r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored);
     // HTML Text is offered only for a Table slice, so its value shows.
     let mut kinds = vec![SliceKind::Image, SliceKind::NoImage];
@@ -473,13 +476,13 @@ fn take_options(app: &mut PhotocraftApp) {
             ] {
                 params[k] = json!(v);
             }
-            // The engine stores no colour or a colour: Matte (the export's matte) leaves the stored background as it was.
             match options.background {
                 SliceBackground::Color(c) => {
                     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                     params["background"] = json!(format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)));
                 }
                 SliceBackground::None => params["background"] = json!("none"),
+                SliceBackground::Matte => params["background"] = json!("matte"),
                 _ => {}
             }
             match app.run("slice.set", params) {

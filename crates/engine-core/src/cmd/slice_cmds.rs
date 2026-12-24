@@ -175,10 +175,12 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
             *slot = v.min(4) as u32;
         }
     }
-    match p.get("background").and_then(Value::as_str) {
-        Some("none") | Some("") => sl.background = None,
-        Some(c) => sl.background = Some(hex_color(c).ok_or_else(|| bad(cmd, "background is \"none\" or \"#rrggbb\""))?),
-        None => {}
+    if let Some(c) = p.get("background").and_then(Value::as_str) {
+        (sl.background, sl.matte) = match c {
+            "none" | "" => (None, false),
+            "matte" => (None, true),
+            c => (Some(hex_color(c).ok_or_else(|| bad(cmd, "background is \"none\", \"matte\" or \"#rrggbb\""))?), false),
+        };
     }
     if let Some(a) = p.get("outsets").and_then(Value::as_array).filter(|a| a.len() == 4) {
         for (i, v) in a.iter().enumerate() {
@@ -239,6 +241,14 @@ fn stored(s: &Session, p: &Value, cmd: &str) -> Result<u32> {
     }
 }
 
+/// A slice's background as `slice.set` takes it; `None` without one.
+fn background_text(s: &Slice) -> Option<String> {
+    if s.matte {
+        return Some("matte".into());
+    }
+    s.background.map(|c| format!("#{:02x}{:02x}{:02x}", c[1], c[2], c[3]))
+}
+
 pub fn resolved_json(doc: &Document, r: &ResolvedSlice) -> Value {
     let s = r.id.and_then(|id| doc.slices.get(id));
     json!({
@@ -255,7 +265,7 @@ pub fn resolved_json(doc: &Document, r: &ResolvedSlice) -> Value {
         "message": s.map_or("", |s| s.message.as_str()),
         "alt": s.map_or("", |s| s.alt.as_str()),
         "cellText": s.map_or("", |s| s.cell_text.as_str()),
-        "background": s.and_then(|s| s.background).map(|c| format!("#{:02x}{:02x}{:02x}", c[1], c[2], c[3])),
+        "background": s.and_then(background_text),
     })
 }
 
@@ -608,7 +618,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 r##""name":text?,"kind"|"type":"image|img|noImage|none|no-image|table"? (kind takes precedence),"url":text?,"target":text?,"##,
                 r##""message":text?,"alt":text?,"##,
                 r##""cellText":text?,"cellTextIsHtml":bool?,"horizontalAlign":n? (nonnegative, capped at 4),"verticalAlign":n? (nonnegative, capped at 4),"##,
-                r##""background":text? (none, empty, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
+                r##""background":text? (none, empty, matte, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
                 $result
             )
         };
@@ -688,6 +698,10 @@ mod tests;
 #[cfg(test)]
 #[path = "slice_cmds/history_name_tests.rs"]
 mod history_name_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/matte_background_tests.rs"]
+mod matte_background_tests;
 
 #[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]

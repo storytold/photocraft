@@ -121,6 +121,9 @@ pub struct Slice {
     pub vertical_align: u32,
     /// Slice background (ARGB, 8-bit); None = none.
     pub background: Option<[u8; 4]>,
+    /// The background is Matte, the matte of the export, and `background` holds no colour (#29415).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub matte: bool,
     /// Layer-based slices: extra margin [top, left, bottom, right].
     pub outsets: [i32; 4],
 }

@@ -46,6 +46,7 @@ pub fn slices_from_psd(raw: Option<&[u8]>, doc: &Document) -> Slices {
                 horizontal_align: s.horizontal_align,
                 vertical_align: s.vertical_align,
                 background: (s.color[0] != 0).then_some(s.color),
+                matte: false,
                 outsets: s.outsets,
             }
         })
@@ -130,8 +131,15 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
     }
     let group_name = if doc.slices.group_name.is_empty() { slices::base_name(doc) } else { doc.slices.group_name.clone() };
     let res = SlicesResource { version: 6, bounds: [0, 0, doc.size.height as i32, doc.size.width as i32], group_name, slices: records };
-    let warning = omitted_auto_slices.then(|| "auto slices omitted because the slice id space is exhausted".to_string());
-    (Some(Some(res.to_bytes())), warning)
+    let matte = doc.slices.list.iter().any(|s| s.matte);
+    let warnings: Vec<&str> = [
+        (omitted_auto_slices, "auto slices omitted because the slice id space is exhausted"),
+        (matte, "slices with the background Matte saved without a background"),
+    ]
+    .into_iter()
+    .filter_map(|(on, text)| on.then_some(text))
+    .collect();
+    (Some(Some(res.to_bytes())), (!warnings.is_empty()).then(|| warnings.join("; ")))
 }
 
 #[cfg(test)]
