@@ -37,9 +37,9 @@ fn finite_selection_coverage_clamps_in_both_average_passes() {
     let before = source.clone();
     let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
     let mut unbounded = Surface::new(format);
-    unbounded.write_region(bounds, &[-0.75, 0.25, 2.]);
+    unbounded.write_region(bounds, &[-0.75, 0.75, 2.]);
     let mut clamped = Surface::new(format);
-    clamped.write_region(bounds, &[0., 0.25, 1.]);
+    clamped.write_region(bounds, &[0., 0.75, 1.]);
     for preserve_alpha in [false, true] {
         let run = |mask: &Surface| {
             if preserve_alpha {
@@ -57,7 +57,7 @@ fn finite_selection_coverage_clamps_in_both_average_passes() {
             unbounded.write_pixel(1, 0, &[value]);
             assert_eq!(run(&unbounded).unwrap_err(), Error::NonFiniteSample);
         }
-        unbounded.write_pixel(1, 0, &[0.25]);
+        unbounded.write_pixel(1, 0, &[0.75]);
     }
     assert_eq!(source, before);
 }
@@ -107,9 +107,9 @@ fn soft_selection_weights_the_mean_and_output_mix() {
         let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
         selection.write_region(bounds, &[0.25, 1.0]);
         let out = apply(&surface, bounds, Some(&selection), &Interrupt::NONE).unwrap();
-        // Unequal coverage makes the mean [0.2, 0, 0.8]. Each pixel then mixes
-        // toward it using its own coverage, independently of its original alpha.
-        for (i, expected) in [[0.8, 0.0, 0.2], [0.2, 0.0, 0.8]].iter().enumerate() {
+        // Only the second pixel is at least half selected, so it gives the mean [0, 0, 1] (#30048). Each
+        // pixel then mixes toward it using its own coverage, independently of its original alpha.
+        for (i, expected) in [[0.75, 0.0, 0.25], [0.0, 0.0, 1.0]].iter().enumerate() {
             let pixel = out.pixel(i as i32, 0);
             for (actual, expected) in pixel.iter().zip(expected) {
                 assert!((actual - expected).abs() <= 1.0 / 255.0, "{sample:?}: {pixel:?}");
