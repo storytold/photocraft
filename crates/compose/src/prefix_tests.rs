@@ -282,9 +282,9 @@ fn a_stopped_render_gives_nothing_and_the_next_one_matches() {
     for d in [rgb, cmyk] {
         let cache = PrefixCache::default();
         let stop = std::sync::atomic::AtomicBool::new(true);
-        assert!(render_cached_until(&d, d.bounds(), &cache, &stop).is_none());
+        assert!(render_until(&d, d.bounds(), Some(&cache), &stop).is_none());
         stop.store(false, std::sync::atomic::Ordering::Relaxed);
-        let picture = render_cached_until(&d, d.bounds(), &cache, &stop).expect("not stopped");
+        let picture = render_until(&d, d.bounds(), Some(&cache), &stop).expect("not stopped");
         same_bits(&picture, &render(&d, d.bounds()), &d.name);
     }
 }

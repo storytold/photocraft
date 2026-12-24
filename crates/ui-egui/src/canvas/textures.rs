@@ -324,6 +324,19 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     let seen = app.canvases.get(&(id, GPU_OUTPUT)).map(|c| (c.revision, c.preview_key));
     let damage_start = crate::gpu_canvas::now_ms();
     let mut damage = seen.and_then(|seen| damage_since(app, idx, seen, (revision, raw_key), display_key, last_damage));
+    // Decided before the previews below note what they drew. The cache keeps its old revision and
+    // key, so the frame the picture lands in comes back here.
+    if seen.is_some_and(|seen| seen != (revision, raw_key ^ display_key))
+        && app.canvases.get(&(id, GPU_OUTPUT)).is_some_and(|c| c.on_gpu)
+        && gpu.has(id.0, [doc.size.width, doc.size.height])
+    {
+        let region = damage.unwrap_or(doc.bounds());
+        // Previews draw only what the view shows.
+        let region = if raw_key == 0 { region } else { region.intersect(&blend_visible) };
+        if crate::background_redraw::waits_for_first_picture(app, &gpu, &doc, display_key, region, scale) && gpu.fits_canvas(&doc) {
+            return true;
+        }
+    }
     if let Some(region) = damage {
         damage = Some(crate::blend_preview::clip_damage(app, id, revision, raw_key, region, blend_visible));
     }
@@ -394,10 +407,6 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         let (bytes, budget) = gpu.canvas_fit(&doc).unwrap_or_default();
         crate::render_path::note(app, id.0, crate::render_path::Path::Cpu(crate::render_path::CpuReason::CanvasTooLarge { bytes, budget }));
         return false;
-    }
-    // The cache keeps its old revision and key, so the frame the picture lands in comes back here.
-    if present && crate::background_redraw::first_picture_pending(app, &doc, damage, visible, scale) {
-        return true;
     }
     let partial = present && damage.is_some();
     let budget_start = crate::gpu_canvas::now_ms();

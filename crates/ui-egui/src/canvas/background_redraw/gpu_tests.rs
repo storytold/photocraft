@@ -814,8 +814,12 @@ fn a_flipped_view_records_why_it_draws_on_the_cpu() {
 /// [`cpu_only_document`] at [`SMALL_W`] × [`SMALL_H`], its view at `zoom` over the whole document
 /// instead of fitted.
 fn zoomed_out_document(g: &mut Gpu, zoom: f32) -> DocId {
+    zoomed_out_document_with_fill(g, zoom, None)
+}
+
+fn zoomed_out_document_with_fill(g: &mut Gpu, zoom: f32, fill: Option<Rect>) -> DocId {
     let app = g.harness.state_mut();
-    let doc = cpu_only_document(app, SMALL_W, SMALL_H);
+    let doc = cpu_only_document_with_fill(app, SMALL_W, SMALL_H, fill);
     app.sync_views();
     let idx = app.session.active_index().expect("document");
     let view = &mut app.ui.views[idx];
@@ -973,17 +977,72 @@ fn steps_faster_than_the_first_picture_let_it_land_and_then_draw_the_newest_stat
 }
 
 #[test]
-fn an_edit_smaller_than_the_view_does_not_wait_for_the_first_picture() {
+fn an_edit_small_enough_to_draw_at_once_does_not_wait_for_the_first_picture() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = small_gpu_app() else { return };
     let doc = zoomed_out_document(&mut g, 0.2);
     let (_tx, generation) = redraw_before_its_first_picture(&mut g, doc);
     let app = g.harness.state_mut();
-    app.run("select.rect", json!({"x": 500, "y": 300, "width": 40, "height": 40})).expect("select");
+    // Inside one 256 px tile, so its damage is under the canvas's defer threshold.
+    app.run("select.rect", json!({"x": 300, "y": 300, "width": 40, "height": 40})).expect("select");
     app.run("edit.fill", json!({"color": "#00ff00"})).expect("fill");
     g.harness.step();
     let r = g.harness.state().redraws.get(&doc).expect("the redraw goes on");
     assert_ne!(r.worker_generation, generation, "the edit was held back");
     settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_large_layer_that_leaves_a_margin_waits_for_the_first_picture_too() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document_with_fill(&mut g, 0.2, Some(Rect::new(40, 40, 900, 700)));
+    settle(&mut g);
+    let step = |g: &mut Gpu, opacity: f64| g.harness.state_mut().run("layer.setProps", json!({"opacity": opacity})).expect("opacity");
+    step(&mut g, 0.5);
+    let damage = g.harness.state().session.active().expect("document").last_damage.expect("damage");
+    assert!(!damage.contains_rect(&Rect::new(0, 0, SMALL_W as i32, SMALL_H as i32)), "the layer leaves a margin");
+    let (tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    step(&mut g, 0.4);
+    g.harness.step();
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    assert_eq!(r.worker_generation, generation, "a step replaced the redraw before its first picture landed");
+    drop(tx);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_change_that_waited_is_drawn_when_the_worker_ends_without_a_picture() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let (tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    g.harness.state_mut().run("layer.setProps", json!({"opacity": 0.3})).expect("opacity");
+    g.harness.step();
+    assert_eq!(g.harness.state().redraws.get(&doc).map(|r| r.worker_generation), Some(generation), "the change waits");
+    let landed = g.harness.state().redraw_landed;
+    drop(tx);
+    g.harness.step();
+    // The document area's version holds this count: without it the area may replay its old picture.
+    assert_ne!(g.harness.state().redraw_landed, landed, "the area draws again though nothing landed");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn going_back_to_a_kept_state_does_not_wait_for_the_first_picture() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    settle(&mut g);
+    // Opacity, not hiding: without the layer the GPU could draw the document.
+    g.harness.state_mut().run("layer.setProps", json!({"opacity": 0.3})).expect("opacity");
+    let (_tx, _) = redraw_before_its_first_picture(&mut g, doc);
+    g.harness.state_mut().run("edit.undo", json!({})).expect("undo");
+    g.harness.step();
+    assert!(!g.harness.state().redraws.contains_key(&doc), "the kept composite waited");
+    assert_eq!(g.harness.state().perf.last_refresh, KEPT);
     assert_matches_synchronous(&mut g, doc);
 }

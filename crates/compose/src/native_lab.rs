@@ -233,7 +233,7 @@ pub fn render_lab(doc: &Document, rect: Rect, tile: i32) -> Option<Buffer> {
     }
 }
 
-pub(crate) fn render_lab_with<A: crate::BufferAlloc>(doc: &Document, rect: Rect, tile: i32, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+pub(crate) fn render_lab_with<A: crate::BufferAlloc + Sync>(doc: &Document, rect: Rect, tile: i32, alloc: &A) -> Result<Option<Buffer>, A::Error> {
     let Some(stack) = LabStack::new(doc).filter(LabStack::adjusts) else { return Ok(None) };
     let w = rect.width() as usize;
     let mut out = alloc.filled(rect, [0.0; 4])?;
@@ -241,7 +241,8 @@ pub(crate) fn render_lab_with<A: crate::BufferAlloc>(doc: &Document, rect: Rect,
         return Ok(Some(out));
     }
     let rows = tile.max(1) as usize;
-    let band = |i: usize, px: &mut [[f32; 4]]| {
+    let band = |i: usize, px: &mut [[f32; 4]]| -> Result<(), A::Error> {
+        alloc.check()?;
         let y0 = rect.y0.saturating_add((i * rows) as i32);
         let r = Rect::new(rect.x0, y0, rect.x1, y0.saturating_add((px.len() / w) as i32));
         let (mut acc, mut src, mut mv) = (Vec::new(), Vec::new(), Vec::new());
@@ -252,18 +253,19 @@ pub(crate) fn render_lab_with<A: crate::BufferAlloc>(doc: &Document, rect: Rect,
                 *o = [r, g, b, p[LAB]];
             }
         }
+        Ok(())
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
         let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
-        out.px.par_chunks_mut(chunk_len).enumerate().for_each(|(i, px)| band(i, px));
+        out.px.par_chunks_mut(chunk_len).enumerate().try_for_each(|(i, px)| band(i, px))?;
     }
     #[cfg(target_arch = "wasm32")]
     {
         let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
         for (i, px) in out.px.chunks_mut(chunk_len).enumerate() {
-            band(i, px);
+            band(i, px)?;
         }
     }
     Ok(Some(out))
