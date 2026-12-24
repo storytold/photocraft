@@ -105,3 +105,28 @@ fn doc_save_takes_tiff_options() {
     assert!(!bad.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A flat save over the document's own file is a copy, but Revert reads that file back: the "before" of the reverted
+/// document is the turned picture the file holds, not the canvas from before the turn.
+#[test]
+fn a_flat_save_over_the_own_file_changes_the_canvas_revert_goes_back_to() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
+    let dir = tmp("flat-own");
+    let path = dir.join("photo.png");
+    // Red at the top left corner, white elsewhere.
+    let mut pixels = vec![255u8; 4 * 2 * 3];
+    pixels[1] = 0;
+    pixels[2] = 0;
+    let image = Image::from_u8(4, 2, ChannelLayout::Rgb, pixels).unwrap();
+    std::fs::write(&path, encode(&image, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
+    let mut headless = Headless::trusted_local();
+    headless.handle("doc.open", json!({"path": path.to_str().unwrap()})).unwrap();
+    headless.handle("engine.execute", json!({"command": "image.imageRotation.180", "params": {}})).unwrap();
+    headless.handle("doc.save", json!({"path": path.to_str().unwrap()})).unwrap();
+    headless.handle("engine.execute", json!({"command": "file.revert"})).unwrap();
+    let mut before =
+        |x: u32, y: u32| headless.handle("engine.execute", json!({"command": "document.before", "params": {"x": x, "y": y}})).unwrap()["pixel"].clone();
+    assert_eq!(before(3, 1), json!([1.0, 0.0, 0.0, 1.0]), "the red corner is where the turned file has it");
+    assert_eq!(before(0, 0), json!([1.0, 1.0, 1.0, 1.0]));
+    std::fs::remove_dir_all(dir).unwrap();
+}

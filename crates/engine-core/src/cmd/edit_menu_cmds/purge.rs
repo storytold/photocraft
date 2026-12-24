@@ -4,10 +4,11 @@ use super::{Result, Session, Value, json};
 
 fn history_bytes(s: &Session, all: bool) -> usize {
     let docs: Vec<&crate::DocState> = if all { s.documents().iter().map(|st| &**st).collect() } else { s.active().into_iter().collect() };
-    // Purge keeps the snapshots, so the tiles they share with the states aren't freed.
+    // Purge keeps the snapshots, and the document as opened (a compare view's before), so the tiles they share with the states
+    // aren't freed.
     docs.iter()
         .map(|d| {
-            let snaps: Vec<&photocraft_doc::Document> = d.snapshots().iter().map(|s| &*s.doc).collect();
+            let snaps: Vec<&photocraft_doc::Document> = d.snapshots().iter().map(|s| &*s.doc).chain(d.opened_document().map(|opened| &**opened)).collect();
             d.history.unique_bytes_besides(&d.doc, &snaps)
         })
         .sum()
