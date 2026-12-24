@@ -1306,11 +1306,13 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
             && matches!(crate::color_channels::target(s, p), Ok(None))
             && s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8),
     };
+    let mut source_sel = false;
     let source = match p.get("source").and_then(Value::as_i64) {
         Some(i) if i >= 0 => {
             let d = s.documents().get(i as usize).ok_or_else(|| bad(CMD, format!("no document {i}")))?;
             let layer = p.get("sourceLayer").and_then(Value::as_u64);
             let (px, mask) = stats_pixels(&d.doc, layer, p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false))?;
+            source_sel = mask.is_some();
             Some(tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?)
         }
         _ => None,
@@ -1320,12 +1322,16 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
+    // Color Intensity was measured on 8-bit documents without a selection (#25759); everything
+    // else keeps the plain Lab multiply.
+    let eight_bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
+    let transfer = if eight_bit && sel.is_none() && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     rgba_edit(s, "Match Color", p, |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
         };
-        tone::match_color(px, &target, source.as_ref(), &o);
+        transfer(px, &target, source.as_ref(), &o);
     })
 }
 
