@@ -89,7 +89,7 @@ fn shift_click_applies_the_style_as_a_click_does() {
         click_row(&mut h, "Quiet", mods);
         let now = text(&h, layer);
         assert!(now != before && history(&h) > states, "the style is applied: {mods:?}");
-        assert_eq!(now.char_runs()[0].style.size, before.char_runs()[0].style.size, "the local size stays: {mods:?}");
+        assert_eq!(now.char_runs()[0].style.size_pt, before.char_runs()[0].style.size_pt, "the local size stays: {mods:?}");
         (now, history(&h), picked(&h))
     };
     assert!(after(Modifiers::SHIFT) == after(Modifiers::NONE));
@@ -130,9 +130,9 @@ fn alt_click_in_a_text_edit_still_clears_the_overrides() {
         mask_start_mode: None,
     });
     h.run_steps(4);
-    let before = text(&h, layer).char_runs()[0].style.size;
+    let before = text(&h, layer).char_runs()[0].style.size_pt;
     click_row(&mut h, "Quiet", Modifiers::ALT);
-    let after = text(&h, layer).char_runs()[0].style.size;
+    let after = text(&h, layer).char_runs()[0].style.size_pt;
     assert!(after < before, "the style's own size counts: {before} to {after}");
 }
 
