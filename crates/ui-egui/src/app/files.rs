@@ -830,12 +830,22 @@ impl PhotocraftApp {
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
                 if arm && app.session.active().is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let before = app.session.active().and_then(|st| st.path.clone());
+                        match kind {
+                            SaveKind::Automation => app.doc_watch.saved_by_automation(doc, path, before.as_deref()),
+                            SaveKind::User => app.doc_watch.saved_by_user(doc),
+                        }
+                    }
                     app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -907,11 +917,36 @@ impl PhotocraftApp {
         let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
         if let Some(own) = own {
             self.remember_stamp(doc, &own);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.automation_document_saved(doc);
         }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        self.record_disk_stamp(doc, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A background save's file may have been written again since its worker wrote it.
+            let wrote = self.doc_watch.take_wrote();
+            if let Some(wrote) = wrote {
+                self.record_disk_version(doc, path, wrote);
+            }
+            self.doc_watch.known_as(doc, path, wrote);
+        }
+    }
+
+    /// [`Self::record_disk_stamp`] of `version`, which the document read or wrote, whatever the file is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_disk_version(&mut self, doc: photocraft_doc::DocId, path: &str, version: craft::platform::watch::FileStamp) {
+        if self.services.file_stamp.is_some() {
+            let stamp = crate::services::FileStamp { len: version.len(), modified: version.modified() };
+            self.disk_stamps.insert(doc, (path.to_string(), stamp));
+        }
+    }
+
+    /// The part of [`Self::remember_stamp`] that File › Save's "changed on disk" question reads.
+    pub(crate) fn record_disk_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
         match self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)) {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
