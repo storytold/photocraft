@@ -382,6 +382,23 @@ fn a_print_standard_is_not_dropped_for_the_documents_own_file() {
     assert_eq!(writes.borrow().len(), 1, "a step without a standard saves the PSD");
 }
 
+/// Save As writes the document as it is at Save PDF: a page that changed under the dialog would get
+/// another trim than the one approved, so the save asks again. A copy holds the document as asked.
+#[test]
+fn a_page_changed_under_the_dialog_is_not_saved_unseen() {
+    for (command, written) in [("file.saveAs", 0), ("file.saveACopy", 1)] {
+        let (mut h, writes) = pdf_app("page.pdf");
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(3);
+        set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+        set(&mut h, "pdfStandard", json!("x4-2008"));
+        resolution(h.state_mut(), 2.0);
+        press(&mut h, Key::Enter);
+        assert_eq!((writes.borrow().len(), h.state().ui.status_error), (written, written == 0), "{command}: {}", h.state().ui.status);
+    }
+}
+
 /// The person who picked the file answers the dialog: a control client neither changes nor confirms
 /// it, by request or by injected keys.
 #[test]

@@ -135,8 +135,31 @@ struct Work {
     bleed_mm: f64,
 }
 
+/// What of the document a PDF/X approval rests on: the page the trim is cut from, how the colour is
+/// read, and the spot channels left out.
+#[derive(Clone, Debug, PartialEq)]
+struct Approved {
+    page_pt: (f64, f64),
+    mode: ColorMode,
+    /// The profile the document carries.
+    profile: Option<Arc<Profile>>,
+    spots: Vec<String>,
+}
+
+impl Approved {
+    fn of(doc: &Document) -> Self {
+        Approved {
+            page_pt: pdf_page_size(doc),
+            mode: doc.mode,
+            profile: embedded_profile(doc),
+            spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
+        }
+    }
+}
+
 /// What the dialog knows of the document and the computer; it doesn't change while it is open.
 struct Facts {
+    approved: Approved,
     candidates: Vec<Candidate>,
     /// What the document's colour is read in (its own profile, or the working space of an untagged
     /// one, as the canvas shows it), and its mode.
@@ -235,6 +258,7 @@ impl Facts {
             params,
             output: chosen.map(|c| c.profile.clone()),
             color: self.color.clone(),
+            approved: self.approved.clone(),
             remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour),
         })
     }
@@ -247,6 +271,7 @@ pub struct Answer {
     /// The output profile as the dialog showed it.
     output: Option<Arc<Profile>>,
     color: PdfColor,
+    approved: Approved,
     remembered: Remembered,
 }
 
@@ -583,6 +608,7 @@ pub struct Parked {
 /// The dialog for a save of `doc`, on the last answer.
 fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptionsDialog {
     let facts = Facts {
+        approved: Approved::of(doc),
         candidates: candidates(app, doc),
         source: app.session.color().document_profile(doc),
         mode: doc.mode,
@@ -638,7 +664,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Save PDF: writes the parked save with the answer and journals it.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
-    let Answer { params, output, color, remembered } = answer;
+    let Answer { params, output, color, approved, remembered } = answer;
     // First, so a save that fails leaves the choices to the next dialog.
     set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
     let mut settings = save.settings(app);
@@ -658,12 +684,17 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     // The document may have been closed meanwhile; the write below reports that.
     let doc = copy_of.clone().or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
     if let (Some(doc), Some(output)) = (doc, output) {
-        let request = PdfRequest::resolve_shown(app.session.color(), &params, output, color);
-        match request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
+        // An edit while the dialog was open can give the file another trim or colour than approved.
+        let options = if params.standard.is_some() && Approved::of(&doc) != approved {
+            Err(tl!("The document's size, color profile or spot channels changed while the PDF options were open. Save again to check them.").to_string())
+        } else {
+            let request = PdfRequest::resolve_shown(app.session.color(), &params, output, color);
+            request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()).map_err(|e| e.to_string())
+        };
+        match options {
             Ok(Some(options)) => settings.pdf = options,
             Ok(None) => {}
             Err(error) => {
-                let error = error.to_string();
                 if copy_of.is_none() {
                     crate::dialogs::save_all::failed(app, id, &error);
                 }
