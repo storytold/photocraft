@@ -140,6 +140,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let params = with_round_corner_layers(app, idx, &cmd, params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
+        path: st.path.clone(),
         revision: st.revision,
         sources: crate::filter_dialog::preview_source_revisions(&app.session, &cmd, &params),
         dialog: id,
@@ -211,6 +212,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                     Some(fade) => fade.and_then(|f| f.render().ok()),
                     None => crate::filter_dialog::preview_document_for_target(
                         &doc,
+                        task.path.as_deref(),
                         task.active,
                         &task.command,
                         &task.params,
@@ -258,6 +260,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             Some(fade) => fade.and_then(|f| f.render().ok()),
             None => crate::filter_dialog::preview_document_for_target(
                 &doc,
+                request.path.as_deref(),
                 request.active,
                 &request.command,
                 &request.params,
