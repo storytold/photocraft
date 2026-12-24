@@ -740,57 +740,50 @@ fn is_straight(pts: &[(f64, f64)]) -> bool {
     len <= 0.0 || offsets().all(|d| (d.0 * (dy / len) - d.1 * (dx / len)).abs() <= 1e-6)
 }
 
-/// The convex hull of the points, counter-clockwise (fewer than three points come back as they are).
-fn convex_hull(mut pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    pts.dedup();
-    if pts.len() < 3 {
-        return pts;
-    }
-    let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
-    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(pts.len() * 2);
-    for &p in &pts {
-        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
-            hull.pop();
+/// Whether the segment `a`-`b` passes through the inside of `area` (touching its border does not count).
+fn segment_enters(a: (f64, f64), b: (f64, f64), area: Rect) -> bool {
+    // The parameters t at which the segment is inside one axis' open range, as (low, high).
+    let span = |p: f64, d: f64, lo: f64, hi: f64| -> Option<(f64, f64)> {
+        if d == 0.0 {
+            return (lo < p && p < hi).then_some((f64::NEG_INFINITY, f64::INFINITY));
         }
-        hull.push(p);
-    }
-    let lower = hull.len() + 1;
-    for &p in pts.iter().rev().skip(1) {
-        while hull.len() >= lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
-            hull.pop();
-        }
-        hull.push(p);
-    }
-    hull.pop();
-    hull
+        let (t0, t1) = ((lo - p) / d, (hi - p) / d);
+        Some((t0.min(t1), t0.max(t1)))
+    };
+    let (Some(sx), Some(sy)) = (span(a.0, b.0 - a.0, f64::from(area.x0), f64::from(area.x1)), span(a.1, b.1 - a.1, f64::from(area.y0), f64::from(area.y1)))
+    else {
+        return false;
+    };
+    let (low, high) = (sx.0.max(sy.0), sx.1.min(sy.1));
+    // The open range (low, high) has to meet the segment's t in [0, 1].
+    low < high && low < 1.0 && high > 0.0
 }
 
-/// Whether the points are all clear of `area`: past one edge of it, or on the far side of a line
-/// along an edge of their convex hull. A point that touches `area` or is not a number is not clear.
+/// Whether the closed outline through `pts` is clear of `area`: no edge (the closing one included)
+/// enters it and it does not surround it, so the fill leaves it untouched. Touching the border of
+/// `area` counts as clear; a point that is not a number does not.
 fn is_beside(pts: &[(f64, f64)], area: Rect) -> bool {
     if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
         return false;
     }
     let pts = clamped(pts);
-    if pts.iter().all(|p| p.0 <= f64::from(area.x0))
-        || pts.iter().all(|p| p.0 >= f64::from(area.x1))
-        || pts.iter().all(|p| p.1 <= f64::from(area.y0))
-        || pts.iter().all(|p| p.1 >= f64::from(area.y1))
-    {
-        return true;
+    let edges = || pts.iter().zip(pts.iter().cycle().skip(1)).map(|(&a, &b)| (a, b));
+    if edges().any(|(a, b)| segment_enters(a, b, area)) {
+        return false;
     }
-    // Room for rounding in the cross products, which grow with the coordinates.
-    let scale = pts.iter().fold(1.0_f64, |m, p| m.max(p.0.abs()).max(p.1.abs()));
-    let eps = 1e-6 + scale * 1e-14;
-    let corners = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
-    let hull = convex_hull(pts);
-    hull.iter().zip(hull.iter().cycle().skip(1)).any(|(&a, &b)| {
-        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
-        let len = ex.hypot(ey);
-        // The hull runs counter-clockwise, so its inside is on the left of every edge.
-        len > 0.0 && corners.iter().all(|c| (ex * (c.1 - a.1) - ey * (c.0 - a.0)) / len <= -eps)
-    })
+    // No edge crosses the inside of `area`, so the whole of it is in or out of the outline: test its centre.
+    let (cx, cy) = ((f64::from(area.x0) + f64::from(area.x1)) / 2.0, (f64::from(area.y0) + f64::from(area.y1)) / 2.0);
+    let winding: i32 = edges()
+        .map(|(a, b)| {
+            let side = (b.0 - a.0) * (cy - a.1) - (b.1 - a.1) * (cx - a.0);
+            match (a.1 <= cy, b.1 <= cy) {
+                (true, false) if side > 0.0 => 1,
+                (false, true) if side < 0.0 => -1,
+                _ => 0,
+            }
+        })
+        .sum();
+    winding == 0
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).

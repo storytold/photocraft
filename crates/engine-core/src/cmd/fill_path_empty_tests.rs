@@ -32,6 +32,10 @@ fn fill_path_with_nothing_to_fill_is_refused() {
         (json!([[20, 20], [380, 280]]), false, vec![0, 5]),
         // Bounds that overlap the canvas while the triangle itself misses it (it lies beyond the line x + y = 0).
         (json!([[-5, 2], [2, -5], [-20, -20]]), true, vec![0]),
+        // The same triangle with its slanted edge only touching the canvas corner.
+        (json!([[-5, 5], [5, -5], [-20, -20]]), true, vec![0]),
+        // A concave L whose convex hull covers the canvas corner while the outline stays 10 px away.
+        (json!([[-50, -50], [100, -50], [100, -10], [-10, -10], [-10, 100], [-50, 100]]), true, vec![0]),
     ];
     for (knots, closed, feathers) in cases {
         for feather in feathers {
@@ -62,6 +66,13 @@ fn fill_path_with_huge_coordinates_still_fills_what_the_rasterizer_covers() {
     let mut s = session(json!([[-1e18, -1e18], [1e18, 1e18], [20, 30]]), true);
     s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap();
     assert!(alpha(&s, 20, 25) > 0.99);
+}
+
+#[test]
+fn fill_path_surrounding_the_canvas_fills_it() {
+    let mut s = session(json!([[-50, -50], [500, -50], [500, 400], [-50, 400]]), true);
+    s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap();
+    assert!(alpha(&s, 0, 0) > 0.99 && alpha(&s, 399, 299) > 0.99);
 }
 
 #[test]
