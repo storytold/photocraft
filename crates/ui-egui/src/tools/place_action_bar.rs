@@ -215,8 +215,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // The path Free Transform takes instead of the layer (#19686): on the Background the path
-        // active in the Paths panel, on another pixel layer the path a selected component is on.
+        // The path Free Transform takes instead of the layer (#19686): the path active
+        // in the Paths panel (#28377) or, on a pixel layer, the one a selected component is on.
         // On the Background with no such path, Free Transform is greyed. It is also greyed on a
         // locked or hidden layer where it would move the layer: the reference greys only that
         // control there.
