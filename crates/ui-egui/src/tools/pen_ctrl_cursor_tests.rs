@@ -74,6 +74,7 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
         h.state_mut().ui.selected_path = Some("Cursor path".into());
         h.run_steps(3);
         let nib = cursor(&mut h, EMPTY, Modifiers::NONE);
+        assert_ne!(nib, HOLLOW, "{tool:?}: without Ctrl");
         for part in [[160.0, 60.0], [60.0, 60.0], [110.0, 60.0]] {
             assert_eq!(cursor(&mut h, part, Modifiers::COMMAND), None, "{tool:?}, {part:?}: the default arrow");
         }
