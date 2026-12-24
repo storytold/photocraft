@@ -117,8 +117,9 @@ fn a_new_preset_still_gets_a_numbered_name() {
 #[test]
 fn the_list_gives_the_occurrence_that_addresses_each_row_also_when_filtered() {
     let mut s = crate::session();
-    let crop = ToolPreset { name: "Ink".into(), tool: "crop".into(), options: json!({}) };
-    s.presets_mut().tool_presets = vec![ink(20.0), crop, ink(80.0)];
+    // Without brush options: `tools.setBrush` is not registered in this crate's test session.
+    let row = |tool: &str| ToolPreset { name: "Ink".into(), tool: tool.into(), options: json!({}) };
+    s.presets_mut().tool_presets = vec![row("brush"), row("crop"), row("brush")];
     for (tool, rows) in [("crop", 1), ("brush", 2)] {
         let listed = s.execute("tool.presets.list", json!({"tool": tool})).unwrap()["presets"].as_array().unwrap().clone();
         assert_eq!(listed.len(), rows);

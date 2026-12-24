@@ -5,6 +5,7 @@ use crate::app::framework::BuildApp as _;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -87,6 +88,8 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
 #[test]
 fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
     let mut h = harness();
+    // A saved preset: a highlight that names no row is dropped (#28405).
+    h.state_mut().session.presets_mut().tool_presets.push(ToolPreset { name: "Applied".into(), tool: "brush".into(), options: json!({}) });
     h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), "Applied".into());
     h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
