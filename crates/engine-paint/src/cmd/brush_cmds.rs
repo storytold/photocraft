@@ -399,12 +399,23 @@ fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Op
     }
 }
 
-/// The Pencil paints the transparent pixels an Indexed document's layer locks (#28573): such a
-/// layer locks them from the conversion on, and the user can't unlock them. The Eraser, also in its
-/// Pencil mode, and the Brush respect the lock, as every tool does on other layers. `table` is the
-/// colour table when the target is layer pixels ([`paint_color_table`]).
-fn paints_locked_index(cmd: &str, brush: &BrushSettings, mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>) -> bool {
-    cmd == "paint.pencil" && !brush.erase && mode == photocraft_color::ColorMode::Indexed && table.is_some_and(|t| t.transparent.is_some())
+/// The Pencil paints the transparent pixels that a conversion to Indexed Color with the Exact palette
+/// locks on `layer` (#28573). That conversion alone also sets the artboard lock of its Background. The
+/// Eraser, also in its Pencil mode, and the Brush respect the lock, and so does the Pencil on layers
+/// of other palettes, which were not measured. `table` is the colour table when the target is layer
+/// pixels ([`paint_color_table`]).
+fn paints_locked_index(
+    cmd: &str,
+    brush: &BrushSettings,
+    doc: &Document,
+    layer: Option<photocraft_doc::LayerId>,
+    table: Option<&photocraft_doc::ColorTable>,
+) -> bool {
+    cmd == "paint.pencil"
+        && !brush.erase
+        && doc.mode == photocraft_color::ColorMode::Indexed
+        && table.is_some_and(|t| t.transparent.is_some())
+        && doc.background().is_some_and(|l| Some(l.id) == layer && l.locks.artboard)
 }
 
 /// The document's own CMYK profile (absent, built-in or not a CMYK document: `None`, the
@@ -470,8 +481,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
             let mode = doc.mode;
+            let paints_locked = paints_locked_index(cmd, &brush, doc, id, table.as_ref());
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            let lock = lock && !paints_locked_index(cmd, &brush, mode, table.as_ref());
+            let lock = lock && !paints_locked;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
             if threshold {
@@ -1216,8 +1228,9 @@ impl LiveStroke {
         let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
         let mode = doc.mode;
+        let paints_locked = paints_locked_index(cmd, &brush, &doc, layer, table.as_ref());
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
-        let lock = lock && !paints_locked_index(cmd, &brush, mode, table.as_ref());
+        let lock = lock && !paints_locked;
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
             brush.aliased = true;

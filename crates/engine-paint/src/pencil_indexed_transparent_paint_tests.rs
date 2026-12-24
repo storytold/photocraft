@@ -1,5 +1,5 @@
-//! #28573: in an Indexed document with transparency the Pencil paints transparent pixels too,
-//! though the Index layer locks them.
+//! #28573: in a document converted to Indexed Color with the Exact palette and Transparency the Pencil
+//! paints transparent pixels too, though the Index layer locks them.
 
 use serde_json::json;
 
@@ -72,12 +72,28 @@ fn the_brush_the_eraser_and_other_modes_respect_the_lock() {
     click(&mut s, "paint.stroke", "normal", 1.0, false);
     assert_eq!(pixels(&s)[0][3], 0.0, "the Brush");
     let mut s = indexed();
-    s.execute("paint.pencil", json!({"points": [SPOTS[0]], "size": 5, "hardness": 1, "erase": true})).unwrap();
-    assert_eq!(pixels(&s)[0][3], 0.0, "the Eraser in Pencil mode");
+    s.execute("paint.pencil", json!({"points": [SPOTS[3]], "size": 5, "hardness": 1, "erase": true})).unwrap();
+    assert_eq!(pixels(&s)[3][3], 1.0, "the Eraser in Pencil mode leaves no hole");
 
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 20, "background": "transparent"})).unwrap();
     s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
     click(&mut s, "paint.pencil", "normal", 1.0, false);
     assert_eq!(pixels(&s)[0][3], 0.0, "a locked RGB layer");
+}
+
+/// Other palettes than Exact were not measured: a colour made transparent in the Color Table keeps its pixels.
+#[test]
+fn a_locked_layer_of_another_palette_keeps_its_transparent_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 20, "background": "white"})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+    let white = s.active().unwrap().doc.color_table.as_ref().unwrap().colors.iter().position(|c| *c == [255; 3]).unwrap();
+    s.execute("image.mode.colorTable", json!({"transparent": white})).unwrap();
+    s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
+    assert!(locked(&s), "the Background locks its transparent pixels");
+    for live in [false, true] {
+        click(&mut s, "paint.pencil", "normal", 1.0, live);
+        assert_eq!(pixels(&s).map(|p| p[3]), [0.0; 4], "live {live}");
+    }
 }
