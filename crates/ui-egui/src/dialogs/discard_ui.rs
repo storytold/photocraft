@@ -253,6 +253,8 @@ fn edit_open(app: &PhotocraftApp) -> bool {
         // A Lasso outline, the selection tools' or Outline Fill's.
         || app.canvas_tools.selection.outline_open()
         || app.canvas_tools.outline_fill.outline_open()
+        // Remove strokes waiting for an answer: they are bound to their document and dropped when another one is shown.
+        || crate::retouch_ui::bar::strokes_wait(app)
         || crate::crop_ui::pending(app)
         || crate::perspective_crop_ui::pending(app)
 }

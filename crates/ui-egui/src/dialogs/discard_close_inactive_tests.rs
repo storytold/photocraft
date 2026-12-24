@@ -197,6 +197,38 @@ fn a_lasso_outline_open_in_the_active_document_stays_open() {
     }
 }
 
+/// Remove's waiting strokes are bound to their document, so a tab switch drops them.
+#[test]
+fn waiting_remove_strokes_in_the_active_document_stay() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for _ in 0..2 {
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    }
+    app.session.set_active(0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.set_active(1);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    let second = app.session.documents()[1].doc.id;
+    app.ui.tool = Tool::Remove;
+    app.ui.tool_options.remove_after_each_stroke = false;
+    testing::frame(&mut app);
+    crate::retouch_ui::remove_pending_add(&mut app, &[[10.0, 10.0, 1.0], [30.0, 30.0, 1.0]]);
+    assert_eq!(app.remove_pending.len(), 1, "a stroke waits");
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    give(&mut app, "cancel");
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    assert_eq!(app.remove_pending.len(), 1, "the stroke still waits");
+    assert_eq!(app.session.active().map(|d| d.doc.id), Some(second));
+}
+
 /// While the active document floats, the main window shows another tab, and Don't Save gives that one back too.
 #[test]
 fn dont_save_gives_the_main_windows_tab_back_while_the_active_document_floats() {
