@@ -167,6 +167,7 @@ fn the_preview_reads_the_mask_from_the_chosen_document() {
     let preview = crate::dialogs::filter_dialog::preview_document_for_target(
         &docs[target],
         None,
+        None,
         CALC,
         &params,
         1,

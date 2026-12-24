@@ -597,6 +597,37 @@ pub(crate) fn displace_request(p: &Value) -> Value {
     if map_path(p).is_some() || map_document(p).is_some() { photocraft_io::smart_map::displace_without_map(p) } else { p.clone() }
 }
 
+/// `request` with its `mapPath`, if any, as the file to open for a smart filter of the document saved
+/// at `document`. It is followed as a stored one is: a relative one from the document's folder, and
+/// none a document may not name. It can be another document's stored path, in a step recorded there.
+pub(crate) fn follow_map_path(mut request: Value, document: Option<&std::path::Path>) -> Result<Value> {
+    if let Some(path) = map_path(&request) {
+        let file = crate::doc_path::resolve_in(path, document).map_err(|why| crate::doc_path::refusal("the displacement map", path, why))?;
+        request["mapPath"] = file.to_string_lossy().into();
+    }
+    Ok(request)
+}
+
+/// The params of a Displace smart filter given `map`, and a warning when it stays a file. The map
+/// is embedded; one too large for that is named by `path`, the file it was read from, if the
+/// document (saved at `document`) may name it, as the re-render reads it again from there.
+pub(crate) fn keep_map(params: &Value, map: &algo::Image, path: Option<&str>, document: Option<&std::path::Path>) -> Result<(Value, Option<String>)> {
+    if let Some(embedded) = photocraft_io::smart_map::displace_embed_map(params, map) {
+        return Ok((embedded, None));
+    }
+    let too_large = "Displace: the displacement map is too large to keep in a Smart Object's filter";
+    let Some(path) = path else { return Err(EngineError::Other(format!("{too_large}: use a smaller one or rasterize the layer first"))) };
+    crate::doc_path::resolve_in(path, document)
+        .map_err(|why| EngineError::Other(format!("{too_large}, and {}", crate::doc_path::refusal("its file", path, why))))?;
+    let mut linked = photocraft_io::smart_map::displace_without_map(params);
+    if let Some(params) = linked.as_object_mut() {
+        params.remove("mapDocument");
+        params.insert("mapPath".into(), path.into());
+    }
+    let warning = format!("The displacement map is too large to keep in the document, so the filter stays linked to its file: {path}");
+    Ok((linked, Some(warning)))
+}
+
 pub(crate) fn map_path(p: &Value) -> Option<&str> {
     p.get("mapPath").and_then(Value::as_str).filter(|p| !p.is_empty())
 }

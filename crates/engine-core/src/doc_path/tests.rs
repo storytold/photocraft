@@ -192,10 +192,11 @@ fn smart_filters_reread_only_followed_files() {
     assert_eq!(replayed(&mut s, id, json!({"file": network_alias(&d.join("invert.cube"))})), unfiltered);
 }
 
-/// #7423 (review on #7799): Displace on a Smart Object keeps a `mapPath` as a path, as before
-/// (only a map from an open document is embedded). A path relative to the saved document, set
-/// through the filter's own edit, displaces as the absolute one did, and the dialog's "None"
-/// (`mapDocument: -1`) names no map instead of failing.
+/// #7423 (review on #7799): a Displace stored with only a `mapPath`, as documents saved before
+/// #27272 have it, keeps it as a path, also when an edit passes it back. A path relative to the
+/// saved document displaces as the absolute one does, stored or set through the filter's own edit
+/// (which embeds the map), and the dialog's "None" (`mapDocument: -1`) names no map instead of
+/// failing.
 #[test]
 fn smart_displace_keeps_a_relative_map_path() {
     let d = dir("displace-relative");
@@ -210,16 +211,25 @@ fn smart_displace_keeps_a_relative_map_path() {
         let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { panic!("a smart object") };
         (sm.smart_filters[0].params.clone(), photocraft_compose::render(doc, doc.bounds()).into_px())
     };
-    let (params, displaced) = state(&s);
-    assert_eq!(params["mapPath"], json!(path));
-    assert!(photocraft_io::smart_map::displace_embedded_map(&params).is_none(), "a path, not an embedded map");
+    let embedded = |params: &serde_json::Value| photocraft_io::smart_map::displace_embedded_map(params).is_some();
+    let displaced = state(&s).1;
     assert_ne!(displaced, unfiltered, "the map moves the pixels");
+    for stored in [path.as_str(), "map.png"] {
+        assert_eq!(replayed(&mut s, id, json!({"mapPath": stored, "horizontal": 50, "vertical": 0})), displaced, "{stored} is read next to the document");
+        for edit in [json!({"mapPath": stored}), json!({"mapDocument": -1})] {
+            s.execute("layer.smartFilter.setParams", json!({"layer": id.0, "index": 0, "params": edit})).unwrap();
+            let (params, same) = state(&s);
+            assert_eq!(params["mapPath"], json!(stored));
+            assert!(!embedded(&params), "a path, not an embedded map");
+            assert_eq!(same, displaced, "{edit} changes nothing");
+        }
+    }
+    // Another path is a new map: it is embedded, a relative one from the document's folder.
+    replayed(&mut s, id, json!({"mapPath": REMOTE, "horizontal": 50, "vertical": 0}));
     s.execute("layer.smartFilter.setParams", json!({"layer": id.0, "index": 0, "params": {"mapPath": "map.png"}})).unwrap();
     let (params, relative) = state(&s);
-    assert_eq!(params["mapPath"], json!("map.png"));
+    assert!(embedded(&params) && params.get("mapPath").is_none());
     assert_eq!(relative, displaced, "a relative map next to the document");
-    s.execute("layer.smartFilter.setParams", json!({"layer": id.0, "index": 0, "params": {"mapDocument": -1}})).unwrap();
-    assert_eq!(state(&s).1, displaced, "\"None\" changes nothing");
 }
 
 #[test]

@@ -314,6 +314,7 @@ mod tests {
             for k in [1, 2, 4] {
                 let preview = crate::filter_dialog::preview_document_for_target(
                     &st.doc,
+                    None,
                     st.active_layer,
                     "filter.blur.gaussianBlur",
                     &json!({"radius": 2.0}),

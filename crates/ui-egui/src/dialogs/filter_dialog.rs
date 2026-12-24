@@ -500,6 +500,18 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
 }
 
+/// The Browse… button of the path rows that name a file to open.
+fn with_browse(command: &str, p: Param) -> Param {
+    match (command, p.key.as_str()) {
+        // Install Plug-in…: pick the .wasm file instead of typing its path (#7531).
+        ("plugin.install", "path") => p.browse(PathKind::open_file(&["wasm"])),
+        // Displace's map: any file that opens as an image, as the picker after OK offers them. OK on a smart filter
+        // that holds its map doesn't ask, so this is how another file replaces it (#27272).
+        ("filter.distort.displace", "mapPath") if !cfg!(target_arch = "wasm32") => p.browse(PathKind::open_file(&[])),
+        _ => p,
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -648,11 +660,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
             }
-            // Install Plug-in…: pick the .wasm file instead of typing its path (#7531).
-            if command == "plugin.install" && p.key == "path" {
-                p = p.browse(PathKind::open_file(&["wasm"]));
-            }
-            p
+            with_browse(command, p)
         })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
@@ -2041,7 +2049,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
             Ok(false) => {}
         }
     }
-    if needs_displace_map(command, &params) {
+    if needs_displace_map(command, &params) && !keeps_displace_map(&captured) {
         app.filter_preview = None;
         let outcome = ask_displace_map(app, command.to_owned(), result);
         if outcome.is_err() {
@@ -2148,7 +2156,12 @@ pub(super) fn finish(
         return Err(error);
     }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
-        Ok(edit) => edit,
+        Ok((cmd, mut params)) => {
+            if cmd == SMART_FILTER_SET_PARAMS && picked_displace_map(app, command, &params["params"]) {
+                params["embedMap"] = json!(true);
+            }
+            (cmd, params)
+        }
         Err(error) => {
             app.filter_preview = None;
             abandon(app, token);
@@ -2362,6 +2375,20 @@ pub(crate) fn needs_displace_map(command: &str, params: &Value) -> bool {
         && params.get("mapDocument").and_then(Value::as_i64).is_none_or(|i| i < 0)
 }
 
+/// Whether the dialog edits a smart filter that holds its displacement map: with no other map given,
+/// OK keeps that one and doesn't ask for a file (#27272).
+fn keeps_displace_map(captured: &Value) -> bool {
+    photocraft_io::smart_map::displace_embedded_map(&captured["filter"]["params"]).is_some()
+}
+
+/// Whether the map file Displace's dialog values `params` name is the user's pick. It may be the one the smart filter is
+/// linked to, which an unchanged path would leave as it is instead of embedding it (#27272).
+fn picked_displace_map(app: &PhotocraftApp, command: &str, params: &Value) -> bool {
+    command == "filter.distort.displace"
+        && params.get("mapDocument").and_then(Value::as_i64).is_none_or(|i| i < 0)
+        && app.framework.browsed.get(command).is_some_and(|(row, path)| row == "mapPath" && params["mapPath"] == json!(path.to_string_lossy()))
+}
+
 /// Asks for the displacement map, then runs Displace with the dialog's values and that file, as
 /// OK in a dialog that had one would (smart filters included). Cancel applies nothing. In the
 /// browser the picker gives contents, not a path the filter can read: the map has to be opened
@@ -2386,7 +2413,10 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
         }
         app.refocus(doc)?;
         let ctx = app.ctx().clone();
-        finish(app, &ctx, &command, params, &captured, &result, token)
+        app.framework.browsed.insert(command.clone(), ("mapPath".into(), path));
+        let outcome = finish(app, &ctx, &command, params, &captured, &result, token);
+        app.framework.browsed.remove(&command);
+        outcome
     })
 }
 
@@ -2407,6 +2437,7 @@ pub fn preview_document_with(
 ) -> Option<Document> {
     preview_document_for_target(
         doc,
+        None,
         active,
         command,
         params,
@@ -2420,7 +2451,8 @@ pub fn preview_document_with(
 }
 
 /// Run the preview with the same pixel target as the final command, including individual channels.
-/// `documents` are the open documents in session order: document params (Match Color's Source,
+/// `path` is the document's file: a relative path in the params is taken from its folder, as the
+/// command takes it. `documents` are the open documents in session order: document params (Match Color's Source,
 /// Displace's map) index into them. `color` is the app's Edit › Color Settings: Assign and Convert
 /// to Profile's `working` is the working space chosen there, not the built-in default.
 /// `tool_colors` carries the caller's working-space foreground/background values; standalone
@@ -2428,6 +2460,7 @@ pub fn preview_document_with(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview_document_for_target(
     doc: &Document,
+    path: Option<&str>,
     active: Option<photocraft_doc::LayerId>,
     command: &str,
     params: &Value,
@@ -2488,6 +2521,8 @@ pub(crate) fn preview_document_for_target(
     s.set_inline_job_ctx(cancel.cloned());
     let doc_id = proxy.id;
     s.add_document(proxy, None);
+    // Set here and not above, where the opened document's linked files would be looked at.
+    s.active_mut()?.path = path.map(str::to_owned);
     // Bitmap's Output resolution resamples the image: the preview keeps the canvas's size and
     // resolution, so its dots and halftone screen show at their printed size (#5559).
     if command == crate::bitmap_dialog::COMMAND
@@ -2681,6 +2716,8 @@ pub struct FilterPreview {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterPreviewKey {
     pub doc: photocraft_doc::DocId,
+    /// The document's file: relative paths in `params` are taken from its folder.
+    pub path: Option<String>,
     pub revision: u64,
     pub sources: Vec<(photocraft_doc::DocId, u64)>,
     pub dialog: DialogId,
@@ -2886,4 +2923,96 @@ fn batch_folder_completion_distinguishes_clean_no_output_from_logged_failures() 
     use serde_json::json;
     assert!(batch_output_completed(&json!({"files": [], "errors": []})), "a Batch action can succeed without a save");
     assert!(!batch_output_completed(&json!({"files": [], "errors": [{"message": "failed"}]})));
+}
+
+/// #27272: editing a Displace smart filter opens on its stored values, and OK keeps the embedded map
+/// without asking for its file, which may be gone; a file named in the dialog replaces the map.
+#[cfg(test)]
+#[test]
+fn editing_a_displace_smart_filter_keeps_its_map_until_another_is_given() {
+    use crate::smart_filter_dialog::tests as smart_dialog;
+    use craft::host::ScriptedFiles;
+    use photocraft_io::smart_map::displace_embedded_map;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (displace_map_file(&dir.path().join("first.png"), 16, "white"), displace_map_file(&dir.path().join("second.png"), 16, "black"));
+    let (mut host, layer) = smart_dialog::app(8, "rgb");
+    let session = std::mem::replace(&mut host.session, photocraft_engine::Session::new());
+    let files = Arc::new(ScriptedFiles::answering([]));
+    let mut app = PhotocraftApp::new(session, crate::Services { files: Some(files.clone()), ..Default::default() });
+    app.background_jobs = false;
+    app.run("filter.distort.displace", json!({"horizontal": 7, "vertical": -3, "mapPath": first})).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let filters = |app: &PhotocraftApp| smart_dialog::smart(app, layer).smart_filters.clone();
+    let before = filters(&app);
+    let index = before.len() - 1;
+    let old = displace_embedded_map(&before[index].params).expect("the picked map is embedded");
+    let steps = app.session.active().unwrap().history.past_len();
+
+    for (edits, scale, other) in [(1, 9, None), (2, 11, Some(second))] {
+        let ctx = app.ctx().clone();
+        let sm = smart_dialog::smart(&app, layer).clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, index);
+        let id = smart_dialog::newest(&app);
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+        assert_eq!(fields.number("vertical"), Some(-3.0), "the stored values");
+        smart_dialog::set(&mut app, id, "horizontal", json!(scale));
+        if let Some(path) = &other {
+            smart_dialog::set(&mut app, id, "mapPath", json!(path));
+        }
+        smart_dialog::confirm(&mut app, id);
+        assert!(!app.file_dialog_open() && files.requests().is_empty(), "OK doesn't ask for the map");
+        let after = filters(&app);
+        assert_eq!((after.len(), app.session.active().unwrap().history.past_len()), (before.len(), steps + edits), "one edit of the same filter");
+        assert_eq!(after[index].params["horizontal"].as_f64(), Some(f64::from(scale)));
+        let map = displace_embedded_map(&after[index].params).expect("the map is embedded");
+        assert_eq!(map == old, other.is_none(), "only another file replaces the map");
+    }
+}
+
+/// #27272: a map too large to embed stays linked to its file, and a notice says so, for a run in
+/// the foreground, as a job, repeated and as a step of an action or script, on applying the filter and on editing it.
+#[cfg(test)]
+#[test]
+fn a_displace_map_that_stays_linked_posts_a_notice() {
+    use crate::smart_filter_dialog::tests as smart_dialog;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let large = displace_map_file(&dir.path().join("large.png"), 4097, "white");
+    let small = displace_map_file(&dir.path().join("small.png"), 16, "white");
+    for background in [false, true] {
+        let (mut app, _) = smart_dialog::app(8, "rgb");
+        app.background_jobs = background;
+        let step = ActionStep::new("filter.distort.displace", json!({"mapPath": large}));
+        app.session.actions_mut().list.push(Action::new("Link", vec![step])).unwrap();
+        let mut run = |command: &str, params: Value| {
+            app.ui.notices.clear();
+            app.run(command, params).unwrap();
+            let start = std::time::Instant::now();
+            while app.session.has_jobs() && start.elapsed() < std::time::Duration::from_secs(120) {
+                crate::jobs_ui::tick(&mut app, &egui::Context::default());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.session.has_jobs(), "the job ended");
+            app.ui.notices.iter().filter(|n| n.lines.iter().any(|l| l.contains("stays linked to its file") && l.contains("large.png"))).count()
+        };
+        assert_eq!(run("filter.distort.displace", json!({"mapPath": large})), 1, "background {background}");
+        assert_eq!(run("layer.smartFilter.setParams", json!({"index": 2, "params": {"mapPath": small}})), 0, "background {background}");
+        assert_eq!(run("layer.smartFilter.setParams", json!({"index": 2, "params": {"mapPath": large}})), 1, "background {background}");
+        assert_eq!(run("actions.play", json!({"action": "Link"})), 1, "background {background}: a played step");
+        assert_eq!(run("filter.lastFilter", json!({})), 1, "background {background}: the filter repeated");
+        // The blur makes the filter repeated by the script no longer the session's last one.
+        let steps = json!([["filter.distort.displace", {"mapPath": large}], "filter.lastFilter", ["filter.blur.gaussianBlur", {"radius": 1}]]);
+        assert_eq!(run("file.scripts.browse", json!({"steps": steps})), 2, "background {background}: a script's steps");
+    }
+}
+
+/// A square PNG of `side` pixels filled with `background`, as a displacement map → its path.
+#[cfg(test)]
+pub(crate) fn displace_map_file(path: &std::path::Path, side: u32, background: &str) -> String {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": side, "height": side, "background": background})).unwrap();
+    std::fs::write(path, photocraft_io::export(&s.active().unwrap().doc, "map.png", &Default::default()).unwrap().bytes).unwrap();
+    path.to_string_lossy().into_owned()
 }

@@ -204,6 +204,25 @@ pub fn io_result_warnings(app: &mut PhotocraftApp, result: &serde_json::Value, w
     io_warnings(app, what, &warnings);
 }
 
+/// A displacement map too large to embed in a smart filter stays linked to its file: say so when
+/// `command` applied, repeated or edited the filter, inline, as a job or as a script's step (#27272).
+pub(crate) fn linked_displace_map(app: &mut PhotocraftApp, command: &str, result: &serde_json::Value) {
+    const DISPLACE: &str = "filter.distort.displace";
+    match command {
+        DISPLACE | "layer.smartFilter.setParams" => io_result_warnings(app, result, tl!("Displace")),
+        // The reply names the filter that ran: a script may have run others since.
+        "filter.lastFilter" if result["filter"]["filter"] == "displace" => {
+            io_result_warnings(app, result, tl!("Displace"));
+        }
+        "file.scripts.browse" => {
+            for step in result["results"].as_array().into_iter().flatten() {
+                linked_displace_map(app, step["command"].as_str().unwrap_or_default(), &step["result"]);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Hand the outbox to the window's toast queue and collect how the queued notices ended. Auto-hide
 /// (Interface › Notification) is the queue's timeout; the queue holds a card while the pointer rests
 /// on it. A second pass in the same frame finds the outbox empty and the ends already reported, so

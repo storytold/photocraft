@@ -129,10 +129,15 @@ pub(super) fn edit_filters(s: &mut Session, p: &Value, label: &str, f: impl FnOn
 }
 
 fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>) -> Result<Value> {
+    edit_filters_warning(s, p, label, |sm| Ok((f(sm)?, None)))
+}
+
+/// The edit `f` → the index it removed, and a warning for the reply's `warnings`.
+fn edit_filters_warning(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<(Option<usize>, Option<String>)>) -> Result<Value> {
     let id = layer_param(s, p)?;
     let current = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let mut edited = current.clone();
-    let removed = f(&mut edited)?;
+    let (removed, warning) = f(&mut edited)?;
     if !edited.smart_filters.is_empty() {
         refuse_kept_filter(current, removed)?;
         refuse_unrenderable_filters(&edited.smart_filters, edited.filters_enabled)?;
@@ -145,7 +150,10 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
             refresh_filter_edit(doc, id, ctx)
         },
-        move |()| json!({"layer": id.0}),
+        move |()| match warning {
+            Some(warning) => json!({"layer": id.0, "warnings": [warning]}),
+            None => json!({"layer": id.0}),
+        },
     )
 }
 
@@ -247,14 +255,11 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // An editor holding all of a filter's settings replaces them, so a key it removed stops applying.
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let authorize = s.authorize;
-    // A Displace given another open document as its map embeds that one in place of the old
-    // (#7423). It is read here, before the edit, from the session; the request is authorized
-    // first, as the merged params are below. A new `mapPath` stays a path (read next to the
-    // document on each re-render) and only drops the old embedded map; an empty one, or a
-    // negative `mapDocument` (the dialog's "None"), names no map.
-    let new_map_asked = crate::filters_ext::map_document(&new).is_some();
-    let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params) = {
+    // A Displace given another open document (#7423) or file (#27272) as its map embeds that one
+    // in place of the old. It is read here, before the edit; the request is authorized first, as
+    // the merged params are below. An empty `mapPath`, or a negative `mapDocument` (the dialog's
+    // "None"), names no map.
+    let (map_request, edited_params) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
@@ -270,24 +275,41 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
-        (f.command == DISPLACE, edited_params)
+        // The stored path passed back, as the filter's dialog does with every setting, names no
+        // new map: the file may be gone, and a path that came from the document, not from the
+        // user, is only opened where `doc_path` allows it, on the re-render. `embedMap` says that
+        // the user picked that file again.
+        let mut request = new.clone();
+        let picked = p.get("embedMap").and_then(Value::as_bool).unwrap_or(false);
+        if !picked
+            && crate::filters_ext::map_path(&new).is_some_and(|path| crate::filters_ext::map_path(&f.params) == Some(path))
+            && let Some(map) = request.as_object_mut()
+        {
+            map.remove("mapPath");
+        }
+        let new_map_asked = f.command == DISPLACE && (crate::filters_ext::map_path(&request).is_some() || crate::filters_ext::map_document(&request).is_some());
+        (new_map_asked.then_some(request), edited_params)
     };
-    let new_map = if displace && new_map_asked {
+    let document = s.active().and_then(|st| st.path.as_deref()).map(std::path::PathBuf::from);
+    let map_layer_given = new.get("mapLayer").is_some();
+    let new_map = if let Some(request) = map_request {
         // The old embedded map, if the edit passed it back, gives way to the one named.
-        let request = crate::filters_ext::displace_request(&new);
+        let request = crate::filters_ext::displace_request(&request);
         if let Some(gate) = authorize {
             gate(DISPLACE, &request)?;
         }
+        let path = crate::filters_ext::map_path(&request).map(str::to_owned);
+        let request = crate::filters_ext::follow_map_path(request, document.as_deref())?;
         let mut fp = crate::filters::params_for(DISPLACE, &request).ok_or_else(|| bad(CMD, "unreadable Displace settings"))?;
         crate::filters_ext::resolve(s, &mut fp, &request)?;
         match fp {
-            photocraft_algo::FilterParams::Displace { map, .. } => map,
+            photocraft_algo::FilterParams::Displace { map, .. } => map.map(|map| (map, path)),
             _ => None,
         }
     } else {
         None
     };
-    edit_filters(s, p, "Edit Smart Filter", |sm| {
+    edit_filters_warning(s, p, "Edit Smart Filter", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
         if crate::commands::find(&f.command).is_none() {
@@ -309,13 +331,21 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                 (slot, n) => *slot = n,
             }
         }
+        // The dialog's "None" and its empty rows are no settings: kept, they would block writing the filter to PSD.
+        // A stored `mapLayer` is one of the old map's, not of a new one that stays a file.
         if f.command == DISPLACE {
-            if let Some(map) = &new_map {
-                f.params = photocraft_io::smart_map::displace_embed_map(&f.params, map)
-                    .ok_or_else(|| bad(CMD, "the displacement map is too large to keep in a Smart Object's filter"))?;
-            } else if new_path {
-                f.params = photocraft_io::smart_map::displace_without_map(&f.params);
+            let no_document = crate::filters_ext::map_document(&f.params).is_none();
+            let no_path = crate::filters_ext::map_path(&f.params).is_none();
+            let no_layer = f.params.get("mapLayer").is_some_and(Value::is_null) || (new_map.is_some() && !map_layer_given);
+            if let Some(params) = f.params.as_object_mut() {
+                for (key, _) in [("mapDocument", no_document), ("mapPath", no_path), ("mapLayer", no_layer)].into_iter().filter(|(_, drop)| *drop) {
+                    params.remove(key);
+                }
             }
+        }
+        let mut warning = None;
+        if let Some((map, path)) = &new_map {
+            (f.params, warning) = crate::filters_ext::keep_map(&f.params, map, path.as_deref(), document.as_deref())?;
         }
         // As applying it does: the re-render can't read the document's alpha channels.
         if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
@@ -326,7 +356,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(gate) = authorize {
             gate(&f.command, &f.params)?;
         }
-        Ok(())
+        Ok((None, warning))
     })
 }
 

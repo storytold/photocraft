@@ -136,6 +136,7 @@ fn every_filter_previews_off_the_ui_thread_and_a_newer_value_cancels_the_old() {
     let st = app.session.active().unwrap();
     let stale = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
+        path: None,
         revision: st.revision,
         sources: Vec::new(),
         dialog,
@@ -193,6 +194,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
     );
     let key = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
+        path: None,
         revision: st.revision,
         sources: Vec::new(),
         dialog,
@@ -214,6 +216,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
             wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
             let result = crate::filter_dialog::preview_document_for_target(
                 &doc,
+                None,
                 key.active,
                 &key.command,
                 &key.params,
@@ -399,6 +402,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
             wait_old.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
             let result = crate::filter_dialog::preview_document_for_target(
                 &doc,
+                None,
                 old_worker.active,
                 &old_worker.command,
                 &old_worker.params,
@@ -596,6 +600,7 @@ fn a_mid_drag_empty_result_leaves_the_preview_alone() {
     let st = app.session.active().expect("a document is active");
     let key = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
+        path: None,
         revision: st.revision,
         sources: Vec::new(),
         dialog,
@@ -705,6 +710,7 @@ fn round_corners_preview_refuses_a_selection_that_ok_refuses() {
     let preview = |doc: &photocraft_doc::Document| {
         crate::filter_dialog::preview_document_for_target(
             doc,
+            None,
             Some(photocraft_doc::LayerId(b)),
             "shape.roundCorners",
             &json!({"radius": 5, "layers": [a, b]}),
@@ -744,6 +750,7 @@ fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
     for layers in [json!([a, live]), json!([a])] {
         let rounded = crate::filter_dialog::preview_document_for_target(
             &doc,
+            None,
             Some(photocraft_doc::LayerId(live)),
             "shape.roundCorners",
             &json!({"radius": 5, "layers": layers}),
@@ -757,4 +764,57 @@ fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
         .unwrap_or_else(|| panic!("layers {layers}: the selected path shape previews rounded"));
         assert!(corners(&rounded) > corners(&doc), "layers {layers}: the path shape is rounded");
     }
+}
+
+/// A map named by a relative path is taken from the document's folder, as OK takes it, and the preview leaves the
+/// document's file, its folder and the recent files alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_smart_displace_preview_takes_a_relative_map_from_the_documents_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = |rgb: [u8; 3]| {
+        let px = (0..48u32).flat_map(|_| (0..64u32).flat_map(|x| if x < 32 { rgb } else { [0, 0, 0] })).collect();
+        let image = photocraft_codecs::Image::from_u8(64, 48, photocraft_codecs::ChannelLayout::Rgb, px).unwrap();
+        photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+    };
+    std::fs::write(dir.path().join("displace-map-beside.png"), map([255, 255, 0])).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("displace-map-beside.png"), map([128, 0, 0])).unwrap();
+    let elsewhere = other.path().join("work.pcraft");
+    let file = dir.path().join("work.pcraft");
+    std::fs::write(&file, b"the saved document").unwrap();
+    for background in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("filter.render.clouds", json!({"seed": 4})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.active_mut().unwrap().path = Some(file.to_str().unwrap().to_owned());
+        let source = app.session.active().unwrap().doc.clone();
+        let recent = app.session.prefs().file_handling.recent_files.clone();
+        app.background_jobs = background;
+        open_filter(&mut app, "filter.distort.displace");
+        let ctx = app.ctx().clone();
+        set_fields(&mut app, &ctx, &json!({"mapPath": "displace-map-beside.png", "horizontal": 50, "vertical": 50}));
+        ensure_filter_preview(&mut app, 0, &ctx);
+        drive_until(&mut app, &ctx, "the preview", |app| app.filter_preview.as_ref().is_some_and(|p| !p.fast));
+        let preview = app.filter_preview.as_ref().unwrap();
+        assert_eq!(preview.key.k, 1);
+        let shown = photocraft_compose::flatten(preview.result.as_ref().expect("the map is found")).into_px();
+        assert_ne!(shown, photocraft_compose::flatten(&source).into_px(), "worker={background}");
+        assert_eq!(app.session.prefs().file_handling.recent_files, recent);
+        // Saved in another folder while the dialog is open: the map there is taken.
+        let params = preview.key.params.clone();
+        app.session.active_mut().unwrap().path = Some(elsewhere.to_str().unwrap().to_owned());
+        ensure_filter_preview(&mut app, 0, &ctx);
+        drive_until(&mut app, &ctx, "the preview from the other folder", |app| {
+            let result = app.filter_preview.as_ref().filter(|p| !p.fast).and_then(|p| p.result.as_ref());
+            result.is_some_and(|doc| photocraft_compose::flatten(doc).into_px() != shown)
+        });
+        app.session.active_mut().unwrap().path = Some(file.to_str().unwrap().to_owned());
+        app.session.execute("filter.distort.displace", params).unwrap();
+        assert_eq!(shown, photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px(), "what OK applies, worker={background}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"the saved document");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing is written beside it");
 }

@@ -338,6 +338,7 @@ pub(crate) mod params {
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
+        app.framework.browsed.remove(key);
         app.framework.dialogs.open(dialog)
     }
 
@@ -393,6 +394,7 @@ pub(crate) mod params {
                 app.forget_image_processor_source_folder(id);
             }
             app.framework.captured.remove(&key);
+            app.framework.browsed.remove(&key);
         }
         answer_held(app);
         answer_requests(app, ctx);
@@ -573,8 +575,12 @@ pub(crate) mod params {
             match host.files().take_answer(ticket) {
                 None => still.push((ticket, id, key)),
                 Some(picked) => {
+                    let dialog_key = key_of(app, id);
                     if let (Some(path), Some(dialog)) = (picked.first_path(), dialog_mut(app, id)) {
-                        dialog.answer_path(key, path);
+                        dialog.answer_path(key.clone(), path.clone());
+                        if let Some(dialog_key) = dialog_key {
+                            app.framework.browsed.insert(dialog_key, (key, path));
+                        }
                     }
                 }
             }
