@@ -149,16 +149,94 @@ fn after_shift_tab_the_layers_group_shows_beside_the_tools() {
     hidden_panels_show_the_layers_group_alone(Modifiers::SHIFT, true);
 }
 
-/// Full Screen hides the panels itself: the group shows over the image, and Tab shows all of them.
-#[test]
-fn in_full_screen_the_layers_group_shows_alone() {
-    let mut h = window();
+/// Full Screen, which hides the panels itself, without its notice.
+fn full_screen(h: &mut H) {
     h.state_mut().session.edit_prefs(|p| {
         p.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip": true}));
     });
-    invoke(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreen"}));
+    invoke(h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreen"}));
+}
+
+/// Rests the pointer at `x` of the window's width, long enough for an edge reveal to start or end.
+fn rest(h: &mut H, x: f32) {
+    let window = h.ctx.content_rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(window.min.x + window.width() * x, window.center().y)));
+    h.run_steps(90);
+}
+
+#[test]
+fn in_full_screen_the_layers_group_shows_alone() {
+    let mut h = window();
+    full_screen(&mut h);
     assert!(!layers_drawn(&h));
     rename(&mut h);
     assert!(tab_drawn(&h, "Channels") && !tab_drawn(&h, "Properties"), "the Layers group shows alone");
     type_the_name(&mut h);
+}
+
+/// The canvas goes on as Full Screen shows it: a selection keeps its task bar.
+#[test]
+fn in_full_screen_the_selection_bar_stays_beside_the_shown_group() {
+    let bar = |h: &H| h.query_all_by_label("Modify selection").next().is_some();
+    let mut h = window();
+    h.state_mut().run("select.all", json!({})).unwrap();
+    full_screen(&mut h);
+    assert!(bar(&h), "Full Screen shows the selection's bar");
+    rename(&mut h);
+    assert!(field_open(&h) && bar(&h), "and still does with the Layers group shown");
+}
+
+/// Shift+Tab after Tab in Full Screen hides the end dock alone, with Layers in it.
+#[test]
+fn in_full_screen_with_only_the_end_dock_hidden_layers_shows_again() {
+    let mut h = window();
+    full_screen(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(!layers_drawn(&h) && tools_drawn(&h));
+    rename(&mut h);
+    assert!(tools_drawn(&h), "what Tab showed stays");
+    type_the_name(&mut h);
+}
+
+/// Shift+Tab in Full Screen shows the end dock alone, and Layers is in the start dock.
+#[test]
+fn in_full_screen_with_only_the_end_dock_shown_layers_shows_from_the_start_dock() {
+    let mut h = window();
+    invoke(&mut h, "ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "layers", "side": "start"}}));
+    full_screen(&mut h);
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(!layers_drawn(&h) && tab_drawn(&h, "Properties"));
+    rename(&mut h);
+    assert!(tab_drawn(&h, "Properties"), "the end dock stays");
+    type_the_name(&mut h);
+}
+
+/// The pointer at the window edge shows every panel for a moment; the Layers group stays when it leaves.
+#[test]
+fn the_layers_group_stays_after_an_edge_reveal() {
+    let mut h = window();
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    rename(&mut h);
+    type_the_name(&mut h);
+    rest(&mut h, 0.999);
+    assert!(tab_drawn(&h, "Properties"), "the edge reveals the dock");
+    rest(&mut h, 0.4);
+    assert!(layers_drawn(&h) && !tab_drawn(&h, "Properties"), "the Layers group shows alone again");
+}
+
+/// A row's own rename in the flyout of a column that an edge reveal shows, with no command that keeps the group.
+#[test]
+fn in_a_flyout_of_an_edge_reveal_a_row_rename_opens_the_field() {
+    let mut h = window();
+    invoke(&mut h, "ui.menu.invoke", json!({"id": "window.panel.iconic", "params": {"panel": "layers", "iconic": true}}));
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    rest(&mut h, 0.999);
+    h.state_mut().ui.flyout = Some("layers".into());
+    h.run_steps(6);
+    assert!(layers_drawn(&h), "the flyout is open");
+    let layer = h.state().session.active().unwrap().active_layer;
+    h.state_mut().layers_rename = layer;
+    h.run_steps(6);
+    assert!(field_open(&h) && h.state().layers_rename.is_none(), "the name field is open");
 }

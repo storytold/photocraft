@@ -19,7 +19,8 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::{Env, Label, Overrides, PaneEdge, ShellCx, ShellEntry, with_env};
+use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellCx, ShellEntry, with_values};
+use craft::ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
     measure, overlay,
@@ -370,17 +371,39 @@ pub(crate) fn shows_over_hidden(app: &PhotocraftApp, id: &str) -> bool {
     app.dock_model.over_hidden.as_ref().is_some_and(|over| over.group.contains(&PanelKey::of(id)))
 }
 
+/// Whether `shell` shows the panels at `place`: it shows and hides each side's dock and the floating windows apart.
+fn shows_place(shell: &ShellCx, layout: &Layout<String>, place: &PanelPlace) -> bool {
+    let edge = match place {
+        PanelPlace::Floating { .. } => return shell.floating_visible(),
+        PanelPlace::Dock { path, .. } => match layout.root.as_ref().and_then(|root| node_at(root, path)) {
+            Some(Node::Dock { side: DockEdge::Start, .. }) => PaneEdge::Start,
+            Some(Node::Dock { side: DockEdge::End, .. }) => PaneEdge::End,
+            _ => PaneEdge::Top,
+        },
+        PanelPlace::Node(_) => PaneEdge::Top,
+    };
+    shell.dock_visible(edge)
+}
+
 /// The panels to keep while `shell` hides the others: the group of the panel [`show_over_hidden`] showed, with the
-/// toolbar when `tools` stay. Once the shell shows the panels, or the panel left the workspace, there are none.
+/// toolbar when `tools` stay. Once the shell shows the panel, or it left the workspace, there are none.
 fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: bool) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
     let over = app.dock_model.over_hidden.as_mut()?;
     let layout = app.ui.docking.layout();
-    let hidden = shell.is_some_and(|shell| !shell.dock_visible(PaneEdge::Top) && !shell.dock_flipped());
-    let place = layout.place(&over.panel).filter(|_| hidden);
+    // An edge reveal shows the panel only while the pointer is there.
+    let resting = shell.map(|shell| shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false));
+    let place = layout.place(&over.panel).filter(|place| resting.as_ref().is_some_and(|shell| !shows_place(shell, layout, place)));
     let Some(place) = place else {
         app.dock_model.over_hidden = None;
         return None;
     };
+    // In Full Screen, Shift+Tab after Tab hides the end dock beside panels that show: end that, so it shows with them.
+    if resting.is_some_and(|shell| shell.dock_flipped() && !shell.dock_visible(PaneEdge::End)) {
+        app.dock_model.over_hidden = None;
+        request_chrome_toggle(app.ctx(), egui::ViewportId::ROOT, ChromeToggle::ShowPanels);
+        app.ctx().request_repaint();
+        return None;
+    }
     let mut keep: BTreeSet<PanelKey> = match (layout.group(&place), layout.node_of(&place)) {
         (Some(group), _) => group.panels.iter().map(PanelKey::of).collect(),
         (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(PanelKey::of).collect(),
@@ -613,6 +636,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
 /// The registry's panels as the dock asks for them.
 struct Panels<'a> {
     app: &'a mut PhotocraftApp,
+    /// The window's own shell while the dock area runs under another one ([`show_over_hidden`]): the canvas reads this.
+    shell: Option<ShellCx>,
 }
 
 impl DockPanels<String> for Panels<'_> {
@@ -668,7 +693,10 @@ impl DockPanels<String> for Panels<'_> {
             // Protected, the canvas never sits in a flyout, which is what measures.
             GroupAt::Measure(_) => Some(CANVAS_MIN[1]),
             GroupAt::Show(rect) => {
-                crate::canvas::document_area(self.app, ui);
+                match self.shell.clone() {
+                    Some(shell) => with_values(ui, |values| shell.put(values), |ui| crate::canvas::document_area(self.app, ui)),
+                    None => crate::canvas::document_area(self.app, ui),
+                }
                 Some(rect.height())
             }
         }
@@ -899,10 +927,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let shell = Env::of(ui).get::<ShellEntry>().0;
     let over_hidden = kept_over_hidden(app, shell.as_ref(), panels_hidden && !hide_toolbar);
     // A flyout hidden with the panels opens anew when they show again.
-    let docks_shown = over_hidden.is_some() || shell.as_ref().is_none_or(|shell| shell.dock_visible(PaneEdge::Top));
-    let shown_flyout = flyout.clone().filter(|_| docks_shown);
+    let shown_flyout = flyout.clone().filter(|panel| {
+        let kept = over_hidden.as_ref().is_some_and(|keep| keep.contains(&PanelKey::of(panel)));
+        let shows = |shell: &ShellCx| layout.place(panel).is_some_and(|place| shows_place(shell, layout, &place));
+        kept || shell.as_ref().is_none_or(shows)
+    });
     // The dock keeps named panels only while the shell says that it hides the panels alone, so after Tab it is told that.
-    let shell = shell.filter(|_| over_hidden.is_some()).map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true));
+    let own_shell = shell.filter(|_| over_hidden.is_some());
+    let dock_shell = own_shell.clone().map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
@@ -913,7 +945,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .native_windows(cfg!(not(target_arch = "wasm32")))
         .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
-        let mut panels = Panels { app: &mut *app };
+        let mut panels = Panels { app: &mut *app, shell: own_shell };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
         if locked {
             area = area.locked();
@@ -926,13 +958,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         } else if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         }
-        let show = |ui: &mut egui::Ui| match shell {
-            Some(shell) => {
-                let hides = |set: &mut Overrides| {
-                    set.values.set(ShellEntry(Some(shell.clone())));
-                };
-                with_env(ui, hides, |ui| area.flyout(Bind::given(flyout)).show(ui))
-            }
+        let show = |ui: &mut egui::Ui| match dock_shell {
+            Some(shell) => with_values(ui, |values| shell.put(values), |ui| area.flyout(Bind::given(flyout)).show(ui)),
             None => area.flyout(Bind::given(flyout)).show(ui),
         };
         // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
