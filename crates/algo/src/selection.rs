@@ -1881,18 +1881,37 @@ impl ColorMatcher {
 
     fn with_budget(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32, budget: usize) -> Result<Self, String> {
         const PART: usize = 1 << 16;
-        let colors: Vec<_> = selected_colors.into_iter().collect();
-        let read = |i: usize, sink: &mut ColorSink| {
-            colors.iter().skip(i * PART).take(PART).for_each(|c| sink.add(*c));
-            Ok(())
-        };
-        Self::index(colors.len().div_ceil(PART), read, tol, budget)
+        // Colors taken from the iterator at a time, however long it is.
+        const BLOCK: usize = 16 * PART;
+        let mut set = color_set::ColorSet::new(budget / COLOR_INDEX_BYTES);
+        let mut colors = selected_colors.into_iter();
+        let mut block = Vec::new();
+        loop {
+            block.clear();
+            for c in colors.by_ref().take(BLOCK) {
+                block.try_reserve(1).map_err(|_| color_set::NO_MEMORY)?;
+                block.push(c);
+            }
+            if block.is_empty() {
+                return Self::from_set(set, tol);
+            }
+            set.read(block.len().div_ceil(PART), |i, sink| {
+                block.iter().skip(i * PART).take(PART).for_each(|c| sink.add(*c));
+                Ok(())
+            })?;
+        }
     }
 
     // Bound the index by `budget` bytes, charged at `COLOR_INDEX_BYTES` per distinct colour, and
     // fail without altering the selection.
     fn index(parts: usize, read: impl Fn(usize, &mut ColorSink) -> Result<(), String> + Sync, tol: f32, budget: usize) -> Result<Self, String> {
-        let points = color_set::distinct(parts, read, budget / COLOR_INDEX_BYTES)?;
+        let mut set = color_set::ColorSet::new(budget / COLOR_INDEX_BYTES);
+        set.read(parts, read)?;
+        Self::from_set(set, tol)
+    }
+
+    fn from_set(set: color_set::ColorSet, tol: f32) -> Result<Self, String> {
+        let points = set.into_colors()?;
         // A transparent color also stays in the tree: a nearly transparent query is compared
         // by its RGB and alpha like any other.
         let has_transparent = points.iter().any(|c| c[3] == 0.0);
