@@ -1078,9 +1078,7 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
             }
             if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
                 transparent = transparent.saturating_add(1);
-                if over.is_none() {
-                    white_sum = None;
-                }
+                white_sum = None;
                 continue;
             }
             let dst = if let Some((alpha, white)) = over {
