@@ -183,7 +183,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.delete",
             "Delete Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer")}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"paths":[savedPathName|"work"]? (instead of name: all of these in one "Delete Path Set" step),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer" or "paths")}"##,
             has_doc,
             path_delete
         ),
@@ -191,7 +191,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.transform",
             "Free Transform Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed),"stepName":"Rotate"? (History step name of a whole path's rotation; default "Transform Path"; any other value is refused)} (numeric transforms pivot on those bounds' center)"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"paths":[savedPathName|"work"]? (instead of name: all of these together, framed by the bounds of them all, in one step),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed),"stepName":"Rotate"? (History step name of a whole path's rotation; default "Transform Path"; any other value is refused)} (numeric transforms pivot on those bounds' center)"##,
             has_doc,
             path_transform
         ),
@@ -462,6 +462,9 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod path_list_tests;
 
 #[cfg(test)]
 mod make_selection_script_values_tests;

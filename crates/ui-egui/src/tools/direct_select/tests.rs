@@ -865,3 +865,5 @@ fn a_click_on_another_layers_shape_makes_its_layer_active() {
     drag(&mut app, [180.0, 20.0], [190.0, 10.0], Modifiers::NONE);
     assert_eq!((steps(&app), active(&app)), (n + 1, Some(left)), "a drag edits the shape: {}", app.ui.status);
 }
+
+mod delete_key_several_paths_tests;

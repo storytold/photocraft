@@ -286,10 +286,12 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 owner: Owner::current(app),
                 ..Default::default()
             },
-            None => segments
-                .then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some()))
-                .flatten()
-                .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
+            None => segments.then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some())).flatten().unwrap_or_else(|| {
+                // A path selected with the target path keeps an owner, so the next Delete finds it still selected, with
+                // no anchor on it, and deletes it rather than the target path (#29911).
+                let together = crate::vector_ui::also_editable_paths(app).any(|(r, _)| r == path);
+                DirectSelection { target: Some(path), owner: if together { Owner::current(app) } else { None }, ..Default::default() }
+            }),
         };
     }
     refused.map_or(Ok(()), Err)

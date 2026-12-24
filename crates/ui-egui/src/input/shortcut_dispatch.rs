@@ -1466,9 +1466,18 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             {
                 return;
             }
-            if let Err(e) = app.run(command, params) {
-                app.ui.status = e;
-                app.ui.status_error = true;
+            // A segment or components of another of the paths selected together: the selection stays on it.
+            let other = crate::vector_ui::delete_key_other_path(app, command);
+            match app.run(command, params) {
+                Ok(_) => {
+                    if let Some(path) = other {
+                        crate::vector_ui::keep_after_delete_key(app, path);
+                    }
+                }
+                Err(e) => {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
             }
             return;
         }

@@ -1060,7 +1060,8 @@ fn open_path_box(
         placed: None,
         free_transform_warp: false,
         drag: None,
-        canvas_focus_pending: false,
+        // While the Paths panel keeps the focus of the click that picked the path, Escape only releases that.
+        canvas_focus_pending: true,
     });
     Ok(())
 }

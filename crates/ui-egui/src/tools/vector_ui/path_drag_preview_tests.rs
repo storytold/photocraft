@@ -1,6 +1,7 @@
 //! #9306: a Path Selection drag shows its path following the pointer, where the release will put
 //! it, instead of leaving it in place until the release. The document only changes on release.
 
+use craft::draw::ui::paths::PathsEvent;
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
 use photocraft_geom::{Affine, Point};
@@ -115,6 +116,26 @@ fn only_the_selected_component_moves_in_the_preview() {
     assert!(near(&drawn, Point::new(25.0, 27.0)) && near(&drawn, Point::new(120.0, 120.0)), "{drawn:?}");
     release(&mut app, [25.0, 47.0]);
     assert_eq!(work(&app), shown);
+}
+
+/// #29911: a drag of a saved path selected beside the target path previews that path moved, and the target path stays
+/// where it is; with the work path the target, the moved outline shows too.
+#[test]
+fn another_selected_saved_path_previews_where_it_moves() {
+    for work_is_target in [false, true] {
+        let mut app = app();
+        app.run("path.set", json!({"name": "A", "path": {"subpaths": [square(10.0, 10.0, 40.0)]}})).unwrap();
+        app.run("path.set", json!({"name": "B", "path": {"subpaths": [square(100.0, 100.0, 40.0)]}})).unwrap();
+        app.run("path.set", json!({"path": {"subpaths": [square(150.0, 20.0, 30.0)]}})).unwrap();
+        app.sync_views();
+        let rows = if work_is_target { vec![PathRef::Work, PathRef::Saved(1)] } else { vec![PathRef::Saved(0), PathRef::Saved(1)] };
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::select_several(rows, None));
+        press_and_move(&mut app, [100.0, 120.0], [110.0, 130.0]);
+        let (which, shown) = preview(&app).expect("the drag previews B");
+        assert_eq!(which, MovedPath::Selected(1), "work path is target: {work_is_target}");
+        assert_eq!(anchors(&shown)[0], Point::new(110.0, 110.0), "work path is target: {work_is_target}");
+        release(&mut app, [110.0, 130.0]);
+    }
 }
 
 #[test]
