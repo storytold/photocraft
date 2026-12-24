@@ -281,7 +281,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
 
 /// The id of the Brushes panel's list, by which [`follow_selection`] names it.
 fn list_id() -> egui::Id {
-    egui::Id::new("brushes-panel-list")
+    egui::Id::unique("brushes-panel-list")
 }
 
 /// The presets that share their name with another, by name and occurrence. Moving or deleting one changes the
@@ -610,7 +610,7 @@ fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[Br
             }
         }
     }
-    announce_move(app, &last);
+    announce_moved_together(app, &last, at.len());
     Ok(())
 }
 
@@ -630,13 +630,26 @@ fn announce_move(app: &PhotocraftApp, reply: &Value) {
     let BrushKey::Folder { group, folder } = &parent else { return };
     let position = panel_layout(presets).into_iter().filter(|&i| presets.get(i).is_some_and(|p| parent_of(presets, p) == parent)).position(|i| i == moved);
     let Some(position) = position else { return };
-    let place = folder.last().map_or_else(|| if group.is_empty() { UNGROUPED } else { group.as_str() }, String::as_str);
+    let place = place_name(group, folder);
     let position = (position + 1).to_string();
     announce(
         app.ctx(),
         crate::i18n::fmt(tl!("{name} moved to {group}, position {position}."), &[("name", name), ("group", place), ("position", &position)]),
         Politeness::Polite,
     );
+}
+
+/// Says how many presets a drag moved together and where they now are. `reply` is the last move's.
+fn announce_moved_together(app: &PhotocraftApp, reply: &Value, count: usize) {
+    let presets = app.session.tools.presets.as_slice();
+    let Some(BrushKey::Folder { group, folder }) = moved_index(app, reply).map(|moved| parent_of(presets, &presets[moved])) else { return };
+    let said = crate::i18n::trn(crate::i18n::current(), count as u64, "{n} brush preset moved to {group}.", "{n} brush presets moved to {group}.");
+    announce(app.ctx(), crate::i18n::fmt(&said, &[("group", place_name(&group, &folder))]), Politeness::Polite);
+}
+
+/// The name of the folder `folder` of `group`, or of the group itself when that is empty.
+fn place_name<'a>(group: &'a str, folder: &'a [String]) -> &'a str {
+    folder.last().map_or(if group.is_empty() { UNGROUPED } else { group }, String::as_str)
 }
 
 /// Picking a preset with a tool that has no brush (#17653) makes the Brush tool current first, so

@@ -69,11 +69,16 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
 }
 
 /// Deletes the presets `keys`. Presets sharing a name are told apart by how many come before them, so the later ones go
-/// first.
+/// first. An error says how many went before it.
 fn delete_presets(app: &mut PhotocraftApp, mut keys: Vec<BrushKey>) -> Result<(), String> {
     keys.sort_by_key(|key| std::cmp::Reverse(key.preset_name().map(|(_, nth)| nth)));
-    for (name, nth) in keys.iter().filter_map(BrushKey::preset_name) {
-        app.run("brush.presets.delete", preset_params(name, nth))?;
+    for (gone, (name, nth)) in keys.iter().filter_map(BrushKey::preset_name).enumerate() {
+        let Err(error) = app.run("brush.presets.delete", preset_params(name, nth)) else { continue };
+        if gone == 0 {
+            return Err(error);
+        }
+        let went = crate::i18n::trn(crate::i18n::current(), gone as u64, "{n} brush preset was deleted.", "{n} brush presets were deleted.");
+        return Err(format!("{error} {went}"));
     }
     Ok(())
 }

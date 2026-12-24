@@ -1,7 +1,9 @@
 //! Ctrl/Cmd and Shift clicks select several presets in the Brushes panel, and Delete and a drag act on all of them
 //! (#27161).
 
+use craft::behavior::{GestureId, Mixed};
 use craft::ui::patterns::presets::PresetView;
+use craft::ui::runtime::frame::take_output;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
@@ -280,4 +282,33 @@ fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
     let dry: Vec<_> = panel_layout(presets).into_iter().map(|i| &presets[i]).filter(|p| p.group == "Dry").map(|p| p.name.as_str()).collect();
     assert_eq!(dry, ["Chalk", "Pencil", "Twin", "Twin", "Rake"], "the dragged presets lead the group, in their order");
     assert_eq!(ran(&h, "brush.presets.move"), 3, "one move for each");
+}
+
+/// Position and name of the last one alone would hide that the others moved too.
+#[test]
+fn a_move_of_several_presets_announces_how_many_and_where() {
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk", "Kit"), ("Rake", "Dry")]);
+    let folder = |group: &str| BrushKey::Folder { group: group.into(), folder: Vec::new() };
+    let keys = vec![BrushKey::preset("Ink", 0), BrushKey::preset("Chalk", 0)];
+    let rows = [folder("Kit"), keys[0].clone(), keys[1].clone(), folder("Dry"), BrushKey::preset("Rake", 0)];
+    let mv = ReorderMove::new(keys[0].clone(), keys, 2, false).in_group(Some(folder("Dry")));
+    let _ = take_output(&h.ctx);
+    apply_event(h.state_mut(), PresetEvent::Reorder(EditEvent::commit(GestureId::new(1), Mixed::Same(mv.clone()), mv)), &rows).expect("the presets move");
+    let said = take_output(&h.ctx).announcements;
+    assert!(names(&h).len() == 3 && h.state().session.tools.presets.iter().all(|p| p.group == "Dry"), "both moved");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains('2') && said[0].contains("Dry"), "{said:?}");
+}
+
+/// The engine does not find a name that ends in a space, so the second deletion fails.
+#[test]
+fn a_deletion_that_stops_part_way_says_how_many_presets_went() {
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk ", "Kit"), ("Wash", "Kit")]);
+    let keys = ["Ink", "Chalk "].map(|name| BrushKey::preset(name, 0)).to_vec();
+    crate::dialogs::delete_brush_group_alert::ask_presets(h.state_mut(), keys);
+    h.run_steps(4);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(names(&h), ["Chalk ", "Wash"]);
+    let ui = &h.state().ui;
+    assert!(ui.status_error && ui.status.contains("1 brush preset was deleted"), "{}", ui.status);
 }
