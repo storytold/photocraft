@@ -99,6 +99,24 @@ fn a_panel_dropped_at_the_documents_left_edge_becomes_a_full_height_column() {
     assert!(narrowed.width() < bottom.width(), "the bottom dock gives the column its room");
 }
 
+/// The documents' left edge is one drop spot over its whole height: a drop alongside the bottom dock, below the
+/// documents, makes the same full-height column as one at the documents' height (the issue asked for a split there).
+#[test]
+fn a_panel_dropped_at_the_documents_left_edge_at_the_bottom_docks_height_becomes_the_column() {
+    let mut h = harness();
+    invoke(&mut h, "window.panel.move", json!({"panel": "paths", "anchor": "canvas", "zone": "bottom"})).unwrap();
+    let bottom = shown(&h, "paths");
+    let documents = h.state().last_canvas_rect;
+    let at = pos2(beside_documents(&h, true).x, bottom.center().y);
+    assert!(at.y > documents.bottom(), "the drop lies below the documents, alongside the bottom dock: {at:?} {documents:?}");
+    drag_tab(&mut h, "Layers", at);
+    let (edge, _) = column(&h, "layers").expect("a dock column, not a split beside the bottom dock");
+    assert_eq!(edge, DockEdge::Start);
+    let (layers, narrowed) = (shown(&h, "layers"), shown(&h, "paths"));
+    assert!(layers.bottom() >= narrowed.bottom() - 1.0 && layers.right() <= narrowed.left() + 1.0, "{layers:?} beside {narrowed:?}");
+    assert!(narrowed.width() < bottom.width(), "the bottom dock gives the column its room");
+}
+
 /// The right edge of the documents makes the column between them and the right dock.
 #[test]
 fn a_panel_dropped_at_the_documents_right_edge_becomes_a_column_beside_the_right_dock() {
