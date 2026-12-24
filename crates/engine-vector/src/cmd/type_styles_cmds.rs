@@ -885,7 +885,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Load Character Styles",
         menu: &[],
         shortcut: None,
-        params: r#"{"path":".psd|.psb file"|"data":base64,"duplicates":"replace"|"skip"? (for names the document has; without it such a file is refused with both counts)} → {"added","replaced","skipped","layers"}"#,
+        params: r#"{"path":".psd or .psb file"?,"data":base64 bytes? (instead of a path),"duplicates":"replace"|"skip"? (for names the document has; without it such a file is refused with both counts)} → {"added","replaced","skipped","layers"}"#,
         enabled: has_doc,
         journal: true,
         run: load_character_styles,

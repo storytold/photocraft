@@ -60,6 +60,7 @@ fn new_names_are_appended_in_file_order_with_their_attributes_and_no_history_sta
         assert_eq!(sizes(&s), [("Own", 9.0), ("B", 30.0), ("A", 48.0)], "{ext}");
         assert_eq!(doc(&s).text_styles.character[1].attrs["underline"], true);
         let mut ids: Vec<_> = doc(&s).text_styles.character.iter().map(|d| d.id).collect();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 3, "each style has its own id");
         assert_eq!(steps(&s), before);
