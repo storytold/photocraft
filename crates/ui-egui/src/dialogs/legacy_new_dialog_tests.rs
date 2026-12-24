@@ -299,11 +299,44 @@ fn a_remembered_profile_that_is_gone_gives_way_to_the_working_one() {
     assert_eq!(h.state().session.documents().len(), 1, "OK creates the document");
 }
 
+/// A profile the Color Profile row lists for RGB.
+fn rgb_profile(h: &AppHarness) -> String {
+    let listed = super::new_doc_ui::profiles(h.state()).into_iter().find(|listed| listed.mode == ColorMode::Rgb);
+    listed.and_then(|listed| listed.others.first().cloned()).expect("a built-in RGB profile")
+}
+
+#[test]
+fn a_refused_batch_of_fields_changes_nothing() {
+    let mut h = harness(true);
+    let rgb = rgb_profile(&h);
+    let id = open(&mut h);
+    set(&mut h, id, "profile", json!(rgb));
+    set(&mut h, id, "documentType", json!("web"));
+    let before = fields(&h, id);
+    // The second field is refused: an RGB profile does not suit the mode the first one set.
+    let batch = [("colorMode".to_owned(), json!("Cmyk")), ("profile".to_owned(), json!(rgb))];
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_fields(&ctx, id, &batch).is_err());
+    h.run_steps(2);
+    assert_eq!(fields(&h, id), before);
+}
+
+#[test]
+fn the_default_size_has_pixels_at_the_lowest_print_resolution() {
+    let mut h = harness(true);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.units_and_rulers.rulers = Unit::Centimeters;
+        prefs.units_and_rulers.print_resolution = 0.025;
+    });
+    let id = open(&mut h);
+    let size = fields(&h, id)["size"].clone();
+    assert!(number(&size["width"]) > 0.0 && number(&size["height"]) > 0.0, "{size}");
+}
+
 #[test]
 fn a_color_mode_set_by_automation_drops_the_old_modes_profile() {
     let mut h = harness(true);
-    let listed = super::new_doc_ui::profiles(h.state()).into_iter().find(|listed| listed.mode == ColorMode::Rgb);
-    let rgb = listed.and_then(|listed| listed.others.first().cloned()).expect("a built-in RGB profile");
+    let rgb = rgb_profile(&h);
     let id = open(&mut h);
     set(&mut h, id, "profile", json!(rgb));
     assert_eq!(fields(&h, id)["profile"], json!(rgb));

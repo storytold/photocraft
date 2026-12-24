@@ -312,7 +312,7 @@ impl Setup {
             return default.map_or_else(DocumentOptions::default, |preset| preset.options(self.print_ppi, self.screen_ppi));
         }
         let paper = [16.0 / 2.54, 12.0 / 2.54];
-        let [width, height] = paper.map(|inches: f64| (inches * self.print_ppi).round() as u32);
+        let [width, height] = paper.map(|inches: f64| (inches * self.print_ppi).round().max(1.0) as u32);
         let mut options = pixels(PixelSize::new(width, height), self.print_ppi);
         options.unit = UnitKind::Centimetres;
         options.resolution_unit = UnitKind::PixelsPerCentimetre;
@@ -653,6 +653,19 @@ impl StackDialog for LegacyNew {
             }
         }
         ctx.request_repaint();
+        Ok(())
+    }
+
+    /// Sets every field or none. The type, the size and the values change one another, so a refusal puts the whole form
+    /// back instead of setting the earlier fields again.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = self.form.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.form = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 }
