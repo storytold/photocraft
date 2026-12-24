@@ -1536,7 +1536,9 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             let count = app.session.documents().len();
             let next =
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
+            let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
+            crate::view_cmds::limit_activated_tab(app, &before);
             crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;
             // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).
