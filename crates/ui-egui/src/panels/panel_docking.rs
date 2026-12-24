@@ -322,6 +322,18 @@ pub(crate) struct DockModel {
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
     toolbar_extra: u16,
+    pub(super) layers_name: LayersName,
+}
+
+/// An open name field of the Layers panel, and the dock changes that wait for it to commit ([`hold_for_layers_name`]).
+#[derive(Default)]
+pub(super) struct LayersName {
+    /// A text field of the panel had the key focus in the panel's last run.
+    pub(super) editing: bool,
+    /// The panel ends an open rename with its typed name in its next run.
+    pub(super) commit: bool,
+    /// The changes that hide the panel, applied after that run.
+    held: Vec<Action<String>>,
 }
 
 impl Default for DockModel {
@@ -332,8 +344,34 @@ impl Default for DockModel {
             flyout_requested: false,
             flyout_focus: None,
             toolbar_extra: 0,
+            layers_name: LayersName::default(),
         }
     }
+}
+
+/// The dock's `changes` to apply now. A press on a panel tab leaves the key focus where it is, so a name being typed in
+/// the Layers panel is not committed by it, and a panel that no longer shows cannot commit it either (#28439). Changes
+/// that hide the panel while a field of it is edited wait one pass, in which the panel ends the rename.
+fn hold_for_layers_name(app: &mut PhotocraftApp, ctx: &egui::Context, changes: Vec<Action<String>>) -> Vec<Action<String>> {
+    let mut held = std::mem::take(&mut app.dock_model.layers_name.held);
+    if !held.is_empty() {
+        app.dock_model.layers_name.commit = false;
+        held.extend(changes);
+        return held;
+    }
+    let front = |layout: &Layout<String>| layout.panel_state(&"layers".to_owned()) == PanelState::Front;
+    let hides = app.dock_model.layers_name.editing
+        && !changes.is_empty()
+        && front(app.ui.docking.layout())
+        && planned(app, &changes).is_ok_and(|(next, _)| !front(next.layout()));
+    if !hides {
+        return changes;
+    }
+    let name = &mut app.dock_model.layers_name;
+    name.commit = true;
+    name.held = changes;
+    ctx.request_repaint();
+    Vec::new()
 }
 
 /// Notes the tool columns the docked toolbar needs in its group, `room` tall, beyond its column's own, as the pass
@@ -885,6 +923,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     let dragging = dragging(&edit);
     let changes: Vec<Action<String>> = actions.into_iter().chain(requested).collect();
+    let changes = if dragging { changes } else { hold_for_layers_name(app, &ctx, changes) };
     let applied = !changes.is_empty()
         && match apply_during(app, changes, dragging, None) {
             Ok(_) => true,

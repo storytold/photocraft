@@ -126,6 +126,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.layers_rename {
         panel = panel.start_rename(LayerRowKey::Layer(id));
     }
+    if app.dock_model.layers_name.commit {
+        panel = panel.commit_rename();
+    }
     // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
@@ -155,6 +158,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
         app.layers_rename = None;
+        app.dock_model.layers_name.commit = false;
+        app.dock_model.layers_name.editing = ctx.text_edit_focused();
     }
     if filter != before || on == app.ui.layer_filter_off {
         let was = crate::layer_filter_ui::selected::isolating(&app.ui);
@@ -430,6 +435,10 @@ mod long_name_row_tests;
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_tab_click_tests.rs"]
+mod rename_tab_click_tests;
 
 #[cfg(test)]
 #[path = "layers_remove_wait_paint_tests.rs"]
