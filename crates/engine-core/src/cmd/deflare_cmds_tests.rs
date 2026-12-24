@@ -105,3 +105,52 @@ fn a_smart_object_is_refused_active_or_named() {
     s.execute("layer.new.layer", json!({"name": "Above"})).unwrap();
     assert!(s.execute(REDUCE_LENS_FLARE, json!({"layer": smart})).is_err(), "nor when the smart object is named");
 }
+
+#[test]
+fn a_black_layer_is_reported_as_unchanged() {
+    let mut s = scene(false);
+    s.edit("paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(Rect::new(0, 0, W, H), &[0.0, 0.0, 0.0, 1.0].repeat((W * H) as usize));
+        Ok(())
+    })
+    .unwrap();
+    select_ghost(&mut s);
+    assert_eq!(s.execute(REDUCE_LENS_FLARE, json!({"amount": 100})).unwrap()["changed"], false);
+}
+
+#[test]
+fn the_colour_under_transparent_pixels_outside_the_selection_stays() {
+    let mut s = scene(true);
+    let corner = Rect::new(0, 0, 8, 8);
+    s.edit("clear", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(corner, &[1.0, 0.0, 0.0, 0.0].repeat(64));
+        Ok(())
+    })
+    .unwrap();
+    let before = active_surface(&s).read_region(corner);
+    select_ghost(&mut s);
+    s.execute(REDUCE_LENS_FLARE, json!({"amount": 100})).unwrap();
+    assert_eq!(active_surface(&s).read_region(corner), before);
+}
+
+#[test]
+fn a_selection_whose_surroundings_do_not_fit_is_refused_with_the_reason() {
+    let canvas = Rect::new(0, 0, 21_000, 21_000);
+    let selected = Rect::new(500, 500, 20_500, 20_500);
+    assert!(crate::lens_cmds::raw_pixels(selected).is_some(), "the selection alone fits");
+    assert!(crate::lens_cmds::raw_pixels(super::read_area(selected, canvas)).is_none(), "what the filter reads doesn't");
+}
+
+/// The menu rasterizes a type layer for a filter that names it in its refusal, so without a
+/// selection the refusal is about the selection.
+#[test]
+fn a_type_layer_is_refused_for_the_selection_first() {
+    let mut s = scene(true);
+    s.execute("type.create", json!({"text": "A", "x": 10, "y": 30})).unwrap();
+    let why = |s: &Session| s.disabled_reason_with(REDUCE_LENS_FLARE, &json!({})).unwrap();
+    assert!(why(&s).contains("select the flare first"), "{}", why(&s));
+    select_ghost(&mut s);
+    assert!(why(&s).starts_with("Reduce Lens Flare needs a pixel layer (active layer is a Type layer"), "{}", why(&s));
+}

@@ -474,6 +474,11 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     let mut r = vec![0.0f32; o.len()];
     for (i, ((op, np), rp)) in o.chunks_exact(n).zip(w.chunks_exact(n)).zip(r.chunks_exact_mut(n)).enumerate() {
         let k = sel.sample_channel(area.x0 + (i % aw) as i32, area.y0 + (i / aw) as i32, 0).clamp(0.0, 1.0);
+        // As stored, with the colour under a transparent pixel, which the mix below would drop.
+        if k == 0.0 || op == np {
+            rp.copy_from_slice(op);
+            continue;
+        }
         if !fmt.alpha {
             for c in 0..n {
                 rp[c] = op[c] + (np[c] - op[c]) * k;

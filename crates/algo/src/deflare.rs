@@ -18,6 +18,8 @@ const RING: f32 = 0.006;
 /// How smooth the subtracted glow is, as a fraction of the image's diagonal: wide enough to
 /// keep texture out of it, narrow enough to follow a ghost's edge.
 const GLOW: f32 = 0.0015;
+/// The least [`GLOW`] blur in pixels: a small image still keeps its texture out of the glow.
+const MIN_GLOW: f32 = 1.0;
 /// The selection edge's feather, as a fraction of the image's diagonal.
 const FEATHER: f32 = 0.004;
 /// How much of the selection's surroundings the fill reads, as a fraction of the image's
@@ -104,7 +106,8 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
     let lin: Vec<f32> = px[..n].iter().flat_map(|p| [decode(p[0]), decode(p[1]), decode(p[2])]).collect();
     // The background: the unselected pixels lightly blurred (divided by how much of them the blur
     // saw), then filled into the selection. Transparent pixels have no colour to give it.
-    let keep: Vec<f32> = sel.iter().zip(&px[..n]).map(|(s, p)| (1.0 - s) * if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 0.0 }).collect();
+    let alpha: Vec<f32> = px[..n].iter().map(|p| if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 0.0 }).collect();
+    let keep: Vec<f32> = sel.iter().zip(&alpha).map(|(s, a)| (1.0 - s) * a).collect();
     if keep.iter().all(|&k| k <= 0.0) {
         return false;
     }
@@ -113,13 +116,25 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
     gauss_blur_n(&mut weighted, w, h, 3, RING * diag);
     gauss_blur_n(&mut seen, w, h, 1, RING * diag);
     let around: Vec<f32> = weighted.iter().enumerate().map(|(i, &v)| if seen[i / 3] > 1e-4 { v / seen[i / 3] } else { 0.0 }).collect();
-    // Pixels the blur saw mostly outside the selection keep their own background; the rest is
-    // filled.
-    let sure: Vec<f32> = seen.iter().map(|&t| (2.0 * t - 1.0).clamp(0.0, 1.0)).collect();
+    // Pixels whose visible surroundings are mostly outside the selection keep their own background;
+    // the rest is filled. Measured against the opacity, so a faint layer is as sure as a solid one.
+    let mut opacity = alpha.clone();
+    gauss_blur_n(&mut opacity, w, h, 1, RING * diag);
+    let sure: Vec<f32> = seen.iter().zip(&opacity).map(|(&t, &a)| if t > 1e-4 { (2.0 * t / a - 1.0).clamp(0.0, 1.0) } else { 0.0 }).collect();
+    if sure.iter().all(|&s| s <= 0.0) {
+        return false;
+    }
     let background = push_pull(&around, &sure, w, h);
-    // The glow: the smooth part of what rises above that background.
-    let mut glow: Vec<f32> = lin.iter().zip(&background).map(|(&v, &b)| (v - b).max(0.0)).collect();
-    gauss_blur_n(&mut glow, w, h, 3, GLOW * diag);
+    // The glow: the smooth part of what rises above that background, weighted by opacity so the
+    // colour hidden under transparent pixels doesn't count.
+    let smooth = (GLOW * diag).max(MIN_GLOW);
+    let mut glow: Vec<f32> = lin.iter().zip(&background).enumerate().map(|(i, (&v, &b))| (v - b).max(0.0) * alpha[i / 3]).collect();
+    let mut covered = alpha;
+    gauss_blur_n(&mut glow, w, h, 3, smooth);
+    gauss_blur_n(&mut covered, w, h, 1, smooth);
+    for (i, g) in glow.iter_mut().enumerate() {
+        *g = if covered[i / 3] > 1e-4 { *g / covered[i / 3] } else { 0.0 };
+    }
     let mut soft = sel;
     gauss_blur_n(&mut soft, w, h, 1, FEATHER * diag);
     for (i, p) in px[..n].iter_mut().enumerate() {

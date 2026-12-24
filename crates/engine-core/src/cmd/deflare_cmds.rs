@@ -31,6 +31,15 @@ fn strength(p: &Value) -> f32 {
     p.get("amount").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(100.0).clamp(0.0, 100.0) as f32 / 100.0
 }
 
+fn diagonal(canvas: Rect) -> f32 {
+    (canvas.width() as f32).hypot(canvas.height() as f32)
+}
+
+/// What the filter reads for a selection with these `bounds`: them and the background around them.
+fn read_area(bounds: Rect, canvas: Rect) -> Rect {
+    bounds.inflate(deflare::reach(diagonal(canvas))).intersect(&canvas)
+}
+
 /// Reduce Lens Flare on `surf` inside `sel`, within `canvas` (RGB / Gray via RGBA, at the
 /// surface's depth), and whether it changed anything. Only the selection's bounds and the
 /// background around them are read.
@@ -39,9 +48,8 @@ fn deflare_surface(surf: &Surface, sel: &Surface, canvas: Rect, amount: f32) -> 
     if bounds.is_empty() {
         return (surf.clone(), false);
     }
-    let diag = (canvas.width() as f32).hypot(canvas.height() as f32);
-    let r = deflare::reach(diag);
-    let area = bounds.inflate(r).intersect(&canvas);
+    let diag = diagonal(canvas);
+    let area = read_area(bounds, canvas);
     let Some(len) = lens_cmds::raw_pixels(area) else { return (surf.clone(), false) };
     let fmt = surf.format();
     let (w, h) = (area.width() as usize, area.height() as usize);
@@ -63,6 +71,10 @@ fn deflare_surface(surf: &Surface, sel: &Surface, canvas: Rect, amount: f32) -> 
     }
     let mut out = surf.clone();
     out.write_region(area, &data);
+    // Compared as stored, so a difference too small for the document's depth is no change.
+    if out.read_region(area) == orig {
+        return (surf.clone(), false);
+    }
     out.prune();
     (out, true)
 }
@@ -77,7 +89,7 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|sel| !sel.content_bounds().is_empty())
         .ok_or_else(|| refuse("select the flare first: Reduce Lens Flare works inside the selection"))?;
     let bounds = sel.content_bounds().intersect(&d.doc.bounds());
-    if lens_cmds::raw_pixels(bounds).is_none() {
+    if lens_cmds::raw_pixels(read_area(bounds, d.doc.bounds())).is_none() {
         return Err(refuse(&format!(
             "the selection is too large for Reduce Lens Flare ({}×{} px; max {} megapixels)",
             bounds.width(),
@@ -117,13 +129,20 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
 /// A selection, and a pixel layer in an RGB or Grayscale document. A layer the command names is
 /// the active one while this runs, so a named smart object is refused here too.
 fn enabled(s: &Session) -> std::result::Result<(), String> {
-    crate::filters::has_filterable_layer(s)?;
     let d = s.active().ok_or("no document open")?;
+    // Before the layer: a type layer is not worth rasterizing while nothing is selected.
     if d.doc.selection.is_none() {
         return Err("select the flare first: Reduce Lens Flare works inside the selection".into());
     }
-    if matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_))) {
-        return Err("Reduce Lens Flare needs a pixel layer: it can't be kept as a smart filter, so rasterize the smart object first".into());
+    match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Smart(_)) => {
+            return Err("Reduce Lens Flare needs a pixel layer: it can't be kept as a smart filter, so rasterize the smart object first".into());
+        }
+        // Its own wording, so the menu offers to rasterize a type layer but not to convert it.
+        Some(other) if !matches!(other, LayerContent::Raster(_)) => {
+            return Err(format!("Reduce Lens Flare needs a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name()));
+        }
+        _ => crate::filters::has_filterable_layer(s)?,
     }
     match d.doc.mode {
         ColorMode::Rgb | ColorMode::Grayscale => Ok(()),

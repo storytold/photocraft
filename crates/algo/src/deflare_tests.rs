@@ -112,3 +112,39 @@ fn a_selection_with_nothing_outside_it_changes_nothing() {
     assert!(!reduce(&mut px, &vec![1.0; W * H], W, H, diag(), 1.0, false), "nothing outside the selection is reported");
     assert_eq!(px, before);
 }
+
+#[test]
+fn a_faint_layer_without_a_flare_is_not_darkened() {
+    let mut px = vec![[0.5, 0.5, 0.5, 0.4]; W * H];
+    let before = px.clone();
+    reduce(&mut px, &selection(), W, H, diag(), 1.0, false);
+    let far = px.iter().zip(&before).map(|(p, q)| (p[0] - q[0]).abs()).fold(0.0, f32::max);
+    assert!(far < 2e-3, "an even layer at 40 % opacity stays as it was ({far})");
+}
+
+#[test]
+fn colour_hidden_under_transparent_pixels_does_not_change_the_result() {
+    // A transparent strip beside and inside the selection; only the colour stored under it differs.
+    let hides = |i: usize| (56..66).contains(&(i % W));
+    let run = |hidden: f32| {
+        let mut px = encoded(&scene(true));
+        for (i, p) in px.iter_mut().enumerate() {
+            if hides(i) {
+                *p = [hidden, hidden, hidden, 0.0];
+            }
+        }
+        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, false));
+        px.into_iter().enumerate().filter(|(i, _)| !hides(*i)).map(|(_, p)| p).collect::<Vec<_>>()
+    };
+    assert_eq!(run(0.0), run(1.0));
+}
+
+#[test]
+fn a_small_image_keeps_the_texture_under_a_ghost() {
+    // As part of an image 100 pixels across, where the glow's share of the diagonal is no blur.
+    let before = encoded(&scene(true));
+    let mut px = before.clone();
+    assert!(reduce(&mut px, &selection(), W, H, 100.0, 1.0, false));
+    let (detail, kept) = (texture(&before), texture(&px));
+    assert!(kept > detail * 0.7, "the texture under the ghost stays ({detail} → {kept})");
+}
