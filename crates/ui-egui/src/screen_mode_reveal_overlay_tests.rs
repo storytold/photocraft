@@ -85,7 +85,10 @@ fn on_canvas() -> Pos2 {
 /// itself, so `key` is pressed only while the dock still shows.
 fn hidden(mode: &str, shift: bool) -> AppHarness {
     let mut h = app_window();
-    run(&mut h, "ui.menu.invoke", json!({"id": mode}));
+    let reply = run(&mut h, "ui.menu.invoke", json!({"id": mode}));
+    if let Some(dialog) = reply.get("dialog") {
+        run(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
+    }
     h.run_steps(3);
     rest(&mut h, on_canvas(), 0.2);
     if dock_shown(&h) {

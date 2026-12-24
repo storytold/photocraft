@@ -127,7 +127,9 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        // Invert is refused in RGB 32-bit, so there a Black & White layer (red turns grey) takes its place.
+        let kind = if depth == 32 { "blackWhite" } else { "invert" };
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
         app.ui.extras.snap = false;
@@ -206,6 +208,27 @@ fn live(outline: bool) -> bool {
     let shown = super::display_doc(&mut app, 0).is_some();
     assert_eq!(shown, super::showing(&app));
     shown
+}
+
+/// Plates stored as solid ink hold no tiles, but clearing the strip a drag uncovers writes some along its whole length:
+/// on a very tall canvas that is past the limit. Empty plates write nothing (#25413).
+#[test]
+fn clearing_solid_ink_plates_counts_toward_the_limit() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let over = |density: f32| {
+        let mut doc = photocraft_doc::Document::new("inks", photocraft_geom::Size::new(1024, 300_000), ColorMode::Multichannel, SampleType::F32);
+        let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        let id = background.id;
+        doc.layers = vec![background].into();
+        let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);
+        let ink = photocraft_doc::AlphaChannel { spot: Some((photocraft_color::Color::BLACK, 0.0)), ..photocraft_doc::AlphaChannel::new("Ink", plate) };
+        doc.channels = vec![ink; 3];
+        super::exceeds(&doc, &[id], super::LIVE_LIMIT, false)
+    };
+    assert!(over(1.0), "solid plates");
+    assert!(!over(0.0), "empty plates");
 }
 
 /// A layer past the pixel-memory limit isn't copied for each frame of a drag (#6114, #6163).
@@ -662,6 +685,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board
@@ -1409,4 +1452,46 @@ fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, path)
+}
+
+#[test]
+fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint mask", |doc, _| {
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    assert!(super::moves_selected_pixels_with(&app, Tool::Move), "Move floats selected mask on adjustment layer");
+    let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Ctrl+Alt-drag inside the selection copies the selected mask patch instead of snapping back.
+    let copy_mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
+    drag(&mut app, [20.0, 20.0], [50.0, 20.0], copy_mods);
+    assert_eq!(offset(&app), Some((30, 0)), "copied mask patch floats at dragged offset");
+    let shown = super::display_doc(&mut app, 0).expect("live preview of floating mask").0;
+    assert_eq!(mask_at(&shown, 15, 15), 0.0, "preview keeps original mask patch");
+    assert_eq!(mask_at(&shown, 45, 15), 0.0, "preview shows copied mask patch at offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "original mask patch kept");
+    assert_eq!(mask_at(&st.doc, 45, 15), 0.0, "copied mask patch committed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30), "selection moved with copy");
+    // Ctrl-drag inside the selection moves (cuts) the selected mask patch cleanly.
+    let cut_mods = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    drag(&mut app, [50.0, 20.0], [50.0, 45.0], cut_mods);
+    assert_eq!(offset(&app), Some((0, 25)), "cut mask patch floats at dragged offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
 }

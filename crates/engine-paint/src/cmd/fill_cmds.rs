@@ -120,10 +120,15 @@ fn inks_only(doc: &photocraft_doc::Document) -> bool {
     doc.is_multichannel_inks_only()
 }
 
-/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
-/// channels it fills (#17479).
+/// Fill writes into every ink channel at 8 and 16 bits; 32-bit documents still need one channel targeted.
+fn inks_depth_supported(depth: SampleType) -> bool {
+    matches!(depth, SampleType::U8 | SampleType::U16)
+}
+
+/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8- or 16-bit Multichannel document, whose
+/// ink channels it fills (#17479, #25358).
 pub fn enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|st| inks_only(&st.doc) && st.doc.depth == SampleType::U8) {
+    if s.active().is_some_and(|st| inks_only(&st.doc) && inks_depth_supported(st.doc.depth)) {
         return Ok(());
     }
     crate::commands::has_pixel_or_channel(s)
@@ -136,13 +141,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
-        check_quick_mask(contents, mode, preserve)?;
-    }
+    check_gray_target(crate::channel_cmds::target_of(p), contents, mode, preserve)?;
     // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
-    if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
-        return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
+    if inks && s.active().is_some_and(|st| !inks_depth_supported(st.doc.depth)) {
+        return Err(EngineError::Other("Fill into every channel of a 32-bit Multichannel document is not supported yet; target one channel".into()));
     }
     if inks && matches!(contents, "history" | "contentAware") {
         return Err(EngineError::Other(
@@ -504,6 +507,9 @@ fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
     let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::F32) {
+        entry["exactRgb"] = json!(&picked[..3]);
+    }
     if let Source::Cmyk { cmyk, .. } = source
         && p.get("colorCmyk").is_some_and(|v| !v.is_null())
     {
@@ -596,17 +602,25 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
     path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
-/// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
-/// History contents, and leaves the channel as it was (#17489).
-fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
+/// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
+/// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
+fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
+    use crate::channel_cmds::Target;
     use BlendMode::*;
+    let place = match target {
+        Target::Pixels => return Ok(()),
+        Target::Mask => "a layer mask",
+        Target::FilterMask => "a filter mask",
+        Target::Alpha(_) => "a channel",
+        Target::QuickMask => "the Quick Mask",
+    };
     if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
-        return Err(bad(format!("{} is not available on the Quick Mask", mode.label())));
+        return Err(bad(format!("{} is not available on {place}", mode.label())));
     }
     if preserve {
-        return Err(bad("Preserve Transparency is not available on the Quick Mask"));
+        return Err(bad(format!("Preserve Transparency is not available on {place}")));
     }
-    if contents == "history" {
+    if target == Target::QuickMask && contents == "history" {
         return Err(bad("History is not available on the Quick Mask"));
     }
     Ok(())
@@ -664,10 +678,16 @@ mod behind_clear_tests;
 mod partial_opacity_tests;
 
 #[cfg(test)]
+mod special_modes_opacity_tests;
+
+#[cfg(test)]
 mod mode_by_document_tests;
 
 #[cfg(test)]
 mod threshold_mode_tests;
+
+#[cfg(test)]
+mod lab_partial_opacity_tests;
 
 #[cfg(test)]
 mod pattern_phase_tests;
@@ -709,6 +729,10 @@ mod multichannel_fill_tests;
 
 #[cfg(test)]
 mod multichannel_fill_grey_level_tests;
+
+#[cfg(test)]
+#[path = "fill_multichannel_16_bit_tests.rs"]
+mod fill_multichannel_16_bit_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]

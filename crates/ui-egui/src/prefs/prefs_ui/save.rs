@@ -35,11 +35,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     super::agents::sync_agent_link(app, ctx);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
-    if let Some(gpu) = app.gpu.as_ref()
-        && app.prefs_rt.gpu_style != Some(style)
-    {
-        gpu.set_style(style);
-        app.prefs_rt.gpu_style = Some(style);
+    if let Some(gpu) = app.gpu.as_ref() {
+        if app.prefs_rt.gpu_style != Some(style) {
+            gpu.set_style(style);
+            app.prefs_rt.gpu_style = Some(style);
+        }
+        gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
@@ -68,6 +69,17 @@ fn hand_over(app: &mut PhotocraftApp, now: Option<Instant>) {
     app.prefs_rt.saved_rev = rev;
 }
 
+/// Shows the values another instance saved, which the store merged into ours.
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_merged(app: &mut PhotocraftApp, merged: prefs::SavedPrefs) {
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let stored_autosave = merged.prefs.file_handling.autosave;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
+    app.prefs_rt.saved_rev = app.session.prefs.rev();
+    super::startup::store_cleared_autosave(app, stored_autosave);
+}
+
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and
 /// retry backoff), and reports a failed write once and its recovery. Returns when to tick again.
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,10 +95,7 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
     }
     result.next_deadline
 }
@@ -142,10 +151,7 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
     }
     saved(app);
     Ok(())

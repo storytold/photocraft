@@ -115,9 +115,9 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
             json!({
                 "layer": layer.0, "index": index,
                 "params": {
-                    "__mockupMode": params["surface"], "__mockupDepth": params["depth"], "__mockupPerspective": params["perspective"],
+                    "__mockupDepth": params["depth"],
                     "__mockupLighting": params["environmentLighting"],
-                                        "__mockupTexture": params["fineTexture"],
+                    "__mockupTexture": params["fineTexture"],
                     "__mockupAccent": params["accentHighlightsAndShadows"],
                     "__mockupNormals": params["surfaceNormals"],
                     "__mockupSegmentation": params["colorSegmentation"],

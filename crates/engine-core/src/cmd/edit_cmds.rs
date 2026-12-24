@@ -94,6 +94,8 @@ fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
     let l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
+    // A group taken out of an artboard keeps the frame its effects have there (#26256).
+    copies.mark_from_artboard(&d.doc, [id]);
     Some(Box::new(copies))
 }
 
@@ -132,6 +134,8 @@ fn whole_layers(d: &crate::DocState, ids: &[LayerId]) -> Option<Box<Document>> {
         }
         copies.layers.push(l);
     }
+    // Groups taken out of an artboard keep the frame their effects have there (#26256).
+    copies.mark_from_artboard(&d.doc, ids.iter().copied());
     Some(Box::new(copies))
 }
 
@@ -1261,7 +1265,11 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
-    let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
+    let mut p = json!({});
+    // A transform that named no method repeats without one, so it finds the same default.
+    if let Some(method) = last.get("interpolation") {
+        p["interpolation"] = method.clone();
+    }
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
             let h = transform_again_homography(r, q)?;

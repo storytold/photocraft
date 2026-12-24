@@ -251,9 +251,9 @@ fn encode(x: f32) -> f32 {
 const CHUNK: usize = 4096;
 
 /// Combines `layers` (each `len` pixels) with statistic `s` for a document of `depth`. The
-/// direct modes (Maximum, Minimum, Mean, Median, Range, Summation), and every mode at
-/// [`Depth::Float`], retain their float range; quantisation/clipping belongs to the
-/// destination surface. The other five modes at [`Depth::Integer`] are clipped and encoded.
+/// direct modes (Maximum, Minimum, Mean, Median, Range), and every mode at [`Depth::Float`],
+/// retain their float range; quantisation/clipping belongs to the destination surface. The other
+/// modes at [`Depth::Integer`], Summation included (#26642), are clipped and encoded.
 pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Vec<[f32; 4]> {
     if depth == Depth::Integer {
         match s {
@@ -266,7 +266,9 @@ pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Vec<[f32; 4]>
             Stat::Skewness => return combine_with(layers, |v, _| sample_moment(v, Stat::Skewness)),
             Stat::StandardDeviation => return combine_with(layers, |v, _| sample_moment(v, Stat::StandardDeviation)),
             Stat::Variance => return combine_with(layers, |v, _| sample_moment(v, Stat::Variance)),
-            Stat::Maximum | Stat::Mean | Stat::Median | Stat::Minimum | Stat::Range | Stat::Summation => {}
+            // The sum, clipped, through the sRGB curve as the reference writes it (#26642).
+            Stat::Summation => return combine_with(layers, |v, sc| encode(stat(v, Stat::Summation, sc))),
+            Stat::Maximum | Stat::Mean | Stat::Median | Stat::Minimum | Stat::Range => {}
         }
     }
     // Pick the statistic once, outside the pixel loop: each arm passes `stat` a constant mode, so
@@ -344,3 +346,7 @@ mod stack_result_alpha_tests;
 #[cfg(test)]
 #[path = "stack_statistical_modes_tests.rs"]
 mod stack_statistical_modes_tests;
+
+#[cfg(test)]
+#[path = "stack_summation_tests.rs"]
+mod stack_summation_tests;

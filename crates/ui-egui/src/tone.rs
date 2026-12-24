@@ -2,8 +2,8 @@
 //!
 //! The adjustment editors themselves live in `adjust_editors` and the panel in `histogram_panel`;
 //! this module computes and caches the histograms they draw, in the channels of the adjustment's
-//! space (RGB, CMYK ink brightness, Lab). Photoshop keeps the two audiences apart
-//! (see [`HistScope`]): the panel follows the selection, the editors' dialogs do not.
+//! space (RGB, CMYK ink brightness, Lab). The Histogram panel and the Threshold dialog's
+//! layer histogram follow the selection. Levels and Curves show the whole input.
 
 use std::sync::Arc;
 
@@ -64,16 +64,12 @@ pub enum HistSource {
     UpTo(LayerId),
 }
 
-/// Whether a histogram counts the whole input or only the selected pixels. Photoshop's Histogram
-/// panel follows the selection ("to display histogram data for a portion of the image, first
-/// select that portion" — Adobe), while its Levels/Curves/Threshold dialogs show the
-/// adjustment's whole input: with a selection active the histogram behind the curve is of the
-/// entire image, not just the selected pixels.
+/// Whether a composite histogram counts the whole input or only the selected pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistScope {
-    /// The whole input, unmasked by any selection (the tone editors' histograms).
+    /// The whole input, unmasked by any selection (Levels and Curves).
     WholeInput,
-    /// Only the selected pixels, partial coverage counting from ½ up (the Histogram panel).
+    /// Only selected pixels, partial coverage counting from ½ up, or the whole input without a selection.
     Selection,
 }
 
@@ -162,10 +158,8 @@ fn hide_above(layers: &mut [Layer], id: LayerId) -> bool {
 }
 
 /// Histograms of `doc` as seen by `source`, in the channels of `space`, at whatever cache level
-/// the document's size calls for (up to [`MAX_CACHE_LEVEL`]). [`HistScope::Selection`] counts
-/// only the selected pixels (the Histogram panel; partial coverage counts from ½ up);
-/// [`HistScope::WholeInput`] ignores the selection, like Photoshop's Levels/Curves/Threshold
-/// dialogs, which show the adjustment's whole input.
+/// the document's size calls for (up to [`MAX_CACHE_LEVEL`]). [`HistScope`] controls whether
+/// composite counts follow the pixel selection.
 pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope) -> Histograms {
     compute_histograms_at(doc, source, space, scope, MAX_CACHE_LEVEL)
 }
@@ -270,9 +264,7 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// the selected pixels per `scope`; `pixels` counts every pixel the count kept, transparent ones
 /// included. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
-/// levels). The proxy only stands in while there is no selection mask to sample (the editors
-/// always, the panel while nothing is selected): a masked count samples the mask in document
-/// space and stays exact (level 1).
+/// levels). A masked count samples the mask in document space and stays exact (level 1).
 ///
 /// The pixels are counted as they are, never blended: an area-averaged thumbnail invented greys
 /// that aren't in the image wherever an edge fell inside one of its cells (#6538). Documents up to
@@ -300,9 +292,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         HistScope::WholeInput => None,
         HistScope::Selection => d.selection.clone(),
     };
-    // The proxy stands in only while there is no selection mask to sample: the editors never
-    // have one, and the panel has none while nothing is selected — either way the count is the
-    // whole input. A masked count samples the mask in document space and stays exact (level 1).
+    // A proxy can stand in only when there is no selection mask to sample.
     let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
     let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
     // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
@@ -478,14 +468,18 @@ fn gray_bins(surf: &photocraft_raster::Surface, area: photocraft_geom::Rect) -> 
     h
 }
 
-/// Cached histograms for a tone editor; recomputed only when something other than the editor's
-/// own commits changed the document (see [`keep_after_commit`]). The editors' histograms show the
-/// whole input ([`HistScope::WholeInput`]), so a selection change — view-only, no pixels moved —
-/// keeps the cache (#125); only the panel's masked histogram tracks the selection.
+/// Adjustment-layer editors show their whole input, even with a selection.
 pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace) -> Arc<Histograms> {
+    histograms_with_scope(app, source, space, HistScope::WholeInput)
+}
+
+/// Selection changes keep the pixels (#125), so a masked histogram must also match the
+/// current selection before it can be reused across revisions.
+pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Arc<Histograms> {
     let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
     let (doc_id, rev) = (st.doc.id, st.revision);
-    let want = tag(source, space, HistScope::WholeInput, 0);
+    let sel = if scope == HistScope::Selection { selection_key(&st.doc) } else { 0 };
+    let want = tag(source, space, scope, sel);
     let layer = match source {
         HistSource::BelowLayer(l) | HistSource::Layer(l) | HistSource::UpTo(l) => l,
         HistSource::Channel { layer, .. } | HistSource::Colors { layer, .. } => layer,
@@ -500,7 +494,7 @@ pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace)
         return h.clone();
     }
     let t0 = crate::gpu_canvas::now_ms();
-    let h = Arc::new(compute_histograms(&st.doc, source, space, HistScope::WholeInput));
+    let h = Arc::new(compute_histograms(&st.doc, source, space, scope));
     app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
     app.tone_hist = Some((doc_id, layer, rev, h.clone()));
     h

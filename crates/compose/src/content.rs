@@ -101,8 +101,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
         recycle_mask(Some(m));
     }
     // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
+    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
+        blend_into(&mut buf, &stroke, BlendMode::Normal, 1.0);
     }
     Ok(Some(buf))
 }
@@ -143,7 +143,7 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
 }
 
 /// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
-/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// Gradient strokes are non-local maps: effect_region_in uses the same full source region for
 /// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
 pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
     if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {
@@ -217,7 +217,8 @@ fn render_fill_with<A: BufferAlloc>(
         Fill::Pattern { name, id, scale, angle, link, phase } => {
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
-                pattern::render_into(&tile, &pattern::Placement::new(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)
         }
@@ -231,7 +232,7 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
     buf
 }
 
-fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
+pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
     if let Some(buffer) = alloc.surface_with_coverage(s, rect, coverage)? {
         return Ok(buffer);
     }

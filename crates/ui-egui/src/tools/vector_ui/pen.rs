@@ -131,6 +131,7 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             // #12890: a live Work Path draft's clicks are History steps of their own, so ↩ and Esc add none; the finish
             // records only what the path does not hold yet.
             Some(LiveFinish::Skip) => {
+                app.ui.selected_path_saved = name == "layer";
                 app.ui.selected_path = Some(name);
                 return true;
             }
@@ -138,7 +139,16 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             Some(LiveFinish::Rest) => None,
             None => freeform.then_some("Freeform Pen"),
         };
-        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| app.ui.selected_path = Some(name))
+        let saved = name == "layer";
+        // A bare "layer" cannot name the saved path in the command's answer when the layer has no path of its own.
+        let mut params = json!({"name": name, "path": p, "historyName": label});
+        if saved {
+            params["saved"] = json!(true);
+        }
+        app.run("path.set", params).inspect(|_| {
+            app.ui.selected_path_saved = saved;
+            app.ui.selected_path = Some(name);
+        })
     } else if let Some((id, existing)) = targeted_vector_mask(app) {
         // A targeted vector mask takes the new subpath (#196), as in Photoshop.
         let mut p = path_json(&existing);
@@ -161,7 +171,14 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         if target.is_some() {
             params["op"] = json!(op.unwrap_or("combine"));
         }
-        app.run("path.set", params).inspect(|_| app.ui.selected_path = Some(name))
+        let saved = name == "layer";
+        if saved {
+            params["saved"] = json!(true);
+        }
+        app.run("path.set", params).inspect(|_| {
+            app.ui.selected_path_saved = saved;
+            app.ui.selected_path = Some(name);
+        })
     };
     if let Err(e) = r {
         app.ui.status = e;
@@ -1065,6 +1082,8 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
+    // A saved path called "layer" stays the saved one through a commit that writes nothing (one anchor).
+    app.ui.selected_path_saved = matches!(&owner.target, super::PenTarget::Path { name, append } if *append && name == "layer");
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
         _ => None,
@@ -1117,6 +1136,7 @@ pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> R
         return try_pen_commit(app, false).map(|()| Value::Null);
     }
     let selected = app.ui.selected_path.clone();
+    let selected_saved = app.ui.selected_path_saved;
     let params = |app: &mut PhotocraftApp| {
         let (path, consume) = draft_shape_path(app, pen).ok_or_else(|| tl!("No document").to_string())?;
         let params = json!({"path": path, "consumeWorkPath": consume, "useAlignedRendering": app.ui.tool_options.align_edges, "fill": fill_param(app), "stroke": stroke_param(app)});
@@ -1127,6 +1147,7 @@ pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> R
         None => params(app),
     };
     app.ui.selected_path = selected;
+    app.ui.selected_path_saved = selected_saved;
     let (params, consume) = made?;
     let r = app.run("path.toShape", params);
     if r.is_ok() && consume && app.ui.selected_path.as_deref() == Some("work") {

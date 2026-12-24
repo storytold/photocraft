@@ -138,6 +138,9 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         return false;
     }
     let Some((kind, layer)) = needed(app) else { return false };
+    if paints_new_layer(app, tool, kind) {
+        return !brush_on_new_layer(app);
+    }
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -159,6 +162,76 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);
     true
+}
+
+/// Whether a press of `tool` on a layer of `kind` paints a new layer above it instead of asking to rasterize:
+/// Preferences › General › Create new layer when brushing (#25924).
+fn paints_new_layer(app: &PhotocraftApp, tool: Tool, kind: Kind) -> bool {
+    tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing
+}
+
+/// Whether a press of `tool` now would paint a new layer above the active one, so its cursor is not refused (#28282).
+pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
+    needed(app).is_some_and(|(kind, _)| paints_new_layer(app, tool, kind))
+}
+
+/// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
+/// document's revision, so a later press's step never joins an earlier one.
+const NEW_LAYER_KEY: &str = "brushNewLayer-";
+
+/// The step's name once the stroke has joined it, as the reference application names it (#25924).
+const BRUSH_STEP: &str = "Brush Tool";
+
+/// Preferences › General › Create new layer when brushing (#25924): a Brush press on a Smart Object or type layer adds
+/// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
+/// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
+/// then dropped, with the engine's reason in the status bar.
+fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
+    let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
+    match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
+        Ok(_) => true,
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            false
+        }
+    }
+}
+
+/// The coalesce key a Brush stroke commits with, and the revision before it: the key of the step a press opened with a
+/// new layer ([`brush_on_new_layer`]) while that step is still open and has no stroke yet, so the layer and the stroke
+/// are one history step and one Undo takes both away (#25924). `None` for any other stroke.
+pub(crate) fn brush_new_layer_step(app: &PhotocraftApp, tool: Tool) -> Option<(String, u64)> {
+    let st = app.session.active()?;
+    let key = st.coalesce.as_deref().filter(|key| key.starts_with(NEW_LAYER_KEY))?;
+    (tool == Tool::Brush && st.history.undo_label() != Some(BRUSH_STEP)).then(|| (key.to_owned(), st.revision))
+}
+
+/// Forgets the open new-layer step's key when its stroke ends without a commit (a pen stroke cancelled with Escape, or a
+/// document switch that ended the stroke), so a later stroke does not join the layer's creation step and one Undo of it
+/// takes the layer away too (#25924). The stroke may belong to a document that is no longer the active one, and only one
+/// gesture runs at a time, so every document's open key goes: a key left on any of them can only be this stroke's.
+pub(crate) fn forget_brush_new_layer_step(app: &mut PhotocraftApp) {
+    let ids = app.session.documents().iter().map(|st| st.doc.id).collect::<Vec<_>>();
+    for id in ids {
+        if let Some(st) = app.session.document_mut(id)
+            && st.coalesce.as_deref().is_some_and(|key| key.starts_with(NEW_LAYER_KEY))
+        {
+            st.coalesce = None;
+        }
+    }
+}
+
+/// Names the step "Brush Tool" once the stroke joined it (#25924): the step is still open under the key and the commit
+/// changed the document. A stroke that did not commit leaves the step as the new layer's.
+pub(crate) fn name_brush_new_layer_step(app: &mut PhotocraftApp, step: Option<(String, u64)>) {
+    if let Some((key, revision)) = step
+        && let Some(st) = app.session.active_mut()
+        && st.coalesce.as_deref() == Some(key.as_str())
+        && st.revision != revision
+    {
+        st.history.set_current_label(BRUSH_STEP);
+    }
 }
 
 /// The Classic gradient's Smart Object alert: OK, then Learn More, which opens PhotoCraft's own

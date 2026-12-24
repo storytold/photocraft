@@ -329,14 +329,14 @@ impl Tokens {
             text_dim: c(ColorToken::TextMuted),
             text_faint: c(ColorToken::TextFaint),
             icon: c(ColorToken::TextNormal),
-            accent: c(ColorToken::AccentSolid),
+            accent: c(ColorToken::AccentIndicator),
             accent_soft: c(ColorToken::AccentSoft),
             accent_border: c(ColorToken::AccentBorder),
             accent_text: c(ColorToken::AccentText),
             separator: c(ColorToken::LineDivider),
             shadow: c(ColorToken::SurfaceShadow),
-            primary_bg: c(ColorToken::AccentStrong),
-            primary_text: c(ColorToken::TextOnStrong),
+            primary_bg: c(ColorToken::AccentFill),
+            primary_text: c(ColorToken::TextOnAccentFill),
             danger: c(ColorToken::StatusBadSolid),
             warning: c(ColorToken::StatusWarnSolid),
             radius_sm: radius.sm,
@@ -346,7 +346,11 @@ impl Tokens {
             pro: false,
             tab_strip: c(ColorToken::SurfaceChrome),
             row_selected: c(ColorToken::StateSelected),
-            histogram_bg: c(ColorToken::DataBackdrop),
+            // A curve graph's tone backdrop: `text.muted` at half strength, as craft-imaging draws it.
+            histogram_bg: {
+                let [r, g, b, a] = t.color(ColorToken::TextMuted).with_alpha(0x80).0;
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
             histogram_level: 225,
             caption_close: c(ColorToken::CaptionCloseHover),
             caption_close_text: c(ColorToken::CaptionCloseText),
@@ -360,6 +364,7 @@ impl Tokens {
             Palette::ProMedium => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(83, 83, 83),
+                canvas: Color32::from_rgb(40, 40, 40),
                 dock: Color32::from_rgb(66, 66, 66),
                 card: Color32::from_rgb(83, 83, 83),
                 card_border: Color32::from_rgb(66, 66, 66),
@@ -381,7 +386,7 @@ impl Tokens {
             Palette::ProLightGray => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(184, 184, 184),
-                canvas: Color32::from_rgb(160, 160, 160),
+                canvas: Color32::from_rgb(108, 108, 108),
                 dock: Color32::from_rgb(168, 168, 168),
                 card: Color32::from_rgb(184, 184, 184),
                 card_border: Color32::from_rgb(160, 160, 160),
@@ -405,7 +410,7 @@ impl Tokens {
             Palette::ProLight => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(240, 240, 240),
-                canvas: Color32::from_rgb(214, 214, 214),
+                canvas: Color32::from_rgb(147, 147, 147),
                 dock: Color32::from_rgb(226, 226, 226),
                 card: Color32::from_rgb(240, 240, 240),
                 card_border: Color32::from_rgb(214, 214, 214),
@@ -428,7 +433,7 @@ impl Tokens {
             Palette::Pro => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(50, 50, 50),
-                canvas: Color32::from_rgb(40, 40, 40),
+                canvas: Color32::from_rgb(25, 25, 25),
                 dock: Color32::from_rgb(30, 30, 30),
                 card: Color32::from_rgb(50, 50, 50),
                 card_border: Color32::from_rgb(30, 30, 30),
@@ -1261,6 +1266,8 @@ pub fn canvas_bg(t: &Tokens) -> Color32 {
     t.canvas
 }
 
+#[cfg(test)]
+mod pasteboard_per_theme_tests;
 #[cfg(test)]
 mod tests;
 

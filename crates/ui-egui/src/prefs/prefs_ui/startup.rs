@@ -56,7 +56,7 @@ pub fn load(app: &mut PhotocraftApp) {
         return;
     }
     app.prefs_rt.loaded = true;
-    let reset = adopt_stored(app);
+    let (reset, stored_autosave) = adopt_stored(app);
     // This is the launch: the settings read only then take effect for the run (the undo keys, #14319).
     // A later merge from another instance goes through `set_saved_prefs` and leaves them alone.
     app.session.prefs.launch();
@@ -76,6 +76,7 @@ pub fn load(app: &mut PhotocraftApp) {
     app.sync_recent();
     // The store holds what was loaded; only a change from here on is handed to it.
     app.prefs_rt.saved_rev = app.session.prefs.rev();
+    store_cleared_autosave(app, stored_autosave);
     // A set the stored Actions list no longer has keeps no folder state; this is handed to the store as a change.
     photocraft_engine::preset_store::prune_missing_action_set_preferences(&mut app.session);
     sync_action_sets(app);
@@ -85,11 +86,12 @@ pub fn load(app: &mut PhotocraftApp) {
 }
 
 /// Takes the store's values into the session and reports damage or a file too large to load.
-/// Returns the values reset to defaults, from either source.
+/// Returns the values reset to defaults, from either source, and whether recovery autosave was stored as on.
 #[cfg(not(target_arch = "wasm32"))]
-fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
-    let Some((store, report)) = app.services.settings.as_mut() else { return Vec::new() };
+fn adopt_stored(app: &mut PhotocraftApp) -> (Vec<craft::settings::SectionError>, bool) {
+    let Some((store, report)) = app.services.settings.as_mut() else { return (Vec::new(), false) };
     let saved = store.get().clone();
+    let stored_autosave = saved.prefs.file_handling.autosave;
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
     let oversized = matches!(
@@ -119,21 +121,34 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
             notice.sticky = true;
         }
     }
-    reset
+    (reset, stored_autosave)
 }
 
 /// The web build reads `Services::load_prefs` (browser storage) until it opens its own settings
 /// store (FW-264).
 #[cfg(target_arch = "wasm32")]
-fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
-    let Some(text) = app.services.load_prefs.as_mut().and_then(|f| f()) else { return Vec::new() };
-    match app.session.load_prefs_json(&text) {
-        Ok(found) => found.iter().map(prefs::reset_value).collect(),
+fn adopt_stored(app: &mut PhotocraftApp) -> (Vec<craft::settings::SectionError>, bool) {
+    let Some(text) = app.services.load_prefs.as_mut().and_then(|f| f()) else { return (Vec::new(), false) };
+    match prefs::parse_prefs_json(&text) {
+        Ok((saved, mut found)) => {
+            let stored_autosave = saved.prefs.file_handling.autosave;
+            found.extend(app.session.set_saved_prefs(saved));
+            (found.iter().map(prefs::reset_value).collect(), stored_autosave)
+        }
         Err(e) => {
             let template = "Preferences were reset: {error}";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
-            Vec::new()
+            (Vec::new(), false)
         }
+    }
+}
+
+/// The session turned recovery autosave off because the settings it took over have background saving off (#25906):
+/// mark the preferences changed, so the next save writes that over the stored `true`. Called once the taken-over
+/// revision counts as saved.
+pub(super) fn store_cleared_autosave(app: &mut PhotocraftApp, stored_autosave: bool) {
+    if stored_autosave && !app.session.prefs().file_handling.autosave {
+        app.session.prefs.edit(|_| ());
     }
 }
 
