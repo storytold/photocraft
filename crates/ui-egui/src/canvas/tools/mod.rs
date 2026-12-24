@@ -1179,8 +1179,8 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    if let Some(step) = response.zoom_step {
-        zoom_all_windows::follow(app, source, step);
+    if let (Some(_), Some(next)) = (response.zoom_step, response.view) {
+        zoom_all_windows::follow(app, source, next);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
