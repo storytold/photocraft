@@ -6,6 +6,7 @@ use craft::ui::patterns::dock::HostedDeleteWorkspace;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
 use super::{DeleteBuiltin, save, switcher_entries};

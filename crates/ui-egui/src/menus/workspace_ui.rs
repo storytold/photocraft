@@ -211,7 +211,7 @@ fn load_set(app: &mut PhotocraftApp) {
     let mut set = WorkspaceSet::new(builtin_workspaces());
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
         let options_place = options_place_of(prefs, &set.current);
-        *app.workspaces = Workspaces { set, options_place };
+        *app.workspaces = Workspaces { set, options_place, ..Default::default() };
         return;
     }
     let prefs = prefs.clone();
@@ -225,12 +225,12 @@ fn load_set(app: &mut PhotocraftApp) {
                 set.current = stored.current;
             }
             let options_place = options_place_of(&prefs, &set.current);
-            *app.workspaces = Workspaces { set, options_place };
+            *app.workspaces = Workspaces { set, options_place, ..Default::default() };
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
             let options_place = options_place_of(app.session.prefs(), &set.current);
-            *app.workspaces = Workspaces { set, options_place };
+            *app.workspaces = Workspaces { set, options_place, ..Default::default() };
             if moved {
                 store(app);
             }
