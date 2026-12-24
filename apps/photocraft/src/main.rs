@@ -61,8 +61,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
-// macOS gets one instance from LaunchServices (open-documents Apple events).
-#[cfg(any(not(target_os = "macos"), test))]
+// macOS gets one instance from LaunchServices (open-documents Apple events) and uses only the lock.
 mod single_instance;
 mod startup_report;
 // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
@@ -656,10 +655,9 @@ fn main() -> eframe::Result {
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
-    let single_instance = {
-        let _ = (new_instance, &launch_options);
-        &None::<single_instance::Primary>
-    };
+    let single_instance = &None::<single_instance::Primary>;
+    #[cfg(target_os = "macos")]
+    let _ = (new_instance, &launch_options);
     if reset_request.wanted_early() {
         reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new());
         return Ok(());

@@ -20,7 +20,7 @@
 //! executable, or a `PHOTOCRAFT_CONFIG_DIR`, may be shared between users.
 //! macOS doesn't need this: LaunchServices already sends a running app an open-documents event.
 
-// Only the tests use it on macOS.
+// macOS uses only `lock_alone` outside the tests.
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use std::fs::{File, OpenOptions};
