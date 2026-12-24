@@ -110,7 +110,8 @@ pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
         doc.insert_above(Some(art), layer);
         let filter = SmartFilter { command: DISPLACE.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };
         super::filters::add_smart_filter(doc, id, filter, None)?;
-        doc.remove(art).ok_or(EngineError::NoLayer(art))?;
+        let artwork = doc.remove(art).ok_or(EngineError::NoLayer(art))?;
+        super::placing::drop_converted_layer_variables(doc, &artwork);
         super::placing::retarget_layer_refs(doc, art, id, 1.0);
         crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
         *active = Some(id);

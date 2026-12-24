@@ -5,7 +5,8 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
-use photocraft_doc::Fill;
+use photocraft_doc::{Fill, VarKind};
+use std::collections::HashSet;
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
 /// repeated transforms land back on exact, lossless placements.
@@ -440,6 +441,12 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
     f(l) || l.children().is_some_and(|c| c.iter().any(|c| any_layer(c, f)))
 }
 
+/// Adds the ids of `l` and of every layer inside it to `out`.
+fn subtree_ids(l: &Layer, out: &mut HashSet<LayerId>) {
+    out.insert(l.id);
+    l.children().into_iter().flatten().for_each(|c| subtree_ids(c, out));
+}
+
 /// Builds the smart-object layer replacing `l` in `doc`: the layer (with its mask, effects and
 /// fill opacity) becomes a nested document cropped to its rendered bounds; visibility, opacity,
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
@@ -693,12 +700,21 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             let mut so = converted_layers(doc, &l.name, children)?;
             so.clipped = clipped;
             let new_id = so.id;
+            // The variables of the layers that move into the contents (the converted layers and the layers inside a
+            // converted group) go, with their data set values (#26715).
+            let mut converted = HashSet::new();
+            for id in &ids {
+                if let Some(l) = doc.layer(*id) {
+                    subtree_ids(l, &mut converted);
+                }
+            }
             // As with Group Layers, place the result in the top selected root's parent. Insert
             // before removal so paths shifting in other parents cannot discard unselected content.
             doc.insert_above(Some(top), so);
             for id in &ids {
                 doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
             }
+            crate::variables_cmds::drop_variables_where(doc, |d| converted.contains(&d.layer));
             new_id
         };
         *active = Some(new_id);
@@ -725,9 +741,18 @@ pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> 
     };
     let new_id = so.id;
     doc.insert_above(Some(id), so);
-    doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let converted = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    drop_converted_layer_variables(doc, &converted);
     retarget_layer_refs(doc, id, new_id, source_opacity);
     Ok(new_id)
+}
+
+/// The converted layer's Visibility variable stays on its smart object. Drop its other variables and all those
+/// of the layers inside it, with their data set values (#26715).
+pub(crate) fn drop_converted_layer_variables(doc: &mut Document, converted: &Layer) {
+    let mut ids = HashSet::new();
+    subtree_ids(converted, &mut ids);
+    crate::variables_cmds::drop_variables_where(doc, |d| ids.contains(&d.layer) && !(d.layer == converted.id && d.kind == VarKind::Visibility));
 }
 
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
@@ -755,8 +780,8 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
         .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
 }
 
-/// Points comps, variables and slices at the smart object that replaced layer `from`. The
-/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// Points comps, surviving variables and slices at the smart object that replaced layer `from`.
+/// When the layer's opacity moved into the contents (#18463), a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
 pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
