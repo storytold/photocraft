@@ -697,6 +697,7 @@ fn choose_crop(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
             crate::crop_presets::open_delete(app);
         }
         _ => {
+            let before = app.ui.tool_options.crop.clone();
             if let Some(choice) = crop_choices(users).find(|c| crop_id(*c) == command) {
                 let saved = crate::crop_presets::user_presets(app);
                 let Some(document) = crate::crop_ui::document(app) else { return Ok(()) }; // PLAN: assumed `crop_ui::document(app) -> Option<CropDocument>`, the document the bar and the tool run over (tools-w45)
@@ -709,7 +710,7 @@ fn choose_crop(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
                 app.ui.tool_options.crop.guide_show = k;
             }
             // As the options bar does: a ratio or W x H change refits the frame.
-            crate::crop_ui::refit(app, false);
+            crate::crop_ui::refit(app, &before, false);
         }
     }
     Ok(())
