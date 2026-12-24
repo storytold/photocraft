@@ -41,7 +41,7 @@ pub struct SaveOpts {
     /// TIFF: Save Transparency (`"tiffTransparency": bool`); unset, the transparency is kept
     /// unless the document has alpha or spot channels ([`photocraft_io::ExportOptions::tiff_transparency`]).
     pub tiff_transparency: Option<bool>,
-    /// Protect RGB Targa24 alpha and flat-TIFF transparency for Save and Close; not a user option.
+    /// Protect RGB Targa24 and BMP24 alpha and flat-TIFF transparency for Save and Close; not a user option.
     pub preserve_alpha: bool,
     /// TIFF: Save Image Pyramid (`"tiffPyramid": bool`); unset, off.
     pub tiff_pyramid: bool,

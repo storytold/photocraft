@@ -1999,7 +1999,7 @@ pub fn export_flat_with_renderer(
                     img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
                 }
                 if format == Format::Bmp {
-                    img = bmp_image(doc, img, opts.bmp_bits, &mut warnings)?;
+                    img = bmp_image(doc, img, opts.bmp_bits, opts.preserve_alpha, &mut warnings)?;
                 }
                 if format == Format::Dds {
                     img = dds_image(doc, img, &mut warnings)?;
@@ -2053,7 +2053,7 @@ pub fn export_flat_with_renderer(
         img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
     }
     if format == Format::Bmp {
-        img = bmp_image(doc, img, opts.bmp_bits, &mut warnings)?;
+        img = bmp_image(doc, img, opts.bmp_bits, opts.preserve_alpha, &mut warnings)?;
     }
     if format == Format::Dds {
         img = dds_image(doc, img, &mut warnings)?;
@@ -2470,7 +2470,7 @@ pub fn dds_compression(name: &str) -> Option<codecs::DdsCompression> {
 /// transparency, fully opaque without any. 24 bits composite transparency over white and leave
 /// alpha channels out, naming them. Grayscale images are written as they are. 16 bits is
 /// refused: the encoder has no 16-bit BMP.
-fn bmp_image(doc: &Document, img: Image, bits: Option<BmpBits>, warnings: &mut Vec<String>) -> Result<Image, IoError> {
+fn bmp_image(doc: &Document, img: Image, bits: Option<BmpBits>, preserve_alpha: bool, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     if !img.layout().is_rgb() {
         if let Some(bits) = bits {
             warnings.push(format!("{}-bit BMP applies to RGB images; the grayscale image is written as it is", bits.bits()));
@@ -2479,6 +2479,9 @@ fn bmp_image(doc: &Document, img: Image, bits: Option<BmpBits>, warnings: &mut V
     }
     let alphas: Vec<&AlphaChannel> = doc.channels.iter().filter(|c| c.spot.is_none()).collect();
     let bits = bits.unwrap_or(if !alphas.is_empty() || img.layout().has_alpha() { BmpBits::Bits32 } else { BmpBits::Bits24 });
+    if preserve_alpha && bits == BmpBits::Bits24 && (!alphas.is_empty() || img.layout().has_alpha()) {
+        return Err(IoError::Unsupported("Save and Close cannot preserve alpha in a 24-bit BMP; use 32 bits or a separate output folder".into()));
+    }
     match (bits, alphas.as_slice()) {
         (BmpBits::Bits16, _) => Err(IoError::Unsupported("16-bit BMP is not supported yet; use 24 or 32 bits".into())),
         (BmpBits::Bits24, alphas) => {
@@ -3084,6 +3087,11 @@ mod bmp_alpha_tests {
         assert_eq!(bits(&r.bytes), 24);
         assert!(r.warnings.iter().any(|w| w.contains("24-bit") && w.contains("\"Alpha 1\"")), "{:?}", r.warnings);
         assert!(crate::import("a.bmp", &r.bytes).unwrap().document.channels.is_empty());
+
+        // Save and Close (preserve_alpha) refuses that loss instead, as with a 24-bit Targa.
+        let opts = ExportOptions { bmp_bits: Some(BmpBits::Bits24), preserve_alpha: true, ..ExportOptions::default() };
+        let err = crate::export(&doc, "a.bmp", &opts).unwrap_err();
+        assert!(err.to_string().contains("24-bit BMP"), "{err}");
     }
 }
 
