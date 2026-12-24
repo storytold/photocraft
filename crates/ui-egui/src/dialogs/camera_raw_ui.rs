@@ -63,7 +63,7 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob, Retoned};
+use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
@@ -227,6 +227,8 @@ pub(crate) struct PcRawSource {
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's proxy before the colour stages, kept across jobs.
+    toned: Arc<Mutex<Option<Toned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
     scope_asked: AtomicBool,
     /// Proxy develops run so far, for the tests.
@@ -295,6 +297,7 @@ impl PcRawSource {
             generation: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
+            toned: Arc::default(),
             scope_asked: AtomicBool::new(false),
             #[cfg(test)]
             proxy_develops: Arc::default(),
@@ -341,6 +344,7 @@ impl PcRawSource {
             source_key: self.source_key,
             inputs: self.inputs,
             retoned: self.retoned.clone(),
+            toned: self.toned.clone(),
         }
     }
 
