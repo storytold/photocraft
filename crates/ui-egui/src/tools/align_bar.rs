@@ -75,7 +75,8 @@ fn align_to_off(app: &PhotocraftApp) -> bool {
 /// Align To as the reference application keeps it: Selection whenever the active document has
 /// artboards (#10337).
 pub(crate) fn sync_align_to(app: &mut PhotocraftApp) {
-    if align_to_off(app) {
+    // Written only when it changes, so an idle frame leaves the tool options' revision alone.
+    if app.ui.tool_options.move_align_to_canvas && align_to_off(app) {
         app.ui.tool_options.move_align_to_canvas = false;
     }
 }
@@ -93,7 +94,10 @@ pub(crate) fn align_to(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     sync_align_to(app);
     let on = !align_to_off(app);
     let entries = [Entry::new(false, tl!("Selection").to_string()), Entry::new(true, tl!("Canvas").to_string())];
-    Select::new(tl!("Align To"), Bind::bound(&mut app.ui.tool_options.move_align_to_canvas), &entries).enabled(on).show(ui);
+    let picked = Select::new(tl!("Align To"), Bind::given(app.ui.tool_options.move_align_to_canvas), &entries).enabled(on).show(ui).events.committed().copied();
+    if let Some(canvas) = picked.filter(|&c| c != app.ui.tool_options.move_align_to_canvas) {
+        app.ui.tool_options.move_align_to_canvas = canvas;
+    }
 }
 
 /// The bar, Align To, then the gear.
