@@ -1300,7 +1300,8 @@ fn convert_gradient(
         stops.iter_mut().for_each(|s| cc(&mut s.1));
         return;
     };
-    let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
+    // CMYK stops are stored through the built-in conversion, so they are compared through it too.
+    let baked = with_cmyk_space(None, || photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity));
     // RGB stops of a CMYK document with its own profile are separated with it first (#28530).
     let rendered_in_from = stops.iter().any(|s| s.1.mode == from);
     let space = if rendered_in_from { None } else { active_cmyk_space() };

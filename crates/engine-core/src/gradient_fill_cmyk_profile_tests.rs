@@ -9,7 +9,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Fill, LayerContent, LayerId};
 use serde_json::json;
 
-use super::{CREATE, GET, SET};
+use super::{CREATE, GET, SET, STOP};
 use crate::Session;
 
 const METHODS: [&str; 3] = ["smooth", "perceptual", "linear"];
@@ -152,6 +152,51 @@ fn a_mode_change_converts_the_kept_gradient() {
         let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = fill(&d, id) else { panic!("the kept gradient is gone") };
         assert!(src.stops.iter().all(|(_, c)| c.mode == mode), "{mode:?}: {:?}", src.stops);
         assert!(photocraft_io::gradient_bake::interpolation_matches(src, stops, opacity_stops), "{mode:?}: a save would drop the method");
+    }
+}
+
+/// Gradients whose stops were stored through the built-in conversion (Classic, and every method in a
+/// document that got its profile later) are found baked when the document leaves CMYK (#28530).
+#[test]
+fn a_mode_change_keeps_a_gradient_stored_with_the_built_in_conversion() {
+    for method in ["classic", "smooth", "perceptual", "linear"] {
+        for command in [false, true] {
+            let mut s = session("cmyk", 8, None);
+            let id = fill_layer(&mut s, PAIRS[2], method);
+            Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
+            let d = if command {
+                s.execute("edit.convertToProfile", json!({"profile": "sgray", "flatten": false, "dither": true})).unwrap();
+                doc(&s).clone()
+            } else {
+                let mut d = doc(&s).clone();
+                crate::color_cmds::convert_document(&mut d, Builtin::SGray.profile(), craft_cms::Intent::RelativeColorimetric, true).unwrap();
+                d
+            };
+            let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = fill(&d, id) else { panic!("the kept gradient is gone") };
+            let gray = |c: &photocraft_color::Color| far(&c.to_rgb(), &[c.to_rgb()[1]; 3]) < 0.01;
+            assert!(src.stops.iter().chain(stops).all(|(_, c)| gray(c)), "{method}, command {command}: {:?}", src.stops);
+            assert!(
+                photocraft_io::gradient_bake::interpolation_matches(src, stops, opacity_stops),
+                "{method}, command {command}: a save would drop the method"
+            );
+        }
+    }
+}
+
+/// Confirming a gradient, or a stop's colour, as it is records no History state; an edit records one.
+#[test]
+fn confirming_an_unchanged_gradient_records_no_state() {
+    let states = |s: &Session| s.active().unwrap().history.past_len();
+    for (colors, method) in PAIRS.into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
+        let mut s = session("cmyk", 16, fogra39());
+        let id = fill_layer(&mut s, colors, method);
+        let before = states(&s);
+        let g = s.execute(GET, json!({"layer": id.0})).unwrap();
+        s.execute(SET, json!({"layer": id.0, "stops": g["stops"], "method": method, "smoothness": 100})).unwrap();
+        s.execute(STOP, json!({"layer": id.0, "action": "color", "index": 0, "color": g["stops"][0][1]})).unwrap();
+        assert_eq!(states(&s), before, "{colors:?} {method}: nothing changed");
+        s.execute(STOP, json!({"layer": id.0, "action": "color", "index": 0, "color": "#30a040"})).unwrap();
+        assert_eq!(states(&s), before + 1, "{colors:?} {method}: a new colour");
     }
 }
 
