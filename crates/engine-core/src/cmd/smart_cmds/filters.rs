@@ -274,7 +274,7 @@ fn edited_shape_params(s: &Session, previous: &Value, patch: &Value) -> Result<V
 
 pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setParams";
-    let new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
+    let mut new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
     // An editor holding all of a filter's settings replaces them, so a key it removed stops applying.
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let authorize = s.authorize;
@@ -291,6 +291,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;
+            super::mockup::strip_legacy_settings(&mut new);
         }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
