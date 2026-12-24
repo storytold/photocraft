@@ -87,6 +87,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if let Some((hit, at)) = &output.context {
         context(app, hit, *at, tool, mods);
     }
+    if let Some(at) = output.context_empty {
+        open_menu(app, at, tool, mods, None);
+    }
     // With ⌘ the press is Direct Selection's marquee, which hides nothing.
     if output.pressed_empty && tool == Tool::DeleteAnchorPoint && !mods.cmd {
         hide_anchors(app);
@@ -421,8 +424,13 @@ fn insert(app: &mut PhotocraftApp, r: PathRef, knot: KnotRef, t: f64) {
 /// A secondary click on a path part opens the canvas tool menu with that part as its point entry.
 fn context(app: &mut PhotocraftApp, hit: &BezierHit, at: Pos2, tool: Tool, mods: Mods) {
     let Some(r) = PathRef::from_key(hit.path()) else { return };
+    open_menu(app, at, tool, mods, Some((r, *hit)));
+}
+
+/// Opens the canvas tool menu at screen point `at`; on empty canvas (no `point`) it has no point entry (#25563).
+fn open_menu(app: &mut PhotocraftApp, at: Pos2, tool: Tool, mods: Mods, point: Option<(PathRef, BezierHit)>) {
     let Some(doc) = crate::canvas::document_display::doc_point_at(app, at) else { return };
-    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], Some((r, *hit)));
+    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], point);
 }
 
 /// The `path.deleteAnchor` parameters for one anchor of `path`.
