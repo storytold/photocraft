@@ -91,6 +91,7 @@ fn a_set_field_cannot_turn_anti_aliasing_on_in_indexed() {
     let id = dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some()).unwrap();
     dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("antiAlias", FieldValue::Bool(true));
     h.run_steps(2);
+    assert!(!checked(&h), "the disabled row shows unchecked whatever its field holds");
     assert_eq!(ok(&mut h), Some(false));
 }
 

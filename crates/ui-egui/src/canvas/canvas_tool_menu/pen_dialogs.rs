@@ -100,8 +100,9 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 fn fill_anti_alias(app: &PhotocraftApp) -> Param {
     let hard = hard_edges_only(app);
     let row = plain("antiAlias", "Anti-aliased", ParamKind::bool(!hard));
-    // No value enables it, so neither the user nor automation can turn it on.
-    if hard { row.enabled_when_in("antiAlias", Vec::<FieldValue>::new()) } else { row }
+    // No value enables it, so neither the user nor automation can turn it on; it shows unchecked whatever its own
+    // field holds, the same as the `false` OK sends.
+    if hard { row.enabled_when_in("antiAlias", Vec::<FieldValue>::new()).disabled_value(false) } else { row }
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
