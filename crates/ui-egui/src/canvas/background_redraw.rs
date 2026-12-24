@@ -8,8 +8,10 @@
 //!
 //! An edit while it runs restarts the worker on the new document with the blocks still to draw;
 //! the edit's own damage is drawn by the canvas as usual. A full change (a new preview, a new
-//! display transform) starts over. Without background jobs (web, tests) the canvas keeps the
-//! synchronous [`GpuCanvas::upload_composite`].
+//! display transform) starts over. While the reduced first picture (below) is still to land, a
+//! change large enough to be redrawn in the background waits for it instead, and the frame it
+//! lands in draws the newest state ([`waits_for_first_picture`]). Without background jobs (web,
+//! tests) the canvas keeps the synchronous [`GpuCanvas::upload_composite`].
 //!
 //! The last finished redraws are kept ([`Kept`]), keyed by the whole document they drew (#6528):
 //! going back to a state drawn a moment ago (⌥-click on an eye and again, an undo and its redo)
@@ -463,15 +465,13 @@ pub(crate) fn start(
     if !pending.contains(&true) {
         return;
     }
-    // A reduced first picture when the redraw covers most of what the view shows: a large layer moved
-    // a step leaves a strip of it unchanged (one still to land is drawn again from `doc`). Also when
-    // a block in view outside `region` is left from an earlier redraw, so a held Move step doesn't
-    // wait for it at full size.
+    // A reduced first picture when the redraw changes what the view shows (one still to land is
+    // drawn again from `doc`). Also when a block in view outside `region` is left from an earlier
+    // redraw, so a held Move step doesn't wait for it at full size.
     let in_view = visible.intersect(&doc.bounds());
     let damaged = region.intersect(&in_view);
-    let most = damaged.size().area() >= in_view.size().area() / 2;
     let left_over = shown.is_none() && all.iter().zip(&pending).any(|(b, &p)| p && b.intersect(&region).is_empty() && !b.intersect(&in_view).is_empty());
-    let preview = preview_level(scale).filter(|_| !in_view.is_empty() && (most || left_over)).or(preview);
+    let preview = preview_level(scale).filter(|_| !damaged.is_empty() || left_over).or(preview);
     let Some(format) = gpu.prepare_texture(doc.id.0, &doc) else { return };
     // This exact state was drawn a moment ago: upload its blocks rather than composite them.
     if let Some(k) = app.kept.find(&doc, display_key, gamma, format, &all) {
@@ -576,6 +576,10 @@ pub(crate) fn poll(app: &mut PhotocraftApp, gpu: &GpuCanvas, doc: DocId) {
         return;
     }
     let Some(mut r) = app.redraws.remove(&doc) else { return };
+    if r.preview.is_some() {
+        // The worker ended without its first picture: a change that waited for it draws now.
+        app.redraw_landed += 1;
+    }
     if r.left > 0 {
         log::warn!("canvas redraw stopped with {} of {} blocks left", r.left, r.blocks.len());
         return;
@@ -652,6 +656,20 @@ fn upload_preview(r: &Redraw, gpu: &GpuCanvas, doc: DocId, level: u32, rect: Rec
 pub(crate) fn progress(app: &PhotocraftApp) -> Option<crate::panels::status_bar::Progress> {
     let r = app.session.active().and_then(|st| app.redraws.get(&st.doc.id))?;
     Some(crate::panels::status_bar::Progress { label: tl!("Redrawing").to_owned(), fraction: Some(r.fraction()), cancel: None, refused: None })
+}
+
+/// Whether a change of `region` waits for the running redraw's reduced first picture. Starting
+/// over would drop that picture before anyone saw it, so a drag whose steps come faster than the
+/// picture is drawn showed nothing until it stopped. Its landing asks for a frame, which draws the
+/// newest state. A change small enough to be drawn at once doesn't wait, nor does one back to a
+/// state whose finished redraw is kept. One the GPU compositor could draw again does wait: finding
+/// that out means trying it at every step.
+pub(crate) fn waits_for_first_picture(app: &PhotocraftApp, gpu: &GpuCanvas, doc: &Arc<Document>, display_key: u64, region: Rect, scale: f32) -> bool {
+    let region = region.intersect(&doc.bounds());
+    let Some(r) = app.redraws.get(&doc.id).filter(|r| r.preview.is_some()) else { return false };
+    preview_level(scale).is_some()
+        && u64::from(region.width()) * u64::from(region.height()) >= gpu.defer_px()
+        && !app.kept.entries.iter().any(|k| k.matches(doc, display_key, text_gamma(app), r.format, &r.blocks))
 }
 
 /// Whether document `doc`'s redraw has shown nothing complete of its state yet: neither the reduced
@@ -779,7 +797,8 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
             damaged,
             left,
             drawn,
-            preview,
+            // Only one the worker sends: changes wait for it.
+            preview: first.map(|(level, _)| level),
             shown,
             rx,
             stop,
@@ -822,7 +841,8 @@ fn draw(
         let k = 1 << level;
         let small = preview_document(doc, k as u32);
         let rect = reduce(area, k).intersect(&small.bounds());
-        let texels = crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render(&small, rect));
+        let Some(picture) = photocraft_compose::render_until(&small, rect, None, stop) else { return };
+        let texels = crate::gpu_canvas::display_texels(format, display, &picture);
         if stop.load(Ordering::Relaxed) || tx.send(Piece::Preview { level, rect, texels }).is_err() {
             return;
         }
@@ -845,12 +865,14 @@ fn draw(
         let batch = batch.par_iter();
         #[cfg(target_arch = "wasm32")]
         let batch = batch.iter();
-        let pieces: Vec<Piece> = batch
-            .map(|&block| Piece::Block {
-                block,
-                texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
+        let pieces: Option<Vec<Piece>> = batch
+            .map(|&block| {
+                // A replaced redraw leaves the cores to the next one at once.
+                let picture = photocraft_compose::render_until(doc, blocks[block], Some(prefix), stop)?;
+                Some(Piece::Block { block, texels: crate::gpu_canvas::display_texels(format, display, &picture) })
             })
             .collect();
+        let Some(pieces) = pieces else { return };
         for p in pieces {
             if stop.load(Ordering::Relaxed) || tx.send(p).is_err() {
                 return;
