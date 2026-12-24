@@ -17,6 +17,13 @@ pub struct AlsoSelectedPaths {
     names: Vec<String>,
 }
 
+impl AlsoSelectedPaths {
+    /// Whether the path they were selected with is still the target.
+    fn holds(&self, app: &PhotocraftApp) -> bool {
+        app.ui.selected_path.as_ref() == Some(&self.target.0) && app.ui.selected_path_saved == self.target.1
+    }
+}
+
 /// The name of a saved path or the work path in the engine's `"paths"` lists, where "layer" is always a saved path.
 fn listed_name(app: &PhotocraftApp, key: &PathRef) -> Option<String> {
     match key {
@@ -37,8 +44,7 @@ fn listed_path<'a>(app: &'a PhotocraftApp, name: &str) -> Option<(PathRef, &'a P
 
 /// The paths selected with the target path that are still in the document; none when the target changed since.
 pub(crate) fn also_selected(app: &PhotocraftApp) -> impl Iterator<Item = (PathRef, &Path)> {
-    let holds = |also: &&AlsoSelectedPaths| app.ui.selected_path.as_deref() == Some(also.target.0.as_str()) && app.ui.selected_path_saved == also.target.1;
-    let names = app.ui.also_selected_paths.as_ref().filter(holds).map_or(&[][..], |also| &also.names);
+    let names = app.ui.also_selected_paths.as_ref().filter(|also| also.holds(app)).map_or(&[][..], |also| &also.names);
     names.iter().filter_map(|name| listed_path(app, name))
 }
 
@@ -82,7 +88,7 @@ pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef]) {
 /// Forgets the other selected paths once their target is no longer selected, so selecting it again later does not bring
 /// them back.
 pub(crate) fn forget_stale(app: &mut PhotocraftApp) {
-    if app.ui.also_selected_paths.as_ref().is_some_and(|also| app.ui.selected_path.as_ref() != Some(&also.target.0)) {
+    if app.ui.also_selected_paths.as_ref().is_some_and(|also| !also.holds(app)) {
         app.ui.also_selected_paths = None;
     }
 }
