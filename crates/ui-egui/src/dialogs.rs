@@ -49,6 +49,9 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
         .collect();
     crate::notices::io_warnings(app, tl!("Batch"), &lost);
     if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        // The notice stays; a stop the user asked for isn't an error.
+        app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);
+        app.ui.status_error = false;
         return;
     }
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {

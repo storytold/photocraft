@@ -1010,6 +1010,11 @@ fn batch_writes_the_actions_pdf_x() {
     // The spot ink has no plate there, and the window says so.
     crate::dialogs::batch_result(&mut app, &result);
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish"))));
+    // Stopped after that file, the run reads as canceled, not as failed.
+    let mut stopped = result;
+    stopped["cancelled"] = json!(true);
+    crate::dialogs::batch_result(&mut app, &stopped);
+    assert!(app.ui.status.contains("Canceled") && !app.ui.status_error, "{}", app.ui.status);
 }
 
 /// A fresh form leaves the documented `same` default when an action has multiple save points.

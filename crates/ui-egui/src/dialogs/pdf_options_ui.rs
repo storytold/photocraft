@@ -482,7 +482,16 @@ fn general(ui: &mut Ui, work: &Work) {
         );
     });
     group(ui, "contents", tl!("Contents"), |ui| {
-        note(ui, tl!("The image is saved flattened, without layers, type or transparency. Keep the document as .pcraft or .psd to edit it later."));
+        note(
+            ui,
+            if work.standard.is_some() {
+                tl!("The image is saved flattened, without layers, type or transparency. Keep the document as .pcraft or .psd to edit it later.")
+            } else {
+                tl!(
+                    "Layers aren't kept. Simple type and shapes on top can stay vector; the rest is flattened. Keep the document as .pcraft or .psd to edit it later."
+                )
+            },
+        );
     });
 }
 

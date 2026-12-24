@@ -1544,7 +1544,8 @@ fn batch_open_source_edits_each_live_document_and_restores_the_active_one() {
 /// say which it left out.
 #[test]
 fn exports_of_several_files_name_the_spot_channels_a_pdf_x_leaves_out() {
-    let dir = tmp("exports-name-lost-spots");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
     let mut s = crate::session();
     s.execute("file.new", json!({"name": "Card", "width": 8, "height": 6})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
@@ -5437,6 +5438,9 @@ fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
     let mut s = session(72, 36, 8);
     let x4 = join(&dir, "x4.pdf");
     s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfConvert": false})).unwrap();
+    let own = json!({"path": join(&dir, "own.pdf"), "pdfStandard": "x4-2008", "pdfOutputProfile": "document"});
+    let e = s.execute("file.saveACopy", own).unwrap_err().to_string();
+    assert!(e.contains("needs a CMYK document"), "an RGB document has no printer profile of its own: {e}");
     let pdf = std::fs::read(&x4).unwrap();
     let has = |pdf: &[u8], n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
     assert!(pdf.starts_with(b"%PDF-1.6"));

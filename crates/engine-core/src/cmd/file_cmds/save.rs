@@ -278,8 +278,8 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 
 /// The PDF a save's params ask for, before its profile is resolved: `"pdfStandard"` (`"none"`,
 /// or a [`photocraft_io::PdfXStandard`] id: `"x1a2001"`, `"x3-2002"`, `"x4-2008"`),
-/// `"pdfOutputProfile"` (a built-in id, `working-cmyk`, `document` or an `.icc`/`.icm` path;
-/// unset, a CMYK document's own profile, or the built-in default when it is untagged, else the
+/// `"pdfOutputProfile"` (a built-in id, `working-cmyk`, `document`, which only a CMYK document
+/// can answer, or an `.icc`/`.icm` path; unset, a CMYK document's own profile, or the built-in default when it is untagged, else the
 /// working CMYK), `"pdfBleedMm"` (0–50, the bleed already inside the document) and
 /// `"pdfConvert"` (PDF/X-3 and PDF/X-4: `true` converts the colour to the output profile,
 /// `false` keeps it in the document's profile; unset, `true`). Shared by every save that takes
@@ -391,6 +391,8 @@ pub struct PdfRequest {
     standard: photocraft_io::PdfXStandard,
     /// `None`: the document's own CMYK profile, else the working CMYK.
     output: Option<Arc<craft_cms::Profile>>,
+    /// The document's own profile was asked for by name, so the working CMYK can't stand in.
+    own: bool,
     cmyk: WorkingSpace,
     /// What an untagged RGB document's colour is read in, as the session shows it.
     rgb: WorkingSpace,
@@ -494,6 +496,7 @@ impl PdfRequest {
         Ok(Some(PdfRequest {
             standard,
             output,
+            own: params.profile.as_deref() == Some("document"),
             cmyk: working(ColorMode::Cmyk),
             rgb: working(ColorMode::Rgb),
             intent: color.settings.intent(),
@@ -520,6 +523,12 @@ impl PdfRequest {
         let dest = match &self.output {
             Some(p) => p.clone(),
             None if doc.mode == ColorMode::Cmyk => crate::color_cmds::document_profile(doc),
+            None if self.own => {
+                return Err(EngineError::BadParams {
+                    cmd: "pdfOutputProfile".into(),
+                    msg: format!("\"document\" needs a CMYK document, and this one is {:?}; name the printer's profile", doc.mode),
+                });
+            }
             None => self.cmyk.profile()?,
         };
         let convert = self.convert || !self.standard.keeps_icc_colour();
