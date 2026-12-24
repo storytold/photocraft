@@ -174,6 +174,14 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
+        // floating selection: dropping it would change pixels and the selection and add a Move step.
+        if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(reason) = self.active().and_then(|st| crate::file_cmds::place_refusal(&st.doc))
+        {
+            return Err(EngineError::Other(reason.into()));
+        }
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
