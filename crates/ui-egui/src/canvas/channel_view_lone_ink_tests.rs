@@ -144,6 +144,24 @@ fn deleting_down_to_one_ink_in_quick_mask_keeps_its_colour() {
     assert_eq!(halves(&app).0, Color32::TRANSPARENT, "after redo");
 }
 
+/// Redoing a delete that left one ink keeps the eye the user chose for that ink after the undo,
+/// when the delete itself did not switch it on.
+#[test]
+fn redoing_the_delete_keeps_an_eye_chosen_after_the_undo() {
+    let doc = Document::clone(&three_inks().session.active().unwrap().doc);
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.session.open_document(doc, None);
+    quick_mask(&mut app, true);
+    eye(&mut app, json!(0), true);
+    for _ in 0..2 {
+        app.run("channel.delete", json!({"channel": 1})).unwrap();
+    }
+    app.run("edit.undo", json!({})).unwrap();
+    eye(&mut app, json!(0), false);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(halves(&app).0, Color32::WHITE, "the hidden ink stays hidden: the mask alone");
+}
+
 /// Two inks print in colour, one is gray, and undoing the deletes brings the colour print back.
 #[test]
 fn several_inks_keep_the_colour_print() {

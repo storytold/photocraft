@@ -231,13 +231,15 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.remove(i);
         Ok(())
     })?;
+    let mut show_ink = false;
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
         let doc = st.doc.clone();
-        st.channel_view.remove_alpha(i, &doc);
+        st.channel_view.remove_alpha(i);
+        show_ink = st.channel_view.show_lone_ink(&doc);
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha { i, show_ink });
     Ok(Value::Null)
 }
 

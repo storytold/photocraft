@@ -103,9 +103,9 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
-    /// Delete Channel removed alpha channel `i`, leaving `doc`: drop its eye and shift the later
-    /// indices. A deleted target leaves the composite with every colour channel shown.
-    pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
+    /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
+    /// deleted target leaves the composite with every colour channel shown.
+    pub(crate) fn remove_alpha(&mut self, i: usize) {
         if i < self.alpha_visible.len() {
             self.alpha_visible.remove(i);
         }
@@ -122,11 +122,16 @@ impl ChannelView {
             Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
             t => t,
         };
-        // The ink that is left is the picture now, so its eye comes on (#28410): the canvas
-        // could not tell it from an ink hidden in Quick Mask otherwise.
-        if is_lone_ink(doc) {
+    }
+    /// Delete Channel left `doc` with one ink: that ink is the picture now, so its eye comes on
+    /// (#28410); the canvas could not tell it from an ink hidden in Quick Mask otherwise. Returns
+    /// whether it switched the eye on, i.e. the ink's eye was off.
+    pub(crate) fn show_lone_ink(&mut self, doc: &Document) -> bool {
+        let switch = is_lone_ink(doc) && !self.alpha_shown(0);
+        if switch {
             self.set_alpha_visible(0, true);
         }
+        switch
     }
     /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
     /// with it.
@@ -296,8 +301,10 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
 /// then, so a target or eye set after the undo stays (#20748).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub(crate) enum RedoView {
-    /// Delete Channel: [`ChannelView::remove_alpha`].
-    DeleteAlpha(usize),
+    /// Delete Channel: [`ChannelView::remove_alpha`]. `show_ink` is set when the delete switched
+    /// on the eye of the ink it left ([`ChannelView::show_lone_ink`]); a redo switches it on again
+    /// only then, so an eye the user chose after the undo stays.
+    DeleteAlpha { i: usize, show_ink: bool },
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
@@ -315,7 +322,12 @@ pub(crate) enum RedoView {
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
         match *self {
-            Self::DeleteAlpha(i) => v.remove_alpha(i, doc),
+            Self::DeleteAlpha { i, show_ink } => {
+                v.remove_alpha(i);
+                if show_ink {
+                    v.show_lone_ink(doc);
+                }
+            }
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
