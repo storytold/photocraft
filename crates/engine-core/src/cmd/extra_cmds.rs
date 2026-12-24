@@ -1608,13 +1608,13 @@ mod tests;
 mod layer_from_background_history_tests;
 
 #[cfg(test)]
+#[path = "copy_paste_style_history_tests.rs"]
+mod copy_paste_style_history_tests;
+
+#[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
-
-#[cfg(test)]
-#[path = "copy_paste_style_history_tests.rs"]
-mod copy_paste_style_history_tests;
