@@ -1,0 +1,183 @@
+//! #27589: Rename Style in the Character Styles panel menu edits the name of the selected style in its row.
+
+use std::sync::Arc;
+
+use craft::settings::testing::MemoryFiles;
+use egui::accesskit::Role;
+use egui::{Event, Key};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+const RENAME: &str = "Rename Style";
+
+/// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
+/// of its own, and the style "Quiet" next to it.
+fn harness(panel: &str, document: bool) -> AppHarness {
+    let files = Arc::new(MemoryFiles::new());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
+    if document {
+        app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        let layer = app.run("type.create", json!({"text": "Hello World", "x": 20, "y": 120, "size": 12})).unwrap()["layer"].clone();
+        let kind = panel.trim_end_matches('s');
+        let new = |app: &mut PhotocraftApp, name: &str, size: u32| {
+            app.run(&format!("type.{kind}.new"), json!({"name": name, "attrs": {"size": size}, "fromSelection": false})).unwrap()["id"].clone()
+        };
+        let loud = new(&mut app, "Loud", 40);
+        new(&mut app, "Quiet", 8);
+        app.run(&format!("type.{kind}.apply"), json!({"id": loud})).unwrap();
+        app.run("type.setStyle", json!({"layer": layer, "size": 30})).unwrap();
+    }
+    // Without a document the Home screen would hide the panel.
+    app.session.prefs.edit(|prefs| prefs.general.auto_show_home_screen = false);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.panel.float", json!({"panel": panel})).unwrap();
+    // It lies under the panel and would take a click meant for a row.
+    app.ui.panels.context_task_bar = false;
+    let mut h = app_harness(app);
+    h.run_steps(8);
+    h
+}
+
+/// The styles panel the harness opened.
+fn panel(h: &AppHarness) -> Node<'_> {
+    h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
+}
+
+/// Clicks the row `name` `times` times, too late to go on with an earlier double click.
+fn click_row(h: &mut AppHarness, name: &str, times: usize) {
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.step();
+    h.input_mut().time = None;
+    for _ in 0..times {
+        panel(h).get_by_role_and_label(Role::ListItem, name).click();
+        h.step();
+    }
+    h.run_steps(6);
+}
+
+fn open_menu(h: &mut AppHarness) {
+    panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
+    h.run_steps(12);
+}
+
+/// Whether the panel menu offers Rename Style.
+fn offered(h: &mut AppHarness) -> bool {
+    open_menu(h);
+    let enabled = !h.get_by_role_and_label(Role::MenuItem, RENAME).accesskit_node().is_disabled();
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    enabled
+}
+
+/// Picks Rename Style in the panel menu.
+fn rename(h: &mut AppHarness) {
+    open_menu(h);
+    h.get_by_role_and_label(Role::MenuItem, RENAME).click();
+    h.run_steps(12);
+}
+
+/// The name field open in a row: its accessible name and its text. Style Options below the list has a "Style name" field.
+fn field(h: &AppHarness) -> Option<(String, String)> {
+    panel(h).query_all_by_role(Role::TextInput).map(|field| field.accesskit_node()).find_map(|node| {
+        let label = node.label().unwrap_or_default();
+        if node.is_hidden() || label == "Style name" {
+            return None;
+        }
+        assert!(node.is_focused(), "the field has the keyboard focus");
+        Some((label, node.value().unwrap_or_default()))
+    })
+}
+
+/// Types `text` over the selection, or erases it when `text` is empty, then presses Enter.
+fn enter(h: &mut AppHarness, text: &str) {
+    if text.is_empty() {
+        h.key_press(Key::Backspace);
+    } else {
+        h.event(Event::Text(text.to_owned()));
+    }
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+}
+
+fn names(h: &AppHarness) -> Vec<String> {
+    h.state().session.active().unwrap().doc.text_styles.character.iter().map(|style| style.name.clone()).collect()
+}
+
+fn history(h: &AppHarness) -> usize {
+    h.state().session.active().unwrap().history.entries().len()
+}
+
+#[test]
+fn rename_style_is_offered_for_a_named_style_alone() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    click_row(&mut h, "Quiet", 1);
+    assert!(offered(&mut h), "a named style");
+    click_row(&mut h, "None", 1);
+    assert!(!offered(&mut h), "None");
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(6);
+    click_row(&mut h, "Quiet", 1);
+    assert!(offered(&mut h), "a named style, with a layer active that is not type");
+    assert!(!offered(&mut harness("characterStyles", false)), "no document");
+}
+
+#[test]
+fn enter_gives_the_style_its_new_name_and_the_list_the_focus_back() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    click_row(&mut h, "Quiet", 1);
+    rename(&mut h);
+    assert_eq!(field(&h), Some(("Quiet".to_owned(), "Quiet".to_owned())));
+    enter(&mut h, "Soft");
+    assert_eq!(names(&h), ["Loud", "Soft"], "typing replaced the whole name");
+    assert_eq!(field(&h), None, "the field closed");
+    assert!(h.state().ui.type_panels.options.is_none(), "Enter in the field opens no Style Options");
+    // Clicking applied the style, whose size the text overrides.
+    panel(&h).get_by_role_and_label(Role::ListItem, "Soft, overridden");
+    let lead = |h: &AppHarness| h.state().ui.type_panels.style_selection[0].lead;
+    let before = lead(&h);
+    h.key_press(Key::ArrowUp);
+    h.run_steps(6);
+    assert!(lead(&h).is_some() && lead(&h) != before, "the list has the focus: an arrow key moves its selection");
+}
+
+#[test]
+fn an_overridden_style_is_renamed_by_its_plain_name_and_an_empty_or_same_name_changes_nothing() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    let before = (names(&h), history(&h));
+    for typed in ["", "Loud"] {
+        rename(&mut h);
+        assert_eq!(field(&h), Some(("Loud".to_owned(), "Loud".to_owned())), "the row reads Loud+");
+        enter(&mut h, typed);
+        assert_eq!(field(&h), None, "Enter closed the field: {typed:?}");
+        assert_eq!((names(&h), history(&h)), before, "{typed:?}");
+    }
+}
+
+#[test]
+fn a_double_click_opens_style_options_and_no_name_field() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    click_row(&mut h, "Quiet", 2);
+    assert!(h.state().ui.type_panels.options.is_some());
+    assert_eq!(field(&h), None);
+}
+
+#[test]
+fn the_paragraph_styles_menu_has_no_rename_style() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("paragraphStyles", true);
+    open_menu(&mut h);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete Style").is_some(), "the panel menu is open");
+    assert!(h.query_by_role_and_label(Role::MenuItem, RENAME).is_none());
+}
