@@ -639,7 +639,15 @@ pub(crate) fn again_with_background(doc: &Document, targets: &[LayerId]) -> Opti
 pub(crate) fn whole_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
     let mut doc = doc.clone();
     doc.selection = None;
-    transform_bounds_of(&doc, ids)
+    ids.iter().filter_map(|id| opaque_area(&doc, *id)).fold(transform_bounds_of(&doc, ids), |a, b| a.union(&b))
+}
+
+/// What the Background `id` shows when its surface has no alpha: the whole canvas and what lies past it. Its
+/// content bounds leave out black there, the surface's default pixel. `None` for any other layer, and for a
+/// Background with transparency to tell the two apart.
+fn opaque_area(doc: &Document, id: LayerId) -> Option<Rect> {
+    let surf = doc.layer(id).filter(|_| doc.is_background(id))?.surface()?;
+    (!surf.default_is_clear()).then(|| doc.bounds().union(&surf.content_bounds()))
 }
 
 /// Whether any of `ids`, or any layer inside a group among them (nested groups included), is a
@@ -912,11 +920,13 @@ struct LayerInterpolation {
     /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
     /// fading (Convert to Layers).
     canvas: Option<Rect>,
+    /// What a Background without alpha shows whole ([`opaque_area`]).
+    opaque: Option<Rect>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, opaque: None }
     }
 
     /// The `requested` method, or `default` when the request names none.
@@ -924,7 +934,7 @@ impl LayerInterpolation {
         let other = requested.unwrap_or(default);
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
         // A smart object draws every bicubic alike, and keeps its own method when none is named.
-        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None }
+        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None, opaque: None }
     }
 }
 
@@ -1063,7 +1073,8 @@ fn apply_transform(
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
     let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-    let src = surf.content_bounds();
+    let content = surf.content_bounds();
+    let src = interp.opaque.filter(|_| !surf.default_is_clear()).map_or(content, |area| area.union(&content));
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
         None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
@@ -1672,6 +1683,12 @@ fn transform_doc(
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let fill = Vacated::of(doc, id, background);
         check_layer_budget(layer_sel(l).map(|sel| Lift { sel, fill }), l, h, redraw)?;
+        if fill.is_none()
+            && !h.is_identity()
+            && let (Some(area), Some(surf)) = (opaque_area(doc, id), l.surface())
+        {
+            check_budget(area, h, &format!("layer \"{}\"", l.name), surf.format())?;
+        }
     }
     let mut taken = Vec::new();
     for &id in ids {
@@ -1679,6 +1696,7 @@ fn transform_doc(
         // The whole Background becomes a normal layer before it transforms; a selected part of it moves
         // over the background colour and leaves it the Background.
         let fill = Vacated::of(doc, id, background);
+        let opaque = if fill.is_none() { opaque_area(doc, id) } else { None };
         if fill.is_none() {
             crate::extra_cmds::background_to_layer(doc, id);
         }
@@ -1687,7 +1705,7 @@ fn transform_doc(
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
-        apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, sampling, ctl)?;
+        apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.

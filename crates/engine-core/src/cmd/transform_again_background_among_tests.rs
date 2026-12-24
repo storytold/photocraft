@@ -1,8 +1,10 @@
 //! #28318: Transform Again with the Background among the selected layers, or linked to one, turns it
 //! into a normal layer and transforms them all.
 
+use photocraft_color::PixelFormat;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -89,6 +91,37 @@ fn again_takes_a_selected_or_linked_background_along() {
                 }
                 again_halves_both(&mut s, bg, a, &format!("{last}, linked {linked}, marquee {marquee:?}"));
             }
+        }
+    }
+}
+
+/// Black is the default pixel of a surface without alpha, so it is no "content" there, but it shows and is
+/// scaled with the rest.
+#[test]
+fn the_black_of_a_background_without_alpha_stays_opaque() {
+    for last in [box_scale(), matrix_scale()] {
+        for white in [Rect::EMPTY, Rect::new(300, 200, 700, 500)] {
+            let (mut s, bg, _) = scaled_by(last.clone());
+            s.edit("no alpha", |doc, _| {
+                let surf = doc.layer_mut(bg).unwrap().surface_mut().unwrap();
+                let fmt = surf.format();
+                *surf = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, false));
+                surf.fill_rect(white, &[1.0; 3]);
+                Ok(())
+            })
+            .unwrap();
+            select_both(&mut s, bg);
+            s.execute(AGAIN, json!({})).unwrap();
+            let surf = s.active().unwrap().doc.layer(bg).unwrap().surface().unwrap();
+            let case = format!("{last}, white {white:?}");
+            for (x, y) in [(100, 100), (599, 100), (100, 449), (599, 449)] {
+                assert_eq!(surf.rgba(x, y), [0.0, 0.0, 0.0, 1.0], "{case}: {x},{y}");
+            }
+            for (x, y) in [(99, 100), (600, 100), (100, 450)] {
+                assert_eq!(surf.rgba(x, y)[3], 0.0, "{case}: {x},{y} is past the scaled canvas");
+            }
+            let middle = if white.is_empty() { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] };
+            assert_eq!(surf.rgba(350, 275), middle, "{case}");
         }
     }
 }
