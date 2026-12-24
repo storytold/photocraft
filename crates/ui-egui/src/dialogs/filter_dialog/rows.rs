@@ -578,7 +578,7 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 /// canvas droppers; the Result swatch shows the colour after the shift.
 ///
 /// The rows stand as in the reference application (#26058): the droppers, Localized Color Clusters under them and
-/// the Color swatch to their right; Fuzziness and Range; Hue, Saturation and Lightness with the Result swatch to
+/// the Color swatch to their right; Fuzziness; Hue, Saturation and Lightness with the Result swatch to
 /// their right. The buttons and Preview stand in a column beside the rows (`filter_dialog::layout_of`).
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
@@ -589,10 +589,9 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *p = p.clone().not_remembered();
         }
     }
-    // Range only applies with Localized Color Clusters on, as in Photoshop.
-    if let Some(range) = row(params, "range") {
-        *range = range.clone().enabled_when("localized", true);
-    }
+    // The reference application has no Range control: Localized Color Clusters changes how colours match, not where
+    // (#26049). The command still accepts `range` from old recordings and ignores it.
+    params.retain(|p| p.key != "range");
     // The Color swatch moves after Localized Color Clusters and stands beside it.
     if let Some(at) = params.iter().position(|p| p.key == "color") {
         let color = params.remove(at).beside_previous();
@@ -730,8 +729,8 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
     let effective = tool.with_mods(mods);
-    // Where it was picked: Localized Color Clusters match the colour near this point (#4457); added and
-    // subtracted samples go to `points` / `subtractPoints` in click order.
+    // Where it was picked: added and subtracted samples go to `points` / `subtractPoints` in click order. Localized
+    // Color Clusters matches by colour only, wherever the colour is (#26049).
     samples.pick(at, size, tool, mods);
     // Plain Eyedropper and the first Add to Sample show the clicked colour; further Add to Sample clicks
     // show the centre of the Lab bounding box spanning all added samples (#26056). Subtract keeps the
