@@ -295,8 +295,8 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree. A Color Replacement stroke
-/// carries the pen's tilt, and that a mouse has no pen data (Brush Pose fills it in), which its
-/// preview and its command both read (#16714).
+/// carries the pen's tilt, or with Use Tablet Pressure off that it has no pen data (Brush Pose fills
+/// it in), which its preview and its command both read (#16714).
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
     if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
