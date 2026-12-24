@@ -45,17 +45,19 @@ fn check_gif_budget(w: u64, h: u64, frames: u64) -> std::result::Result<(), Stri
     Ok(())
 }
 
-/// Set every video layer's displayed content to its frame at the playhead.
+/// Set every video layer's displayed content to its frame at the playhead: nothing before its clip starts, and its last
+/// frame after the end.
 pub fn sync(doc: &mut Document) {
-    let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
-    sync_layers(&mut doc.layers, cur);
+    let timeline = doc.timeline.clone();
+    sync_layers(&mut doc.layers, timeline.as_ref());
 }
 
-fn sync_layers(layers: &mut [Layer], cur: usize) {
+fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
             let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
-            visible.get(cur.min(visible.len().saturating_sub(1))).cloned()
+            let last = visible.last()?;
+            Some(v.frame_at(timeline).map_or_else(|| blank_of(last.format()), |at| visible.get(at).unwrap_or(last).clone()))
         });
         if let Some(f) = frame
             && let LayerContent::Raster(s) = &mut l.content
@@ -63,22 +65,25 @@ fn sync_layers(layers: &mut [Layer], cur: usize) {
             *s = f;
         }
         if let Some(ch) = l.children_mut() {
-            sync_layers(ch, cur);
+            sync_layers(ch, timeline);
         }
     }
 }
 
 /// Keep edits made to every video layer's displayed content (paint, fills, filters) by writing it
-/// back into its frame at the playhead. Call before moving the playhead or re-syncing.
+/// back into its frame at the playhead. Before the clip starts there is none, so such an edit isn't kept. Call before
+/// moving the playhead or re-syncing.
 pub fn store(doc: &mut Document) {
-    let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
-    store_layers(&mut doc.layers, cur);
+    let timeline = doc.timeline.clone();
+    store_layers(&mut doc.layers, timeline.as_ref());
 }
 
-fn store_layers(layers: &mut [Layer], cur: usize) {
+fn store_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     for l in layers.iter_mut() {
-        if let (Some(v), LayerContent::Raster(s)) = (&mut l.video, &l.content) {
-            let at = cur.min(v.frames.len().saturating_sub(1));
+        if let (Some(v), LayerContent::Raster(s)) = (&mut l.video, &l.content)
+            && let Some(at) = v.frame_at(timeline)
+        {
+            let at = at.min(v.frames.len().saturating_sub(1));
             // When showing the original, the layer's displayed surface is a preview,
             // not an edit to write over the altered frame (#3060).
             if (v.show_altered || v.original_frames.is_none())
@@ -88,7 +93,7 @@ fn store_layers(layers: &mut [Layer], cur: usize) {
             }
         }
         if let Some(ch) = l.children_mut() {
-            store_layers(ch, cur);
+            store_layers(ch, timeline);
         }
     }
 }
@@ -123,18 +128,40 @@ fn grow_duration(t: &mut Timeline, frames: usize) {
     t.clamp();
 }
 
-/// Edit the active video layer's [`VideoData`] at the playhead, then re-sync the displayed frame.
-fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<()>) -> Result<Value> {
+/// Grow the timeline so that a clip of `frames` frames from `start` fits. Refused past the timeline's frame limit.
+fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize) -> Result<()> {
+    let end = start.saturating_add(frames);
+    let limit = crate::timeline_cmds::MAX_DURATION;
+    if end > limit.max(t.duration) {
+        return Err(EngineError::Other(format!("the clip would end at frame {end}, and a timeline is limited to {limit} frames")));
+    }
+    grow_duration(t, end);
+    Ok(())
+}
+
+/// Edit the frame the active video layer shows, as [`sync`] picks it. Refused where its clip has not started.
+fn edit_frame(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<()>) -> Result<Value> {
+    edit_video(s, label, |v, at| {
+        let at = at.ok_or_else(|| EngineError::Other("the video layer's clip has not started at the playhead".into()))?;
+        let shown = at.min(v.frames.len().saturating_sub(1));
+        f(v, shown)
+    })
+}
+
+/// Edit the active video layer's [`VideoData`], then re-sync the displayed frame. `f` also gets the frame at the
+/// playhead, `None` before the clip starts.
+fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<()>) -> Result<Value> {
     let count = s.edit(label, |doc, active| {
         store(doc);
-        let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
+        let timeline = doc.timeline.clone();
         let id = active.ok_or(EngineError::NoDocument)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let v = l.video.as_mut().ok_or_else(|| EngineError::BadParams { cmd: label.into(), msg: "the active layer is not a video layer".into() })?;
-        f(v, cur)?;
-        let n = v.frames.len();
+        let at = v.frame_at(timeline.as_ref());
+        f(v, at)?;
+        let (start, n) = (v.start, v.frames.len());
         if let Some(t) = &mut doc.timeline {
-            grow_duration(t, n);
+            make_room_for_clip(t, start, n)?;
         }
         sync(doc);
         Ok(n)
@@ -182,7 +209,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    edit_video(s, "Insert Blank Frame", move |v, cur| {
+    edit_frame(s, "Insert Blank Frame", move |v, cur| {
         check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
         let at = cur.saturating_add(1).min(v.frames.len());
         v.frames.insert(at, blank_of(fmt));
@@ -195,7 +222,7 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    edit_video(s, "Duplicate Frame", |v, cur| {
+    edit_frame(s, "Duplicate Frame", |v, cur| {
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
@@ -210,7 +237,7 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    edit_video(s, "Delete Frame", |v, cur| {
+    edit_frame(s, "Delete Frame", |v, cur| {
         if v.frames.len() > 1 && cur < v.frames.len() {
             v.frames.remove(cur);
             if let Some(original) = &mut v.original_frames
@@ -225,7 +252,7 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    edit_video(s, "Restore Frame", move |v, cur| {
+    edit_frame(s, "Restore Frame", move |v, cur| {
         let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).cloned();
         if let Some(f) = v.frames.get_mut(cur) {
             *f = original.unwrap_or_else(|| blank_of(fmt));
@@ -525,14 +552,16 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
     let n = frames.len();
     let id = s.edit("New Video Layer from File", |doc, active| {
         store(doc);
+        let start = doc.timeline.as_ref().map_or(0, |t| t.current);
         if doc.timeline.is_none() {
             doc.timeline = Some(Timeline::new(n, fps));
         } else if let Some(t) = &mut doc.timeline {
-            grow_duration(t, n);
+            make_room_for_clip(t, start, n)?;
         }
         let name = doc.next_layer_name(std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Video"));
         let mut l = Layer::raster(name, fmt);
         let mut v = VideoData::new(frames, fps);
+        v.start = start;
         v.original_frames = Some(v.frames.clone());
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         // The first frame is the layer's content before it is placed: an active artboard takes
@@ -602,9 +631,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
     let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
-    let mut out = edit_video(s, "Reload Frame", move |v, cur| {
-        // The frame the layer shows at the playhead, as `sync` picks it.
-        let at = cur.min(v.frames.len().saturating_sub(1));
+    let mut out = edit_frame(s, "Reload Frame", move |v, at| {
         if at >= frames.len() {
             return Err(EngineError::BadParams {
                 cmd: "layer.videoLayers.reloadFrame".into(),
@@ -983,3 +1010,7 @@ mod render_video_alpha_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/clip_start_tests.rs"]
+mod clip_start_tests;

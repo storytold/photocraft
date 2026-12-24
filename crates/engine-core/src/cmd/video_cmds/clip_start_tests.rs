@@ -1,0 +1,209 @@
+//! Layer › Video Layers › New Video Layer from File starts the clip at the playhead (#31263).
+
+use photocraft_doc::LayerId;
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use super::*;
+
+const LEVELS: [u8; 3] = [51, 102, 204];
+
+fn session(duration: usize, playhead: usize) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("timeline.create", json!({"duration": duration, "fps": 30})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": playhead})).unwrap();
+    s
+}
+
+/// An animated GIF of three grey frames.
+fn footage(name: &str) -> String {
+    use photocraft_codecs::web::{GifFrame, encode_gif_animated};
+    let path = std::env::temp_dir().join(format!("pc-clip-start-{}-{name}.gif", std::process::id()));
+    let frame = |level: u8| GifFrame { indices: vec![0; 48], palette: vec![[level; 3]], transparent: None, delay_cs: 10 };
+    std::fs::write(&path, encode_gif_animated(8, 6, &LEVELS.map(frame), true).unwrap()).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn add(s: &mut Session, path: &str) -> LayerId {
+    LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].as_u64().unwrap())
+}
+
+fn go_to(s: &mut Session, frame: usize) {
+    s.execute("timeline.setFrame", json!({"frame": frame})).unwrap();
+}
+
+/// The grey the layer shows, or nothing where it is transparent.
+fn level(s: &Session, id: LayerId) -> Option<u8> {
+    let LayerContent::Raster(surface) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a raster") };
+    let pixel = surface.rgba(3, 3);
+    (pixel[3] > 0.0).then(|| (pixel[0] * 255.0).round() as u8)
+}
+
+fn levels(s: &mut Session, id: LayerId, frames: std::ops::Range<usize>) -> Vec<Option<u8>> {
+    frames
+        .map(|frame| {
+            go_to(s, frame);
+            level(s, id)
+        })
+        .collect()
+}
+
+fn clip(s: &mut Session, track: usize) -> Value {
+    s.execute("timeline.info", json!({})).unwrap()["timeline"]["tracks"][track]["clip"].clone()
+}
+
+fn duration(s: &Session) -> usize {
+    s.active().unwrap().doc.timeline.as_ref().unwrap().duration
+}
+
+fn frame_count(s: &Session, id: LayerId) -> usize {
+    s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().len()
+}
+
+#[test]
+fn the_clip_starts_at_the_playhead_and_the_timeline_grows_to_its_end() {
+    let path = footage("start");
+    let mut s = session(5, 4);
+    let id = add(&mut s, &path);
+    assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 4, "length": 3}), 7));
+    assert_eq!(levels(&mut s, id, 2..7), [None, None, Some(51), Some(102), Some(204)]);
+
+    // A second clip, from inside the first one, gets a track of its own.
+    go_to(&mut s, 5);
+    add(&mut s, &path);
+    assert_eq!((clip(&mut s, 0), clip(&mut s, 1)), (json!({"start": 5, "length": 3}), json!({"start": 4, "length": 3})));
+    assert_eq!(duration(&s), 8);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 4, "length": 3}), 7));
+}
+
+#[test]
+fn a_clip_that_fits_leaves_the_timeline_as_long_as_it_was() {
+    let mut s = session(20, 2);
+    let id = add(&mut s, &footage("fits"));
+    assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 2, "length": 3}), 20));
+    // After its end the clip holds its last frame, as before.
+    assert_eq!(levels(&mut s, id, 4..6), [Some(204), Some(204)]);
+}
+
+#[test]
+fn without_a_timeline_the_clip_starts_at_the_first_frame() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    add(&mut s, &footage("no-timeline"));
+    assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 0, "length": 3}), 3));
+
+    let mut s = session(5, 4);
+    let late = add(&mut s, &footage("no-timeline"));
+    go_to(&mut s, 0);
+    assert_eq!(level(&s, late), None);
+    s.execute("timeline.delete", json!({})).unwrap();
+    assert_eq!(level(&s, late), Some(51), "a clip without a timeline shows its first frame");
+}
+
+#[test]
+fn a_clip_past_the_frame_limit_is_refused_and_changes_nothing() {
+    let limit = crate::timeline_cmds::MAX_DURATION;
+    let path = footage("limit");
+    let mut s = session(limit, limit - 2);
+    let states = s.active().unwrap().history.entries().len();
+    let error = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap_err().to_string();
+    assert!(error.contains("limited to 1000000 frames"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!((st.doc.layers.len(), st.history.entries().len(), duration(&s)), (1, states, limit));
+    go_to(&mut s, limit - 3);
+    add(&mut s, &path);
+    assert_eq!(duration(&s), limit);
+}
+
+/// Paint before the start is on no frame: every frame stays, and the paint goes with the next move.
+#[test]
+fn paint_before_the_start_changes_no_frame() {
+    let mut s = session(5, 3);
+    let id = add(&mut s, &footage("paint"));
+    go_to(&mut s, 1);
+    let grey = level(&s, id);
+    s.edit("Paint", |doc, _| {
+        let mut painted = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        painted.fill_rect(Rect::new(0, 0, 8, 6), &[1.0; 4]);
+        doc.layer_mut(id).unwrap().content = LayerContent::Raster(painted);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((grey, level(&s, id)), (None, Some(255)));
+    assert_eq!(levels(&mut s, id, 1..6), [None, None, Some(51), Some(102), Some(204)]);
+}
+
+#[test]
+fn frame_commands_act_on_the_frame_shown() {
+    let mut s = session(5, 3);
+    let id = add(&mut s, &footage("commands"));
+    go_to(&mut s, 4);
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    assert_eq!(levels(&mut s, id, 2..7), [None, Some(51), Some(102), Some(102), Some(204)]);
+    go_to(&mut s, 3);
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    assert_eq!(levels(&mut s, id, 2..7), [None, Some(102), None, Some(102), Some(204)]);
+    go_to(&mut s, 4);
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(level(&s, id), Some(102), "the file's second frame");
+
+    go_to(&mut s, 1);
+    for command in ["insertBlankFrame", "duplicateFrame", "deleteFrame", "restoreFrame", "reloadFrame"] {
+        let error = s.execute(&format!("layer.videoLayers.{command}"), json!({})).unwrap_err().to_string();
+        assert!(error.contains("has not started"), "{command}: {error}");
+    }
+    assert_eq!(frame_count(&s, id), 4);
+}
+
+/// After the clip's end its last frame shows, so the commands act on that one.
+#[test]
+fn past_the_end_frame_commands_act_on_the_last_frame() {
+    let mut s = session(9, 1);
+    let id = add(&mut s, &footage("past-end"));
+    go_to(&mut s, 7);
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    assert_eq!(levels(&mut s, id, 0..5), [None, Some(51), Some(102), Some(102), Some(102)]);
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    assert_eq!((frame_count(&s, id), duration(&s)), (3, 9));
+}
+
+#[test]
+fn render_video_has_the_clip_only_from_its_start() {
+    let mut s = session(4, 2);
+    add(&mut s, &footage("render"));
+    let dir = std::env::temp_dir().join(format!("pc-clip-start-{}-out", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    s.execute("file.export.renderVideo", json!({"dir": dir, "format": "png", "name": "f"})).unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().path()).collect();
+    files.sort();
+    let grey = |path: &std::path::PathBuf| {
+        let doc = photocraft_io::import("frame.png", &std::fs::read(path).unwrap()).unwrap().document;
+        let LayerContent::Raster(surface) = &doc.layers[0].content else { panic!("not a raster") };
+        (surface.rgba(3, 3)[0] * 255.0).round() as u8
+    };
+    assert_eq!(files.iter().map(grey).collect::<Vec<_>>(), [255, 255, 51, 102, 204]);
+}
+
+#[test]
+fn the_start_is_saved_and_older_files_start_at_the_first_frame() {
+    let mut s = session(5, 4);
+    let id = add(&mut s, &footage("save"));
+    let doc = &s.active().unwrap().doc;
+    let saved = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+    assert_eq!(reopened.layer(id).unwrap().video.as_ref().unwrap().start, 4);
+    let older = json!({"frames": [], "source": "Blank", "fps": 30.0});
+    assert_eq!(serde_json::from_value::<photocraft_format::manifest::VideoDataM>(older).unwrap().start, 0);
+}
+
+/// A new blank layer still spans the timeline from its first frame.
+#[test]
+fn a_blank_video_layer_starts_at_the_first_frame() {
+    let mut s = session(5, 4);
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    assert_eq!(clip(&mut s, 0), json!({"start": 0, "length": 5}));
+}
