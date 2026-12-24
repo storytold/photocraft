@@ -131,6 +131,19 @@ fn rename_style_is_offered_for_a_named_style_alone() {
 }
 
 #[test]
+fn rename_style_is_greyed_for_type_that_uses_several_styles() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    let doc = h.state().session.active().unwrap();
+    let (layer, loud) = (doc.active_layer.unwrap().0, doc.doc.text_styles.character[0].id);
+    click_row(&mut h, "Quiet", 1);
+    assert!(offered(&mut h), "one style in use");
+    h.state_mut().run("type.characterStyle.apply", json!({"id": loud, "layer": layer, "range": [0, 5]})).unwrap();
+    h.run_steps(6);
+    assert!(!offered(&mut h), "Loud and Quiet in use, Quiet clicked before");
+}
+
+#[test]
 fn enter_gives_the_style_its_new_name_and_the_list_the_focus_back() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);

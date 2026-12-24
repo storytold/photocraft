@@ -50,7 +50,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
-        .renamable(!paragraph)
+        // Type that uses several styles has no current one, and the row clicked before is not its style.
+        .renamable(!paragraph && (!has_target || cur_id.is_some()))
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
