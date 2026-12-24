@@ -148,7 +148,7 @@ fn the_show_row_has_a_fifth_toggle_after_screen_mode_on_by_default() {
 }
 
 #[test]
-fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_back_below_screen_mode() {
+fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_back_after_screen_mode() {
     for columns in [1, 2] {
         let mut app = app();
         let id = open(&mut app);
@@ -165,7 +165,9 @@ fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_ba
         h.run_steps(4);
         let add = add_button(&h).unwrap_or_else(|| panic!("{columns} columns: the button is back"));
         let screen = screen_mode(&h);
-        assert!(add.center().y > screen.center().y, "{columns} columns: below Screen Mode: {add:?} against {screen:?}");
+        // Below it in one column, beside it in two (#32153).
+        let after = if columns == 1 { add.min.y >= screen.max.y } else { add.min.x >= screen.max.x };
+        assert!(after, "{columns} columns: after Screen Mode: {add:?} against {screen:?}");
     }
 }
 
