@@ -1632,7 +1632,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
     }
     assert_eq!(doc_names(&app), ["existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd"]);
-    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f2.psd"), "the one that just opened is active");
+    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f3.psd"), "the last of the set is active, though f2 opened after it");
     assert_eq!(app.ui.views.len(), 5, "views follow their documents");
     assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
     // A tab with a slot (dropped on the tabs) keeps it; one from a forgotten set goes to the end.
@@ -2165,9 +2165,9 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 }
 
 /// File > Open as Smart Object... runs each file as a tracked background job like File > Open
-/// does: a tab per file, the documents landing in name order, untitled, failures reported.
+/// does: a tab per file, the documents landing in the order picked (#28779), untitled, failures reported.
 #[test]
-fn open_as_smart_object_opens_in_the_background_in_name_order() {
+fn open_as_smart_object_opens_in_the_background_in_the_order_picked() {
     let ctx = egui::Context::default();
     let (dir, paths) = files("open-as-so-bg", &["two.png", "one.png", "bad.png"], &png_bytes(8, 6));
     std::fs::write(&paths[2], b"not an image").unwrap();
@@ -2180,7 +2180,7 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     assert!(app.session.documents().is_empty(), "nothing is on the UI thread's critical path");
 
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
-    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
+    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["two-1", "one-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
     assert_eq!(
         open_error_messages(&app),
