@@ -77,8 +77,8 @@ fn source_extension(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Recover the bounded original PSD source-pixel frame for the conversion viewport.
-fn source_size(sm: &SmartObject) -> Option<(f64, f64)> {
-    source_size_with(sm, preview_frame)
+fn source_size(doc: &Document, sm: &SmartObject) -> Option<(f64, f64)> {
+    source_size_with(doc, sm, preview_frame)
 }
 
 #[cfg(test)]
@@ -100,11 +100,15 @@ fn preview_frame_hash(preview: &photocraft_doc::VectorPreview, source_hash: [u8;
     photocraft_io::vector_preview::frame_metadata(preview, source_hash)
 }
 
-/// Prefer the embedded source's preview frame via `frame`, else the PSD placed descriptor's
+/// Prefer the preview frame of the source the document embeds (in the object, or in the PSD's linked
+/// file blocks, as an import keeps it) via `frame`, else the PSD placed descriptor's
 /// stored size, rejected when non-finite or over 16384 px per side or [`MAX_PIXELS`].
-fn source_size_with(sm: &SmartObject, frame: impl FnOnce(&photocraft_doc::VectorPreview, &[u8]) -> Option<(f64, f64)>) -> Option<(f64, f64)> {
-    if let SmartSource::Embedded { bytes, .. } = &sm.source
-        && let Some(preview) = sm.vector_preview.as_ref()
+fn source_size_with(doc: &Document, sm: &SmartObject, frame: impl FnOnce(&photocraft_doc::VectorPreview, &[u8]) -> Option<(f64, f64)>) -> Option<(f64, f64)> {
+    if let Some(preview) = sm.vector_preview.as_ref()
+        && let Some(bytes) = match &sm.source {
+            SmartSource::Embedded { bytes, .. } => Some(bytes.as_slice()),
+            SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(&doc.metadata, path).map(|(_, bytes)| bytes),
+        }
         && let Some(frame) = frame(preview, bytes)
     {
         return Some(frame);
@@ -163,7 +167,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     if extension != "svg" && name.to_ascii_lowercase().ends_with(".ai") {
         extension = "ai";
     }
-    let frame = source_size(sm);
+    let frame = source_size(doc, sm);
     if extension != "svg" && sm.psd_raw.is_some() && frame.is_none() {
         return Err(bad(EXPORT, "the embedded vector has no supported PSD source-pixel frame"));
     }
@@ -328,6 +332,8 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
     let (imported, _) = import(&name, svg.as_bytes(), 4 * MAX_PIXELS).map_err(|error| bad(UPDATE, format!("can't import edited SVG contents: {error}")))?;
     let size = imported.document.size;
     let mut warnings = imported.warnings;
+    // The frame of each instance a native save keeps, which is the size of the new preview.
+    let mut kept_frames = Vec::new();
     if native {
         // Shared instances normally borrow one immutable source and preview allocation. The
         // check is pure in those bytes and the claimed hash, so run it once per identity while
@@ -337,7 +343,7 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         let mut remaining_xml = frame_xml_bytes;
         let mut exhausted = false;
         for instance in &ids {
-            let frame = source_size_with(smart(doc, *instance)?, |preview, bytes| {
+            let frame = source_size_with(doc, smart(doc, *instance)?, |preview, bytes| {
                 let key = (bytes.as_ptr() as usize, bytes.len(), preview.svg.as_ptr() as usize, preview.svg.len(), preview.source_hash);
                 *frames.entry(key).or_insert_with(|| {
                     let Some(remaining) = remaining_xml.checked_sub(preview.svg.len()) else {
@@ -358,6 +364,7 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
             {
                 return Err(bad(UPDATE_VECTOR, "the saved preview must keep the original source-pixel frame"));
             }
+            kept_frames.push(frame);
         }
     }
     if size.area() > MAX_PIXELS {
@@ -371,8 +378,14 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         native.then(|| photocraft_doc::VectorPreview { source_hash: *blake3::hash(&replacement_bytes).as_bytes(), svg: Arc::new(svg.as_bytes().to_vec()) });
     let mut replacements: Vec<Layer> = Vec::with_capacity(ids.len());
     let mut pixels = 0u64;
-    for instance in ids {
+    for (index, instance) in ids.into_iter().enumerate() {
         let mut replacement = doc.layer(instance).cloned().ok_or(EngineError::NoLayer(instance))?;
+        // While it still has the contents its PSD record is about. A native save is drawn from a
+        // preview of the frame checked above, not at the size the source itself decodes to.
+        match kept_frames.get(index) {
+            Some(frame) => crate::smart_cmds::detach_psd_in_frame(&mut replacement, *frame),
+            None => crate::smart_cmds::detach_psd_in_pixels(doc, &mut replacement),
+        }
         let LayerContent::Smart(sm) = &mut replacement.content else { return Err(EngineError::NoLayer(instance)) };
         let bounds = placed_bounds(sm, size)?;
         let extent = if sm.filters_enabled && sm.smart_filters.iter().any(|filter| filter.visible) { bounds.union(&doc.bounds()) } else { bounds };
@@ -412,7 +425,6 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
                 }
             }
         }
-        crate::smart_cmds::detach_psd(replacement);
     }
     drop(sources);
     s.edit(if native { "Update Vector Contents" } else { "Update SVG Contents" }, |doc, _| {
