@@ -429,6 +429,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // editable type is among them.
     if transform {
         let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        // A box over the layer leaves a linked Background out, but the layer doesn't warp (#28320). An open box says
+        // itself whether it warps (`transform_tool::is_enabled`): one over the selection outline still does.
+        if id == "edit.transform.warp" && app.ui.transform.is_none() && photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
+            return true;
+        }
         // Judged on the layers the box moves, linked ones included (#11217): one linked layer
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
@@ -823,6 +828,10 @@ mod tests {
         assert!(on(&app, "select.loadSelection"), "Quick Mask keeps today's state");
     }
 }
+
+#[cfg(test)]
+#[path = "warp_linked_background_tests.rs"]
+mod warp_linked_background_tests;
 
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
