@@ -1724,6 +1724,11 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
     m
 }
 
+mod color_set;
+#[cfg(test)]
+mod color_set_tests;
+pub use color_set::ColorSink;
+
 /// Matches candidate colors against a set of selected colors within an $L_\\infty$
 /// tolerance per channel.
 ///
@@ -1751,13 +1756,24 @@ enum ColorNode {
     Branch { min: [f32; 4], max: [f32; 4], left: usize, right: usize },
 }
 
+/// Runs `a` and `b`, side by side when `parallel` (one after the other on the web).
+fn join(parallel: bool, a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if parallel {
+        rayon::join(a, b);
+        return;
+    }
+    let _ = parallel;
+    a();
+    b();
+}
+
 impl ColorBvh {
     fn build(mut points: Vec<[f32; 4]>) -> Result<Self, &'static str> {
         let capacity = Self::node_count(points.len());
         let mut nodes = Self::reserve_nodes(capacity)?;
-        if !points.is_empty() {
-            Self::build_nodes(&mut points, 0, &mut nodes);
-        }
+        nodes.resize(capacity, ColorNode::Leaf { start: 0, end: 0 });
+        Self::build_nodes(&mut points, 0, &mut nodes, 0);
         Ok(Self { points, nodes })
     }
 
@@ -1777,12 +1793,14 @@ impl ColorBvh {
         Ok(nodes)
     }
 
-    // Reserve the exact node count before recursion so pushes cannot allocate.
-    fn build_nodes(points: &mut [[f32; 4]], start: usize, nodes: &mut Vec<ColorNode>) -> usize {
+    // Fills `nodes` (exactly `node_count(points.len())` of them, the first at index `base` of the
+    // tree) with the subtree of `points`: the left half's nodes, the right half's, then its root.
+    // The halves share nothing, so large ones are built side by side.
+    fn build_nodes(points: &mut [[f32; 4]], start: usize, nodes: &mut [ColorNode], base: usize) {
+        let Some((root, below)) = nodes.split_last_mut() else { return };
         if points.len() <= 16 {
-            let index = nodes.len();
-            nodes.push(ColorNode::Leaf { start, end: start + points.len() });
-            return index;
+            *root = ColorNode::Leaf { start, end: start + points.len() };
+            return;
         }
         let (mut min, mut max) = ([f32::MAX; 4], [f32::MIN; 4]);
         for p in points.iter() {
@@ -1799,12 +1817,12 @@ impl ColorBvh {
         }
         let mid = points.len() / 2;
         points.select_nth_unstable_by(mid, |a, b| a[axis].total_cmp(&b[axis]));
+        let split = Self::node_count(mid);
+        *root = ColorNode::Branch { min, max, left: base + split - 1, right: base + below.len() - 1 };
+        let large = points.len() >= 1 << 14;
         let (left_points, right_points) = points.split_at_mut(mid);
-        let left = Self::build_nodes(left_points, start, nodes);
-        let right = Self::build_nodes(right_points, start + mid, nodes);
-        let index = nodes.len();
-        nodes.push(ColorNode::Branch { min, max, left, right });
-        index
+        let (left, right) = below.split_at_mut(split);
+        join(large, || Self::build_nodes(left_points, start, left, base), || Self::build_nodes(right_points, start + mid, right, base + split));
     }
 
     fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32) -> bool {
@@ -1850,42 +1868,35 @@ const COLOR_INDEX_BUDGET: usize = if cfg!(target_pointer_width = "64") { 4 << 30
 
 impl ColorMatcher {
     /// Creates a color matcher from selected RGBA colors and an $L_\\infty$ tolerance in $[0, 1]$.
-    pub fn new(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32) -> Result<Self, &'static str> {
+    pub fn new(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32) -> Result<Self, String> {
         Self::with_budget(selected_colors, tol, COLOR_INDEX_BUDGET)
+    }
+
+    /// [`ColorMatcher::new`] from colors read in `parts` parts on every core: `read(i, sink)` adds
+    /// part `i`'s selected colors to `sink`, or says why it can't. The order of the parts, and of
+    /// the colors in them, does not matter.
+    pub fn from_parts(parts: usize, read: impl Fn(usize, &mut ColorSink) -> Result<(), String> + Sync, tol: f32) -> Result<Self, String> {
+        Self::index(parts, read, tol, COLOR_INDEX_BUDGET)
+    }
+
+    fn with_budget(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32, budget: usize) -> Result<Self, String> {
+        const PART: usize = 1 << 16;
+        let colors: Vec<_> = selected_colors.into_iter().collect();
+        let read = |i: usize, sink: &mut ColorSink| {
+            colors.iter().skip(i * PART).take(PART).for_each(|c| sink.add(*c));
+            Ok(())
+        };
+        Self::index(colors.len().div_ceil(PART), read, tol, budget)
     }
 
     // Bound the index by `budget` bytes, charged at `COLOR_INDEX_BYTES` per distinct colour, and
     // fail without altering the selection.
-    fn with_budget(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32, budget: usize) -> Result<Self, &'static str> {
-        let limit = budget / COLOR_INDEX_BYTES;
-        let mut has_transparent = false;
-        let mut seen = std::collections::HashSet::new();
-        let mut opaque_or_semi = Vec::new();
-        for c in selected_colors {
-            // A transparent color also stays in the tree: a nearly transparent query is compared
-            // by its RGB and alpha like any other.
-            has_transparent |= c[3] == 0.0;
-            let norm = |x: f32| if x == 0.0 { 0.0f32.to_bits() } else { x.to_bits() };
-            let key = [norm(c[0]), norm(c[1]), norm(c[2]), norm(c[3])];
-            if !seen.contains(&key) {
-                if seen.len() >= limit {
-                    return Err("the selection contains too many distinct colors to match; select a smaller area");
-                }
-                seen.try_reserve(1).map_err(|_| "not enough memory to index selection colors")?;
-                opaque_or_semi.try_reserve(1).map_err(|_| "not enough memory to index selection colors")?;
-                seen.insert(key);
-                opaque_or_semi.push(c);
-            }
-        }
-        drop(seen);
-        opaque_or_semi.sort_unstable_by(|a, b| {
-            a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])).then_with(|| a[2].total_cmp(&b[2])).then_with(|| a[3].total_cmp(&b[3]))
-        });
-        opaque_or_semi.dedup_by(|a, b| a == b);
-        // The tree keeps this list; give back the slack its doubling left.
-        opaque_or_semi.shrink_to_fit();
-
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0) })
+    fn index(parts: usize, read: impl Fn(usize, &mut ColorSink) -> Result<(), String> + Sync, tol: f32, budget: usize) -> Result<Self, String> {
+        let points = color_set::distinct(parts, read, budget / COLOR_INDEX_BYTES)?;
+        // A transparent color also stays in the tree: a nearly transparent query is compared
+        // by its RGB and alpha like any other.
+        let has_transparent = points.iter().any(|c| c[3] == 0.0);
+        Ok(Self { has_transparent, tree: ColorBvh::build(points)?, tol: tol.max(0.0) })
     }
 
     /// Returns `true` if no colors (including transparent pixels) were provided.
