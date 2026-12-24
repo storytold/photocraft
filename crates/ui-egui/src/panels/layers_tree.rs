@@ -416,6 +416,24 @@ pub(crate) fn filter_index(doc: &Document, id: &LayerId, row: usize) -> Option<u
     smart_filter_count(doc, id).checked_sub(1)?.checked_sub(row)
 }
 
+/// The blend list in the current language, with its separators: `group` adds Pass Through first, and a `current` mode
+/// the list lacks is added last.
+fn listed_blend_modes(group: bool, current: &str) -> Vec<Entry<String>> {
+    static CACHE: crate::i18n::LangCache<(bool, BlendMode), Vec<Entry<String>>> = crate::i18n::LangCache::new();
+    let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
+    let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
+    CACHE.get_or_build((group, current), || {
+        let modes: Vec<BlendKeyEntry<BlendMode>> = super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
+        blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(mode) => Entry::new(mode.key().to_string(), entry.label().clone()),
+                None => Entry::separator(),
+            })
+            .collect()
+    })
+}
+
 impl LayerTree for PhotoLayers {
     type Id = LayerId;
 
@@ -653,21 +671,23 @@ impl LayerTree for PhotoLayers {
         Some(p)
     }
 
+    /// The active layer's modes: those the document's colour mode and depth can't use stay listed, greyed, by the New
+    /// Layer dialog's rule. The language cache is shared across documents, so only this document's copy is greyed.
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>> {
-        static CACHE: crate::i18n::LangCache<(bool, BlendMode), Vec<Entry<String>>> = crate::i18n::LangCache::new();
-        let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
-        let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
-        CACHE.get_or_build((group, current), || {
-            let modes: Vec<BlendKeyEntry<BlendMode>> =
-                super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
-            blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
-                .into_iter()
-                .map(|entry| match entry.value() {
-                    Some(mode) => Entry::new(mode.key().to_string(), entry.label().clone()),
-                    None => Entry::separator(),
-                })
-                .collect()
-        })
+        let greyed = photocraft_engine::new_layer::greyed_modes(self.doc());
+        listed_blend_modes(group, current)
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(key) if greyed.iter().any(|mode| mode.key() == key) => entry.enabled(false),
+                _ => entry,
+            })
+            .collect()
+    }
+
+    /// Every mode stays live in the Mode filter: a layer keeps a mode its document no longer offers, after a mode change
+    /// or in an opened file.
+    fn filter_blend_modes(&self, current: &str) -> Vec<Entry<String>> {
+        listed_blend_modes(false, current)
     }
 
     fn footer(&self) -> LayersFooterState {
@@ -1782,6 +1802,10 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_blend_list_greyed_tests.rs"]
+mod layers_blend_list_greyed_tests;
 
 #[cfg(test)]
 #[path = "layers_inherited_lock_icon_tests.rs"]

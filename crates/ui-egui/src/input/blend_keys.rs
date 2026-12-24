@@ -259,7 +259,10 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = layer_entries(layer.is_group());
             let current = layer.blend;
-            if let Some(pick) = BlendKeys::new(&entries).current(&current).fired(f) {
+            // The modes the panel's list greys are passed over too (#31444).
+            let greyed = photocraft_engine::new_layer::greyed_modes(&st.doc);
+            let enabled = |mode: &BlendMode| !greyed.contains(mode);
+            if let Some(pick) = BlendKeys::new(&entries).enabled(&enabled).current(&current).fired(f) {
                 set_layers_mode(app, pick.into_key());
             }
         }
@@ -267,7 +270,9 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             // Only one selected layer was measured; several keep today's (nothing).
             let one = app.session.active().is_some_and(|st| st.selected_layers().len() == 1);
             let entries: Vec<_> = modes.iter().map(|m| crate::panels::blend_entry(*m, *m)).collect();
-            if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(&entries).fired(f)
+            let greyed = app.session.active().map_or(&[][..], |st| photocraft_engine::new_layer::greyed_modes(&st.doc));
+            let enabled = |mode: &BlendMode| !greyed.contains(mode);
+            if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(&entries).enabled(&enabled).fired(f)
                 && one
             {
                 set_layers_mode(app, m);
