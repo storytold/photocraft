@@ -95,7 +95,10 @@ pub(super) fn show_part(
     if p.reduced || zoomed || ctx.viewport_id() != egui::ViewportId::ROOT || !ctx.input(|i| i.pointer.any_down()) {
         return None;
     }
-    let k = (1.0 / zoom).floor().clamp(1.0, 64.0) as i32;
+    // A wide pixel (View › Pixel Aspect Ratio Correction) is `aspect` times as wide on screen: reduced by more than its
+    // width in device pixels, the picture would lose horizontal detail.
+    let across = zoom * app.ui.view.display_aspect().max(1.0);
+    let k = (1.0 / across).floor().clamp(1.0, 64.0) as i32;
     let part = reduce(visible.intersect(&bounds), k);
     let area = Rect::new(part.x0 * k, part.y0 * k, part.x1 * k, part.y1 * k).intersect(&bounds);
     if area.is_empty() || (k > 1 && !photocraft_compose::proxy::average_faithful(&p.doc)) {

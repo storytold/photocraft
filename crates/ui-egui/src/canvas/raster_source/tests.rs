@@ -549,6 +549,17 @@ fn a_costly_drag_shows_the_view_reduced_until_the_release() {
                 CompositePrep::in_view(&mut app, &ctx, 0, None, None, shown).unwrap().source(&app).revision()
             };
             assert_ne!(revision(0.5), revision(0.25), "{case}: the same area at another size");
+            let part_size = |app: &mut PhotocraftApp| {
+                let shown = Some((0.5, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app).size()
+            };
+            assert_eq!(part_size(&mut app), PixelSize::new(2000, 1000), "{case}: square pixels at 50 %");
+            // A pixel twice as wide is one device pixel wide at 50 %: nothing to average away.
+            app.ui.view.pixel_aspect = "anamorphic2To1".into();
+            app.ui.view.pixel_aspect_correction = true;
+            assert!(app.ui.view.display_aspect() >= 2.0, "{case}: the ratio is on");
+            assert_eq!(part_size(&mut app), PixelSize::new(4000, 2000), "{case}: wide pixels at 50 %");
+            app.ui.view.pixel_aspect_correction = false;
         }
         testing::release(&mut app, [2200.0, 1000.0], m);
         assert_eq!(look(&mut app), (document, [true, false]), "{case}: after the release");
