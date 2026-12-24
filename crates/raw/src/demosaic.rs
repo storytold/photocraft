@@ -49,6 +49,11 @@ pub enum Demosaic {
 }
 
 impl Demosaic {
+    /// The shared demosaics preserve measured samples lifted above white by white balance.
+    pub(crate) fn uses_shared_sensor(self) -> bool {
+        matches!(self, Self::Bilinear | Self::Ahd)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Demosaic::Bilinear => "bilinear",
