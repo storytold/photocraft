@@ -115,10 +115,13 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    let shown = values::character_values(app);
+    // Properties shows the pending style of the Character Style Options dialog, as the canvas does (#28051).
+    let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
+    let pending = pending.as_deref();
+    let shown = values::character_values_in(app, pending);
     let families = fonts::families();
-    let styles = values::style_names(app, &shown);
-    let face = values::face_axes(app);
+    let styles = values::style_names_in(app, pending, &shown);
+    let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();

@@ -217,8 +217,16 @@ pub(crate) fn colour_applies(app: &PhotocraftApp) -> bool {
 /// Character and paragraph style at the selection, caret, or first run of selected layers.
 /// The paragraph at a collapsed caret is the caret's, as the options bar and Paragraph panel show it.
 pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
+    styles_at_in(&target_doc(app)?.doc, app)
+}
+
+/// [`styles_at`] with the target's layer read from `doc`, the target's document or a preview of it.
+pub(super) fn styles_at_in(
+    doc: &photocraft_doc::Document,
+    app: &PhotocraftApp,
+) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
     let (layer, range) = target(app)?;
-    let t = text_layer(&target_doc(app)?.doc, LayerId(layer))?;
+    let t = text_layer(doc, LayerId(layer))?;
     let at = range.map_or_else(|| app.ui.text_edit.as_ref().map_or(0, |ed| byte_of(&t.text, ed.caret.saturating_sub(1))), |r| byte_of(&t.text, r[0]));
     let para_at = match (range, &app.ui.text_edit) {
         (None, Some(ed)) => byte_of(&t.text, ed.caret),

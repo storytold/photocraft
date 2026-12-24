@@ -1,5 +1,6 @@
 //! The Character Style Options dialog (#28050): the options of one character style on three pages. The dialog edits a
 //! copy of the style; OK runs the whole edit as one `type.characterStyle.set`, Cancel leaves the document as it was.
+//! While Preview is on, the canvas and the Properties panel show the copy (#28051).
 
 use std::borrow::Cow;
 
@@ -9,9 +10,11 @@ use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
+use craft::ui::primitives::Checkbox;
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
 use photocraft_doc::{DocId, TextStyles};
@@ -104,6 +107,8 @@ pub(crate) struct CharacterStyleOptions {
     /// The style as edited so far.
     pending: CharacterStyleDef,
     page: Page,
+    /// Whether the document's window shows the pending style. On at every opening.
+    preview: bool,
     unit: DocUnit,
     /// The font picker's settings of this pass, from [`check`] until [`take`].
     fonts: Option<FontSourceState>,
@@ -181,9 +186,10 @@ impl CharacterStyleOptions {
         edit(&self.styles, &mut self.pending, params)
     }
 
-    /// The parameters that show the pending look on the canvas; `None` while it is the document's own.
+    /// The parameters that show the pending look on the canvas; `None` while it is the document's own or
+    /// Preview is off.
     pub(super) fn shown_params(&self) -> Option<Value> {
-        (self.pending.attrs != self.opening.attrs).then(|| {
+        (self.preview && self.pending.attrs != self.opening.attrs).then(|| {
             let mut params = self.params();
             if let Some(object) = params.as_object_mut() {
                 object.remove("name");
@@ -209,7 +215,7 @@ impl StackDialog for CharacterStyleOptions {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
-        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, .. } = self;
+        let CharacterStyleOptions { styles, opening, pending, page, preview, unit, fonts, pick_color, refusal, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
@@ -223,30 +229,40 @@ impl StackDialog for CharacterStyleOptions {
             .show(ui, |ui, _, pending| {
                 let shown_page = *page;
                 let mut edits = Vec::new();
-                let picked = SectionList::new(tl!("Pages"), &Pages, shown_page).framed().body_label(shown_page.title()).show(
-                    ui,
-                    |row| ListRow::new(row.title()),
-                    |ui| {
-                        let entry = entry(styles, pending);
-                        let (values, char_style) = option_values(&entry, false, shown_page.rows());
-                        let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
-                        let mut editor =
-                            TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
-                        if let Some(fonts) = fonts.as_mut() {
-                            editor = editor.font_picker(fonts.source());
-                        }
-                        let mut out = editor.show(ui);
-                        *pick_color |= out.requests.take_color().is_some();
-                        for event in &out.edits {
-                            if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                                edits.extend(edit_of(&entry, false, after));
+                let mut picked = None;
+                // Preview stands at the foot of the body, so it is at the bottom left on every page.
+                let sections = Stack::new().fill().footer(|ui, _| {
+                    Checkbox::new(Bind::bound(&mut *preview)).label(tl!("Preview")).show(ui);
+                });
+                sections.show(ui, |ui, _| {
+                    let shown = SectionList::new(tl!("Pages"), &Pages, shown_page).framed().body_label(shown_page.title()).show(
+                        ui,
+                        |row| ListRow::new(row.title()),
+                        |ui| {
+                            let entry = entry(styles, pending);
+                            let (values, char_style) = option_values(&entry, false, shown_page.rows());
+                            let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
+                            let mut editor =
+                                TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            if let Some(fonts) = fonts.as_mut() {
+                                editor = editor.font_picker(fonts.source());
                             }
-                        }
-                        if shown_page.rows().is_empty() {
-                            Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
-                        }
-                    },
-                );
+                            let mut out = editor.show(ui);
+                            *pick_color |= out.requests.take_color().is_some();
+                            for event in &out.edits {
+                                if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
+                                    edits.extend(edit_of(&entry, false, after));
+                                }
+                            }
+                            if shown_page.rows().is_empty() {
+                                Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
+                            }
+                        },
+                    );
+                    if shown.is_some() {
+                        picked = shown;
+                    }
+                });
                 for change in edits {
                     match change {
                         Edit::Rename(name) => rename(pending, &name),
@@ -273,10 +289,10 @@ impl StackDialog for CharacterStyleOptions {
         Some(self.answer())
     }
 
-    /// `name`, `page` (`basic`, `advanced`, `openType`) and `attrs`, the attributes the style sets, keyed and valued as
-    /// `type.characterStyle.list` gives them.
+    /// `name`, `page` (`basic`, `advanced`, `openType`), `preview` and `attrs`, the attributes the style sets, keyed
+    /// and valued as `type.characterStyle.list` gives them.
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({ "name": self.pending.name, "page": self.page, "attrs": self.pending.attrs }))
+        Some(json!({ "name": self.pending.name, "page": self.page, "preview": self.preview, "attrs": self.pending.attrs }))
     }
 
     /// `attrs` replaces every attribute: one that is left out is no longer set by the style.
@@ -291,6 +307,10 @@ impl StackDialog for CharacterStyleOptions {
             },
             "page" => {
                 self.page = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                Ok(())
+            }
+            "preview" => {
+                self.preview = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
             "attrs" if value.is_object() => edit(&self.styles, &mut self.pending, json!({ "attrs": value, "replace": true })),
@@ -332,6 +352,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         pending: opening.clone(),
         opening,
         page: Page::default(),
+        preview: true,
         unit: crate::type_tool::doc_unit(app),
         fonts: None,
         pick_color: false,

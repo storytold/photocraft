@@ -198,6 +198,19 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
     shown(app).map(|(_, _, params)| params.to_string())
 }
 
+/// What the Properties panel shows of [`pending_doc`], for its version (`region_versions::panel`).
+pub(crate) fn pending_key(app: &PhotocraftApp) -> Option<String> {
+    options_dialog::current(app).and_then(|_| canvas_key(app))
+}
+
+/// The active document as the canvas shows it while the options dialog of a character style previews its pending style,
+/// for the Properties panel.
+pub(crate) fn pending_doc(app: &mut PhotocraftApp) -> Option<Arc<Document>> {
+    options_dialog::current(app)?;
+    let active = app.session.active_index()?;
+    display_doc(app, active).map(|(doc, _)| doc)
+}
+
 /// CPU and GPU canvases use the same isolated document; unchanged frames reuse its Arc.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let Some((document, paragraph, params)) = shown(app) else {
