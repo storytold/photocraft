@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use craft_cms::convert::CmykConverter;
 
 use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
+use photocraft_color::convert::{CmykSpace, active_cmyk_space, with_cmyk_space};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
 use photocraft_raster::Surface;
@@ -1250,6 +1251,12 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
     out
 }
 
+/// The profile that separates `doc`'s RGB gradient stops when a conversion to `to` leaves CMYK
+/// (#28530). Between two CMYK profiles they stay RGB, and the new profile separates them.
+fn leaving_cmyk_space(doc: &Document, to: ColorMode) -> Option<Arc<CmykSpace>> {
+    if to == ColorMode::Cmyk { None } else { photocraft_compose::cmyk_space(doc) }
+}
+
 /// Converts every colour the model holds (fill, text, shape and effect colours, type styles) of
 /// `doc` from `from` to `to` through `t`, so those colours follow the pixels when `doc` is
 /// retagged. Preserved PSD blocks describing colours in the old mode no longer apply.
@@ -1294,7 +1301,10 @@ fn convert_gradient(
         return;
     };
     let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
-    convert_gradient_source(source, baked, stops.iter().any(|s| s.1.mode == from), from, cc);
+    // RGB stops of a CMYK document with its own profile are separated with it first (#28530).
+    let rendered_in_from = stops.iter().any(|s| s.1.mode == from);
+    let space = if rendered_in_from { None } else { active_cmyk_space() };
+    with_cmyk_space(space.as_ref(), || convert_gradient_source(source, baked, rendered_in_from || space.is_some(), from, cc));
     if baked {
         *stops = photocraft_io::gradient_bake::bake_interpolation(source);
     } else {
@@ -1424,7 +1434,8 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    convert_model_colors(doc, from_mode, to_mode, &t);
+    let space = leaving_cmyk_space(doc, to_mode);
+    with_cmyk_space(space.as_ref(), || convert_model_colors(doc, from_mode, to_mode, &t));
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     // Leaving Indexed / Duotone: the palette and inks no longer apply.

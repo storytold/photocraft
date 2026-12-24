@@ -427,8 +427,8 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
-    let fill = fill_in_mode(with_default_method(fill), doc.mode);
+    // Baked from the colours as given, then converted once for the document (`fill_in_mode`).
+    let fill = fill_in_mode(with_default_method(fill), None, doc);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
@@ -451,9 +451,9 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
-/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
-pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
-    fill_in_mode(with_default_method(f), mode)
+/// A new Gradient Fill layer's fill: Smooth method, converted for `doc` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, doc: &Document) -> Fill {
+    fill_in_mode(with_default_method(f), None, doc)
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
@@ -818,9 +818,10 @@ fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<
         check_pixels_unlocked(doc, id)?;
     }
     s.edit(label, |doc, _| {
-        let mode = doc.mode;
+        let before = doc.layer(id).and_then(|l| if let LayerContent::Fill(f) = &l.content { Some(f) } else { None });
+        let new = fill_in_mode(new, before, doc);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(fill_in_mode(new, mode));
+        l.content = LayerContent::Fill(new);
         Ok(())
     })
 }
@@ -1098,6 +1099,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../gradient_live_collapsed_artboard_tests.rs"]
 mod gradient_live_collapsed_artboard_tests;
+
+#[cfg(test)]
+#[path = "../gradient_fill_cmyk_profile_tests.rs"]
+mod gradient_fill_cmyk_profile_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
