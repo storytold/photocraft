@@ -302,6 +302,17 @@ impl PhotoLayers {
         }
     }
 
+    /// Whether `l` is a smart object linked to a cloud library graphic of an opened PSD (#18654).
+    fn links_to_library(&self, l: &Layer) -> bool {
+        matches!(&l.content, LayerContent::Smart(sm) if matches!(&sm.source, photocraft_doc::SmartSource::Linked { path } if self.psd_library.contains(path)))
+    }
+
+    /// Whether `l` is a smart object linked to a file outside the document. A file embedded in an opened PSD keeps
+    /// its uuid as a `Linked` path: it reads as embedded (#23667).
+    fn shows_as_linked(&self, l: &Layer) -> bool {
+        matches!(&l.content, LayerContent::Smart(sm) if matches!(&sm.source, photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path)))
+    }
+
     /// `l` as the Layer Style dialog's live preview has it while Preview is on, else `l` (#14861).
     fn live_layer<'a>(&'a self, l: &'a Layer) -> &'a Layer {
         self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
@@ -474,10 +485,7 @@ impl LayerTree for PhotoLayers {
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
             // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
-            info.smart = Some(match &sm.source {
-                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
-                _ => SmartSource::Embedded,
-            });
+            info.smart = Some(if self.shows_as_linked(l) { SmartSource::Linked } else { SmartSource::Embedded });
             info.has_smart_filters = !sm.smart_filters.is_empty();
             info.smart_filters_enabled = sm.filters_enabled;
         }
@@ -1165,11 +1173,12 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             // the measured short Background menus (#18165) keep their rows.
             let name_layer =
                 target.part.is_none() && !target.on_selection && !short_background && !crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group);
-            let mut out = commands(
-                crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
-                target.on_selection,
-                name_layer.then_some(l),
-            );
+            let mut entries = crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group);
+            // A library graphic has no file to embed (#18654): its row keeps the entries it had.
+            if tree.shows_as_linked(l) && !tree.links_to_library(l) {
+                crate::layer_menu_ui::offer_embed_linked(&mut entries);
+            }
+            let mut out = commands(entries, target.on_selection, name_layer.then_some(l));
             // Every entry shows its command's key, as the Layer menu does (#18478).
             if target.on_selection && crate::menus::is_enabled(app, "layer.convertToMockup") {
                 out.push(Entry::new("layer.convertToMockup".to_string(), tl!("Convert to Mockup").to_string()));

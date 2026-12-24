@@ -266,6 +266,13 @@ pub(crate) fn offers_blend_into_scene(l: &Layer, multi: bool) -> bool {
     !multi && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_))
 }
 
+/// A linked smart object's row offers Embed Linked where an embedded one offers Convert to Linked… (#26925).
+pub(crate) fn offer_embed_linked(entries: &mut [Entry]) {
+    for entry in entries.iter_mut().filter(|e| matches!(e, Some((_, "layer.smartObjects.convertToLinked")))) {
+        *entry = Some((tl!("Embed Linked"), "layer.smartObjects.convertToEmbedded"));
+    }
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
@@ -507,6 +514,10 @@ mod layers_row_menu_common_entries_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_smart_object_entries_tests.rs"]
 mod layers_row_menu_smart_object_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_embed_linked_tests.rs"]
+mod layers_row_menu_embed_linked_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_order_tests.rs"]
