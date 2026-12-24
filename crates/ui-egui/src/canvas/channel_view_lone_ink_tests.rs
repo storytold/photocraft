@@ -60,6 +60,26 @@ fn the_only_ink_is_grayscale_and_dark_where_solid() {
     }
 }
 
+/// A midtone of the only ink shows with the Spot dot gain, as the composite it replaces prints it.
+#[test]
+fn the_only_inks_midtone_follows_the_spot_dot_gain() {
+    let mut app = one_ink(0);
+    app.session
+        .edit("Ink midtone", |doc, _| {
+            doc.channels[0].surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[0.5]);
+            Ok(())
+        })
+        .unwrap();
+    let gain = photocraft_compose::multichannel::spot_dot_gain();
+    let want = Color32::from_gray(q(1.0 - photocraft_compose::multichannel::dot_gain(0.5, gain)));
+    let (left, right) = halves(&app);
+    assert_eq!(left, want);
+    assert_eq!(right, Color32::BLACK);
+    if gain > 0.0 {
+        assert!(left.r() < q(0.5), "the gain darkens a midtone: {left:?}");
+    }
+}
+
 #[test]
 fn quick_mask_shows_the_ink_in_colour_under_the_overlay() {
     for click_row in [false, true] {

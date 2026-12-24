@@ -299,12 +299,15 @@ fn lone_ink(doc: &Document) -> Option<&AlphaChannel> {
 }
 
 /// The view `v` of `doc` whose only channel is `ink` (#28410). One visible channel is a grayscale
-/// picture: the ink, dark where it is solid, or the Quick Mask with the ink's eye off. With both
-/// visible, only the Quick Mask tint is drawn: the composite below already prints the ink in its
-/// own colour. The colour channels have no rows here, so their eyes say nothing.
+/// picture: the ink with the Spot dot gain, as the composite prints it, dark where it is solid, or
+/// the Quick Mask with the ink's eye off. With both visible, only the Quick Mask tint is drawn: the
+/// composite below already prints the ink in its own colour. The colour channels have no rows here,
+/// so their eyes say nothing.
 fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, factor: u32) -> Vec<Color32> {
     let Some(quick) = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) else {
-        return mask_px(&ink.surface, r, factor, |x| Color32::from_gray(q(1.0 - x)));
+        // The ink prints with Color Settings › Spot's dot gain, as in the composite it replaces.
+        let gain = photocraft_compose::multichannel::spot_dot_gain();
+        return mask_px(&ink.surface, r, factor, |x| Color32::from_gray(q(1.0 - photocraft_compose::multichannel::dot_gain(x, gain))));
     };
     if !v.alpha_shown(0) {
         return mask_px(&quick.surface, r, factor, |x| Color32::from_gray(q(x)));
