@@ -780,3 +780,49 @@ fn temporarily_ineligible_export_keeps_the_requested_smaller_file_setting() {
     assert_eq!(bytes.len(), 2);
     assert!(photocraft_codecs::png_palette(&bytes[1]).unwrap().is_some());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_format_change_under_an_open_picker_says_why_its_answer_is_not_exported() {
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::Button, "Export");
+    assert!(h.state().file_dialog_open());
+    click(&mut h, Role::ComboBox, "Format");
+    h.get_by_role_and_label(Role::ListBoxOption, "JPG").click();
+    h.run_steps(4);
+    assert_eq!(fields(&h)["format"], "jpg");
+    files.answer(craft::host::Picked::Paths(vec!["old.png".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty(), "a destination picked for PNG is not used for JPG");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("format changed"), "{}", h.state().ui.status);
+    // The dialog is still usable: a new Export asks again and writes the new format.
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec!["new.jpg".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(5);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1);
+    assert_eq!(bytes[0].get(..2), Some([0xff, 0xd8].as_slice()));
+}
+
+#[test]
+fn the_size_caption_uses_the_locales_file_size_units() {
+    let (mut h, _) = harness(document(), true);
+    h.state_mut().framework.use_number_region("de-DE");
+    invoke(&mut h, COMMAND);
+    let revision = h.state().export_open.as_ref().unwrap().last.as_ref().unwrap().0;
+    for (estimate, approximate) in [(SizeEstimate::Exact(1_300_000), false), (SizeEstimate::Proxy(1_300_000), true)] {
+        // Stop the app's own estimate from replacing this one.
+        h.state_mut().export_open.as_mut().unwrap().work = None;
+        let preview = ExportPreview::new(revision, PreviewState::Pending(None)).estimate(estimate);
+        h.state_mut().framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>().unwrap().set_preview(preview);
+        h.run_steps(2);
+        let shown = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_label_contains("1,2 MB");
+        let node = shown.accesskit_node();
+        let text = node.label().or_else(|| node.value()).unwrap();
+        assert_eq!(text != "1,2 MB", approximate, "only an estimate is marked as one: {text}");
+    }
+}

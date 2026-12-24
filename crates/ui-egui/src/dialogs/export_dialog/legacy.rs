@@ -16,8 +16,8 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{
-    EXPORT_MAX_SCALE, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize as DialogSize, FormDialog, PreviewPane,
-    PreviewRequest, PreviewState, PreviewView, PreviewZoom, Resample, SizeEstimate, SizingWords,
+    EXPORT_MAX_SCALE, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize as DialogSize, ExportWords, FormDialog,
+    PreviewPane, PreviewRequest, PreviewState, PreviewView, PreviewZoom, Resample, SizeEstimate, SizingWords,
 };
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
@@ -105,6 +105,8 @@ pub(super) struct HostedLegacyExportAs {
     saving: bool,
     instance: Arc<()>,
     pick_identity: Option<Arc<()>>,
+    /// A pick a format change dropped while its picker was still open: its answer says why.
+    outdated_pick: Option<Arc<()>>,
 }
 
 impl HostedLegacyExportAs {
@@ -136,6 +138,7 @@ impl HostedLegacyExportAs {
             saving: false,
             instance: Arc::new(()),
             pick_identity: None,
+            outdated_pick: None,
         }
     }
 
@@ -171,12 +174,16 @@ impl HostedLegacyExportAs {
     }
 
     fn answer_path(&mut self, instance: &Arc<()>, request: &Arc<()>, format: &str, path: PathBuf) -> Result<bool, String> {
+        let format_changed = || tl!("The export format changed. Choose Export again to select a destination.").to_string();
+        if self.outdated_pick.take_if(|outdated| Arc::ptr_eq(outdated, request)).is_some() {
+            return Err(format_changed());
+        }
         if !Arc::ptr_eq(&self.instance, instance) || !self.pick_identity.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, request)) {
             return Ok(false);
         }
         if self.values.options.format != format {
             self.cancel_requests();
-            return Err(tl!("The export format changed. Choose Export again to select a destination.").to_string());
+            return Err(format_changed());
         }
         if let Err(error) = validate_path(format, &path) {
             self.cancel_requests();
@@ -198,6 +205,15 @@ impl HostedLegacyExportAs {
         validate_path(&self.values.options.format, &path).ok()?;
         // Save the chosen setting; augment() applies the encoder's eligibility rule.
         Some(Answer { values: self.values.clone(), path, picked_for })
+    }
+
+    /// Drops the destination chosen for the format before. A picker still open for it is
+    /// remembered, so that its answer tells the user why nothing was exported.
+    fn drop_requests_of_old_format(&mut self) {
+        if let Some(pick) = self.pick_identity.take() {
+            self.outdated_pick = Some(pick);
+        }
+        self.cancel_requests();
     }
 
     fn cancel_requests(&mut self) {
@@ -281,7 +297,7 @@ impl StackDialog for HostedLegacyExportAs {
                 let format = value.as_str().filter(|s| FORMATS.iter().any(|(key, _)| key == s)).ok_or_else(rejected)?;
                 if self.values.options.format != format {
                     self.values.options.format = format.to_owned();
-                    self.cancel_requests();
+                    self.drop_requests_of_old_format();
                     if format == "jpg" {
                         self.values.options.quality = self.defaults.jpeg_quality;
                     }
@@ -340,7 +356,7 @@ impl StackDialog for HostedLegacyExportAs {
             });
         if !measuring && before != self.values {
             if before.options.format != self.values.options.format {
-                self.cancel_requests();
+                self.drop_requests_of_old_format();
             }
             self.revision = self.revision.saturating_add(1);
             self.wanted = true;
@@ -518,9 +534,11 @@ fn preview_controls(ui: &mut egui::Ui, preview: Option<&ExportPreview>, view: &m
         if let Some(next) = PreviewZoom::new(view).show(ui).view {
             *view = next;
         }
+        // The normal Export As dialog's words and the locale's file-size units.
+        let env = Env::of(ui);
         let caption = match preview.and_then(|p| p.estimate) {
-            Some(SizeEstimate::Exact(bytes)) => format!("{:.1} KB", bytes as f64 / 1000.0),
-            Some(SizeEstimate::Proxy(bytes)) => format!("{} {:.1} KB", tl!("About"), bytes as f64 / 1000.0),
+            Some(SizeEstimate::Exact(bytes)) => env.units().file_size(bytes),
+            Some(SizeEstimate::Proxy(bytes)) => env.words::<ExportWords>().estimate.fill(&[("size", env.units().file_size(bytes).as_str())]),
             _ => tl!("Calculating file size…").to_string(),
         };
         Text::new(caption).show(ui);
