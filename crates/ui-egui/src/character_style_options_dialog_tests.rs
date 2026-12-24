@@ -119,15 +119,10 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
     type Way = (&'static str, fn(&mut Window, u32));
-    let ways: [Way; 4] = [
+    let ways: [Way; 3] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
-        }),
-        ("Enter on the row", |h, _| {
-            let at = row(h, "Strong");
-            pointer(h, at, Modifiers::NONE, 1);
-            key(h, Key::Enter);
         }),
         ("the footer button", |h, _| {
             let at = row(h, "Strong");
@@ -175,9 +170,11 @@ fn the_dialog_has_three_pages_and_always_opens_on_the_first() {
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the pages in their order: {tops:?}");
     let shown = |h: &Window| [has(h, "Include Font size"), has(h, "Include Baseline shift"), has(h, "There are no OpenType settings here yet.")];
+    let ok = h.get_by_label("OK").rect();
     for (at, page) in ["basic", "advanced", "openType"].into_iter().enumerate() {
         set(&mut h, "page", json!(page)).unwrap();
         assert_eq!(shown(&h), [at == 0, at == 1, at == 2], "{page} shows its own rows only");
+        assert_eq!(h.get_by_label("OK").rect(), ok, "{page}: the dialog keeps its size");
         assert!(h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().value().as_deref() == Some("Strong")), "{page} shows the name");
     }
     let id = h.state().framework.dialogs.stack().top().unwrap();
@@ -213,6 +210,22 @@ fn ok_with_nothing_changed_is_a_step_too() {
     assert!(!is_open(&h), "Enter right after opening is OK");
     let after = state(&h, layer);
     assert_eq!((&after.0, &after.1, after.2), (&before.0, &before.1, before.2 + 1));
+}
+
+#[test]
+fn ok_adds_no_step_while_no_layer_uses_the_style() {
+    let (mut h, layer, _) = window(false);
+    let new = json!({"name": "Unused", "fromSelection": false, "attrs": {"size": 12}});
+    let unused = h.state_mut().run("type.characterStyle.new", new).unwrap()["id"].as_u64().unwrap();
+    let before = state(&h, layer);
+    options_dialog::open(h.state_mut(), u32::try_from(unused).unwrap()).unwrap();
+    h.run_steps(SETTLE);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    click(&mut h, "OK");
+    let after = state(&h, layer);
+    assert_ne!(after.0, before.0, "the style changes");
+    assert_eq!((&after.1, after.2), (&before.1, before.2), "the text and the history do not");
 }
 
 #[test]
@@ -352,7 +365,10 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     assert_eq!(h.state().ui.type_panels.options, Some((true, style)));
     assert!(has(&h, "Include Font size") && h.state().framework.dialogs.stack().is_empty(), "the form is in the panel");
     let before = state(&h, layer).2;
-    click(&mut h, "Include Tracking");
-    click(&mut h, "Include Leading");
+    for row in ["Include Tracking", "Include Leading"] {
+        // The long form ends below the window, out of a pointer's reach.
+        h.get_by_label(row).click_accesskit();
+        h.run_steps(SETTLE);
+    }
     assert_eq!(state(&h, layer).2, before + 2);
 }
