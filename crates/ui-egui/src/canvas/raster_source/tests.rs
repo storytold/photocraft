@@ -527,3 +527,40 @@ mod gpu_tests {
         assert_eq!(composite, composite_before, "the composite shows the document");
     }
 }
+
+/// Other baked cells (another zoom) mix into the composite the source kept instead of compositing again, and what they
+/// mix into follows the edits, whether or not a read saw them.
+#[test]
+fn other_cells_mix_into_the_kept_composite_and_follow_edits() {
+    let mut app = app_with(16, 8, "transparent");
+    let ctx = app.ctx().clone();
+    let whole = PixelRect::new(0, 0, 16, 8);
+    let cells = |zoom: f64| {
+        let view = craft::behavior::CanvasView::new(egui::Rect::ZERO, Default::default(), zoom);
+        BakedChecker::of(&view, 1.0, 8.0, [[255; 3], [204; 3]])
+    };
+    let prep = |app: &mut PhotocraftApp, zoom: f64, keep: bool| CompositePrep::over_checker(app, &ctx, 0, None, None, cells(zoom), keep).unwrap();
+    let kept = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, true).source(app), whole, 1).pixels;
+    let fresh = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, false).source(app), whole, 1).pixels;
+    let fill = |app: &mut PhotocraftApp, x: i32, color: &str| {
+        app.run("select.rect", json!({"x": x, "y": 1, "width": 3, "height": 3})).unwrap();
+        app.run("edit.fill", json!({"color": color, "opacity": 50})).unwrap();
+    };
+
+    kept(&mut app, 1.0);
+    let other = prep(&mut app, 2.0, true);
+    let source = other.source(&app);
+    let area = photocraft_geom::Rect::new(0, 0, 16, 8);
+    assert!(source.unmixed.unwrap().lock().unwrap().copy(area, 1).is_some(), "the other cells need no new composite");
+
+    fill(&mut app, 2, "#ff0000");
+    assert_eq!(kept(&mut app, 2.0), fresh(&mut app, 2.0), "an edit no read followed");
+
+    let before = prep(&mut app, 2.0, true).source(&app).revision();
+    fill(&mut app, 9, "#0000ff");
+    let next = prep(&mut app, 2.0, true);
+    let source = next.source(&app);
+    let damage = source.damage(before).expect("the edit's damage is known");
+    read(&source, damage, 1);
+    assert_eq!(kept(&mut app, 4.0), fresh(&mut app, 4.0), "an edit read as damage");
+}
