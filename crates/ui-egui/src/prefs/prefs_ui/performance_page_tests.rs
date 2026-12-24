@@ -230,9 +230,10 @@ fn the_popup_sliders_run_over_the_whole_range() {
 fn search_finds_every_setting_under_its_label() {
     for (query, role, label) in [
         ("Memory Usage Percent", Role::CheckBox, "Memory Usage Percent"),
-        ("RAM limit", Role::SpinButton, "Per-document RAM limit (MB)"),
+        ("Per-document RAM limit (MB)", Role::SpinButton, "Per-document RAM limit (MB)"),
         ("Graphics Processor", Role::CheckBox, USE_GRAPHICS),
         ("GPU Backend", Role::Button, "Advanced Settings…"),
+        ("Advanced Settings", Role::Button, "Advanced Settings…"),
         ("History States", Role::SpinButton, "History States:"),
         ("Cache Levels", Role::SpinButton, "Cache Levels:"),
         ("Cache Tile Size", Role::ComboBox, "Cache Tile Size:"),

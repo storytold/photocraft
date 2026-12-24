@@ -845,17 +845,19 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
 /// Cache box with the Optimize buttons at its left and the fields at its right, then the other rows without a box.
 fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Each of the two boxes is one row the app draws whole. Its label is what the search reads, so it names every
-    // setting in the box, and those settings have no row of their own.
+    // setting and button in the box, and those settings have no row of their own.
     const TOP: &str = "memory and graphics";
     const HISTORY: &str = "History & Cache";
     const OTHERS: &str = "more performance settings";
-    tweak(rules, "performance.memoryUsageMb", |r| r.label("Memory Usage: Per-document RAM Limit and Memory Usage Percent").untitled_group(TOP).custom_rows());
+    tweak(rules, "performance.memoryUsageMb", |r| {
+        r.label("Memory Usage: Per-document RAM Limit (MB) and Memory Usage Percent").untitled_group(TOP).custom_rows()
+    });
     let graphics = if cfg!(target_arch = "wasm32") {
         "Graphics Processor Settings: Use Graphics Processor"
     } else if prefs::is_hidden("performance.gpuAdapter") {
-        "Graphics Processor Settings: Use Graphics Processor and GPU Backend"
+        "Graphics Processor Settings: Use Graphics Processor, Advanced Settings and GPU Backend"
     } else {
-        "Graphics Processor Settings: Use Graphics Processor, GPU Backend and GPU Adapter"
+        "Graphics Processor Settings: Use Graphics Processor, Advanced Settings, GPU Backend and GPU Adapter"
     };
     tweak(rules, GRAPHICS_PROCESSOR, |r| r.label(graphics).untitled_group(TOP).second_column().custom_rows());
     for key in ["memoryUsagePercent", "useGpu", "renderingMode", "gpuBackend", "gpuAdapter"] {
