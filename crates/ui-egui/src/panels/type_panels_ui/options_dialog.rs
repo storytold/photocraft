@@ -220,10 +220,12 @@ impl StackDialog for CharacterStyleOptions {
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
             .button_place(ButtonPlace::Side)
+            // The page scrolls, not the whole body: Preview stays in view under it at any size.
+            .collection_body(true)
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 440.0)).min_size(egui::vec2(640.0, 440.0))
+                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
                 })
             })
             .show(ui, |ui, _, pending| {
