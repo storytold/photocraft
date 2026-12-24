@@ -371,7 +371,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     // These tools need a raster layer when painting the content of a Smart Object or fill layer
     // (#19625), in every mode and depth (#28282). A mask is a different target and keeps each tool's
     // existing cursor rule. The Remove tool has another cursor there, not drawn yet. The Brush keeps its tip where its
-    // press paints a new layer above a Smart Object (Create new layer when brushing).
+    // press paints a new layer above that layer (Create new layer when brushing).
     if matches!(
         tool,
         Tool::Brush

@@ -284,7 +284,9 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
         _ => false,
     };
     let mixer_alt_load = tool == Tool::MixerBrush && context == PressContext::MixerAltLoad;
-    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
+    // With Create new layer when brushing on, the Brush paints a new layer above it instead (#31693).
+    let new_layer = crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool);
+    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load && !new_layer {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     let template = if hidden {
@@ -373,7 +375,7 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
-fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
+pub(crate) fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let Some(st) = app.session.active() else { return false };
     if !crate::adjustment_layer_active(st) || app.ui.mask_target || app.vector_mask_targeted() || st.channel_view.target == ChannelTarget::LayerMask {

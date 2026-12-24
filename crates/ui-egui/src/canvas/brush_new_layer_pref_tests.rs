@@ -1,6 +1,6 @@
-//! #25924: with Preferences › General › Create new layer when brushing on, a Brush stroke on a Smart Object or type
-//! layer paints into a new pixel layer directly above it, in one "Brush Tool" history step, instead of asking to
-//! rasterize. Off, the Rasterize question opens as before.
+//! #25924, #31693: with Preferences › General › Create new layer when brushing on, a Brush stroke on a Smart Object,
+//! type, fill, shape or adjustment layer paints into a new pixel layer directly above it, in one "Brush Tool" history
+//! step, instead of asking to rasterize or refusing. Off, the Rasterize question or the alert opens as before.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -196,4 +196,66 @@ fn a_stroke_ended_by_a_document_switch_leaves_its_document_a_step_of_its_own() {
     }
     let held = app.session.document_mut(first).and_then(|st| st.coalesce.clone());
     assert!(held.as_deref().is_none_or(|key| !key.starts_with("brushNewLayer-")), "the document the stroke began on forgets the step: {held:?}");
+}
+
+/// Adds one of the layers of #31693 above the Smart Object, with its content targeted, not its mask.
+fn add_content_layer(app: &mut PhotocraftApp, command: &str) {
+    let params = match command {
+        "layer.newFillLayer.solidColor" => json!({"color": "#00ff00"}),
+        "shape.create" => json!({"kind": "rect", "rect": [10, 10, 60, 40]}),
+        _ => json!({}),
+    };
+    app.run(command, params).unwrap();
+    app.sync_views();
+    app.run("channel.target.composite", json!({})).unwrap();
+}
+
+/// The commands that add those layers.
+const CONTENT_LAYERS: [&str; 3] = ["layer.newFillLayer.solidColor", "shape.create", "layer.newAdjustmentLayer.levels"];
+
+#[test]
+fn on_a_stroke_on_a_fill_shape_or_adjustment_layer_paints_a_new_layer_above_it() {
+    for command in CONTENT_LAYERS {
+        let app = app_with(true, |app| add_content_layer(app, command));
+        let (kinds, active) = stack(&app);
+        let target = kinds[active.unwrap()];
+        assert_ne!(target, "Smart Object", "{command}");
+        assert_new_layer_above(app, target);
+    }
+}
+
+#[test]
+fn on_the_mask_of_a_fill_or_adjustment_layer_is_still_painted() {
+    for command in ["layer.newFillLayer.solidColor", "layer.newAdjustmentLayer.levels"] {
+        let mut app = app_with(true, |app| add_content_layer(app, command));
+        app.run("channel.target.layerMask", json!({})).unwrap();
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        let before = stack(&app);
+        stroke(&mut app);
+        assert_eq!(stack(&app), before, "{command}: no layer added");
+        let st = app.session.active().unwrap();
+        let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+        assert!(mask.surface.pixel(100, 26)[0] < 0.5, "{command}: the mask is painted black");
+    }
+}
+
+/// Setting off, another tool, a locked layer or a group: the question or alert as before, and nothing is added.
+#[test]
+fn other_presses_on_these_layers_still_ask_or_refuse() {
+    let refused = |mut app: Box<PhotocraftApp>, what: &str| {
+        let (before, steps) = (stack(&app), past(&app));
+        stroke(&mut app);
+        assert!(alerts::prompt_open(&app), "{what}: a question or alert opens");
+        assert_eq!((stack(&app), past(&app)), (before, steps), "{what}: nothing changes");
+    };
+    for command in CONTENT_LAYERS {
+        refused(app_with(false, |app| add_content_layer(app, command)), &format!("{command}, setting off"));
+        let mut locked = app_with(true, |app| add_content_layer(app, command));
+        locked.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+        refused(locked, &format!("{command}, locked"));
+        let mut pencil = app_with(true, |app| add_content_layer(app, command));
+        pencil.ui.tool = Tool::Pencil;
+        refused(pencil, &format!("{command}, Pencil"));
+    }
+    refused(app_with(true, |app| add_content_layer(app, "layer.new.group")), "a group");
 }

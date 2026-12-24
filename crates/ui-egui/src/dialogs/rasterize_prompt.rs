@@ -137,10 +137,10 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     if !paints_pixels(app, tool) {
         return false;
     }
-    let Some((kind, layer)) = needed(app) else { return false };
-    if paints_new_layer(app, tool, kind) {
+    if press_paints_new_layer(app, tool) {
         return !brush_on_new_layer(app);
     }
+    let Some((kind, layer)) = needed(app) else { return false };
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -164,15 +164,24 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     true
 }
 
-/// Whether a press of `tool` on a layer of `kind` paints a new layer above it instead of asking to rasterize:
-/// Preferences › General › Create new layer when brushing (#25924).
-fn paints_new_layer(app: &PhotocraftApp, tool: Tool, kind: Kind) -> bool {
-    tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing
+/// Whether a press of `tool` now paints a new layer above the active one: Preferences › General › Create new layer when
+/// brushing (#25924), on a type, shape, Smart Object or fill layer instead of asking to rasterize, and on an adjustment
+/// layer's content instead of the alert (#31693). Its cursor is not refused then (#28282). A generative layer was not
+/// measured and still asks.
+pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::Brush
+        && app.session.prefs().general.create_new_layer_when_brushing
+        && match needed(app) {
+            Some((kind, _)) => kind != Kind::Generative,
+            None => unlocked_adjustment_content(app),
+        }
 }
 
-/// Whether a press of `tool` now would paint a new layer above the active one, so its cursor is not refused (#28282).
-pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
-    needed(app).is_some_and(|(kind, _)| paints_new_layer(app, tool, kind))
+/// Whether an adjustment layer's content, not its mask, is the target and the layer's pixels are not locked. A locked
+/// one was not measured and keeps its alert.
+fn unlocked_adjustment_content(app: &PhotocraftApp) -> bool {
+    let locks = app.session.active().and_then(|st| Some(st.doc.effective_locks(st.active_layer?)));
+    locks.is_some_and(|locks| !locks.all && !locks.pixels) && crate::brush_refusal::adjustment_content_targeted(app)
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
@@ -182,10 +191,10 @@ const NEW_LAYER_KEY: &str = "brushNewLayer-";
 /// The step's name once the stroke has joined it, as the reference application names it (#25924).
 const BRUSH_STEP: &str = "Brush Tool";
 
-/// Preferences › General › Create new layer when brushing (#25924): a Brush press on a Smart Object or type layer adds
-/// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
-/// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
-/// then dropped, with the engine's reason in the status bar.
+/// Preferences › General › Create new layer when brushing (#25924): a Brush press that
+/// [`press_paints_new_layer`] accepts adds a pixel layer directly above the active one, which becomes the active layer,
+/// and the press paints there. The new layer opens a history step that the stroke joins ([`brush_new_layer_step`]).
+/// False when the layer could not be added: the press is then dropped, with the engine's reason in the status bar.
 fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
     let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
     match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
