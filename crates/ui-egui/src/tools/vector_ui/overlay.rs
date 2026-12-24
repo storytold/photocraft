@@ -67,6 +67,8 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef,
     let anchors = shows_anchors(tool);
     // The Path Selection a shape tool lends can move the Work Path, so it shows then too (#25464).
     let lent = crate::direct_select::lends_path_selection(tool, mods) || app.canvas_tools.vector.path_selection.drag().is_some();
+    let work_selected =
+        app.ui.selected_path.as_deref() == Some("work") || (active && super::several_paths::also_selected(app).any(|(r, _)| r == PathRef::Work));
     let mut out: Vec<(PathRef, EditPath)> = Vec::new();
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
     if paths_shown(app, Some(doc.id)) {
@@ -77,13 +79,24 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef,
         // tool is active, as in Photoshop: a Work Path left unselected (one a PSD arrived with,
         // or after Ctrl-click Load as Selection) would otherwise cover the marching ants (#6551).
         if let Some(wp) = doc.work_path.as_ref().filter(|_| work_path_shown_in(app, doc))
-            && (anchors || lent || app.ui.selected_path.as_deref() == Some("work"))
+            && (anchors || lent || work_selected)
         {
             add(PathRef::Work, moved(MovedPath::Work).unwrap_or(wp));
         }
         // The saved path selected in the Paths panel is the target path (#6550).
         if active && let Some((i, p)) = selected_saved_path_index(app) {
             add(PathRef::Saved(i), moved(MovedPath::Saved).unwrap_or(&p));
+        }
+        // So are the paths selected with it (#29911).
+        if active {
+            for (r, p) in super::several_paths::also_selected(app) {
+                match r {
+                    PathRef::Work => {}
+                    // A drag of one of them shows its moved copy, not the target path's.
+                    PathRef::Saved(i) => add(r, moved(MovedPath::Selected(i)).unwrap_or(p)),
+                    _ => add(r, p),
+                }
+            }
         }
         let st = app.session.documents().iter().find(|s| s.doc.id == doc.id);
         if let Some(l) = st.and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))

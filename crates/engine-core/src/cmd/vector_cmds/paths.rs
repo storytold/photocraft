@@ -28,6 +28,47 @@ pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
     resolve_path(s, name)
 }
 
+/// The paths a command's `"paths"` list names, each once: `"work"` or a saved path's name, where "layer" is a saved
+/// path called that. The work path's other spellings, such as "Work Path", stand for it only where no saved path has
+/// exactly that name, as an imported one may. `None` without the list. Every named path must be there, and the params
+/// must not name one path too.
+fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>> {
+    let Some(list) = p.get("paths") else { return Ok(None) };
+    if let Some(key) = ["name", "saved", "layer", "vectorMask", "anchors"].into_iter().find(|key| p.get(*key).is_some()) {
+        return Err(bad(cmd, format!("pass either `paths` or `{key}`")));
+    }
+    let Some(list) = list.as_array().filter(|list| !list.is_empty()) else {
+        return Err(bad(cmd, "`paths` must list path names"));
+    };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for name in list {
+        let name = name.as_str().ok_or_else(|| bad(cmd, "`paths` must list path names"))?;
+        let name = if is_work(Some(name)) && !doc.paths.iter().any(|q| q.name == name) { "work" } else { name };
+        listed_path(doc, name)?;
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+/// The path a name of [`listed_paths`] stands for.
+fn listed_path<'a>(doc: &'a Document, name: &str) -> Result<&'a Path> {
+    if name == "work" {
+        return doc.work_path.as_ref().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter().find(|q| q.name == name).map(|q| &q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
+/// [`listed_path`], to change it.
+fn listed_path_mut<'a>(doc: &'a mut Document, name: &str) -> Result<&'a mut Path> {
+    if name == "work" {
+        return doc.work_path.as_mut().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter_mut().find(|q| q.name == name).map(|q| &mut q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
 fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
@@ -214,6 +255,24 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(names) = listed_paths("path.delete", s, p)? {
+        let symmetry = names.iter().find_map(|name| crate::symmetry_cmds::symmetry_before_path_delete(s, name));
+        s.edit(if names.len() > 1 { "Delete Path Set" } else { "Delete Path" }, |doc, _| {
+            for name in &names {
+                if name == "work" {
+                    doc.work_path = None;
+                    continue;
+                }
+                doc.paths.retain(|q| q.name != *name);
+                if doc.clipping_path.as_ref().is_some_and(|c| c.name == *name) {
+                    doc.clipping_path = None;
+                }
+            }
+            Ok(())
+        })?;
+        crate::symmetry_cmds::path_deleted(s, symmetry);
+        return Ok(Value::Null);
+    }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
     // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
@@ -415,6 +474,8 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
 
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
+    // Several paths move together, framed by the bounds of them all (#28380).
+    let several = listed_paths(CMD, s, p)?;
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
     let layer_id = if names_layer(p) { Some(layer_id(s, p)?) } else { None };
     let vector_mask = match p.get("vectorMask") {
@@ -431,17 +492,26 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // its groups. Pixel-only locks still allow mask edits; shape content checks them below.
         crate::commands::check_all_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     }
+    let target = |s: &Session| -> Result<Path> {
+        let Some(names) = &several else { return transform_target(s, p, layer_id, vector_mask) };
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let mut all = Path::default();
+        for name in names {
+            all.subpaths.extend(listed_path(doc, name)?.subpaths.iter().cloned());
+        }
+        Ok(all)
+    };
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
     if let Some(anchors) = &anchors {
-        acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
+        acted_on_bounds(CMD, &target(s)?, Some(anchors))?;
     }
     // The box Distort, Perspective and Warp frame: `rect`, else the bounds of what is transformed.
     let frame = |s: &Session| -> Result<[f64; 4]> {
         let r = match coords(p, "rect", 4)? {
             Some(r) => [r[0], r[1], r[2], r[3]],
-            None => acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, anchors.as_deref())?,
+            None => acted_on_bounds(CMD, &target(s)?, anchors.as_deref())?,
         };
         if r[2] - r[0] <= 0.0 || r[3] - r[1] <= 0.0 {
             return Err(bad(CMD, "`rect` must have a positive width and height (a straight path needs a `rect`)"));
@@ -495,7 +565,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
         // `anchors` pivots on the bounds of the anchors it names.
-        let path = transform_target(s, p, layer_id, vector_mask)?;
+        let path = target(s)?;
         let [x0, y0, x1, y1] = acted_on_bounds(CMD, &path, anchors.as_deref())?;
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         PathMap::Affine(
@@ -505,11 +575,15 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 .then(&Affine::translate(cx + tx, cy + ty)),
         )
     };
-    let out = match &map {
-        PathMap::Affine(a) => json!({ "name": name, "matrix": a.m }),
-        PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
-        PathMap::Warp(_) => json!({ "name": name, "warp": true }),
+    let mut out = match &map {
+        PathMap::Affine(a) => json!({ "matrix": a.m }),
+        PathMap::Projective(h) => json!({ "homography": h.0 }),
+        PathMap::Warp(_) => json!({ "warp": true }),
     };
+    match &several {
+        Some(names) => out["paths"] = json!(names),
+        None => out["name"] = json!(name),
+    }
     let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
     if !vector_mask
         && let Some(id) = layer_id
@@ -533,16 +607,20 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    let listed = several.is_some();
+    let names = several.unwrap_or_else(|| vec![name]);
     s.edit(label, |doc, _| {
-        let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
-            Some(anchors) => map_selected_points(path, anchors, &map)?,
-            None => match &map {
-                PathMap::Affine(a) => path.transform(a),
-                PathMap::Projective(h) => map_path(path, Some(h), None)?,
-                PathMap::Warp(w) => map_path(path, None, Some(w))?,
-            },
-        };
+        for name in &names {
+            let path = if listed { listed_path_mut(doc, name)? } else { path_mut(doc, name, layer_id)? };
+            *path = match &anchors {
+                Some(anchors) => map_selected_points(path, anchors, &map)?,
+                None => match &map {
+                    PathMap::Affine(a) => path.transform(a),
+                    PathMap::Projective(h) => map_path(path, Some(h), None)?,
+                    PathMap::Warp(w) => map_path(path, None, Some(w))?,
+                },
+            };
+        }
         Ok(())
     })?;
     Ok(out)

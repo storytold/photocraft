@@ -716,8 +716,9 @@ impl PhotocraftApp {
         self.select_attached_type_path(id, result);
         if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
             // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
-            // with any tool (#28145).
+            // with any tool (#28145), alone: a work path that was the target already would keep the paths selected with it.
             self.ui.selected_path = Some("work".into());
+            self.ui.also_selected_paths = None;
         }
         if result.is_ok() && path_mask {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
@@ -906,6 +907,7 @@ impl PhotocraftApp {
         if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
             crate::tools::gradient_ui::reset_greyed_mode(self);
         }
+        vector_ui::forget_stale_paths(self);
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
         crate::direct_select::cancel_stale(self);

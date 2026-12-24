@@ -590,6 +590,9 @@ pub struct UiState {
     /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
     #[serde(default)]
     pub selected_path_saved: bool,
+    /// The paths selected in the Paths panel besides `selected_path` (#29911); read them with `vector_ui::also_selected`.
+    #[serde(skip)]
+    pub also_selected_paths: Option<crate::vector_ui::AlsoSelectedPaths>,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -888,6 +891,7 @@ impl Default for UiState {
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
+            also_selected_paths: None,
             hidden_work_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),

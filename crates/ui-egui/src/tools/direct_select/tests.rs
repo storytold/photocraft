@@ -567,3 +567,5 @@ fn the_open_pen_path_shows_once_under_direct_selection() {
     assert_eq!(work(&app).subpaths[1].knots[1].anchor, Point::new(170.0, 90.0), "{:?}", work(&app));
     assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(120.0, 20.0));
 }
+
+mod delete_key_several_paths_tests;

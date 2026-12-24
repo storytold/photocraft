@@ -26,6 +26,7 @@ mod path_ops;
 mod paths_panel;
 mod pen;
 mod pen_resume;
+mod several_paths;
 pub(crate) mod shapes;
 
 pub(crate) use options::enabled_stroke_width;
@@ -40,9 +41,9 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_skips_locked,
-    saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
+    active_shape_path, active_type_path, delete_key_edits_path, delete_key_other_path, deselect_loaded_path, edit_path, free_transform_path,
+    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, keep_after_delete_key, outline_bounds, path_selection_moving_layer,
+    path_selection_skips_locked, saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -52,6 +53,8 @@ pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
+pub use several_paths::AlsoSelectedPaths;
+pub(crate) use several_paths::{also_editable as also_editable_paths, forget_stale as forget_stale_paths};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 
@@ -193,6 +196,9 @@ mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
+mod paths_multi_select_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;

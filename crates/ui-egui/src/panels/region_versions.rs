@@ -420,7 +420,7 @@ pub(crate) fn finish_stroke(app: &mut PhotocraftApp, stroke: crate::canvas::pain
 /// (the toolbar and its footer: the chips draw in grey on a targeted layer mask), so it replays while commands edit the
 /// document, such as one per step of an opacity scrub.
 fn chrome(app: &PhotocraftApp, extra: impl Hash) -> u64 {
-    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path);
+    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path, &app.ui.also_selected_paths);
     settings(app, (app.session.active_layer_changes(), targets, app.ui.tool, extra))
 }
 
