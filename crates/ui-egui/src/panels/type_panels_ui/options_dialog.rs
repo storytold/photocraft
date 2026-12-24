@@ -367,8 +367,8 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Stores what the pass changed in the font picker, opens the alerts of the entries the pass committed, opens the colour picker the Color row asked for and runs the
-/// answer of a finished dialog.
+/// Stores what the pass changed in the font picker, opens the alerts of the entries the pass committed and the colour
+/// picker the Color row asked for, and runs the answer of a finished dialog.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
