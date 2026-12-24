@@ -9,8 +9,10 @@
 //! nonpixel or empty active layer), which retain the Background-else-active target. Without a
 //! Background the active layer is sampled from its own pixels too, with Delete Cropped Pixels on or
 //! off (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would
-//! add only transparency is left out: that is a plain crop. A layer whose own pixels are all fully
-//! opaque or fully transparent is extended with fully opaque ones (#28489).
+//! add only transparency is left out: that is a plain crop. Without a Background a piece whose
+//! nearest pixels are too far away to sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too.
+//! A layer whose own pixels are all fully opaque or fully transparent is extended with fully opaque
+//! ones (#28489).
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -128,20 +130,27 @@ enum Outcome {
 /// module docs). Nothing uncovered: nothing changes. Errors leave `doc` to be rolled back by the
 /// caller's history step. Returns whether any uncovered pixels were filled, for the history name.
 pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool) -> Result<bool> {
+    fill_uncovered_within(doc, active, cov, delete, MAX_WIDENED_SAMPLE_BYTES)
+}
+
+/// [`fill_uncovered`] with `widened_cap` bytes for a sampling window beyond the normal one.
+fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool, widened_cap: usize) -> Result<bool> {
     if let Some(id) = active_target(doc, active, delete) {
-        match fill_layer(doc, Ok(id), cov, true)? {
+        match fill_layer(doc, Ok(id), cov, Some(widened_cap))? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
             Outcome::NoDonor => {}
         }
     }
     let target = target_layer(doc, active);
-    Ok(fill_layer(doc, target, cov, false)? == Outcome::Filled)
+    Ok(fill_layer(doc, target, cov, None)? == Outcome::Filled)
 }
 
-/// Fills the uncovered area of one layer. `own_pixels`: the target is [`active_target`]'s, which
-/// samples only its own pixels, not its transparent area.
-fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixels: bool) -> Result<Outcome> {
+/// Fills the uncovered area of one layer. `widened_cap`: the target is [`active_target`]'s, which
+/// samples only its own pixels, not its transparent area, and may read this many bytes to reach
+/// distant ones.
+fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_cap: Option<usize>) -> Result<Outcome> {
+    let own_pixels = widened_cap.is_some();
     let canvas = doc.bounds();
     let (w, h) = (canvas.width(), canvas.height());
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
@@ -174,6 +183,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
     }
     // Resolve an absent target only after the no-fill/sample checks, preserving the legacy path.
     let id = id?;
+    let has_background = doc.background().is_some();
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
     let n = surf.format().channels().max(1);
     let has_alpha = surf.format().alpha;
@@ -215,9 +225,18 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         // A partial active layer can have no donor near a distant turned corner. Only the
         // active target may widen its sampling envelope; its hole and output stay unchanged.
         let usable = |x, y| label(x, y) == 0 && (!own_pixels || has_pixel(x, y));
-        let sampling_bounds = if let Some(donor_bounds) = donor_bounds {
+        let sampling_bounds = if let Some((donor_bounds, cap)) = donor_bounds.zip(widened_cap) {
             let window = crate::content_sampling::sampling_window(*bounds, canvas).intersect(&donor_bounds);
-            if contains_donor(window, usable) { *bounds } else { widened_sampling_bounds(*bounds, donor_bounds, canvas, n)? }
+            if contains_donor(window, usable) {
+                *bounds
+            } else if let Some(widened) = widened_sampling_bounds(*bounds, donor_bounds, canvas, n, cap) {
+                widened
+            } else if has_background {
+                return Err(EngineError::Other("the expanded Content-Aware crop sampling window is too large".into()));
+            } else {
+                // Without a Background the piece stays as the plain crop left it.
+                return Ok((*bounds, crate::allocation::read_region(surf, *bounds, "Content-Aware crop output")?, false));
+            }
         } else {
             *bounds
         };
@@ -282,18 +301,16 @@ fn contains_donor(bounds: Rect, usable: impl Fn(i32, i32) -> bool) -> bool {
     (bounds.y0..bounds.y1).any(|y| (bounds.x0..bounds.x1).any(|x| usable(x, y)))
 }
 
-/// Widens the sampling envelope to include distant donors, after pricing the actual float read.
-fn widened_sampling_bounds(piece: Rect, donors: Rect, canvas: Rect, channels: usize) -> Result<Rect> {
+/// Widens the sampling envelope to include distant donors, after pricing the actual float read:
+/// `None` when that is more than `cap` bytes.
+fn widened_sampling_bounds(piece: Rect, donors: Rect, canvas: Rect, channels: usize, cap: usize) -> Option<Rect> {
     let expanded = piece.union(&donors);
     let window = crate::content_sampling::sampling_window(expanded, canvas);
     let bytes = (window.width() as usize)
         .checked_mul(window.height() as usize)
         .and_then(|pixels| pixels.checked_mul(channels))
         .and_then(|samples| samples.checked_mul(std::mem::size_of::<f32>()));
-    if bytes.is_none_or(|bytes| bytes > MAX_WIDENED_SAMPLE_BYTES) {
-        return Err(EngineError::Other("the expanded Content-Aware crop sampling window is too large".into()));
-    }
-    Ok(expanded)
+    bytes.is_some_and(|bytes| bytes <= cap).then_some(expanded)
 }
 
 /// Whether a straight crop to `r` (original document px) must stay a plain crop: it grows the canvas

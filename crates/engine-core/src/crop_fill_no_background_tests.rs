@@ -150,3 +150,35 @@ fn a_crop_that_adds_no_visible_pixels_is_a_plain_crop() {
         }
     }
 }
+
+/// A new strip too far from the layer's pixels to sample within the memory limit doesn't refuse the
+/// crop: it stays transparent, and a strip near them is still filled.
+#[test]
+fn a_strip_too_far_from_the_pixels_stays_transparent() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 400, "background": "transparent"})).unwrap();
+    let id = s
+        .edit("Low", |doc, active| {
+            let fmt = doc.pixel_format();
+            let mut layer = Layer::raster("Low", fmt);
+            layer.surface_mut().unwrap().fill_rect(Rect::new(0, 380, 40, 400), &from_rgba(&fmt, TEAL));
+            let id = layer.id;
+            doc.layers = vec![layer].into();
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    assert!(doc(&s).background().is_none());
+    for (bottom, near) in [(400, false), (410, true)] {
+        let r = Rect::new(0, -10, 40, bottom);
+        let grown = plain(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), true);
+        let fill = |cap| {
+            let mut doc = grown.clone();
+            let filled = super::fill_uncovered_within(&mut doc, Some(id), &super::Coverage::crop(r, 40, 400), true, cap).unwrap();
+            let alpha = |y| doc.layer(id).unwrap().surface().unwrap().rgba(20, y)[3];
+            (filled, alpha(5) > 0.9, near && alpha(415) > 0.9)
+        };
+        assert_eq!(fill(super::MAX_WIDENED_SAMPLE_BYTES), (true, true, near), "within the limit, bottom {bottom}");
+        assert_eq!(fill(0), (near, false, near), "past the limit, bottom {bottom}");
+    }
+}
