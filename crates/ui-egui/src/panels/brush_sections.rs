@@ -79,6 +79,9 @@ pub(crate) struct SectionOut {
     pub picked: Option<BrushKey>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// How many edit events the pass took in, whether or not they have a key (a one-step `Set` has none).
+    #[cfg(test)]
+    pub events: usize,
 }
 
 impl SectionOut {
@@ -87,6 +90,10 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        #[cfg(test)]
+        {
+            self.events += later.events;
+        }
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -99,6 +106,10 @@ impl SectionOut {
         let mut any = false;
         for event in events.iter() {
             self.key = history_keys::coalesce("brush", event);
+            #[cfg(test)]
+            {
+                self.events += 1;
+            }
             any = true;
         }
         any
@@ -226,11 +237,13 @@ impl Pane<'_> {
         self.out.note(&edit)
     }
 
-    /// `label`'s select over the mask modes.
-    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode) {
-        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+    /// `label`'s select over the mask modes except those in `without`.
+    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode, without: &[MaskMode]) {
+        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().filter(|(m, _)| !without.contains(m)).map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+        // A brush can store a mode its list leaves out: the closed field still names it (#27450).
+        let stored = MASK_MODES.iter().find(|(m, _)| *m == *mode).map_or("", |(_, l)| tl!(*l));
         Field::new(label.to_owned()).show(ui, |ui, _| {
-            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).show(ui);
+            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).unlisted_label(stored.to_owned()).show(ui);
             self.out.note(&edit);
         });
     }
@@ -513,7 +526,7 @@ impl Pane<'_> {
             tx.contrast = (if contrast < 0.0 { contrast / 50.0 } else { contrast / 100.0 }) as f32;
         }
         self.check(ui, tl!("Texture Each Tip"), &mut tx.each_tip);
-        self.mode(ui, tl!("Mode:"), &mut tx.mode);
+        self.mode(ui, tl!("Mode:"), &mut tx.mode, &[]);
         self.field(ui, tl!("Depth"), &mut tx.depth, dd.depth, AMOUNT, true);
         let each = tx.each_tip;
         Stack::new().enabled(each).show(ui, |ui, _| {
@@ -525,7 +538,7 @@ impl Pane<'_> {
 
     fn dual_brush(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let (db, dd) = (&mut b.dual_brush, &d.dual_brush);
-        self.mode(ui, tl!("Mode:"), &mut db.mode);
+        self.mode(ui, tl!("Mode:"), &mut db.mode, &[MaskMode::Subtract, MaskMode::Height]);
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
@@ -652,6 +665,10 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_settings_dual_mode_list_tests.rs"]
+mod brush_settings_dual_mode_list_tests;
 
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
