@@ -1090,16 +1090,19 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let kind = &ls["layer.layerStyle.".len()..];
             crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
-        // The rotations and flips refuse the Background among several selected layers with an alert (#28315).
+        // The rotations and flips refuse the Background among several selected layers with an alert (#28315), and two of
+        // them a layer linked to it (#28317).
         "edit.transform.rotate180"
         | "edit.transform.rotate90Cw"
         | "edit.transform.rotate90Ccw"
         | "edit.transform.flipHorizontal"
         | "edit.transform.flipVertical" => app.run_typed(id, params).inspect_err(|error| {
-            use photocraft_engine::extra_cmds::{FLIP_LOCKED, ROTATE_LOCKED};
+            use photocraft_engine::extra_cmds::{FLIP_LINKED_LOCKED, FLIP_LOCKED, ROTATE_LINKED_LOCKED, ROTATE_LOCKED};
             let message = match error.to_string().as_str() {
                 ROTATE_LOCKED => tl!("Could not rotate because the layer is locked."),
                 FLIP_LOCKED => tl!("Could not flip because the layer is locked."),
+                ROTATE_LINKED_LOCKED => tl!("Could not rotate because linked layers are locked."),
+                FLIP_LINKED_LOCKED => tl!("Could not flip because linked layers are locked."),
                 _ => return,
             };
             let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
@@ -1487,8 +1490,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
                     crate::transform_tool::begin_distorting(app, ctx)?;
-                } else if matches!(id, "edit.transform.scale" | "edit.transform.rotate") {
+                } else if id == "edit.transform.scale" {
                     crate::transform_tool::begin_scaling(app, ctx)?;
+                } else if id == "edit.transform.rotate" {
+                    crate::transform_tool::begin_rotating(app, ctx)?;
                 } else {
                     crate::transform_tool::begin(app, ctx)?;
                 }
