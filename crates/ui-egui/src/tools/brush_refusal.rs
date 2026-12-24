@@ -189,6 +189,12 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     {
         return Some(tl!(why).to_owned());
     }
+    // The Magic Eraser has nothing to erase in Quick Mask (#31477), whatever layer is behind it.
+    if tool == Tool::MagicEraser
+        && let Some(why) = photocraft_engine::eraser_cmds::magic_eraser_press_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+    {
+        return Some(crate::eraser_ui::alert_text(why).to_owned());
+    }
     // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
     // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
     // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.

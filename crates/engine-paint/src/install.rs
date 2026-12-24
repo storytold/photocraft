@@ -75,7 +75,7 @@ pub fn register(install: &mut Install) {
             return crate::redeye_cmds::target_refusal(s, params);
         }
         let refusal = match id {
-            "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
+            "paint.magicEraser" => crate::eraser_cmds::magic_eraser_press_refusal(s, params),
             "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),

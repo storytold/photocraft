@@ -12,7 +12,7 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR};
+use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR};
 use serde_json::{Value, json};
 
 use super::option_cells;
@@ -48,7 +48,7 @@ pub(crate) fn background_eraser_blocked(app: &PhotocraftApp, tool: Tool) -> bool
 /// A `paint.magicEraser` error as the alert it was meant to be (#12032), so a click that reaches
 /// the command shows the same dialog the press shows rather than only the status bar.
 fn error_alert(error: &str) -> Option<&'static str> {
-    [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR].into_iter().find(|text| *text == error)
+    [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR].into_iter().find(|text| *text == error)
 }
 
 /// Opens the alert: the message and one OK button, as a refused Move press does
@@ -59,7 +59,7 @@ fn refuse(app: &mut PhotocraftApp, message: &str) {
 
 /// The alert in the UI language. Literal keys, so the translation report lists both alerts for the
 /// translators; `alert_keys_match_the_engine_texts` keeps them equal to the engine's texts.
-fn alert_text(message: &str) -> &str {
+pub(crate) fn alert_text(message: &str) -> &str {
     match message {
         MAGIC_ERASER_INDEXED_ERROR => {
             tl!("Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
@@ -67,6 +67,7 @@ fn alert_text(message: &str) -> &str {
         MAGIC_ERASER_BITMAP_ERROR => {
             tl!("Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).")
         }
+        MAGIC_ERASER_QUICK_MASK_ERROR => tl!("The Magic Eraser does not work on channels. Leave Quick Mask, then click again."),
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
         HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
         other => tl!(other),
@@ -395,7 +396,7 @@ mod tests {
     #[test]
     fn alert_keys_match_the_engine_texts() {
         crate::i18n::with_language(crate::i18n::Lang::EN, || {
-            for text in [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR] {
+            for text in [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR] {
                 assert_eq!(alert_text(text), text);
             }
         });
