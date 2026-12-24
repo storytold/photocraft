@@ -125,7 +125,9 @@ fn the_whole_placement_decides_not_the_last_step() {
     s.execute("edit.transform", half).unwrap();
     let twice = pixels(&s);
     let mut once = smart_lined("rgb", 8);
-    assert!(twice == drawn(&mut once, Pref::BicubicSmoother, &json!({"matrix": [1.5, 0, 0, 1.5, -100, -75]})), "enlarged as a whole");
+    let whole = json!({"matrix": [1.5, 0, 0, 1.5, -100, -75]});
+    assert!(twice == drawn(&mut once, Pref::BicubicSmoother, &whole), "enlarged as a whole");
+    assert!(twice != drawn(&mut once, Pref::BicubicSharper, &whole), "not by the last step, a reduction");
 }
 
 /// The modes and depths that were not measured draw the variants as Bicubic.
@@ -150,6 +152,7 @@ fn a_move_by_command_takes_a_changed_variant() {
     prefer(&mut s, Pref::BicubicSmoother);
     s.execute("edit.transform", step).unwrap();
     let smoother = pixels(&s);
+    assert!(smoother != sharper, "the fixture tells the methods apart");
     let there_and_back = |s: &mut Session| {
         s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
         s.execute("layer.translate", json!({"dx": -10, "dy": 0})).unwrap();
