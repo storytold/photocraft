@@ -59,6 +59,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Scripts"], "Image Processor…", None, "file.scripts.imageProcessor"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Delete All Empty Layers", None, "file.scripts.deleteAllEmptyLayers"),
+    (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Flatten All Layer Effects", None, "file.scripts.flattenAllLayerEffects"),
     (&["File", "Scripts"], "Flatten All Masks", None, "file.scripts.flattenAllMasks"),
     (&["File", "Scripts"], "---", None, "---"),
