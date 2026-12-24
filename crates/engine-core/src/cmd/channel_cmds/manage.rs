@@ -326,6 +326,9 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
     let r = p.get("channel").and_then(|v| parse_ref(v, doc)).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?;
     let colors = color_count(doc);
     let n = doc.channels.len();
+    // A Multichannel document always shows its only channel; in Quick Mask the mask is there to show
+    // instead, so the eye can go off (#28414).
+    let only_channel = doc.mode == ColorMode::Multichannel && n == 1 && doc.quick_mask.is_none();
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let v = &mut st.channel_view;
     let visible = |cur: bool| p.get("visible").and_then(Value::as_bool).unwrap_or(!cur);
@@ -340,7 +343,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
             v.set_color_visible(k, on);
         }
         ChanRef::Alpha(i) if i < n => {
-            let on = visible(v.alpha_shown(i));
+            let on = only_channel || visible(v.alpha_shown(i));
             v.set_alpha_visible(i, on);
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
