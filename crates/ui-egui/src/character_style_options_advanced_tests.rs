@@ -63,8 +63,10 @@ fn an_unset_scale_is_blank_and_an_unset_language_reads_multiple() {
     }
     assert_eq!(language(&h).as_deref(), Some("Multiple"));
     click(&mut h, Role::ComboBox, "Language");
+    // A long list only has the rows it draws, so the top of it is compared.
     let names = crate::type_tool::language_entries().into_iter().map(|(_, name)| name);
-    assert_eq!(listed(&h), std::iter::once("Multiple".to_owned()).chain(names).collect::<Vec<_>>(), "the Character panel's list");
+    let (rows, expected) = (listed(&h), std::iter::once("Multiple".to_owned()).chain(names).collect::<Vec<_>>());
+    assert!(rows.len() > 5 && expected.starts_with(&rows), "the Character panel's list: {rows:?}");
     let greyed = |h: &Window, name: &str| {
         let row = h.query_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some(name));
         row.expect("the row").accesskit_node().is_disabled()
