@@ -454,6 +454,8 @@ mod tests;
 mod dense_budget_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
+#[cfg(test)]
+mod offset_selection_tests;
 
 pub mod command_hints;
 #[cfg(test)]
