@@ -117,7 +117,6 @@ fn the_recovery_interval_lists_every_stored_interval() {
     let mut h = page();
     let interval = h.get_all_by_role(Role::ComboBox).find(|node| label(node) == "Recovery Interval").expect("the interval dropdown");
     interval.click();
-    drop(interval);
     h.run_steps(4);
     let options = h.query_all_by_role(Role::ListBoxOption).count() + h.query_all_by_role(Role::MenuItemRadio).count();
     assert_eq!(options, craft::platform::autosave::INTERVAL_CHOICES_MINUTES.len(), "one entry per stored interval");

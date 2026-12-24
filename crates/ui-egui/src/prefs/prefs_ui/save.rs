@@ -77,7 +77,11 @@ fn adopt_merged(app: &mut PhotocraftApp, merged: prefs::SavedPrefs) {
     app.session.set_saved_prefs(merged);
     crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
     app.prefs_rt.saved_rev = app.session.prefs.rev();
-    super::startup::store_cleared_autosave(app, stored_autosave);
+    // One instance turned background saving off, the other recovery on: the merged file holds both, and the session
+    // turned recovery off (#25906). Mark the preferences changed, so the next save writes that.
+    if stored_autosave && !app.session.prefs().file_handling.autosave {
+        app.session.prefs.edit(|_| ());
+    }
 }
 
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and

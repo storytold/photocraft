@@ -9,7 +9,6 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
-use std::sync::Arc;
 
 const BACKGROUND: &str = "Save in Background";
 const RECOVERY: &str = "Automatically Save Recovery Information Every";
@@ -59,29 +58,41 @@ fn background_saving_off_unticks_and_greys_recovery_and_keeps_the_interval() {
     assert_eq!((saved.save_in_background, saved.autosave, saved.autosave_minutes), (true, false, 30));
 }
 
-/// Launches on `files` and runs the upkeep that writes a pending change; the settings file afterwards.
-fn launch(files: &Arc<MemoryFiles>) -> toml::Table {
-    let mut app = app_on(files);
+/// Runs the upkeep that writes a pending change.
+fn upkeep(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     for _ in 0..3 {
-        crate::prefs_ui::tick(&mut app, &ctx, web_time::Instant::now());
+        crate::prefs_ui::tick(app, &ctx, web_time::Instant::now());
     }
-    toml::from_str(&files.read(&config_path()).unwrap().expect("the settings file")).unwrap()
 }
 
-/// A settings file from before the rule can hold recovery on with background saving off: the launch writes the value
-/// it uses, without waiting for another change. The file is one PhotoCraft wrote, so nothing else makes it write.
+/// (background saving, recovery) in the settings file.
+fn stored(files: &MemoryFiles) -> (Option<bool>, Option<bool>) {
+    let file: toml::Table = toml::from_str(&files.read(&config_path()).unwrap().expect("the settings file")).unwrap();
+    let page = &file["fileHandling"];
+    (page["saveInBackground"].as_bool(), page["autosave"].as_bool())
+}
+
+/// A settings file from before the rule can hold recovery on with background saving off.
 #[test]
 fn a_launch_stores_recovery_off_over_an_older_file() {
-    let (app, files) = app_with_json(&json!({"fileHandling": {"autosaveMinutes": 30}}));
-    drop(app);
-    let mut saved = launch(&files);
-    let page = saved["fileHandling"].as_table_mut().unwrap();
-    page.insert("saveInBackground".into(), false.into());
-    page.insert("autosave".into(), true.into());
-    files.write(&config_path(), &toml::to_string(&saved).unwrap()).unwrap();
+    let (mut app, files) = app_with_json(&json!({"fileHandling": {"saveInBackground": false, "autosave": true}}));
+    upkeep(&mut app);
+    assert_eq!(stored(&files), (Some(false), Some(false)));
+}
 
-    let stored = launch(&files);
-    assert_eq!(stored["fileHandling"]["autosave"].as_bool(), Some(false));
-    assert_eq!(stored["fileHandling"]["autosaveMinutes"].as_integer(), Some(30));
+/// One running instance turns background saving off while another turns recovery on: the merged file holds both until
+/// the instance that merged them writes the value it uses.
+#[test]
+fn a_merge_of_two_instances_stores_recovery_off() {
+    let (mut first, files) = app_with_json(&json!({"fileHandling": {"autosave": false}}));
+    upkeep(&mut first);
+    let mut second = app_on(&files);
+    upkeep(&mut second);
+    first.run("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": false})).unwrap();
+    upkeep(&mut first);
+    second.run("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    upkeep(&mut second);
+    assert!(!second.session.prefs().file_handling.autosave);
+    assert_eq!(stored(&files), (Some(false), Some(false)));
 }
