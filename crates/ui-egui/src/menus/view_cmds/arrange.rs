@@ -3,6 +3,7 @@ use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::placement::{cascade, cascade_rects};
 use craft::ui::canvas::{CanvasScrollbars, CanvasSpace, ToolHost, ViewRequest};
 use craft::ui::docking::{ArrangeCommands, ArrangeSpace, Arranged, arrange as run_arrange};
+use craft::ui::shell::ScreenMode;
 use photocraft_doc::DocId;
 
 use super::{PhotocraftApp, Value, json};
@@ -590,19 +591,67 @@ fn shown_space(app: &PhotocraftApp, host: CanvasHost) -> Option<CanvasSpace> {
         .filter(|space| space.view.rect.is_positive() && space.view.rect.is_finite() && space.pixels_per_point.is_finite() && space.pixels_per_point > 0.0)
 }
 
+/// Whether the document area shows panes: as there, only with an arrangement and at least two docked groups.
+fn panes_show(app: &PhotocraftApp) -> bool {
+    let windows = &app.ui.document_windows;
+    windows.arrangement.is_some() && windows.docked.len() >= 2
+}
+
+/// The body of the main window's single canvas, which the picked docked tab takes over: the space of the view the main
+/// area draws, the active docked one, else the first docked one. `None` while panes or a floating document in a
+/// full-screen mode show there instead.
+fn tab_body(app: &PhotocraftApp) -> Option<CanvasSpace> {
+    if panes_show(app) || crate::canvas::document_windows::full_screen_shows_active(app) {
+        return None;
+    }
+    let shown = crate::canvas::tabs::main_canvas_key(app)?;
+    shown_space(app, CanvasHost { view: shown.view, ..CanvasHost::main(crate::canvas::tabs::document_index(app, shown.doc)?) })
+}
+
+/// What [`limit_activated_tab`] needs from before the activation: the active view and the body the tab takes over.
+pub(crate) struct BeforeActivation {
+    active: Option<ViewKey>,
+    body: Option<CanvasSpace>,
+}
+
+impl BeforeActivation {
+    pub(crate) fn capture(app: &PhotocraftApp) -> Self {
+        Self { active: crate::canvas::document_windows::active_key(app), body: tab_body(app) }
+    }
+}
+
+/// Brings the view of the tab just activated back into the normal scroll range, per axis, as the reference application
+/// does (#28289): a larger image fills the canvas, a smaller one lies fully inside it. Zoom and angle stay. Floating
+/// windows, panes, the full-screen modes and Overscroll off (whose canvas has its own limit) are left alone, and so is
+/// a tab that was active already.
+pub(crate) fn limit_activated_tab(app: &mut PhotocraftApp, before: &BeforeActivation) {
+    let Some(key) = crate::canvas::document_windows::active_key(app).filter(|key| before.active != Some(*key)) else { return };
+    if !app.session.prefs().tools.overscroll || app.ui.view.screen_mode != ScreenMode::Standard || panes_show(app) || crate::canvas::tabs::view_floats(app, key)
+    {
+        return;
+    }
+    // A tab opened and left again before it drew (an action's steps) has no body yet: this tab's own last one stands in.
+    let Some(space) = before.body.or_else(|| {
+        let idx = app.session.active_index()?;
+        shown_space(app, CanvasHost { view: key.view, ..CanvasHost::main(idx) })
+    }) else {
+        return;
+    };
+    let Some(size) = app.session.active().map(|st| Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height))) else { return };
+    let aspect = app.ui.view.display_aspect();
+    if let Some(view) = crate::canvas::document_windows::view_mut(app, key) {
+        clamp_matched_location(view, size, space, aspect);
+    }
+}
+
 /// Use the real body, after rulers and other chrome. In the ordinary tabbed layout, swapping a
 /// docked tab takes over the currently shown main body, including for a tab that has never drawn.
 fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
     let windows = &app.ui.document_windows;
     let documents = app.session.documents();
     let full_screen = crate::canvas::document_windows::full_screen_shows_active(app);
-    // As in the document area, panes show only with an arrangement and at least two docked groups.
-    let arranged = windows.arrangement.is_some() && windows.docked.len() >= 2;
-    // The ordinary tabbed canvas shows the view the main area draws: the active docked one, else the first docked one.
-    let tab_body = (!arranged && !full_screen)
-        .then(|| crate::canvas::tabs::main_canvas_key(app))
-        .flatten()
-        .and_then(|shown| shown_space(app, CanvasHost { view: shown.view, ..CanvasHost::main(crate::canvas::tabs::document_index(app, shown.doc)?) }));
+    let arranged = panes_show(app);
+    let tab_body = tab_body(app);
     documents
         .iter()
         .enumerate()
@@ -639,7 +688,7 @@ fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
         .collect()
 }
 
-/// Match uses the usual no-overscroll edges for a larger image. A fitting screen axis moves
+/// Match, and activating a tab, use the usual no-overscroll edges for a larger image. A fitting screen axis moves
 /// only far enough to put the entire image inside the canvas.
 fn clamp_matched_location(view: &mut View, size: Size, space: CanvasSpace, aspect: f32) {
     let room = space.view.rect;

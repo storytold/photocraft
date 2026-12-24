@@ -545,6 +545,7 @@ impl PhotocraftApp {
             None
         };
         let before_paste = self.active_layer_before_paste(id);
+        let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -572,6 +573,9 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
                 self.sync_views();
+                if let Some(before) = &before_activation {
+                    crate::view_cmds::limit_activated_tab(self, before);
+                }
                 self.tell_side_results(id, reply);
             }
             Err(error) => {

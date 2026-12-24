@@ -22,7 +22,7 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub(crate) use arrange::{document_area_laid_out, document_is_floating};
+pub(crate) use arrange::{BeforeActivation, document_area_laid_out, document_is_floating, limit_activated_tab};
 pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
