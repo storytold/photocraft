@@ -70,6 +70,19 @@ fn rest(h: &mut AppHarness, at: Pos2, seconds: f32) {
     h.run_steps((seconds / STEP).ceil() as usize + 1);
 }
 
+/// Turns the wheel down at `at`, a gesture of its own, and lets the view come to rest.
+fn wheel(h: &mut AppHarness, at: Pos2) {
+    rest(h, at, 1.0);
+    h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -3.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps((1.0 / STEP).ceil() as usize);
+}
+
 fn right_edge() -> Pos2 {
     pos2(SIZE.x - 2.0, SIZE.y / 2.0)
 }
@@ -166,9 +179,14 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     }
     assert_eq!(layers(&h), before + 1, "the dock takes a click over the canvas");
 
+    wheel(&mut h, at);
+    assert_eq!(canvas_and_views(&mut h).1, standard.1, "the wheel over the dock leaves the canvas under it alone");
+
     run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.standard"}));
     rest(&mut h, on_canvas(), 0.2);
     assert_eq!(canvas_and_views(&mut h), standard, "Standard Screen Mode has its layout back");
+    wheel(&mut h, on_canvas());
+    assert_ne!(canvas_and_views(&mut h).1, standard.1, "the same wheel over the bare canvas moves the view");
 }
 
 /// The revealed dock lies over the canvas as it is while revealed, below the menu bar.
