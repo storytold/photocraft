@@ -109,6 +109,10 @@ fn rgb_grayscale_cmyk_lab_and_duotone_keep_todays_behaviour() {
             })
             .unwrap();
             for cmd in FIVE {
+                if cmd == "layer.new.layerViaCut" {
+                    assert!(!s.is_enabled(cmd), "{mode} {depth}-bit: no selection");
+                    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+                }
                 assert!(s.is_enabled(cmd), "{mode} {depth}-bit: {cmd} disabled: {:?}", s.disabled_reason(cmd));
             }
         }
