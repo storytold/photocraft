@@ -23,9 +23,12 @@ fn window(files: &Arc<craft::settings::testing::MemoryFiles>) -> H {
     })
 }
 
+type Texts = Vec<(String, Rect)>;
+type Fills = Vec<(Rect, Color32)>;
+
 /// The painted texts and row-sized opaque fills of the last frame, in paint order.
-fn painted(h: &H) -> (Vec<(String, Rect)>, Vec<(Rect, Color32)>) {
-    fn collect(shape: &Shape, texts: &mut Vec<(String, Rect)>, fills: &mut Vec<(Rect, Color32)>) {
+fn painted(h: &H) -> (Texts, Fills) {
+    fn collect(shape: &Shape, texts: &mut Texts, fills: &mut Fills) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts, fills)),
             Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, texts, fills)),
@@ -45,10 +48,12 @@ fn row_is(h: &H, label: &str, color: Color32) -> bool {
     fills.iter().any(|(rect, fill)| *fill == color && texts.iter().any(|(text, at)| text == label && rect.contains(at.center())))
 }
 
-/// The fill right behind each text `label`, in paint order: the list row is the last one.
+/// The smallest fill around each text `label`, in paint order: the list row is the last one. The smallest, not the
+/// last painted, as the Preferences window lies over the panel's rows.
 fn row_fill(h: &H, label: &str) -> Vec<Color32> {
     let (texts, fills) = painted(h);
-    let behind = |at: &Rect| fills.iter().rev().find(|(rect, _)| rect.contains(at.center())).map(|(_, fill)| *fill);
+    let behind =
+        |at: &Rect| fills.iter().filter(|(rect, _)| rect.contains(at.center())).min_by(|(a, _), (b, _)| a.area().total_cmp(&b.area())).map(|(_, fill)| *fill);
     texts.iter().filter(|(text, _)| text == label).filter_map(|(_, at)| behind(at)).collect()
 }
 
