@@ -167,15 +167,48 @@ fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str);
 
 /// How many of the shown type unit make one stored (PostScript) point, and the unit's mark. Points are of the size
 /// Units & Rulers ▸ Point/Pica Size sets (#26009).
-fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
+fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
     let units = &app.session.prefs().units_and_rulers;
     match units.type_units {
-        photocraft_engine::prefs::TypeUnit::Points => ((units.point_size.per_inch() / 72.0) as f32, "pt"),
+        photocraft_engine::prefs::TypeUnit::Points => (units.point_size.per_inch() / 72.0, "pt"),
         photocraft_engine::prefs::TypeUnit::Pixels => {
             let dpi = app.session.active().map_or(72.0, |d| d.doc.resolution_dpi.max(1.0));
-            (dpi / 72.0, "px")
+            (f64::from(dpi) / 72.0, "px")
         }
         photocraft_engine::prefs::TypeUnit::Millimeters => (25.4 / 72.0, "mm"),
+    }
+}
+
+/// The decimals a point field writes for a fractional size, which is the only place a typed number is read back.
+const POINT_FIELD_DECIMALS: f64 = 100.0;
+
+/// The range a field takes for the stored limits `min_pt..=max_pt` shown in `unit`. Points are of the size Point/Pica
+/// Size sets, so a stored limit can be a number the field cannot write (0.0100375 and 1300.8599567 for 0.01 and 1296
+/// under Traditional): the field would clamp the very number it shows and raise the range alert. Each end of a point
+/// range is therefore the nearest number the field writes, and [`stored_points`] maps a number typed at an end back to
+/// the stored limit. Other units keep the exact ends.
+fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::ops::RangeInclusive<f64> {
+    let (low, high) = (min_pt * unit, max_pt * unit);
+    if unit_label == "pt" {
+        let near = |shown: f64| (shown * POINT_FIELD_DECIMALS).round() / POINT_FIELD_DECIMALS;
+        let (low, high) = (near(low), near(high));
+        if low > 0.0 && low <= high {
+            return low..=high;
+        }
+    }
+    low..=high
+}
+
+/// The stored points a number typed in a field over `range` (from [`shown_range`]) means: the stored limit for a number
+/// at an end of the range, else the number over the factor.
+fn stored_points(shown: f64, range: &std::ops::RangeInclusive<f64>, (min_pt, max_pt): (f64, f64), unit: f64) -> f64 {
+    const AT_END: f64 = 1e-9;
+    if (shown - *range.start()).abs() < AT_END {
+        min_pt
+    } else if (shown - *range.end()).abs() < AT_END {
+        max_pt
+    } else {
+        shown / unit
     }
 }
 
@@ -325,15 +358,21 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let document = app.session.active_tracked().map(|st| st.source());
     let session = app.ui.text_edit.as_ref().map(|ed| ed.session.as_str());
     let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
-    let shown_size = ShownSize { number: f64::from(size * unit), first_of_mixed: size_spans(app).len() > 1 };
+    let shown_size = ShownSize { number: f64::from(size) * unit, first_of_mixed: size_spans(app).len() > 1 };
+    let size_range = shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, unit, unit_label);
     let size_field = NumberField::named(label(tl!("Size")), Bind::given(shown_size))
-        .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
+        .range(size_range.clone())
         .unit(unit_label)
         .edit_target(size_target)
         .commit_typed(true)
         .show(ui);
-    let mut changes: Vec<_> =
-        size_field.edit.events.into_iter().map(|event| event.map(|value| CharacterChange::Size((value.number / f64::from(unit)) as f32))).collect();
+    let size_limits = (TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
+    let mut changes: Vec<_> = size_field
+        .edit
+        .events
+        .into_iter()
+        .map(|event| event.map(|value| CharacterChange::Size(stored_points(value.number, &size_range, size_limits, unit) as f32)))
+        .collect();
     for event in &mut changes {
         preserve_mixed_sizes(app, layer, size_target, event);
     }
@@ -393,7 +432,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     // 6. More text options
     let current = styles_at(app).map(|(c, _)| c);
     let values = MoreValues {
-        leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale * unit)),
+        leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale) * unit),
         tracking: current.as_ref().map(|c| f64::from(c.tracking)),
         toggles: current.as_ref().map_or([false; 3], |c| [c.faux_bold, c.faux_italic, c.underline]),
         unit,
@@ -428,7 +467,7 @@ struct MoreValues {
     tracking: Option<f64>,
     /// Faux Bold, Faux Italic and Underline.
     toggles: [bool; 3],
-    unit: f32,
+    unit: f64,
     unit_label: &'static str,
 }
 
@@ -442,7 +481,9 @@ fn more_options(ui: &mut egui::Ui, words: &CharacterWords, v: &MoreValues, open:
     if clicked(&button) {
         *open = !*open;
     }
-    let unit = f64::from(v.unit);
+    let unit = v.unit;
+    let leading_limits = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+    let leading_range = shown_range(leading_limits.0, leading_limits.1, unit, v.unit_label);
     let _ = Popover::new(name.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
         FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             // Leading: empty is Auto.
@@ -450,14 +491,14 @@ fn more_options(ui: &mut egui::Ui, words: &CharacterWords, v: &MoreValues, open:
                 NumberField::new(words.leading.clone(), Bind::given(v.leading))
                     .automatic(true)
                     .commit_typed(true)
-                    .range(f64::from(LEADING_MIN_PT) * unit..=f64::from(LEADING_MAX_PT) * unit)
+                    .range(leading_range.clone())
                     .unit(v.unit_label)
                     .show(ui)
             });
             if let Some(out) = leading.inner {
                 if let Some(value) = out.edit.events.committed() {
                     changes.push(match value {
-                        Some(shown) => json!({"leading": shown / unit, "metricsAsShown": true}),
+                        Some(shown) => json!({"leading": stored_points(*shown, &leading_range, leading_limits, unit), "metricsAsShown": true}),
                         None => json!({"leading": "auto"}),
                     });
                 }
@@ -677,6 +718,29 @@ mod tests {
         assert!((mm_for_72pt - 25.4).abs() < 1e-4);
         let pt_for_25_4mm = 25.4 / factor;
         assert!((pt_for_25_4mm - 72.0).abs() < 1e-4);
+    }
+
+    /// Under Traditional points the ends the fields show are numbers they can take, and a number typed at one means
+    /// the stored limit: the shown minimum, maximum and leading ends never clamp.
+    #[test]
+    fn traditional_point_range_ends_are_typable_and_map_to_the_stored_limits() {
+        let unit = 72.27 / 72.0;
+        let size = shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, unit, "pt");
+        assert_eq!((*size.start(), *size.end()), (0.01, 1300.86));
+        let limits = (TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
+        assert_eq!(stored_points(0.01, &size, limits, unit), TYPE_SIZE_MIN_PT);
+        assert_eq!(stored_points(1300.86, &size, limits, unit), TYPE_SIZE_MAX_PT);
+        assert!((stored_points(24.0, &size, limits, unit) - 23.91).abs() < 0.01);
+
+        let leading_limits = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+        let leading = shown_range(leading_limits.0, leading_limits.1, unit, "pt");
+        assert_eq!((*leading.start(), *leading.end()), (0.01, 5018.75));
+        assert_eq!(stored_points(5018.75, &leading, leading_limits, unit), leading_limits.1);
+
+        // PostScript points and the other units keep the stored ends.
+        assert_eq!(shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, 1.0, "pt"), 0.01..=1296.0);
+        let mm = 25.4 / 72.0;
+        assert_eq!(shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, mm, "mm"), TYPE_SIZE_MIN_PT * mm..=TYPE_SIZE_MAX_PT * mm);
     }
 }
 
