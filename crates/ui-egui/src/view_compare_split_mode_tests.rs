@@ -207,7 +207,7 @@ fn every_way_out_gives_the_earlier_tool_back_and_another_tool_stands() {
 #[test]
 fn enter_belongs_to_a_focused_button_and_leaves_from_the_canvas_and_the_line() {
     let mut h = compared();
-    let zoom = h.get_all_by_label("Zoom").map(|n| (n.rect().top(), n.accesskit_node().locate().0)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+    let zoom = h.get_all_by_label("Zoom Tool").map(|n| (n.rect().top(), n.accesskit_node().locate().0)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
     let focus = |h: &mut H, node| {
         h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_tree: TreeId::ROOT, target_node: node, data: None }));
         h.run_steps(3);
@@ -311,6 +311,22 @@ fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
     invoke(&mut h, COMMAND, json!({})).unwrap();
     assert_eq!(saved(&h), before, "leaving adds nothing either");
     assert!(enabled(&h, "edit.undo"));
+}
+
+#[test]
+fn a_command_that_reads_does_not_drop_a_floating_selection() {
+    let mut h = harness();
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    h.state_mut().run("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let state = |h: &H| h.state().session.active().map(|st| (st.floating.is_some(), st.history.past_len()));
+    let before = state(&h);
+    assert!(before.is_some_and(|(floating, _)| floating), "starting leaves it afloat");
+    for id in ["document.pixel", "document.inspect", "command.list"] {
+        assert!(h.state_mut().run(id, json!({"x": 1, "y": 1})).unwrap_err().contains("compare"), "{id}");
+    }
+    assert_eq!(state(&h), before);
+    h.state_mut().run("document.before", json!({})).unwrap();
 }
 
 #[test]

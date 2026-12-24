@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Color, Document, Fill, FillCache, Layer, LayerContent, PixelFormat, Size};
+use photocraft_doc::{Color, Document, Effects, Fill, FillCache, Layer, LayerContent, LayerMask, PixelFormat, Size, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 }
 
 fn before(s: &Session) -> Arc<Document> {
-    s.active().unwrap().before_image().unwrap()
+    s.before_image().unwrap()
 }
 
 /// The bounds of the pixels of the composite closest to `colour`, a pure red or green.
@@ -339,6 +339,19 @@ fn a_small_turned_crop_of_a_huge_canvas_has_a_before() {
     aligned(&s, "turned crop");
 }
 
+/// The same for Perspective Crop, whose "before" is drawn as one picture.
+#[test]
+fn a_small_perspective_crop_of_a_huge_canvas_has_a_before() {
+    let mut doc = Document::new("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8);
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(SQUARE, &RED);
+    doc.layers.push(Layer::new("Pixels", LayerContent::Raster(surface)));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.perspectiveCrop", json!({"corners": [[5, 5], [70, 8], [75, 55], [2, 50]], "width": 70, "height": 50}));
+    aligned(&s, "perspective crop");
+}
+
 /// A fill layer has no edge of its own; in "before" it ends where the opened canvas did.
 #[test]
 fn a_fill_layer_leaves_the_added_area_transparent() {
@@ -352,6 +365,62 @@ fn a_fill_layer_leaves_the_added_area_transparent() {
     run(&mut s, "image.imageRotation.90cw", json!({}));
     let was = before(&s);
     assert_eq!((alpha(&was, 10, 90), alpha(&was, 10, 10)), (0.0, 1.0));
+}
+
+/// What a layer shows past the opened canvas is not part of the picture as opened, whichever masks it has, and nothing
+/// inside the canvas changes for it: a shadow thrown into it from outside stays.
+#[test]
+fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
+    let shadow = json!({"distance": 30, "size": 4, "angle": 0, "useGlobalLight": false, "opacity": 100});
+    let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
+    let mut to_the_right = shadow.clone();
+    if let Some(photocraft_doc::Effect::DropShadow(shadow)) = to_the_right.items.first_mut() {
+        shadow.angle = 180.0;
+    }
+    let raster = |at: Rect| {
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        surface.fill_rect(at, &GREEN);
+        Layer::new("Pixels", LayerContent::Raster(surface))
+    };
+    let fill = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    let path = || Some(VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 60.0, 30.0)));
+    let pixels = || {
+        let mut mask = LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 50, 60), &[0.5]);
+        Some(mask)
+    };
+    let outside = Rect::new(82, 20, 98, 40);
+    let across = Rect::new(30, 20, 98, 40);
+    let cases = [
+        ("a shadow from outside", Layer { effects: shadow.clone(), ..raster(outside) }),
+        ("pixels across the edge", raster(across)),
+        ("a vector mask", Layer { vector_mask: path(), ..raster(across) }),
+        ("a vector mask and a shadow", Layer { vector_mask: path(), effects: shadow.clone(), ..raster(across) }),
+        ("both masks", Layer { vector_mask: path(), mask: pixels(), ..raster(across) }),
+        ("a fill with a shadow", Layer { effects: to_the_right.clone(), ..fill() }),
+        ("a fill with a pixel mask and a shadow", Layer { mask: pixels(), effects: to_the_right, ..fill() }),
+        ("a fill with a vector mask", Layer { vector_mask: path(), ..fill() }),
+        ("a fill with both masks", Layer { vector_mask: path(), mask: pixels(), ..fill() }),
+    ];
+    for (what, layer) in cases {
+        let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(layer);
+        let opened = photocraft_compose::flatten(&doc);
+        assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+        let was = photocraft_compose::flatten(&before(&s));
+        for (i, pixel) in was.px.iter().enumerate() {
+            let (x, y) = (i % 100, i / 100);
+            if x >= 80 {
+                assert_eq!(pixel[3], 0.0, "{what}: {x},{y} was added");
+            } else {
+                let from = opened.px[y * 80 + x];
+                assert!((pixel[3] - from[3]).abs() < 0.01 && (pixel[1] - from[1]).abs() < 0.01, "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
+            }
+        }
+    }
 }
 
 /// A file's own pixels of a fill layer stay in "before" while the canvas does not grow, as in the current image.
@@ -372,7 +441,25 @@ fn a_smaller_canvas_keeps_the_stored_pixels_of_a_fill() {
     }
 }
 
-/// The before image last made can be made again, so it takes no undo state out of a full history.
+/// The opened image shows the pixels the file stored for a fill, so "before" does on any canvas.
+#[test]
+fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill() {
+    let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let fill = Fill::Solid(Color::WHITE);
+    let mut layer = Layer::new("Fill", LayerContent::Fill(fill.clone()));
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(doc.bounds(), &GREEN);
+    layer.fill_cache = Some(FillCache { fill, surface });
+    doc.layers.push(layer);
+    let opened = doc.bounds();
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 70, "anchor": "topLeft"}));
+    let was = before(&s);
+    assert_eq!((bounds(&was, GREEN), alpha(&was, 90, 10)), (opened, 0.0));
+}
+
+/// The before image last made can be made again, so it takes no undo state out of a full history and goes itself.
 #[test]
 fn making_before_costs_no_undo_state() {
     let mut s = painted();
@@ -385,6 +472,31 @@ fn making_before_costs_no_undo_state() {
     st.before_image().unwrap();
     assert!(st.memory_bytes() > full, "before has pixels of its own");
     assert_eq!(st.trim_history(), 0);
+    assert_eq!(st.memory_bytes(), full, "the image went, no state did");
+}
+
+/// Automation that may not open a linked file does not get its pixels by asking for the opened image.
+#[test]
+fn before_reads_no_linked_file_the_session_may_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.png").to_string_lossy().into_owned();
+    let linked = Document::with_background("linked", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
+    std::fs::write(&path, photocraft_io::export(&linked, "png", &Default::default()).unwrap().bytes).unwrap();
+    let mut s = crate::session();
+    s.add_document(Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8), None);
+    run(&mut s, "file.placeLinked", json!({"path": path}));
+    let mut doc = (*s.active().unwrap().doc).clone();
+    for layer in doc.layers.iter_mut() {
+        if let LayerContent::Smart(smart) = &mut layer.content {
+            smart.cache = None;
+        }
+    }
+    s.add_document(doc, None);
+    s.authorize = Some(|id, _| if id == "layer.smartObjects.updateModifiedContent" { Err(crate::EngineError::Other("refused".into())) } else { Ok(()) });
+    run(&mut s, "image.imageSize", json!({"width": 160, "height": 120}));
+    assert_eq!(run(&mut s, "document.before", json!({"x": 50, "y": 50}))["pixel"][3], 0.0);
+    run(&mut s, "document.openBefore", json!({}));
+    assert!(bounds(&s.active().unwrap().doc, RED).is_empty());
 }
 
 /// Reading "before" is no edit: a moved selection stays afloat in the document it belongs to.
@@ -465,4 +577,24 @@ fn a_late_font_redraws_before_only_where_it_was_picked() {
     assert!(!drawn(&s));
     s.refresh_type_layers(&[crate::TypeLayerRef { doc, layer: id, first_snapshot: true }]);
     assert!(drawn(&s));
+}
+
+/// A layer picked in the opened document is redrawn in the open one too when Undo has made them one again.
+#[test]
+fn a_late_font_redraws_the_open_document_that_is_the_opened_one_again() {
+    let mut s = crate::session();
+    s.add_document(Document::new("page", Size::new(200, 100), ColorMode::Rgb, SampleType::U8), None);
+    let id = photocraft_doc::LayerId(run(&mut s, "type.create", json!({"text": "Hello", "size": 24}))["layer"].as_u64().unwrap());
+    let mut doc = (*s.active().unwrap().doc).clone();
+    let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { panic!("no type layer") };
+    t.cache = None;
+    s.add_document(doc, None);
+    run(&mut s, "history.deleteSnapshot", json!({"snapshot": 0}));
+    run(&mut s, "layer.new.layer", json!({}));
+    let picked = [crate::TypeLayerRef { doc: s.active().unwrap().doc.id, layer: id, first_snapshot: true }];
+    assert!(s.undo());
+    s.refresh_type_layers(&picked);
+    let st = s.active().unwrap();
+    assert!(matches!(&st.doc.layer(id).unwrap().content, LayerContent::Text(t) if t.cache.is_some()));
+    assert!(Arc::ptr_eq(st.opened_document(), &st.doc));
 }

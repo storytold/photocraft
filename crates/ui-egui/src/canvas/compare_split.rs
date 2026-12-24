@@ -247,7 +247,16 @@ fn runs_while_on(id: &str) -> bool {
 
 /// Whether the mode holds command `id` back.
 pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
-    on(app) && !runs_while_on(id)
+    on(app) && (!runs_while_on(id) || read_drops_piece(app, id))
+}
+
+/// Whether command `id`, which only reads, would drop a floating selection first: that is an edit of the image. Save,
+/// Close and another document drop it as always.
+fn read_drops_piece(app: &PhotocraftApp, id: &str) -> bool {
+    photocraft_engine::float_cmds::drops_for(&app.session, id)
+        && id != "document.activate"
+        && menu_of(id).is_none()
+        && photocraft_engine::commands::find(id).is_some()
 }
 
 /// What a command held back answers.
@@ -373,7 +382,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let Some(compare) = shown(app).copied() else { return };
     let Some(state) = app.session.active() else { return };
     let position = compare.position.unwrap_or_else(|| image_centre(canvas.view, state.doc.size));
-    let before = match state.before_image() {
+    let before = match app.session.before_image() {
         Ok(before) => before,
         Err(error) => {
             // Never the current image under the name of the opened one.
