@@ -241,8 +241,8 @@ const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
 
 /// Exports every asset named by `doc`'s layers into `dir`. Returns (files, errors).
 ///
-/// Each file is written once per run (#6614): when two layers (or two default variants) name the
-/// same file, the one higher in the Layers panel keeps it and the other is reported in `errors`.
+/// Each file is written once per run (#6614): when two layers name the same file, the one lower in the
+/// Layers panel keeps it (#29971), of two default variants the first one, and the other is reported in `errors`.
 /// Names are compared ignoring case, as `Logo.png` and `logo.png` are one file on Windows and
 /// macOS.
 ///
@@ -266,8 +266,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
         by_layer.push(parse_asset_name(&l.name, dpi).into_iter().map(|spec| (l.id, spec)).collect());
     }
-    // Top layer first, as the Layers panel lists them (`walk` goes bottom to top).
-    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().rev().flatten().collect();
+    // Bottom layer first, as `walk` goes: the first one that asks for a file keeps it.
+    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().flatten().collect();
     let variants: Vec<AssetDefault> = match defaults {
         Some(d) if !d.is_empty() => d,
         _ => vec![AssetDefault::default()],
