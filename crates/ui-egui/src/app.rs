@@ -238,6 +238,8 @@ impl PhotocraftApp {
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
             raw_saves_checked: false,
+            raw_after_open: Default::default(),
+            raw_set_aside: Vec::new(),
             raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),

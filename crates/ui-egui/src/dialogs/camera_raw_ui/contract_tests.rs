@@ -425,8 +425,11 @@ fn marked_shoot(tag: &str) -> (Shoot, Arc<Mutex<Vec<String>>>) {
     let mut shoot = Shoot::new(tag, "nef", &[Seed::Nothing; 3]);
     let trashed: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = trashed.clone();
+    // The photos asked of the trash. The sidecar that goes with one has tests of its own.
     shoot.app.services.trash = Some(Box::new(move |path: &str| {
-        log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        if !path.ends_with(".xmp") {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        }
         Ok(())
     }));
     shoot.ui(json!({"set": {"selectAll": true}}));
@@ -477,6 +480,58 @@ fn open_with_a_failed_save_on_an_unselected_raw_opens_and_moves_nothing() {
     assert!(shoot.app.raw_redevelop.is_empty() && calls(&trashed).is_empty());
     assert_eq!(kept(&shoot.app, 1).map(|s| s.exposure), Some(0.5), "the edit stays");
     assert_eq!(shoot.app.raw_shelf.iter().map(|h| h.raw.trash).collect::<Vec<_>>(), [true, false, true], "the marks stay");
+}
+
+#[test]
+fn open_moves_marked_raws_only_after_every_open_succeeds() {
+    for background in [false, true] {
+        let (mut shoot, trashed) = marked_shoot(&format!("marked-{background}"));
+        shoot.app.background_jobs = background;
+        let reply = open_now(&mut shoot);
+        assert!(reply.is_ok(), "{reply:?}");
+        if background {
+            assert!(calls(&trashed).is_empty(), "nothing moves while a develop runs");
+            assert_eq!(shoot.app.session.documents().len(), 3, "nor does the unselected raw close");
+            land(&mut shoot);
+        }
+        assert_eq!(calls(&trashed), [shoot.raws[0].clone(), shoot.raws[2].clone()].into_iter().collect());
+        assert_eq!(shoot.app.session.documents().len(), 2);
+        assert!(shoot.app.raw.is_none() && shoot.app.raw_shelf.is_empty());
+        for i in 0..3 {
+            assert_eq!(shoot.settings_on_disk(i).map(|s| s.exposure), Some(0.5), "raw {i} is saved");
+        }
+    }
+}
+
+#[test]
+fn a_failed_open_moves_nothing_and_a_retry_honours_every_mark() {
+    for background in [false, true] {
+        let (mut shoot, trashed) = marked_shoot(&format!("marked-fail-{background}"));
+        let good = shoot.app.raw_shelf[1].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+        shoot.app.background_jobs = background;
+        let reply = open_now(&mut shoot);
+        assert!(reply.is_ok(), "raw 0 opens: {reply:?}");
+        land(&mut shoot);
+        assert!(calls(&trashed).is_empty(), "a failed open moves nothing");
+        let place = |app: &PhotocraftApp, path: &str| app.raw_shelf.iter().position(|h| h.raw.path.as_deref() == Some(path));
+        let failed = place(&shoot.app, &shoot.raws[1]).expect("the failed raw is back");
+        let unselected = place(&shoot.app, &shoot.raws[2]).expect("the unselected raw stays");
+        assert!(shoot.app.raw_shelf[unselected].raw.trash, "still marked");
+        shoot.app.raw_shelf[failed].raw.bytes = good.clone();
+        shoot.app.background_jobs = false;
+        if shoot.app.raw.is_none() {
+            filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        }
+        crate::canvas::testing::frame(&mut shoot.app);
+        shoot.ui(json!({"set": {"show": failed}}));
+        // The raw on show is a copy of the shelf's, taken before the bytes were put back when it was shown already.
+        if let Some(raw) = shoot.app.raw.as_mut().and_then(|s| s.raw_open.as_mut()).filter(|r| r.path.as_deref() == Some(shoot.raws[1].as_str())) {
+            raw.bytes = good;
+        }
+        let reply = open_now(&mut shoot);
+        assert!(reply.is_ok(), "{reply:?}");
+        assert_eq!(calls(&trashed), [shoot.raws[0].clone(), shoot.raws[2].clone()].into_iter().collect(), "background: {background}");
+    }
 }
 
 #[test]
@@ -584,8 +639,11 @@ fn shoot_with_trash(tag: &str, extension: &str, marked: &[usize], selected: &[us
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = asked.clone();
     let refused = refused.map(|i| shoot.raws[i].clone());
+    // The photos asked of the trash. The sidecar that goes with one has tests of its own.
     shoot.app.services.trash = Some(Box::new(move |path: &str| {
-        log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        if !path.ends_with(".xmp") {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        }
         if refused.as_deref() == Some(path) { Err("synthetic refusal".to_string()) } else { Ok(()) }
     }));
     shoot.ui(json!({"set": {"selectAll": true}}));
@@ -627,6 +685,16 @@ fn done_saves_the_edits_of_marked_raws_before_moving_them() {
         assert_eq!(shoot.settings_on_disk(i).map(|s| s.exposure), Some(0.5), "raw {i}");
     }
     assert_eq!(calls(&asked), [shoot.raws[0].clone(), shoot.raws[2].clone()].into_iter().collect());
+}
+
+#[test]
+fn a_refused_move_of_a_selected_raw_is_reported_beside_the_moved_one() {
+    let (mut shoot, asked) = shoot_with_trash("refused-selected", "nef", &[0, 2], &[1], Some(0));
+    let reply = open_now(&mut shoot);
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(asked.lock().unwrap_or_else(PoisonError::into_inner).len(), 2, "each marked file is asked for once");
+    assert!(shoot.app.ui.status_error, "{}", shoot.app.ui.status);
+    assert!(shoot.app.ui.status.contains("IMG_0000.nef") && shoot.app.ui.status.contains("IMG_0002.nef"), "{}", shoot.app.ui.status);
 }
 
 #[test]
@@ -1022,6 +1090,48 @@ fn an_edited_dng_that_cannot_be_saved_is_refused_with_no_marks() {
     }
 }
 
+/// The rating, label and edit of a marked photo are in its sidecar when the trash is asked for it.
+#[test]
+fn a_marked_photo_is_saved_on_disk_before_its_move() {
+    // One entry a call, so that a second move of a file shows.
+    type Found = Vec<(String, (u8, Option<String>, f32))>;
+    for commit in [true, false] {
+        let mut shoot = Shoot::new(&format!("saved-first-{commit}"), "nef", &[Seed::Nothing; 3]);
+        // What each sidecar held at the moment of the move: rating, label, exposure.
+        let found: Arc<Mutex<Found>> = Arc::default();
+        let log = found.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            // The sidecar follows its raw, and is not looked into.
+            if path.ends_with(".xmp") {
+                return Ok(());
+            }
+            let mut settings = CameraRaw::default();
+            let report = std::fs::read(sidecar_path(path)).ok().and_then(|bytes| xmp::load(&mut settings, &bytes).ok());
+            let entry = report.map_or((0, None, 0.0), |r| (r.marks.rating, r.marks.label, settings.exposure));
+            log.lock().unwrap_or_else(PoisonError::into_inner).push((path.to_string(), entry));
+            Ok(())
+        }));
+        // Raw 1 has only a rating and a label, raw 2 only an edit.
+        shoot.ui(json!({"set": {"show": 1}}));
+        shoot.ui(json!({"set": {"rating": 4}}));
+        shoot.ui(json!({"set": {"label": "approved"}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        shoot.ui(json!({"set": {"show": 2}}));
+        shoot.ui(json!({"set": {"exposure": 0.5}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        shoot.ui(json!({"set": {"show": 0}}));
+        shoot.ui(json!({"set": {"select": []}}));
+        let label = super::hosted(&shoot.app).unwrap().workspace().items()[1].label.map(|label| label.xmp_name().to_owned());
+        assert!(label.is_some());
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "Open: {commit}: {reply:?}");
+        let expected = vec![(shoot.raws[1].clone(), (4, label, 0.0)), (shoot.raws[2].clone(), (0, None, 0.5))];
+        let mut found = found.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(found, expected, "Open: {commit}");
+    }
+}
+
 /// A rating that can't be saved keeps a marked photo where it is: the Done or Open is refused.
 #[test]
 fn a_marked_photo_whose_rating_cannot_be_saved_is_not_moved() {
@@ -1110,6 +1220,31 @@ fn a_link_is_not_moved() {
     assert!(calls(&asked).is_empty());
 }
 
+/// After a failed Open the mark of a photo still in the filmstrip shows on its tile and can be taken off.
+#[test]
+fn after_a_failed_open_a_mark_shows_and_can_be_taken_off() {
+    for background in [false, true] {
+        let (mut shoot, asked) = shoot_with_trash(&format!("unmark-{background}"), "nef", &[2], &[1], None);
+        shoot.app.raw_shelf[1].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+        shoot.app.background_jobs = background;
+        assert!(open_now(&mut shoot).is_ok(), "raw 0 opens");
+        land(&mut shoot);
+        if shoot.app.raw.is_none() {
+            filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        }
+        crate::canvas::testing::frame(&mut shoot.app);
+        let place = shoot.app.raw_shelf.iter().position(|h| h.raw.path.as_deref() == Some(shoot.raws[2].as_str())).unwrap();
+        let marked = |app: &PhotocraftApp| super::hosted(app).unwrap().workspace().items()[place].delete;
+        assert!(marked(&shoot.app), "the mark shows");
+        shoot.ui(json!({"set": {"show": place}}));
+        shoot.ui(json!({"set": {"markedForDeletion": false}}));
+        assert!(!marked(&shoot.app));
+        let reply = shoot.done();
+        assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
+        assert!(calls(&asked).is_empty(), "background: {background}");
+    }
+}
+
 /// A new sidecar that is not on disk after its write keeps the marked photo where it is.
 #[test]
 fn a_marked_photo_whose_new_sidecar_is_not_on_disk_is_not_moved() {
@@ -1117,6 +1252,147 @@ fn a_marked_photo_whose_new_sidecar_is_not_on_disk_is_not_moved() {
     shoot.app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
     let reply = shoot.done();
     assert!(reply.is_err() && shoot.app.raw.is_some(), "{reply:?}");
+    assert!(calls(&asked).is_empty());
+}
+
+/// A demosaic choice can't be kept in a sidecar, so a marked photo with one is not moved.
+#[test]
+fn a_marked_photo_with_a_demosaic_choice_is_not_moved() {
+    for commit in [true, false] {
+        let (mut shoot, asked) = shoot_with_trash(&format!("demosaic-{commit}"), "nef", &[0], &[], None);
+        menu(&mut shoot.app, &shoot.ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": "bilinear"}})).unwrap().unwrap();
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_err() && shoot.app.raw.is_some(), "Open: {commit}: {reply:?}");
+        assert!(calls(&asked).is_empty());
+        let said = shoot.app.ui.status.clone();
+        assert!(said.contains("IMG_0000.nef") && said.contains("demosaic method") && said.contains("marked for deletion"), "{said}");
+        assert!(!said.contains("could not be saved"), "the reason is named: {said}");
+    }
+}
+
+/// With the Camera Raw Defaults' Auto, putting a marked photo back to the defaults is an edit: it is on disk before the
+/// move.
+#[test]
+fn a_marked_photo_put_back_from_auto_to_the_defaults_is_saved_before_its_move() {
+    for commit in [true, false] {
+        let mut shoot = Shoot::new(&format!("auto-reset-{commit}"), "nef", &[Seed::Nothing]);
+        shoot.ui(json!({"cancel": true}));
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": false}})).unwrap();
+        shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        let had: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let log = had.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            // Asked for the raw: its sidecar follows it.
+            if !path.ends_with(".xmp") {
+                log.lock().unwrap_or_else(PoisonError::into_inner).push(std::path::Path::new(&sidecar_path(path)).exists());
+            }
+            Ok(())
+        }));
+        let auto = serde_json::to_value(shown(&shoot.app)).unwrap();
+        let plain = serde_json::to_value(CameraRaw::default()).unwrap();
+        assert_ne!(auto, plain, "Auto changes this picture");
+        for (key, value) in plain.as_object().unwrap() {
+            if auto.get(key) != Some(value) {
+                shoot.ui(json!({"set": {key.as_str(): value}}));
+            }
+        }
+        assert!(shown(&shoot.app).is_identity());
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "Open: {commit}: {reply:?}");
+        assert_eq!(*had.lock().unwrap_or_else(PoisonError::into_inner), [true], "Open: {commit}");
+    }
+}
+
+/// Raw 0, marked, opens and raw 1 fails: the returning dialog, with raw 0 listed as still marked.
+fn partly_failed(tag: &str, background: bool) -> (Shoot, Arc<Mutex<Vec<String>>>) {
+    let (mut shoot, asked) = shoot_with_trash(tag, "nef", &[0], &[1], None);
+    let good = shoot.app.raw_shelf[1].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+    shoot.app.background_jobs = background;
+    assert!(open_now(&mut shoot).is_ok(), "raw 0 opens");
+    land(&mut shoot);
+    shoot.app.raw_shelf.iter_mut().find(|h| h.raw.path.as_deref() == Some(shoot.raws[1].as_str())).unwrap().raw.bytes = good;
+    // The returning dialog, shown with the file readable again.
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    (shoot, asked)
+}
+
+fn listed(shoot: &Shoot) -> Value {
+    super::describe(&shoot.app)["openedStillMarked"].clone()
+}
+
+/// Owner decision: a photo that opened while another open failed is still marked, listed in the returning dialog, and
+/// moved when that closes with Done or Open. Its document stays open.
+#[test]
+fn a_marked_photo_that_opened_stays_marked_until_the_returning_dialog_closes() {
+    for (background, commit) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut shoot, asked) = partly_failed(&format!("carried-{background}-{commit}"), background);
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]), "background: {background}");
+        assert!(calls(&asked).is_empty());
+        let documents = shoot.app.session.documents().len();
+        // Raw 0's document is the only one no tile holds.
+        let opened = shoot.app.session.documents().iter().find(|st| !shoot.app.raw_shelf.iter().any(|h| h.raw.document == st.doc.id)).unwrap().doc.clone();
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "{reply:?}");
+        land(&mut shoot);
+        let now = shoot.app.session.documents().iter().find(|st| st.doc.id == opened.id).map(|st| st.doc.clone());
+        assert!(now.is_some_and(|now| Arc::ptr_eq(&now, &opened)), "not developed again, nor closed");
+        assert_eq!(calls(&asked), [shoot.raws[0].clone()].into_iter().collect(), "background: {background}, Open: {commit}");
+        // Open develops the shown raw and closes the other; Done closes both. Raw 0's document is left alone.
+        assert_eq!(shoot.app.session.documents().len(), documents - if commit { 1 } else { 2 });
+    }
+}
+
+/// The listed mark can be taken off, with its box in the dialog or by a control request.
+#[test]
+fn a_listed_mark_can_be_taken_off() {
+    for clicked in [true, false] {
+        let (mut shoot, asked) = partly_failed(&format!("take-off-{clicked}"), false);
+        if clicked {
+            crate::canvas::testing::frame(&mut shoot.app);
+            let at = shoot.app.ctx().data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("raw-carried", "IMG_0000.nef")))).unwrap();
+            let pos = egui::pos2(at.left() + 6.0, at.center().y);
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            crate::canvas::testing::raw_frame(&mut shoot.app, vec![egui::Event::PointerMoved(pos)]);
+            crate::canvas::testing::raw_frame(&mut shoot.app, vec![button(true)]);
+            crate::canvas::testing::raw_frame(&mut shoot.app, vec![button(false)]);
+        } else {
+            shoot.ui(json!({"keepOpened": "IMG_0000.nef"}));
+        }
+        assert_eq!(listed(&shoot), json!([]), "clicked: {clicked}");
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "{reply:?}");
+        assert!(calls(&asked).is_empty());
+    }
+}
+
+/// Cancel of the returning dialog moves nothing and leaves the opened document.
+#[test]
+fn cancel_of_the_returning_dialog_keeps_the_listed_photo() {
+    let (mut shoot, asked) = partly_failed("carried-cancel", false);
+    shoot.ui(json!({"cancel": true}));
+    assert!(calls(&asked).is_empty());
+    assert_eq!(shoot.app.session.documents().len(), 1, "raw 0's document stays");
+    assert!(shoot.app.raw_after_open.marked.is_empty());
+}
+
+/// The pending mark belongs to the returning review: the Done of a dialog with other photos does not move it.
+#[test]
+fn a_listed_mark_is_not_carried_to_an_unrelated_dialog() {
+    let (mut shoot, asked) = partly_failed("unrelated", false);
+    let other = shoot.dir.join("OTHER.nef").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    // The returning review goes without Done, Open or Cancel.
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    shoot.app.raw_shelf.clear();
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    assert_eq!(listed(&shoot), json!([]));
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
     assert!(calls(&asked).is_empty());
 }
 
@@ -1136,6 +1412,863 @@ fn a_marked_photo_opened_again_while_it_develops_is_not_moved() {
     assert!(shoot.app.ui.status.contains("IMG_0000.nef"), "{}", shoot.app.ui.status);
 }
 
+/// Under "ignore sidecars", Done does not tell the user to Open where Open would refuse too.
+#[test]
+fn the_ignore_sidecars_notice_only_advises_an_open_that_can_work() {
+    for (case, extension, marked) in [("dng", "dng", false), ("marked", "nef", true)] {
+        let mut shoot = Shoot::new(&format!("advice-{case}"), extension, &[Seed::Nothing]);
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true}})).unwrap();
+        shoot.ui(json!({"set": {"contrast": CONTRAST}}));
+        if marked {
+            shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        }
+        let refused = shoot.done().unwrap_err();
+        assert!(!refused.contains("Choose Open"), "{case}: {refused}");
+        assert!(open_now(&mut shoot).is_err(), "{case}: Open refuses it too");
+    }
+}
+
+/// How many notices say that the delete mark of raw 0 was removed.
+fn dropped_notices(shoot: &Shoot) -> usize {
+    let said = |(title, lines, _): &(String, Vec<String>, crate::notices::Tone)| {
+        let text = format!("{title} {}", lines.join(" "));
+        text.contains("delete mark was removed") && text.contains("IMG_0000.nef")
+    };
+    crate::notices::shown(&shoot.app, &shoot.ctx).iter().filter(|n| said(n)).count()
+}
+
+/// Another develop of the same Open that has not landed.
+fn still_developing(shoot: &mut Shoot) -> photocraft_engine::jobs::JobId {
+    let job = photocraft_engine::jobs::JobId(u64::MAX);
+    let other = shoot.app.raw_shelf[0].raw.clone();
+    shoot.app.raw_redevelop.push(super::open::Redevelop::standing(job, other));
+    job
+}
+
+/// The develop `job` ends with `outcome`.
+fn end_develop(shoot: &mut Shoot, job: photocraft_engine::jobs::JobId, outcome: photocraft_engine::jobs::JobOutcome) {
+    let event = photocraft_engine::jobs::JobEvent { id: job, command: String::new(), label: String::new(), document: None, outcome, error: None };
+    assert!(super::open::on_redevelop_event(&mut shoot.app, &event));
+}
+
+/// A develop of the same Open that still runs does not hide the photo that already opened, but Done moves and closes
+/// nothing. When that develop then fails or is cancelled, still nothing has moved, then or later, and the marks and
+/// edits are kept.
+#[test]
+fn a_photo_that_opened_is_listed_while_another_develop_runs() {
+    use photocraft_engine::jobs::JobOutcome;
+    for (case, outcome) in [("failed", JobOutcome::Failed("injected".to_string())), ("cancelled", JobOutcome::Cancelled)] {
+        let (mut shoot, asked) = partly_failed(&format!("still-running-{case}"), false);
+        let job = still_developing(&mut shoot);
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]));
+        let (documents, waiting) = (shoot.app.session.documents().len(), shoot.app.raw_shelf.len());
+        let reply = shoot.done();
+        assert!(reply.as_ref().is_err_and(|e| e.contains("still developing")), "{case}: {reply:?}");
+        assert!(calls(&asked).is_empty(), "{case}");
+        assert!(shoot.app.raw.is_some());
+        assert_eq!((shoot.app.session.documents().len(), shoot.app.raw_shelf.len()), (documents, waiting), "{case}");
+        end_develop(&mut shoot, job, outcome);
+        land(&mut shoot);
+        assert!(calls(&asked).is_empty(), "{case}");
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]), "{case}: still marked");
+        assert_eq!(shown(&shoot.app).exposure, 0.5, "{case}: the edit is kept");
+    }
+}
+
+/// Once the sibling develop has succeeded, the refused Done does nothing by itself; one explicit Done moves the photo
+/// once.
+#[test]
+fn a_develop_that_succeeds_allows_one_explicit_completion() {
+    let (mut shoot, asked) = partly_failed("then-succeeds", false);
+    let job = still_developing(&mut shoot);
+    // The other raw's failure came in while this develop was running.
+    filmstrip::settle_open(&mut shoot.app, true);
+    assert!(shoot.done().is_err());
+    shoot.app.raw_redevelop.retain(|r| r.job != job);
+    filmstrip::settle_open(&mut shoot.app, false);
+    assert!(calls(&asked).is_empty(), "no deferred move");
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    land(&mut shoot);
+    assert_eq!(*asked.lock().unwrap_or_else(PoisonError::into_inner), [shoot.raws[0].clone()]);
+}
+
+/// Open is refused too while a develop runs, so a retry cannot answer for a failure among develops that have not all
+/// ended.
+#[test]
+fn a_retry_waits_for_the_last_develop() {
+    let (mut shoot, asked) = partly_failed("retry-running", false);
+    let job = still_developing(&mut shoot);
+    filmstrip::settle_open(&mut shoot.app, true);
+    let documents = shoot.app.session.documents().len();
+    let reply = open_now(&mut shoot);
+    assert!(reply.as_ref().is_err_and(|e| e.contains("still developing")), "{reply:?}");
+    assert_eq!(shoot.app.session.documents().len(), documents);
+    shoot.app.raw_redevelop.retain(|r| r.job != job);
+    filmstrip::settle_open(&mut shoot.app, false);
+    assert!(calls(&asked).is_empty(), "the failure it waited through moves nothing");
+    assert!(open_now(&mut shoot).is_ok());
+    assert_eq!(calls(&asked), [shoot.raws[0].clone()].into_iter().collect());
+}
+
+/// A mark belongs to the Open it opened from. A raw that joins a retry does not take it over: once nothing of that
+/// Open waits, the mark is set aside and the later dialog cannot move the photo.
+#[test]
+fn a_raw_that_joins_a_retry_does_not_inherit_the_mark() {
+    let (mut shoot, asked) = partly_failed("joins", false);
+    let other = shoot.dir.join("OTHER.nef").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]), "raw 1 of its Open is in the dialog");
+    shoot.app.raw_shelf.iter_mut().find(|h| h.raw.path.as_deref() == Some(other.as_str())).unwrap().raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+    // Every raw left is selected and edited, so the one that joined has to be developed again, which fails.
+    shoot.ui(json!({"set": {"selectAll": true}}));
+    shoot.ui(json!({"set": {"exposure": 0.7}}));
+    assert!(open_now(&mut shoot).is_ok(), "raw 1 opens");
+    if shoot.app.raw.is_none() {
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    }
+    assert_eq!(shoot.app.raw_shelf.len(), 1, "only the raw that joined is left");
+    assert_eq!(listed(&shoot), json!([]));
+    assert_eq!(dropped_notices(&shoot), 1);
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(calls(&asked).is_empty());
+}
+
+/// Two listed photos of the same name are told apart: the name alone is refused and changes nothing, a docId takes off
+/// exactly one mark.
+#[test]
+fn keep_opened_takes_the_mark_off_one_photo_only() {
+    let (mut shoot, asked) = shoot_with_trash("same-name", "nef", &[0, 2], &[1, 2], None);
+    for held in &mut shoot.app.raw_shelf {
+        if held.raw.path.as_deref() == Some(shoot.raws[2].as_str()) {
+            held.raw.name = "IMG_0000.nef".to_string();
+        }
+    }
+    let good = shoot.app.raw_shelf[1].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+    assert!(open_now(&mut shoot).is_ok(), "raws 0 and 2 open");
+    shoot.app.raw_shelf[0].raw.bytes = good;
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    assert_eq!(listed(&shoot), json!(["IMG_0000.nef", "IMG_0000.nef"]));
+    // Their boxes in the dialog carry their paths.
+    for raw in [&shoot.raws[0], &shoot.raws[2]] {
+        assert!(shoot.app.ctx().data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("raw-carried", raw)))).is_some(), "{raw}");
+    }
+    let refused = menu(&mut shoot.app, &shoot.ctx, "filter.cameraRaw", &json!({"ui": {"keepOpened": "IMG_0000.nef"}})).unwrap();
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(listed(&shoot), json!(["IMG_0000.nef", "IMG_0000.nef"]));
+    let photos = super::describe(&shoot.app)["openedStillMarkedPhotos"].clone();
+    let second = photos.as_array().unwrap().iter().find(|p| p["path"] == json!(shoot.raws[2])).unwrap()["docId"].clone();
+    shoot.ui(json!({"keepOpened": second}));
+    assert_eq!(super::describe(&shoot.app)["openedStillMarkedPhotos"][0]["path"], json!(shoot.raws[0]));
+    assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]));
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(calls(&asked), [shoot.raws[0].clone()].into_iter().collect());
+}
+
+/// Cancel of the returning dialog takes the listed mark with it, even while another develop still runs: nothing moves
+/// when that lands.
+#[test]
+fn cancel_while_a_develop_runs_drops_the_listed_mark() {
+    let (mut shoot, asked) = partly_failed("cancel-running", false);
+    let job = still_developing(&mut shoot);
+    assert!(shoot.done().is_err());
+    shoot.ui(json!({"cancel": true}));
+    assert!(shoot.app.raw_after_open.marked.is_empty());
+    shoot.app.raw_redevelop.retain(|r| r.job != job);
+    filmstrip::settle_open(&mut shoot.app, false);
+    assert!(calls(&asked).is_empty());
+}
+
+/// A is marked and opened, B fails and comes back with no tile in the dialog of the unrelated C, and D, of the same
+/// Open as A and B, is still developing.
+fn joined_late(tag: &str) -> (Shoot, Arc<Mutex<Vec<String>>>, photocraft_engine::jobs::JobId, String) {
+    let (mut shoot, asked) = partly_failed(tag, false);
+    let job = still_developing(&mut shoot);
+    shoot.app.raw_after_open.unsettled = true;
+    filmstrip::settle_open(&mut shoot.app, true);
+    let other = shoot.dir.join("OTHER.nef").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    let late = std::mem::take(&mut shoot.app.raw_shelf);
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    shoot.app.raw_shelf.extend(late);
+    (shoot, asked, job, other)
+}
+
+fn end_fake_develop(shoot: &mut Shoot, job: photocraft_engine::jobs::JobId) {
+    shoot.app.raw_redevelop.retain(|r| r.job != job);
+    filmstrip::settle_open(&mut shoot.app, false);
+}
+
+/// While D develops, the unrelated dialog's Done and Open are refused with nothing saved, moved or closed, and its
+/// Cancel takes neither A's mark nor the raws it does not show.
+#[test]
+fn an_unrelated_dialog_leaves_a_pending_open_alone() {
+    let (mut shoot, asked, job, _) = joined_late("late-cancel");
+    assert_eq!(listed(&shoot), json!([]), "A is not of this dialog");
+    let state = |shoot: &Shoot| (shoot.app.session.documents().len(), shoot.app.raw_shelf.len(), shoot.app.raw_after_open.marked.len(), shoot.written());
+    let before = state(&shoot);
+    for commit in [false, true] {
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.as_ref().is_err_and(|e| e.contains("still developing")), "{reply:?}");
+        assert_eq!(state(&shoot), before, "Open: {commit}");
+    }
+    assert!(calls(&asked).is_empty());
+    shoot.ui(json!({"cancel": true}));
+    assert_eq!(shoot.app.raw_after_open.marked.len(), 1, "A's mark is kept");
+    assert_eq!(shoot.app.raw_shelf.len(), before.1 - 1, "only C is closed");
+    end_fake_develop(&mut shoot, job);
+    assert!(calls(&asked).is_empty());
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]));
+}
+
+/// Once D has ended, the unrelated dialog completes without moving or dropping A's mark, which B's dialog then lists
+/// and moves. A develop that lands in between, of no Open, moves nothing either.
+#[test]
+fn an_unrelated_completion_keeps_a_waiting_mark() {
+    for commit in [false, true] {
+        let (mut shoot, asked, job, _) = joined_late(&format!("late-{commit}"));
+        end_fake_develop(&mut shoot, job);
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "{reply:?}");
+        land(&mut shoot);
+        filmstrip::settle_open(&mut shoot.app, false);
+        assert!(calls(&asked).is_empty(), "Open: {commit}");
+        assert_eq!(shoot.app.raw_after_open.marked.len(), 1);
+        assert_eq!(dropped_notices(&shoot), 0);
+        if shoot.app.raw.is_none() {
+            filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        }
+        crate::canvas::testing::frame(&mut shoot.app);
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]));
+        assert!(shoot.done().is_ok());
+        assert_eq!(*asked.lock().unwrap_or_else(PoisonError::into_inner), [shoot.raws[0].clone()]);
+    }
+}
+
+/// An unrelated automation Open that fails or is cancelled moves nothing and leaves an earlier Open's listed mark: the
+/// returning dialog still lists the photo, where it can be unmarked, and moves it at Done.
+#[test]
+fn a_failed_unrelated_automation_open_keeps_a_waiting_mark() {
+    use photocraft_engine::jobs::JobOutcome;
+    for (case, outcome) in [("failed", JobOutcome::Failed("injected".to_string())), ("cancelled", JobOutcome::Cancelled)] {
+        let (mut shoot, asked, job, other) = joined_late(&format!("late-auto-{case}"));
+        end_fake_develop(&mut shoot, job);
+        shoot.ui(json!({"set": {"exposure": 0.7}}));
+        shoot.app.background_jobs = true;
+        shoot.app.automation_input = true;
+        assert!(open_now(&mut shoot).is_ok(), "{case}: the unrelated open starts");
+        let develop = shoot.app.raw_redevelop.first().map(|r| r.job).expect("its develop is pending");
+        end_develop(&mut shoot, develop, outcome);
+        land(&mut shoot);
+        shoot.app.automation_input = false;
+        assert!(calls(&asked).is_empty(), "{case}");
+        assert_eq!(shoot.app.raw_after_open.marked.len(), 1, "{case}: the earlier mark stays");
+        assert_eq!(dropped_notices(&shoot), 0, "{case}");
+        assert!(shoot.app.raw_shelf.iter().any(|h| h.raw.path.as_deref() == Some(other.as_str())), "{case}: it can be tried again");
+        super::dismiss(&mut shoot.app, &shoot.ctx);
+        let waiting = shoot.app.raw_shelf.iter().position(|h| h.raw.path.as_deref() == Some(shoot.raws[1].as_str())).expect("still waits");
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, waiting).unwrap();
+        crate::canvas::testing::frame(&mut shoot.app);
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]), "{case}");
+        assert!(shoot.done().is_ok(), "{case}");
+        assert_eq!(*asked.lock().unwrap_or_else(PoisonError::into_inner), [shoot.raws[0].clone()], "{case}");
+    }
+}
+
+/// A develop that is not the dialog's Open (a raw opened without the dialog) and fails while a successful Open's
+/// develops are pending is not that Open's failure, whether it ends before them or after them: the marked photos move
+/// once everything has ended.
+#[test]
+fn a_failed_develop_of_another_open_does_not_fail_this_one() {
+    use photocraft_engine::jobs::{JobId, JobOutcome};
+    for first in [true, false] {
+        let (mut shoot, asked) = marked_shoot(&format!("bypass-{first}"));
+        shoot.ui(json!({"set": {"contrast": 20}}));
+        shoot.app.background_jobs = true;
+        assert!(open_now(&mut shoot).is_ok());
+        assert!(!shoot.app.raw_redevelop.is_empty() && shoot.app.raw_redevelop.iter().all(|r| r.of_open));
+        let bypass = shoot.dir.join("BYPASS.nef").to_string_lossy().into_owned();
+        std::fs::write(&bypass, &shoot.dng).unwrap();
+        std::fs::write(sidecar_path(&bypass), xmp::save_sidecar(&cr!(exposure: 0.5), None, &Marks::default())).unwrap();
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.openInCameraRaw": false}})).unwrap();
+        shoot.app.open_bytes("BYPASS.nef", &shoot.dng).unwrap();
+        let index = shoot.app.session.documents().len() - 1;
+        super::opened_without_dialog(&mut shoot.app, index, "BYPASS.nef", Some(&bypass), &[photocraft_io::raw::DEVELOPED_NOTE.to_string()]);
+        // Held under an id of its own, so that the test decides when it ends.
+        let other = JobId(u64::MAX);
+        let develop = shoot.app.raw_redevelop.iter_mut().find(|r| r.raw.path.as_deref() == Some(bypass.as_str())).expect("it develops");
+        assert!(!develop.of_open);
+        develop.job = other;
+        if first {
+            end_develop(&mut shoot, other, JobOutcome::Failed("injected".to_string()));
+            assert!(calls(&asked).is_empty(), "this Open still develops");
+        }
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut shoot.app, &shoot.ctx);
+            if !shoot.app.session.has_jobs() && shoot.app.raw_redevelop.iter().all(|r| r.job == other) {
+                break;
+            }
+            assert!(shoot.app.raw_redevelop.iter().all(|r| r.job == other || r.of_open), "a following step is this Open's");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !first {
+            assert!(calls(&asked).is_empty(), "nothing moves while any develop runs");
+            end_develop(&mut shoot, other, JobOutcome::Failed("injected".to_string()));
+        }
+        assert!(shoot.app.raw_redevelop.is_empty());
+        assert_eq!(calls(&asked), [shoot.raws[0].clone(), shoot.raws[2].clone()].into_iter().collect(), "bypass first: {first}");
+        assert!(shoot.app.raw.is_none() && shoot.app.raw_shelf.is_empty(), "bypass first: {first}");
+        assert!(shoot.app.raw_after_open.marked.is_empty());
+        assert_eq!(dropped_notices(&shoot), 0);
+    }
+}
+
+/// Leaves the returning review without Done, Open or Cancel, with an unrelated raw waiting.
+fn leave_review_for_another_file(shoot: &mut Shoot) {
+    let other = shoot.dir.join("OTHER.nef").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    shoot.app.raw_shelf.clear();
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+}
+
+/// A mark that goes because its review was left is said so, never dropped unseen.
+#[test]
+fn a_mark_dropped_for_an_unrelated_dialog_is_reported() {
+    let (mut shoot, asked) = partly_failed("unrelated-said", false);
+    leave_review_for_another_file(&mut shoot);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(calls(&asked).is_empty());
+    assert!(shoot.app.raw_after_open.marked.is_empty());
+    assert_eq!(dropped_notices(&shoot), 1);
+}
+
+/// When none of the failed Open's raws waits for a dialog, other files waiting don't keep the mark out of sight: it
+/// is dropped with a notice.
+#[test]
+fn a_mark_with_no_dialog_to_return_is_reported() {
+    let (mut shoot, asked) = partly_failed("no-return", false);
+    leave_review_for_another_file(&mut shoot);
+    filmstrip::settle_open(&mut shoot.app, true);
+    assert_eq!(dropped_notices(&shoot), 1);
+    assert!(shoot.app.raw_after_open.marked.is_empty());
+    assert!(calls(&asked).is_empty());
+}
+
+/// An automation Done or Open of the returning dialog moves nothing, and says that the listed mark is gone. The raw
+/// left is put back to unedited, as an automation request is refused for an edit it can't save.
+#[test]
+fn an_automation_close_of_the_returning_dialog_reports_the_listed_mark() {
+    for commit in [true, false] {
+        let (mut shoot, asked) = partly_failed(&format!("auto-said-{commit}"), false);
+        super::dismiss(&mut shoot.app, &shoot.ctx);
+        for held in &mut shoot.app.raw_shelf {
+            held.kept = None;
+            held.raw.sidecar_saved = None;
+            held.raw.sidecar_seen = None;
+        }
+        for raw in &shoot.raws {
+            let _ = std::fs::remove_file(sidecar_path(raw));
+        }
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]));
+        assert_eq!(dropped_notices(&shoot), 0);
+        shoot.app.automation_input = true;
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "Open: {commit}: {reply:?}");
+        assert!(calls(&asked).is_empty());
+        assert_eq!(dropped_notices(&shoot), 1, "Open: {commit}");
+        assert!(told(&shoot, &["IMG_0000.nef", "a control request never moves files"]), "the notice says why, Open: {commit}");
+        assert!(!told(&shoot, &["not everything opened"]), "Open: {commit}");
+    }
+}
+
+/// Owner table: a failed Open keeps every mark. That holds when a control request asked for the Open: the marked
+/// photo that opened stays listed in the returning dialog, where the mark can be taken off, and no notice says it was
+/// removed. The request saved nothing of that photo, so the Done that closes the list keeps its file and says why.
+#[test]
+fn a_failed_automation_open_keeps_the_mark_of_the_photo_that_opened() {
+    for background in [false, true] {
+        // Only the raw that fails is edited, so that it is developed again: a control request takes the edit of a raw
+        // it opens to the document, and is refused for any other edit, which it can't save.
+        let mut shoot = Shoot::new(&format!("auto-fail-{background}"), "nef", &[Seed::Nothing; 2]);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+            Ok(())
+        }));
+        shoot.ui(json!({"set": {"show": 1}}));
+        shoot.ui(json!({"set": {"exposure": 0.5}}));
+        shoot.ui(json!({"set": {"show": 0}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        shoot.ui(json!({"set": {"select": [1]}}));
+        let good = shoot.app.raw_shelf[1].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+        shoot.app.background_jobs = background;
+        shoot.app.automation_input = true;
+        let reply = open_now(&mut shoot);
+        assert!(reply.is_ok(), "raw 0 opens: {reply:?}: {}", shoot.app.ui.status);
+        land(&mut shoot);
+        shoot.app.automation_input = false;
+        shoot.app.background_jobs = false;
+        assert_eq!(dropped_notices(&shoot), 0, "background: {background}: the mark is not cleared");
+        assert_eq!(shoot.app.raw_after_open.marked.len(), 1, "background: {background}");
+        shoot.app.raw_shelf.iter_mut().find(|h| h.raw.path.as_deref() == Some(shoot.raws[1].as_str())).unwrap().raw.bytes = good;
+        super::dismiss(&mut shoot.app, &shoot.ctx);
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        crate::canvas::testing::frame(&mut shoot.app);
+        assert_eq!(listed(&shoot), json!(["IMG_0000.nef"]), "background: {background}: still marked, and shown");
+        assert!(calls(&asked).is_empty());
+        let reply = shoot.done();
+        assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
+        assert!(calls(&asked).is_empty(), "background: {background}: its changes were never saved");
+        assert!(told(&shoot, &["Kept IMG_0000.nef", "a control request opened it without saving its changes"]), "background: {background}");
+        assert!(std::path::Path::new(&shoot.raws[0]).is_file());
+    }
+}
+
+/// A trash that moves what it is given into a folder beside the shoot, and lists it.
+fn moving_trash(shoot: &mut Shoot) -> Arc<Mutex<Vec<String>>> {
+    let moved: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (log, bin) = (moved.clone(), shoot.dir.join("trash"));
+    std::fs::create_dir_all(&bin).unwrap();
+    shoot.app.services.trash = Some(Box::new(move |path: &str| {
+        let from = std::path::Path::new(path);
+        std::fs::rename(from, bin.join(from.file_name().unwrap())).map_err(|e| e.to_string())?;
+        log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        Ok(())
+    }));
+    moved
+}
+
+/// As in Camera Raw, a marked raw takes its own sidecars to the trash: the one named after it, and the one under its
+/// full name that another program keeps. A sidecar that a raw file of another format with the same name may share is
+/// left where it is.
+#[test]
+fn a_marked_raw_takes_its_own_sidecars_to_the_trash_and_never_a_shared_one() {
+    for commit in [false, true] {
+        let mut shoot = Shoot::new(&format!("own-sidecar-{commit}"), "nef", &[Seed::Ours, Seed::Foreign, Seed::Ours]);
+        let moved = moving_trash(&mut shoot);
+        let dir = shoot.dir.clone();
+        let beside = move |i: usize, name: &str| dir.join(format!("IMG_{i:04}{name}")).to_string_lossy().into_owned();
+        // Raw 0 also has another program's sidecar under its full name. Raw 1 has a raw file of another format beside it.
+        std::fs::write(beside(0, ".nef.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
+        std::fs::write(beside(1, ".CR2"), b"another raw file").unwrap();
+        for i in [0, 1] {
+            shoot.ui(json!({"set": {"show": i}}));
+            shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        }
+        shoot.ui(json!({"set": {"show": 2}}));
+        shoot.ui(json!({"set": {"select": []}}));
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "Open: {commit}: {reply:?}");
+        land(&mut shoot);
+        let expected: BTreeSet<String> = [shoot.raws[0].clone(), beside(0, ".xmp"), beside(0, ".nef.xmp"), shoot.raws[1].clone()].into_iter().collect();
+        assert_eq!(calls(&moved), expected, "Open: {commit}");
+        assert_eq!(std::fs::read_to_string(beside(1, ".xmp")).unwrap(), FOREIGN, "Open: {commit}: the shared sidecar stays as it was");
+        assert!(std::path::Path::new(&beside(1, ".CR2")).is_file() && std::path::Path::new(&beside(2, ".xmp")).is_file());
+        assert!(!shoot.app.ui.status_error, "{}", shoot.app.ui.status);
+    }
+}
+
+/// Two marked raws of one name leave the sidecar they share, whichever goes first; and a sidecar that does not
+/// follow its raw is told of, with the raw moved.
+#[test]
+fn a_sidecar_two_marked_raws_share_stays_and_one_that_cannot_follow_is_reported() {
+    let mut shoot = Shoot::new("shared-sidecar", "nef", &[Seed::Ours, Seed::Ours]);
+    let twin = shoot.dir.join("IMG_0000.cr2").to_string_lossy().into_owned();
+    std::fs::write(&twin, &shoot.dng).unwrap();
+    shoot.app.open_file(&twin, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    let moved = moving_trash(&mut shoot);
+    // Raw 1's sidecar is a folder now: it can't go with it.
+    let stuck = sidecar_path(&shoot.raws[1]);
+    for i in 0..3 {
+        shoot.ui(json!({"set": {"show": i}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+    }
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir(&stuck).unwrap();
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(calls(&moved), [shoot.raws[0].clone(), shoot.raws[1].clone(), twin].into_iter().collect());
+    assert!(std::path::Path::new(&sidecar_path(&shoot.raws[0])).is_file(), "the shared sidecar stays");
+    assert!(told(&shoot, &["Moved IMG_0001.nef to the trash, but its sidecar IMG_0001.xmp stayed"]));
+}
+
+/// A DNG is not given `IMG.xmp` while `IMG.NEF` is beside it: it opens without the NEF's settings, and moving it to
+/// the trash leaves the NEF's sidecar.
+#[test]
+fn a_dng_neither_reads_nor_takes_the_sidecar_of_a_nef_of_its_name() {
+    let mut shoot = Shoot::new("dng-beside-nef", "nef", &[Seed::Ours]);
+    let dng = shoot.dir.join("IMG_0000.dng").to_string_lossy().into_owned();
+    std::fs::write(&dng, &shoot.dng).unwrap();
+    shoot.app.open_file(&dng, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+    let seen: Vec<bool> = shoot.app.raw_shelf.iter().map(|h| h.raw.sidecar_seen.is_some()).collect();
+    assert_eq!(seen, [true, false], "the NEF has the sidecar, the DNG none");
+    let moved = moving_trash(&mut shoot);
+    shoot.ui(json!({"set": {"show": 1}}));
+    assert_eq!(shown(&shoot.app).exposure, 0.0, "the DNG is not developed with the NEF's settings");
+    shoot.ui(json!({"set": {"markedForDeletion": true}}));
+    let before = stamp(&sidecar_path(&shoot.raws[0]));
+    let reply = shoot.done();
+    assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
+    assert_eq!(calls(&moved), [dng].into_iter().collect());
+    assert_eq!(stamp(&sidecar_path(&shoot.raws[0])), before);
+}
+
+/// F4: with Auto on, going back to the plain defaults is a choice of the user's: it is saved, marked for deletion or
+/// not, selected or not, and the photo reopens with it. An untouched Auto photo stays apart.
+#[test]
+fn plain_defaults_chosen_over_auto_are_kept() {
+    for (commit, marked) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("Open: {commit}, marked: {marked}");
+        // Raw 0 is shown, raw 1 is not selected: both go back to the defaults. Raw 2 keeps Auto.
+        let mut shoot = Shoot::new(&format!("plain-{commit}-{marked}"), "nef", &[Seed::Nothing; 3]);
+        shoot.ui(json!({"cancel": true}));
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": false}})).unwrap();
+        for raw in &shoot.raws {
+            shoot.app.open_file(raw, &shoot.dng).unwrap();
+        }
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        // The fake trash keeps the files, so that they can be opened again. It lists the photos, not their sidecars.
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            if !path.ends_with(".xmp") {
+                log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+            }
+            Ok(())
+        }));
+        let plain = serde_json::to_value(CameraRaw::default()).unwrap();
+        for i in [1, 0] {
+            shoot.ui(json!({"set": {"show": i}}));
+            let auto = serde_json::to_value(shown(&shoot.app)).unwrap();
+            assert_ne!(auto, plain, "Auto changes this picture");
+            for (key, value) in plain.as_object().unwrap() {
+                if auto.get(key) != Some(value) {
+                    shoot.ui(json!({"set": {key.as_str(): value}}));
+                }
+            }
+            assert!(shown(&shoot.app).is_identity());
+            if marked {
+                shoot.ui(json!({"set": {"markedForDeletion": true}}));
+            }
+        }
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "{case}: {reply:?}");
+        assert_eq!(calls(&asked).len(), if marked { 2 } else { 0 }, "{case}");
+        for i in [0, 1] {
+            assert_eq!(shoot.settings_on_disk(i).map(|s| s.is_identity()), Some(true), "{case}: raw {i}");
+            age(&sidecar_path(&shoot.raws[i]));
+        }
+        // Untouched Auto is told apart: an Open writes nothing for it, a Done keeps Auto's own settings.
+        assert_eq!(shoot.settings_on_disk(2).map(|s| s.is_identity()), (!commit).then_some(false), "{case}: untouched Auto");
+        // Raw 2 aside: a Done keeps Auto's settings in a new sidecar, as it did before.
+        let saved: Vec<Stamp> = shoot.raws[..2].iter().map(|p| stamp(&sidecar_path(p))).collect();
+        for raw in &shoot.raws {
+            shoot.app.open_file(raw, &shoot.dng).unwrap();
+        }
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        for (i, identity) in [(1, true), (2, false), (0, true)] {
+            shoot.ui(json!({"set": {"show": i}}));
+            assert_eq!(shown(&shoot.app).is_identity(), identity, "{case}: raw {i} reopened");
+        }
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "{case}: {reply:?}");
+        assert_eq!(shoot.raws[..2].iter().map(|p| stamp(&sidecar_path(p))).collect::<Vec<_>>(), saved, "{case}: no second write");
+    }
+}
+
+/// The delete marks of the filmstrip's tiles.
+fn tile_marks(shoot: &Shoot) -> Vec<bool> {
+    shoot.app.raw_shelf.iter().map(|h| h.raw.trash).collect()
+}
+
+/// How many notices say that raw 0 had a delete mark that was not applied.
+fn not_applied_notices(shoot: &Shoot) -> usize {
+    let said = |(title, lines, _): &(String, Vec<String>, crate::notices::Tone)| {
+        let text = format!("{title} {}", lines.join(" "));
+        text.contains("delete mark that was not applied") && text.to_lowercase().contains("img_0000.nef")
+    };
+    crate::notices::shown(&shoot.app, &shoot.ctx).iter().filter(|n| said(n)).count()
+}
+
+/// How many notices say only that an earlier mark may have been for raw 0.
+fn uncertain_notices(shoot: &Shoot) -> usize {
+    let said = |(title, lines, _): &(String, Vec<String>, crate::notices::Tone)| {
+        let text = format!("{title} {}", lines.join(" ")).to_lowercase();
+        text.contains("img_0000.nef: it is not known whether") && !text.contains("mark it again")
+    };
+    crate::notices::shown(&shoot.app, &shoot.ctx).iter().filter(|n| said(n)).count()
+}
+
+/// F6: a human's mark that an automation retry, or a failure with no dialog to return, can't act on moves nothing and
+/// does not come back: the user is told when the file is opened again, and a Done without a new mark moves nothing.
+#[test]
+fn a_mark_that_was_not_applied_is_told_of_and_never_armed_again() {
+    for automation in [true, false] {
+        let (mut shoot, asked) = partly_failed(&format!("set-aside-{automation}"), false);
+        if automation {
+            super::dismiss(&mut shoot.app, &shoot.ctx);
+            for held in &mut shoot.app.raw_shelf {
+                held.kept = None;
+                held.raw.sidecar_saved = None;
+                held.raw.sidecar_seen = None;
+            }
+            for raw in &shoot.raws {
+                let _ = std::fs::remove_file(sidecar_path(raw));
+            }
+            filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+            shoot.app.automation_input = true;
+            let reply = open_now(&mut shoot);
+            assert!(reply.is_ok(), "{reply:?}");
+            shoot.app.automation_input = false;
+        } else {
+            leave_review_for_another_file(&mut shoot);
+            filmstrip::settle_open(&mut shoot.app, true);
+            shoot.app.raw_shelf.clear();
+        }
+        assert!(calls(&asked).is_empty(), "automation: {automation}");
+        assert!(shoot.app.raw_after_open.marked.is_empty());
+        super::dismiss(&mut shoot.app, &shoot.ctx);
+        shoot.app.raw_shelf.clear();
+        shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+        assert_eq!(tile_marks(&shoot), [false], "automation: {automation}");
+        assert_eq!(not_applied_notices(&shoot), 1, "automation: {automation}");
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "{reply:?}");
+        assert!(calls(&asked).is_empty(), "automation: {automation}");
+    }
+}
+
+/// F6: a marked file whose new open has not reached the filmstrip is not moved, and the user is told when it does.
+#[test]
+fn a_marked_file_still_loading_again_is_not_moved() {
+    let (mut shoot, asked) = shoot_with_trash("still-loading", "nef", &[0], &[], None);
+    shoot.app.jobs.opens.push(crate::jobs_ui::OpenTab {
+        job: photocraft_engine::jobs::JobId(u64::MAX),
+        name: "IMG_0000.nef".into(),
+        path: Some(shoot.raws[0].clone()),
+        error_source: None,
+        slot: None,
+        order: None,
+    });
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(calls(&asked).is_empty());
+    shoot.app.jobs.opens.clear();
+    shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    assert_eq!(tile_marks(&shoot), [false]);
+    assert_eq!(not_applied_notices(&shoot), 1);
+}
+
+/// F6: Windows paths ignore case. A delayed reopen under another spelling keeps the file and gets the notice, with the
+/// Camera Raw dialog or without it.
+#[cfg(windows)]
+#[test]
+fn a_delayed_reopen_under_another_case_is_told_of_the_mark() {
+    for dialog in [true, false] {
+        let (mut shoot, asked) = shoot_with_trash(&format!("other-case-{dialog}"), "nef", &[0], &[], None);
+        let other = shoot.raws[0].to_uppercase();
+        assert_ne!(other, shoot.raws[0]);
+        shoot.app.jobs.opens.push(crate::jobs_ui::OpenTab {
+            job: photocraft_engine::jobs::JobId(u64::MAX),
+            name: "IMG_0000.nef".into(),
+            path: Some(other.clone()),
+            error_source: None,
+            slot: None,
+            order: None,
+        });
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "{reply:?}");
+        assert!(calls(&asked).is_empty(), "dialog: {dialog}");
+        shoot.app.jobs.opens.clear();
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.openInCameraRaw": dialog}})).unwrap();
+        shoot.app.open_file(&other, &shoot.dng).unwrap();
+        assert_eq!(tile_marks(&shoot), if dialog { vec![false] } else { Vec::new() });
+        assert_eq!(not_applied_notices(&shoot), 1, "dialog: {dialog}");
+    }
+}
+
+/// A marked file loading again under another name of the same file (a hard link) is kept, and told of the mark when
+/// that name arrives, with the Camera Raw dialog or without it.
+#[test]
+fn a_marked_file_loading_again_under_another_name_is_told_of_the_mark() {
+    for dialog in [true, false] {
+        let (mut shoot, asked) = shoot_with_trash(&format!("linked-loading-{dialog}"), "nef", &[0], &[], None);
+        std::fs::create_dir(shoot.dir.join("linked")).unwrap();
+        let other = shoot.dir.join("linked").join("IMG_0000.nef").to_string_lossy().into_owned();
+        std::fs::hard_link(&shoot.raws[0], &other).unwrap();
+        shoot.app.jobs.opens.push(crate::jobs_ui::OpenTab {
+            job: photocraft_engine::jobs::JobId(u64::MAX),
+            name: "IMG_0000.nef".into(),
+            path: Some(other.clone()),
+            error_source: None,
+            slot: None,
+            order: None,
+        });
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "{reply:?}");
+        assert!(calls(&asked).is_empty(), "dialog: {dialog}");
+        shoot.app.jobs.opens.clear();
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.openInCameraRaw": dialog}})).unwrap();
+        shoot.app.open_file(&other, &shoot.dng).unwrap();
+        assert_eq!(not_applied_notices(&shoot), 1, "dialog: {dialog}");
+    }
+}
+
+/// A dropped mark is told of when the same file arrives under another name, also after its times changed.
+#[test]
+fn a_dropped_mark_follows_the_file_to_another_name() {
+    let (mut shoot, _) = shoot_with_trash("linked-notice", "nef", &[0], &[], None);
+    let marked = shoot.app.raw_shelf[0].raw.clone();
+    filmstrip::report_dropped_marks(&mut shoot.app, vec![marked], filmstrip::Dropped::OpenFailed);
+    std::fs::create_dir(shoot.dir.join("linked")).unwrap();
+    let other = shoot.dir.join("linked").join("IMG_0000.nef").to_string_lossy().into_owned();
+    std::fs::hard_link(&shoot.raws[0], &other).unwrap();
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_100_000_000)).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    shoot.app.raw_shelf.clear();
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    assert_eq!(not_applied_notices(&shoot), 1);
+}
+
+/// A mark is the file's, not the path's: a file put where the marked one was is not told of it, nor replaces its entry.
+#[test]
+fn a_file_put_at_a_marked_files_path_does_not_take_its_mark() {
+    let (mut shoot, _) = shoot_with_trash("swapped-notice", "nef", &[0], &[], None);
+    let marked = shoot.app.raw_shelf[0].raw.clone();
+    filmstrip::report_dropped_marks(&mut shoot.app, vec![marked], filmstrip::Dropped::OpenFailed);
+    std::fs::create_dir(shoot.dir.join("renamed")).unwrap();
+    let renamed = shoot.dir.join("renamed").join("IMG_0000.nef").to_string_lossy().into_owned();
+    std::fs::rename(&shoot.raws[0], &renamed).unwrap();
+    std::fs::write(&shoot.raws[0], &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    shoot.app.raw_shelf.clear();
+    shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    assert_eq!(not_applied_notices(&shoot), 0, "B was never marked");
+    let other = shoot.app.raw_shelf[0].raw.clone();
+    filmstrip::report_dropped_marks(&mut shoot.app, vec![other], filmstrip::Dropped::OpenFailed);
+    assert_eq!(shoot.app.raw_set_aside.len(), 2, "one path, two files");
+    shoot.app.raw_set_aside.pop();
+    shoot.app.open_file(&renamed, &shoot.dng).unwrap();
+    assert_eq!(not_applied_notices(&shoot), 1);
+    assert!(tile_marks(&shoot).iter().all(|marked| !marked));
+}
+
+/// A file that can't be identified as it is opened does not use up the mark of a known one, set aside or still owed: the
+/// marked file is told of it when it is opened. The unidentified one gets no notice that names it as the marked file.
+#[test]
+fn an_unidentified_file_does_not_use_up_a_known_mark() {
+    for owed in [false, true] {
+        let (mut shoot, asked) = shoot_with_trash(&format!("unidentified-notice-{owed}"), "nef", &[0], &[], None);
+        let marked = shoot.app.raw_shelf[0].raw.clone();
+        if owed {
+            shoot.app.raw_after_open.marked.push(marked.clone());
+        } else {
+            filmstrip::report_dropped_marks(&mut shoot.app, vec![marked.clone()], filmstrip::Dropped::OpenFailed);
+        }
+        // Windows: an identity that lacks the file's number identifies nothing, and a mark of such a file, set aside at
+        // the same path, does not replace the known one.
+        #[cfg(windows)]
+        {
+            let unknown = photocraft_io::FileIdentity { windows_file_id: None, ..marked.file.clone().unwrap() };
+            filmstrip::tell_of_mark(&mut shoot.app, photocraft_doc::DocId(u64::MAX), "IMG_0000.nef", Some(&shoot.raws[0]), Some(&unknown));
+            assert_eq!((not_applied_notices(&shoot), uncertain_notices(&shoot)), (0, 1), "owed: {owed}");
+            assert_eq!(shoot.app.raw_set_aside.len(), 1, "owed: {owed}: the known mark is kept");
+            assert!(shoot.app.raw_after_open.marked.is_empty());
+            for file in [Some(unknown), None] {
+                let mut other = marked.clone();
+                other.file = file;
+                filmstrip::report_dropped_marks(&mut shoot.app, vec![other], filmstrip::Dropped::OpenFailed);
+            }
+            let known: Vec<bool> = shoot.app.raw_set_aside.iter().map(|(_, f)| *f == marked.file).collect();
+            assert_eq!(known, [true, false], "owed: {owed}: one known entry and one unidentified");
+        }
+        std::fs::create_dir(shoot.dir.join("renamed")).unwrap();
+        let renamed = shoot.dir.join("renamed").join("IMG_0000.nef").to_string_lossy().into_owned();
+        std::fs::rename(&shoot.raws[0], &renamed).unwrap();
+        super::dismiss(&mut shoot.app, &shoot.ctx);
+        shoot.app.raw_shelf.clear();
+        shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+        assert!(shoot.app.raw_after_open.marked.is_empty(), "owed: {owed}: nothing is left to move");
+        assert_eq!(shoot.app.raw_set_aside.len(), 1, "owed: {owed}");
+        assert_eq!(not_applied_notices(&shoot), 0, "owed: {owed}: not known to be the marked file");
+        assert!(uncertain_notices(&shoot) >= 1, "owed: {owed}");
+        shoot.app.open_file(&renamed, &shoot.dng).unwrap();
+        assert!(shoot.app.raw_set_aside.is_empty(), "owed: {owed}: told of");
+        assert_eq!(not_applied_notices(&shoot), 1, "owed: {owed}: the identified original");
+        assert!(tile_marks(&shoot).iter().all(|marked| !marked));
+        assert!(shoot.app.raw_after_open.marked.is_empty());
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        let reply = shoot.done();
+        assert!(reply.is_ok(), "owed: {owed}: {reply:?}");
+        assert!(calls(&asked).is_empty());
+    }
+}
+
+/// A file still loading under another spelling that can't be identified may be the marked one: nothing is moved.
+#[test]
+fn a_marked_file_is_kept_while_an_unidentified_spelling_is_loading() {
+    let (mut shoot, asked) = shoot_with_trash("unidentified-loading", "nef", &[0], &[], None);
+    shoot.app.jobs.opens.push(crate::jobs_ui::OpenTab {
+        job: photocraft_engine::jobs::JobId(u64::MAX),
+        name: "IMG_0000.nef".into(),
+        path: Some(shoot.dir.join("unknown").join("IMG_0000.nef").to_string_lossy().into_owned()),
+        error_source: None,
+        slot: None,
+        order: None,
+    });
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(calls(&asked).is_empty(), "{}", shoot.app.ui.status);
+}
+
+/// F6: a marked file opened again and handed to the editor before the old develop lands is not moved by the old job,
+/// and the new dialog tells of the mark without carrying it.
+#[test]
+fn a_reopened_file_handed_to_the_editor_is_not_moved_by_the_old_job() {
+    let (mut shoot, asked) = shoot_with_trash("handed-over", "nef", &[0], &[], None);
+    shoot.app.background_jobs = true;
+    assert!(open_now(&mut shoot).is_ok());
+    assert!(!shoot.app.raw_redevelop.is_empty(), "the develop has not landed");
+    shoot.app.background_jobs = false;
+    shoot.app.raw_shelf.clear();
+    shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    assert_eq!(tile_marks(&shoot), [false]);
+    assert_eq!(not_applied_notices(&shoot), 1);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    // The new dialog completes only once the old develop has ended.
+    assert!(open_now(&mut shoot).is_err_and(|e| e.contains("still developing")));
+    land(&mut shoot);
+    let reply = open_now(&mut shoot);
+    assert!(reply.is_ok(), "{reply:?}");
+    land(&mut shoot);
+    assert!(calls(&asked).is_empty(), "{}", shoot.app.ui.status);
+}
+
+/// F4: under "ignore sidecars" an edit of a raw that is not selected refuses Open, so Done does not advise it.
 /// Under "ignore sidecars" no edit of a raw file can be saved, so neither Done nor Open accepts one, and Done does not
 /// advise Open.
 #[test]

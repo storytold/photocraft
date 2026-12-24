@@ -121,9 +121,27 @@ pub fn queue_open_dialog(
         initial_auto: None,
         original_from_sidecar: false,
     };
+    super::filmstrip::tell_of_mark(app, document, name, path, raw.file.as_ref());
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
     Ok(())
+}
+
+#[cfg(test)]
+impl Redevelop {
+    /// A develop of `raw` that does not land.
+    pub(super) fn standing(job: photocraft_engine::jobs::JobId, raw: RawOpen) -> Self {
+        Self {
+            job,
+            params: CameraRaw::default(),
+            raw,
+            filter_step: false,
+            defaults: Default::default(),
+            back_to_filmstrip: None,
+            remember: false,
+            of_open: true,
+        }
+    }
 }
 
 /// Opens the open-time dialog on a queued raw's (only) layer.
@@ -228,7 +246,7 @@ pub const REDEVELOP_JOB: &str = "cameraRaw.redevelop";
 pub struct Redevelop {
     pub job: photocraft_engine::jobs::JobId,
     params: CameraRaw,
-    raw: RawOpen,
+    pub(super) raw: RawOpen,
     /// The job is the final Camera Raw step (`filter.cameraRaw`), not the re-develop: when it
     /// lands the Camera Raw Defaults' conversions follow and the document is marked unmodified.
     filter_step: bool,
@@ -240,6 +258,9 @@ pub struct Redevelop {
     /// The raw was the one the dialog showed at Open: once the re-develop lands, its settings are
     /// the ones Apply Previous Settings gives.
     remember: bool,
+    /// The dialog's Open started this: its failure is that Open's. Any other develop (a filter, or an
+    /// open without the dialog) only makes the Open wait.
+    pub(super) of_open: bool,
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -330,6 +351,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 defaults,
                 back_to_filmstrip: None,
                 remember: false,
+                of_open: false,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -462,6 +484,7 @@ fn finish_open_raw(
                 defaults: d.clone(),
                 back_to_filmstrip: None,
                 remember: false,
+                of_open: false,
             });
             result["filter"] = r;
             mark_unmodified(app, index);
@@ -487,6 +510,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         return;
     }
     let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) else { return };
+    super::filmstrip::tell_of_mark(app, document, name, path, None);
     let method = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| app.session.prefs().raw_defaults.demosaic.method());
     let mut raw = RawOpen {
         document,
@@ -599,10 +623,15 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             app.sync_views();
         }
+        let failed = !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_));
+        super::filmstrip::settle_open(app, pending.of_open && failed);
         // The usual filter reporting still applies.
         return false;
     }
-    match &e.outcome {
+    let document = pending.raw.document;
+    let of_open = pending.of_open;
+    let running = app.raw_redevelop.len();
+    let failed = match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
             Ok(_) => {
                 if pending.remember {
@@ -610,27 +639,40 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 }
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
+                false
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+            Err(err) => {
+                crate::notices::error(app, format!("{}: {err}", e.label));
+                true
+            }
         },
-        photocraft_engine::jobs::JobOutcome::Failed(err) => {
+        outcome => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
-            // to the filmstrip with its settings, which may have no sidecar to keep them.
+            // to the filmstrip with its settings and mark, which may have no sidecar to keep them.
             if let Some(original) = pending.back_to_filmstrip
                 && document_index(app, pending.raw.document).is_some()
             {
                 let mut held = super::filmstrip::HeldRaw::new(app, pending.raw);
                 held.kept = Some((pending.params, original));
                 app.raw_shelf.push(held);
+                // Back in the filmstrip it carries its own mark.
+                app.raw_after_open.marked.retain(|m| m.document != document);
             }
             app.sync_views();
-            crate::notices::error(app, format!("{}: {err}", e.label));
+            if let photocraft_engine::jobs::JobOutcome::Failed(err) = outcome {
+                crate::notices::error(app, format!("{}: {err}", e.label));
+            } else {
+                app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
+                app.ui.status_error = false;
+            }
+            true
         }
-        photocraft_engine::jobs::JobOutcome::Cancelled => {
-            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
-            app.ui.status_error = false;
-        }
+    };
+    // The Camera Raw step that follows a re-develop belongs to the same open.
+    for next in app.raw_redevelop.iter_mut().skip(running) {
+        next.of_open = of_open;
     }
+    super::filmstrip::settle_open(app, of_open && failed);
     true
 }
 
@@ -638,6 +680,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 /// raw in its filmstrip). A raw that joined after it opened keeps waiting, and gets the next dialog.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
     let shown = super::filmstrip::dialog_raws(app);
+    super::filmstrip::forget_marks(app, &shown);
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
         app.raw_shelf.retain(|h| !shown.contains(&h.raw.document));

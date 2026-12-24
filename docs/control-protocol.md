@@ -765,21 +765,28 @@ least one level apart. Commit dispatches one `filter.cameraRaw` engine command; 
 keeps the dialog open for correction. Nothing else writes document history.
 
 A raw file opened from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`, Camera
-Raw's `crs:` settings) into the open-time dialog; it is read once, when the photo joins the dialog. Open writes changed
-settings back; Done and Open save the user's changes also with Preferences › Camera Raw Defaults › Write xmp sidecars
-off. A sidecar
-already there, whichever application wrote it, is edited in place, and is found as `IMG_0001.xmp` or
-`IMG_0001.CR2.xmp`. Only what the user changed is written; a value another program changed there since the photo was
-opened is not overwritten. A photo whose change can't be written stays in the dialog instead of opening. A save that fails is undone at once. An interrupted
-earlier save is undone when the photo is next opened, but only where that save alone can have left the file as it is:
+Raw's `crs:` settings) into the open-time dialog; it is read once, when the photo joins the dialog. Done and Open write the user's changes back, also
+with Preferences › Camera Raw Defaults › Write xmp sidecars off, which stops the writes nothing was
+changed for (the Auto settings a raw starts with) and those of an open without the dialog. Auto's
+settings are only ever put in a new sidecar, never into one that is there. Done leaves a raw that
+was queued after the dialog opened for the next dialog. A sidecar already there, whichever application wrote it, is edited in
+place; when it can't be written the dialog stays open. That includes a value another program changed
+there since the photo was opened, which is not overwritten. A save that fails is undone at once, and one that was
+interrupted is undone when the photo is next opened, but only where that save alone can have left the file as it is:
 the same file, empty or holding a start of the new bytes that is not complete XML. Otherwise the file stays as it is,
-both versions are kept, and a notice says where they are. Auto's settings are only put in a new sidecar. No sidecar is
-created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
-or label can't be saved. A file that is not verified to be the one the dialog opened is never moved to the trash.
-Done, Open and Cancel act only on the photos the dialog shows; a raw that arrives after it opened waits for the next
-dialog. Open first saves every changed raw of the filmstrip, selected or not, then opens exactly the selected ones; it is
-refused, and the dialog stays, when a save fails or a change can't be kept; with Ignore XMP Sidecars on, that includes
-any change to a raw file.
+both versions are kept, the dialog refuses to write, and a notice says where the versions are. No sidecar is created beside a DNG, and none is written for a control
+or MCP request. Open first saves every changed raw of the filmstrip, selected or not, then opens
+exactly the selected ones. It is refused, and the dialog stays, when a save fails or a change can't be kept: with
+Ignore XMP Sidecars on, or for a DNG without a sidecar, that is any change to a raw file. A control or MCP request's
+edits of selected raws go only to their documents. An edit of a raw marked for deletion is saved before its file is moved, and while a
+Done or Open would move files, an edit of any raw that can't be saved (a DNG without a sidecar, for
+one) refuses it; the refusal names the raws. Files marked for deletion go to the trash only after every
+selected raw has opened, background develops included; a file that is no longer the one opened stays; a
+control or MCP request never moves files. A raw's own sidecar goes to the trash with it, as in Camera Raw:
+`IMG.CR2.xmp`, and `IMG.xmp` unless another raw file named `IMG` is in the folder, whose sidecar it may be. A sidecar
+that does not follow its raw is reported. A failed Open clears no delete mark that a dialog still shows or will list,
+also when a control or MCP request asked for it; the file of a marked photo such a request opened is never moved,
+as its changes were not saved. A mark is only dropped where no dialog can show it, and the notice says why.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
@@ -807,6 +814,16 @@ method the file was opened with. Cancel closes the document. `app.open` and othe
 opens never show the dialog. The preference `rawDefaults.openInCameraRaw` (default `true`) turns
 it off; `rawDefaults.demosaic` (`ahd` by default, `mhc`, `bilinear`; Preferences › Camera Raw)
 is the method the app's raw opens develop with (interactive opens, `app.open` and Place).
+
+While any raw is still developing in the background, Done and Open (`ui.done`, `ui.commit`) of
+every RAW Develop dialog are refused: nothing is saved, moved to the trash or closed. Cancel
+works, closes only the raws the dialog has tiles for and drops only the marks it lists; a raw
+that joined after the dialog opened gets the next one. Raw files can still be opened.
+When an Open fails for some raws, the returning dialog lists the photos that did open and are
+still marked for deletion: `ui.inspect.cameraRaw.openedStillMarked` holds their file names and
+`openedStillMarkedPhotos` holds `{docId, name, path}` for each. `{"ui":{"keepOpened": x}}`, sent
+alone, takes one mark off; `x` is a `docId`, or a file name that only one listed photo has (a
+shared name is refused and changes nothing).
 
 Imported PSD Camera Raw filters whose processing settings are all mapped or neutral use this
 same editor. `params.__cameraRawPsd` is reserved import/export metadata: preserve it when editing

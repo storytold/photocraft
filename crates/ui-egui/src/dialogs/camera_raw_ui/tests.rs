@@ -1487,8 +1487,8 @@ fn the_camera_raw_step_runs_before_the_workflow_conversion() {
     }
 }
 
-/// Two raws opened one after the other while the first one's re-develop still runs in the
-/// background: each lands with its Camera Raw step and conversions and is left unmodified.
+/// A second raw opened while the first one's re-develop still runs in the background: its Open is
+/// refused until the first has landed. Each lands with its Camera Raw step and conversions and is left unmodified.
 #[test]
 fn two_raws_opened_back_to_back_both_finish_their_open() {
     let (mut app, dng) = raw_app();
@@ -1501,6 +1501,15 @@ fn two_raws_opened_back_to_back_both_finish_their_open() {
     app.background_jobs = false;
     open_with_settings(&mut app, &ctx, &dng, "b.dng");
     app.background_jobs = true;
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap();
+    assert!(refused.as_ref().is_err_and(|e| e.contains("still developing")), "{refused:?}");
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let b = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
     assert_eq!(b["pending"], true, "{b}");
     for _ in 0..3000 {

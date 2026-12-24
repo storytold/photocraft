@@ -52,7 +52,7 @@ fn done_saves_the_edit_of_a_raw_marked_for_deletion_before_moving_it() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
     let r = done(&mut app, &ctx).unwrap();
     assert_eq!(r["trashed"], json!(["IMG_0100.cr2"]), "{r}");
-    assert_eq!(moved.lock().unwrap().clone(), vec![raw_path.clone()], "the raw file goes to the trash");
+    assert_eq!(moved.lock().unwrap().clone(), vec![raw_path.clone(), sidecar_path(&raw_path)], "the raw file goes to the trash, and then its sidecar");
     assert_eq!(written.lock().unwrap().len(), 1, "the edit is saved beside the file that goes to the trash");
     assert!(app.raw.is_none() && app.session.documents().len() < docs, "Done closes it");
     assert!(app.ui.status.contains("trash"), "the status says where it went: {}", app.ui.status);

@@ -60,7 +60,11 @@ fn workspace_request(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Valu
     if was_closed && let Err(e) = open(app, ctx) {
         return Some(Err(e));
     }
-    let applied = crate::control::dialogs::workspace_ui(app, ctx, ID, ui);
+    // `keepOpened` takes the delete mark off a photo listed in `openedStillMarked`; it goes alone.
+    let applied = match ui.get("keepOpened") {
+        Some(name) => super::filmstrip::keep_opened(app, name, ui),
+        None => crate::control::dialogs::workspace_ui(app, ctx, ID, ui).map(|_| ()),
+    };
     // A commit, cancel or done in the request lands now, so its reply is this call's: the confirm or cancel ran the
     // result pump, which left the reply.
     let ended = take_with(app, ctx).or_else(|| app.raw_reply.take());
