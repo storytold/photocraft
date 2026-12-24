@@ -67,6 +67,20 @@ fn several_selected_layers_are_refused_with_a_reason() {
     assert!(s.documents().len() > 1);
 }
 
+#[test]
+fn the_refusal_leaves_a_floating_selection_as_it_is() {
+    let (mut s, ids) = layered();
+    s.execute("layer.select", json!({"layer": ids[2].0})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[1].0, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 50, "y": 50, "width": 90, "height": 60})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let (doc, states) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    s.execute(ID, json!({})).unwrap_err();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert!(st.doc == doc && st.history.past_len() == states && s.documents().len() == 1);
+}
+
 /// Not measured: a layer together with a group, and a layer that is linked to another one.
 #[test]
 fn a_group_in_the_selection_and_a_linked_layer_run() {
@@ -76,6 +90,7 @@ fn a_group_in_the_selection_and_a_linked_layer_run() {
     s.execute("layer.select", json!({"layer": ids[4].0, "mode": "add"})).unwrap();
     assert_eq!(s.active().unwrap().selected_layers().len(), 2);
     s.execute(ID, json!({})).expect("a layer and a group");
+    assert!(s.documents().len() > 1);
 
     let (mut s, ids) = layered();
     s.edit("link", |doc, _| {
@@ -86,4 +101,5 @@ fn a_group_in_the_selection_and_a_linked_layer_run() {
     })
     .unwrap();
     s.execute(ID, json!({})).expect("a linked layer");
+    assert!(s.documents().len() > 1);
 }
