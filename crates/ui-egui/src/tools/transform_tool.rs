@@ -470,6 +470,11 @@ fn quad_to_quad(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<Homography> {
     Some(Homography::rect_to_quad(unit, to)?.mul(&Homography::rect_to_quad(unit, from)?.inverse()?))
 }
 
+/// Whether the open box holds a bend while a box mode is picked: it is still on screen and commits with the box.
+pub(crate) fn holds_bend(app: &PhotocraftApp) -> bool {
+    app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some())
+}
+
 /// The warp held under the open box's mode, carried to where the box is now ([`HeldWarp`]); `None` in Warp mode, with
 /// no warp held, or when the box is degenerate ([`holds_warp`] tells that apart).
 pub(crate) fn held_warp(t: &FreeTransform, pv: &OpenPreview) -> Option<Warp> {

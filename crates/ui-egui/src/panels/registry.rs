@@ -47,6 +47,10 @@ pub(crate) struct PanelEntry {
     /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
     /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
     pub closing_rows_only: bool,
+    /// The panel's group shows its panel menu button also while `rows` is empty; the menu then holds the dock's rows.
+    pub menu_button: bool,
+    /// Whether the panel's Close and Close Tab Group rows are greyed now.
+    pub close_held: fn(&PhotocraftApp) -> bool,
 }
 
 /// The toolbar: a column of tool buttons that docks, floats and resizes in whole tool columns like a panel of its own.
@@ -90,6 +94,8 @@ const fn panel(id: &'static str, label: fn() -> String, icon: &'static str, leas
         states: no_states,
         run: runs_nothing,
         closing_rows_only: false,
+        menu_button: false,
+        close_held: |_| false,
     }
 }
 
@@ -147,6 +153,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::properties::masks_flyout::panel_rows,
         states: super::properties::masks_flyout::source_states,
         run: super::properties::masks_flyout::run_fired,
+        closing_rows_only: true,
+        menu_button: true,
+        close_held: super::properties::masks_flyout::close_held,
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
