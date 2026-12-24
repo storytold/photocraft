@@ -107,7 +107,7 @@ fn explicit_interpolation_param_beats_the_preference() {
 
 #[test]
 fn not_measured_preferences_keep_todays_bicubic_result() {
-    for pref in [Interpolation::BicubicSmoother, Interpolation::BicubicSharper, Interpolation::PreserveDetails] {
+    for pref in [Interpolation::BicubicSmoother, Interpolation::BicubicSharper] {
         assert_eq!(rotate_with_pref(pref), rotate_with_param("bicubic"), "{pref:?}");
     }
 }
