@@ -15,7 +15,6 @@ use crate::color_cmds::ColorExt;
 use std::sync::Arc;
 
 use craft_cms::Intent;
-use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, Pattern, SmartObject, SmartSource};
 use photocraft_geom::Rect;
@@ -157,8 +156,10 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     {
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
+    // The method the object is drawn with: the layers keep its pixels, as in the reference application (#28339).
+    let interp = photocraft_algo::warp::placement_interp(sm.sampling(), doc.pixel_format());
     for l in layers {
-        released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
+        released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, interp, canvas))?;
         crate::transform_cmds::refresh_transformed_content(doc, l, !h.is_identity())?;
     }
     Ok(())

@@ -748,7 +748,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();

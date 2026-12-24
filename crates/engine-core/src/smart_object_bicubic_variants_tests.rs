@@ -1,0 +1,218 @@
+//! #28339: a smart object is drawn with Bicubic Smoother, Sharper and Automatic as the Image Interpolation preference says.
+//! The sample rows were read from the reference application's own renders of this document.
+
+use photocraft_doc::LayerContent;
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::prefs::Interpolation as Pref;
+
+const VARIANTS: [Pref; 3] = [Pref::BicubicSmoother, Pref::BicubicSharper, Pref::BicubicAutomatic];
+
+/// 400 × 300 px with a 200 × 150 px smart object at (100, 75): grey 128, a black line every 10 px.
+fn smart_lined(mode: &str, depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "mode": mode, "depth": depth})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("Lines", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let grey = photocraft_raster::from_rgba(&surface.format(), [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]);
+        let black = photocraft_raster::from_rgba(&surface.format(), [0.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(Rect::new(100, 75, 300, 225), &grey);
+        (100..300).step_by(10).for_each(|x| surface.fill_rect(Rect::new(x, 75, x + 1, 225), &black));
+        (75..225).step_by(10).for_each(|y| surface.fill_rect(Rect::new(100, y, 300, y + 1), &black));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s
+}
+
+fn prefer(s: &mut Session, method: Pref) {
+    s.edit_prefs(|p| p.general.image_interpolation = method);
+}
+
+fn pixels(s: &Session) -> Surface {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, LayerContent::Smart(_)));
+    layer.surface().unwrap().clone()
+}
+
+/// The smart object after `step` with the preference at `method`; the step is undone again.
+fn drawn(s: &mut Session, method: Pref, step: &Value) -> Surface {
+    prefer(s, method);
+    s.execute("edit.transform", step.clone()).unwrap();
+    let out = pixels(s);
+    assert!(s.undo());
+    out
+}
+
+/// The twelve red levels over white from x = 140 on row `y`.
+fn row(s: &Surface, y: i32) -> [f32; 12] {
+    std::array::from_fn(|i| {
+        let p = s.pixel(140 + i as i32, y);
+        (p[0] * p[3] + 1.0 - p[3]) * 255.0
+    })
+}
+
+#[test]
+fn a_scale_draws_the_references_pixels() {
+    let (mut s, mut deep) = (smart_lined("rgb", 8), smart_lined("rgb", 16));
+    let mut wrong = Vec::new();
+    for (scale, y, method, want) in [
+        (173, 200, Pref::Bicubic, [128, 128, 128, 128, 128, 128, 142, 109, 17, 23, 115, 141]),
+        (173, 200, Pref::BicubicSmoother, [128, 128, 128, 128, 128, 131, 138, 99, 29, 33, 104, 138]),
+        (173, 200, Pref::BicubicSharper, [128, 128, 128, 128, 128, 129, 146, 101, 19, 23, 107, 146]),
+        (57, 150, Pref::BicubicSmoother, [255, 255, 255, 76, 137, 128, 128, 136, 83, 86, 136, 128]),
+        (57, 150, Pref::BicubicSharper, [255, 255, 255, 68, 149, 128, 128, 144, 75, 77, 144, 128]),
+    ] {
+        for (depth, s) in [(8, &mut s), (16, &mut deep)] {
+            let got = row(&drawn(s, method, &json!({"scaleX": scale, "scaleY": scale})), y);
+            if got.iter().zip(want).any(|(g, w)| (g - w as f32).abs() > 3.0) {
+                wrong.push(format!("{scale} % {method:?}, {depth} bit: {:?}, the reference draws {want:?}", got.map(|v| v.round())));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn automatic_is_smoother_when_enlarged_sharper_when_reduced_and_bicubic_otherwise() {
+    let mut s = smart_lined("rgb", 8);
+    for (step, method) in [
+        (json!({"scaleX": 173, "scaleY": 173}), Pref::BicubicSmoother),
+        (json!({"scaleX": 57, "scaleY": 57}), Pref::BicubicSharper),
+        (json!({"rotate": 30}), Pref::Bicubic),
+        (json!({"matrix": [1, 0, 0.36397, 1, -54.6, 0]}), Pref::Bicubic),
+    ] {
+        let methods = [Pref::Bicubic, Pref::BicubicSmoother, Pref::BicubicSharper].map(|m| (m, drawn(&mut s, m, &step)));
+        let automatic = drawn(&mut s, Pref::BicubicAutomatic, &step);
+        for (m, out) in &methods {
+            assert_eq!(automatic == *out, *m == method, "{step}: Automatic against {m:?}");
+        }
+    }
+}
+
+/// Each axis has its own method when one grows and the other shrinks. Alone and in a group.
+#[test]
+fn automatic_picks_per_axis_alone_and_in_a_group() {
+    let step = json!({"scaleX": 173, "scaleY": 57});
+    let mut s = smart_lined("rgb", 8);
+    let out = drawn(&mut s, Pref::BicubicAutomatic, &step);
+    let across = row(&out, 150);
+    let down: [f32; 12] = std::array::from_fn(|i| out.pixel(145, 140 + i as i32)[0] * 255.0);
+    let wants = [[128, 128, 128, 128, 128, 131, 138, 99, 29, 33, 104, 138], [143, 63, 106, 138, 131, 134, 117, 59, 134, 131, 131, 144]];
+    for (got, want) in [across, down].iter().zip(wants) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w as f32).abs() <= 3.0), "{got:?}, the reference draws {want:?}");
+    }
+
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    s.execute("edit.transform", step).unwrap();
+    assert!(*s.active().unwrap().doc.layer(id).unwrap().surface().unwrap() == out, "in a group");
+}
+
+/// A placement scaled in two steps is drawn from the source with the whole scale, not the last step's.
+#[test]
+fn the_whole_placement_decides_not_the_last_step() {
+    let mut s = smart_lined("rgb", 8);
+    prefer(&mut s, Pref::BicubicAutomatic);
+    s.execute("edit.transform", json!({"matrix": [3, 0, 0, 3, -400, -300]})).unwrap();
+    let half = json!({"matrix": [0.5, 0, 0, 0.5, 100, 75]});
+    s.execute("edit.transform", half).unwrap();
+    let twice = pixels(&s);
+    let mut once = smart_lined("rgb", 8);
+    assert!(twice == drawn(&mut once, Pref::BicubicSmoother, &json!({"matrix": [1.5, 0, 0, 1.5, -100, -75]})), "enlarged as a whole");
+}
+
+/// The modes and depths that were not measured draw the variants as Bicubic.
+#[test]
+fn other_modes_and_depths_keep_bicubic() {
+    let step = json!({"scaleX": 57, "scaleY": 57});
+    for (mode, depth) in [("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 8)] {
+        let mut s = smart_lined(mode, depth);
+        let bicubic = drawn(&mut s, Pref::Bicubic, &step);
+        for method in VARIANTS {
+            assert!(drawn(&mut s, method, &step) == bicubic, "{mode} {depth} bit {method:?}");
+        }
+    }
+}
+
+/// A move keeps the pixels while the preference stays the same, and takes a new variant after a change.
+#[test]
+fn a_move_by_command_takes_a_changed_variant() {
+    let step = json!({"scaleX": 173, "scaleY": 173});
+    let mut s = smart_lined("rgb", 8);
+    let sharper = drawn(&mut s, Pref::BicubicSharper, &step);
+    prefer(&mut s, Pref::BicubicSmoother);
+    s.execute("edit.transform", step).unwrap();
+    let smoother = pixels(&s);
+    let there_and_back = |s: &mut Session| {
+        s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
+        s.execute("layer.translate", json!({"dx": -10, "dy": 0})).unwrap();
+        pixels(s)
+    };
+    assert!(there_and_back(&mut s) == smoother, "the same preference");
+    prefer(&mut s, Pref::BicubicSharper);
+    assert!(there_and_back(&mut s) == sharper, "a changed preference");
+}
+
+/// An object with no method on record (an imported one) keeps the pixels it came with when it moves.
+#[test]
+fn the_first_move_of_an_object_never_drawn_here_keeps_its_pixels() {
+    let mut s = smart_lined("rgb", 8);
+    s.edit("Imported look", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.cache.as_mut().unwrap().fill_rect(Rect::new(150, 100, 160, 110), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before = pixels(&s);
+    for method in VARIANTS {
+        prefer(&mut s, method);
+        s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
+        assert!(s.undo());
+        s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
+        s.execute("layer.translate", json!({"dx": -10, "dy": 0})).unwrap();
+        assert!(pixels(&s) == before, "{method:?}");
+    }
+}
+
+/// The outermost pixels of an opaque object let the rest of the filter's reach through, as measured.
+#[test]
+fn the_border_fades_as_the_reference_draws_it() {
+    let mut s = smart_lined("rgb", 8);
+    for (scale, method, want) in [(25, Pref::BicubicSharper, 242), (57, Pref::BicubicSmoother, 229), (173, Pref::BicubicSmoother, 238)] {
+        let out = drawn(&mut s, method, &json!({"scaleX": scale, "scaleY": scale}));
+        let b = out.content_bounds();
+        let alpha = |x: i32| out.pixel(x, (b.y0 + b.y1) / 2)[3] * 255.0;
+        for (edge, inside) in [(b.x0, b.x0 + 1), (b.x1 - 1, b.x1 - 2)] {
+            assert!((alpha(edge) - want as f32).abs() <= 1.0, "{scale} % {method:?}: {}, the reference draws {want}", alpha(edge));
+            assert!(alpha(inside) > 254.0, "{scale} % {method:?}: opaque inside");
+        }
+    }
+}
+
+/// Convert to Layers keeps the pixels the object was drawn with, as in the reference application.
+#[test]
+fn converting_to_layers_keeps_the_pixels() {
+    for method in [Pref::Nearest, Pref::Bicubic, Pref::BicubicAutomatic, Pref::BicubicSharper] {
+        for scale in [57, 173] {
+            let mut s = smart_lined("rgb", 8);
+            prefer(&mut s, method);
+            s.execute("edit.transform", json!({"scaleX": scale, "scaleY": scale})).unwrap();
+            let before = pixels(&s);
+            s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+            let st = s.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            assert!(matches!(layer.content, LayerContent::Raster(_)));
+            for y in [120, 150, 180] {
+                let (got, want) = (row(layer.surface().unwrap(), y), row(&before, y));
+                assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0), "{scale} % {method:?}, y {y}: {got:?} was {want:?}");
+            }
+        }
+    }
+}

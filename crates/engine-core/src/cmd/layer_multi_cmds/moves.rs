@@ -263,7 +263,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let nested = s.edit("Move", |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
