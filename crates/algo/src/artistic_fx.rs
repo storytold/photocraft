@@ -1207,6 +1207,38 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     true
 }
 
+/// Patchwork's relief, lit from the top: a dark groove along every horizontal grid line, a bright
+/// rim just below it and a faint fall-off down the rest of the square. `rel` is Relief in 0..=1.
+fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
+    if rel <= 0.0 {
+        return col;
+    }
+    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    // Half the groove's width; the rim below is as wide as the whole groove.
+    let half = (size * 0.11).max(0.6);
+    let v = fy.rem_euclid(size);
+    let strength = rel * (0.8 + 0.4 * hash01((fx / size).floor() as i32, (fy / size).floor() as i32, 0, 231));
+    let (shading, lit) = if v.min(size - v) < half {
+        (-1.25 * strength, false)
+    } else if v < 3.0 * half {
+        (0.8 * strength, true)
+    } else {
+        (-0.15 * strength * v / size, false)
+    };
+    // Scaling cannot light up black, so dark rims also get a grainy lift. It fades out quickly
+    // with the brightest channel, which keeps colors' hue.
+    let peak = col[0].max(col[1]).max(col[2]);
+    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) } else { 0.0 };
+    // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
+    // its own value, so huge values cannot overflow.
+    let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
+    let lit_col = map(col, |ch| ch * scale + lift);
+    // A bright rim can push a channel over 1: scale all channels down together instead of
+    // clipping them one by one, which would shift the hue.
+    let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
+    if peak <= 1.0 && top > 1.0 { map(lit_col, |ch| ch / top) } else { lit_col }
+}
+
 /// Stylize and Texture filters.
 fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1309,19 +1341,12 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let size = patch_size(e);
             let rel = g("relief") / 25.0;
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            let hv = |x: f32, y: f32| {
-                let (bx, by) = ((x / size).floor() as i32, (y / size).floor() as i32);
-                let (u, v) = (x.rem_euclid(size), y.rem_euclid(size));
-                let bevel = smoothstep(0.0, 1.5, u.min(size - u).min(v.min(size - v)));
-                hash01(bx, by, 0, 231) * bevel
-            };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 let (bx, by) = ((fx / size).floor(), (fy / size).floor());
-                let c = src.at(((bx + 0.5) * size) as i32, ((by + 0.5) * size) as i32);
-                let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
-                win.c[i] = map(c, |v| v * (1.0 + s));
+                let col = src.at(((bx + 0.5) * size) as i32, ((by + 0.5) * size) as i32);
+                win.c[i] = patch_relief(col, (x, y), size, rel);
             }
         }
         F::StainedGlass => {
