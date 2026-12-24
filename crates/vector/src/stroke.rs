@@ -408,7 +408,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
     // A zero-length gap at the start is already over: the next on phase begins at the first
     // point, even on a one-point path that never enters the walk below. A zero-length on
     // phase is not skipped: it is the cap dot.
-    while idx % 2 == 1 && left <= 1e-12 {
+    while !idx.is_multiple_of(2) && left <= 1e-12 {
         idx = (idx + 1) % pat.len();
         left = pat[idx];
     }
@@ -467,7 +467,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
     // final-piece check below would see the nonzero phase the advance stops at and drop
     // it. At most one pattern cycle is examined, so this always terminates; the first
     // nonzero phase stops it (a nonzero dash starting at the end draws nothing).
-    if left <= 1e-12 && (cur.is_none() || (idx % 2 == 0 && pat[idx] <= 1e-12 && cur.as_ref().is_some_and(|c| c.pts.len() == 1))) {
+    if left <= 1e-12 && (cur.is_none() || (idx.is_multiple_of(2) && pat[idx] <= 1e-12 && cur.as_ref().is_some_and(|c| c.pts.len() == 1))) {
         if let Some(c) = cur.take() {
             out.push(c);
         }
@@ -477,7 +477,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
             if left > 1e-12 {
                 break;
             }
-            if idx % 2 == 0 {
+            if idx.is_multiple_of(2) {
                 out.push(Polyline { pts: vec![*pts.last().unwrap()], knot: vec![true], closed: false });
             }
         }
