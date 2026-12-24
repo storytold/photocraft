@@ -57,6 +57,24 @@ fn every_color_is_under_exactly_one_leaf_inside_its_branches() {
     assert!(covered.iter().all(|n| *n == 1));
 }
 
+/// The iterator is read a block at a time: one with too many colours is refused long before its
+/// end, and the colours of every block are in the index.
+#[test]
+fn a_long_iterator_is_not_collected() {
+    let color = |i: u32| [i as f32, 0.0, 0.0, 1.0];
+    let mut taken = 0u32;
+    let endless = std::iter::from_fn(|| {
+        taken += 1;
+        assert!(taken < 5_000_000, "still reading");
+        Some(color(taken))
+    });
+    assert!(ColorMatcher::with_budget(endless, 0.0, 1000 * super::COLOR_INDEX_BYTES).is_err());
+
+    let matcher = ColorMatcher::new((0..2_500_000).map(|i| color(i % 1_200_000)), 0.0).unwrap();
+    assert_eq!(matcher.tree.points.len(), 1_200_000);
+    assert!([0, 1_048_575, 1_048_576, 1_199_999].iter().all(|i| matcher.matches(color(*i))));
+}
+
 #[test]
 fn both_zeros_are_one_color_and_a_part_that_fails_is_reported() {
     let matcher = ColorMatcher::new([[0.0, 0.5, 0.5, 1.0], [-0.0, 0.5, 0.5, 1.0]], 0.0).unwrap();
