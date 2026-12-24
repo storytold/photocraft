@@ -365,6 +365,29 @@ fn making_before_costs_no_undo_state() {
     assert_eq!(st.trim_history(), 0);
 }
 
+/// Reading "before" is no edit: a moved selection stays afloat in the document it belongs to.
+#[test]
+fn reading_before_leaves_a_floating_selection_afloat() {
+    let mut s = painted();
+    run(&mut s, "select.rect", json!({"x": 10, "y": 15, "width": 20, "height": 20}));
+    run(&mut s, "select.float", json!({"dx": 15, "dy": 0}));
+    let (index, steps) = (s.active_index(), s.active().unwrap().history.past_len());
+    run(&mut s, "document.before", json!({"x": 12, "y": 17}));
+    run(&mut s, "document.openBefore", json!({}));
+    let st = &s.documents()[index.unwrap()];
+    assert!(st.floating.is_some());
+    assert_eq!(st.history.past_len(), steps);
+}
+
+/// Purge Undo reports only what it gave back: the opened document's pixels stay for "before".
+#[test]
+fn purge_undo_does_not_count_the_pixels_before_keeps() {
+    let mut s = painted();
+    run(&mut s, "history.deleteSnapshot", json!({"snapshot": 0}));
+    assert_eq!(run(&mut s, "edit.purge.undo", json!({}))["bytes"], 0);
+    assert_eq!(aligned(&s, "purged"), SQUARE);
+}
+
 /// The Crop tool fits a canvas-sized artboard to its frame, so its white must not come back with a larger canvas.
 #[test]
 fn a_crop_cuts_the_canvas_artboard_of_before() {
