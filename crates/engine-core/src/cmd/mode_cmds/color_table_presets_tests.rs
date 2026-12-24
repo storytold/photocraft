@@ -74,23 +74,24 @@ fn system_mac_runs_from_white_to_black() {
 
 #[test]
 fn system_windows_runs_from_black_to_white() {
-    let t = preset_table("systemWindows").unwrap();
+    let mut t = preset_table("systemWindows").unwrap();
     assert_eq!(t.len(), 256);
-    assert!(unique(&t));
+    // Mid grey is there twice, the other colours once (#29056).
+    assert_eq!(t.remove(7), [128, 128, 128]);
+    assert!(unique(&t) && t.contains(&[128, 128, 128]));
     assert_eq!(&t[..5], &[[0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0], [0, 0, 128]]);
-    assert_eq!(t[255], [255, 255, 255]);
+    assert_eq!(t[254], [255, 255, 255]);
 }
 
 #[test]
 fn the_system_palettes_keep_their_colours() {
-    // Only the order changed: the same colours as the cube plus the ramps (Mac OS) and the static
-    // colours plus the cube (Windows).
+    // The web cube plus the ramps (Mac OS), and the fixed colours plus a cube of their own (Windows, #29056).
     let cube = photocraft_algo::quantize::web_palette();
     let mac = preset_table("systemMac").unwrap();
     assert!(cube.iter().all(|c| mac.contains(c)), "the whole web cube");
     assert!([[17, 0, 0], [0, 238, 0], [0, 0, 119], [34, 34, 34]].iter().all(|c| mac.contains(c)), "the ramps");
     let windows = preset_table("systemWindows").unwrap();
-    assert!(cube.iter().all(|c| windows.contains(c)), "the whole web cube");
+    assert!([[42, 63, 170], [212, 0, 0], [255, 255, 170]].iter().all(|c| windows.contains(c)), "the cube");
     assert!([[192, 220, 192], [166, 202, 240], [255, 251, 240], [160, 160, 164]].iter().all(|c| windows.contains(c)), "the static colours");
 }
 

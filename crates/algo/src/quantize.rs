@@ -113,20 +113,14 @@ pub fn mac_palette() -> Vec<Rgb8> {
     v
 }
 
-/// Windows default palette: the 20 static system colours plus the web cube and a gray ramp. The
-/// table starts with black and the static colours and ends with white (#14344).
+/// The System (Windows) palette (#29056): eight of the 16 basic colours and two pastels, a cube of 6 reds, 9 greens and
+/// 4 blues that starts in its middle and goes on after a few light colours, then the other fixed colours up to white.
+/// Mid grey stands in it twice, and the corners of the cube only among the fixed colours.
 pub fn windows_palette() -> Vec<Rgb8> {
-    let mut v: Vec<Rgb8> = vec![
-        [0, 0, 0],
-        [128, 0, 0],
-        [0, 128, 0],
-        [128, 128, 0],
-        [0, 0, 128],
-        [128, 0, 128],
-        [0, 128, 128],
-        [192, 192, 192],
-        [192, 220, 192],
-        [166, 202, 240],
+    const START: [Rgb8; 10] =
+        [[0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0], [0, 0, 128], [128, 0, 128], [0, 128, 128], [128, 128, 128], [192, 220, 192], [166, 202, 240]];
+    const LIGHT: [Rgb8; 6] = [[204, 204, 255], [255, 204, 255], [51, 255, 255], [102, 255, 255], [153, 255, 255], [204, 255, 255]];
+    const END: [Rgb8; 10] = [
         [255, 251, 240],
         [160, 160, 164],
         [128, 128, 128],
@@ -136,22 +130,15 @@ pub fn windows_palette() -> Vec<Rgb8> {
         [0, 0, 255],
         [255, 0, 255],
         [0, 255, 255],
+        [255, 255, 255],
     ];
-    const WHITE: Rgb8 = [255, 255, 255];
-    for c in web_palette() {
-        if c != WHITE && !v.contains(&c) {
-            v.push(c);
-        }
-    }
-    let mut g = 8u8;
-    while v.len() < 255 {
-        if !v.contains(&[g, g, g]) {
-            v.push([g, g, g]);
-        }
-        g = g.wrapping_add(12);
-    }
-    v.push(WHITE);
-    v
+    const REDS: [u8; 7] = [0, 42, 85, 127, 170, 212, 255];
+    const GREENS: [u8; 9] = [0, 31, 63, 95, 127, 159, 191, 223, 255];
+    const BLUES: [u8; 4] = [0, 85, 170, 255];
+    let cube: Vec<Rgb8> = REDS.iter().flat_map(|&r| GREENS.iter().flat_map(move |&g| BLUES.iter().map(move |&b| [r, g, b]))).collect();
+    // From 2a3faa to the end, and from 007f00 up to where it started.
+    let part = |cells: std::ops::Range<usize>| cube.iter().copied().skip(cells.start).take(cells.len()).filter(|c| c.iter().any(|v| !matches!(v, 0 | 255)));
+    START.into_iter().chain(part(46..252)).chain(LIGHT).chain(part(16..46)).chain(END).collect()
 }
 
 /// Up to `n` colours on an equal-step RGB grid.
@@ -451,11 +438,13 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
             }
         }
     };
+    // System (Windows) holds mid grey twice; no other palette repeats a colour.
+    let repeats = |c: Rgb8| kind == PaletteKind::SystemWindows && forced == Forced::None && c == [128; 3];
     for c in computed {
         if pal.len() >= 256 {
             break;
         }
-        if !pal.contains(&c) {
+        if repeats(c) || !pal.contains(&c) {
             pal.push(c);
         }
     }
@@ -862,5 +851,8 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
     BitmapStrips::custom(w, map, mw, mh).convert(gray);
 }
 
+#[cfg(test)]
+#[path = "quantize_windows_table_tests.rs"]
+mod quantize_windows_table_tests;
 #[cfg(test)]
 mod tests;
