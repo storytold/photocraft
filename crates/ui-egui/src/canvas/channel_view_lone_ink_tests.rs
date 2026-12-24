@@ -127,6 +127,23 @@ fn an_opened_documents_only_ink_is_grayscale_and_keeps_its_colour_in_quick_mask(
     }
 }
 
+/// Deleting down to one ink inside Quick Mask, and redoing that, keeps the ink's colour under the
+/// overlay, although an opened document's inks start with their eyes off.
+#[test]
+fn deleting_down_to_one_ink_in_quick_mask_keeps_its_colour() {
+    let doc = Document::clone(&three_inks().session.active().unwrap().doc);
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.session.open_document(doc, None);
+    quick_mask(&mut app, true);
+    for _ in 0..2 {
+        app.run("channel.delete", json!({"channel": 1})).unwrap();
+    }
+    assert_eq!(halves(&app).0, Color32::TRANSPARENT, "the ink's colour shows, not the mask alone");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(halves(&app).0, Color32::TRANSPARENT, "after redo");
+}
+
 /// Two inks print in colour, one is gray, and undoing the deletes brings the colour print back.
 #[test]
 fn several_inks_keep_the_colour_print() {

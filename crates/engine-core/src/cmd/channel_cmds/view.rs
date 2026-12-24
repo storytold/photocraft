@@ -124,7 +124,7 @@ impl ChannelView {
         };
         // The ink that is left is the picture now, so its eye comes on (#28410): the canvas
         // could not tell it from an ink hidden in Quick Mask otherwise.
-        if doc.quick_mask.is_none() && is_lone_ink(doc) {
+        if is_lone_ink(doc) {
             self.set_alpha_visible(0, true);
         }
     }
