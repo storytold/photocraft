@@ -1,4 +1,4 @@
-//! Skew, Distort and Perspective on a smart object show the same options bar as Free Transform there: no skew
+//! Scale, Rotate, Skew, Distort and Perspective on a smart object show the same options bar as Free Transform there: no skew
 //! fields, no Interpolation menu and a greyed Anti-alias box (#25394), from Edit > Transform and from the box's menu.
 
 use craft::behavior::geometry::TransformMode;
@@ -15,7 +15,7 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 const SKEW: &str = "Horizontal skew";
 const INTERPOLATION: &str = "Interpolation";
 const ANTI_ALIAS: &str = "Anti-alias";
-const MODES: [&str; 3] = ["edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"];
+const MODES: [&str; 5] = ["edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"];
 
 fn harness(smart: bool) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
@@ -46,7 +46,7 @@ fn shown(h: &AppHarness, label: &str) -> bool {
 }
 
 #[test]
-fn skew_distort_and_perspective_give_a_smart_object_the_free_transform_bar() {
+fn every_box_mode_gives_a_smart_object_the_free_transform_bar() {
     for id in MODES {
         let mut smart = harness(true);
         open(&mut smart, id);
@@ -57,7 +57,7 @@ fn skew_distort_and_perspective_give_a_smart_object_the_free_transform_bar() {
 }
 
 #[test]
-fn skew_distort_and_perspective_keep_a_pixel_layers_bar() {
+fn every_box_mode_keeps_a_pixel_layers_bar() {
     for id in MODES {
         let mut pixels = harness(false);
         open(&mut pixels, id);
@@ -70,7 +70,7 @@ fn skew_distort_and_perspective_keep_a_pixel_layers_bar() {
 fn a_mode_picked_from_the_box_menu_keeps_a_smart_objects_free_transform_bar() {
     let mut smart = harness(true);
     open(&mut smart, "edit.freeTransform");
-    for mode in [TransformMode::Skew, TransformMode::Distort, TransformMode::Perspective] {
+    for mode in [TransformMode::Scale, TransformMode::Rotate, TransformMode::Skew, TransformMode::Distort, TransformMode::Perspective] {
         let now = smart.ctx.input(|i| i.time);
         smart.state_mut().ui.transform.as_mut().unwrap().session.apply(TransformEdit::Mode(mode), now);
         smart.run_steps(4);
