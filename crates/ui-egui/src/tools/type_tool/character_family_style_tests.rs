@@ -52,6 +52,16 @@ fn a_family_picked_without_a_style_leaves_new_type_a_style_it_has() {
         pick_family(&mut app, DEFAULT_FAMILY);
         assert_eq!(app.ui.tool_options.type_style, style, "{DEFAULT_FAMILY} has {style:?} (with a type layer: {with_layer})");
     }
+    // Of a family with several faces, the first one's style is taken, not just any it has.
+    let styles = super::fonts::styles(DEFAULT_FAMILY);
+    assert_ne!(styles.first(), styles.last(), "{DEFAULT_FAMILY} has several styles");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.ui.tool = crate::state::Tool::Type;
+    app.ui.tool_options.type_font = MONO_FAMILY.into();
+    app.ui.tool_options.type_style = "No Such Style".into();
+    pick_family(&mut app, DEFAULT_FAMILY);
+    assert_eq!(app.ui.tool_options.type_style, styles[0], "new type takes {DEFAULT_FAMILY}'s first style");
     // A family the catalog doesn't list keeps the style: its faces aren't known.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
