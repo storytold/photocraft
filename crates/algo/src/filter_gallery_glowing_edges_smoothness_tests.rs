@@ -31,6 +31,54 @@ fn peak(v: &[f32]) -> f32 {
     v.iter().copied().fold(0.0, f32::max)
 }
 
+/// Glowing Edges at `smoothness` over a shape on black with a different alpha at every pixel:
+/// the source alphas and the output's.
+fn alphas(smoothness: f32) -> (Vec<f32>, Vec<f32>) {
+    let b = Rect::new(0, 0, SIZE, SIZE);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let v = if (16..48).contains(&x) && (16..48).contains(&y) { 0.25 } else { 0.0 };
+            let a = 0.25 + 0.75 * ((x * 7 + y * 13) % 16) as f32 / 15.0;
+            s.write_pixel(x, y, &[v, v, v, a]);
+        }
+    }
+    let mut e = GalleryEffect::new(GalleryFilter::GlowingEdges);
+    e.set("smoothness", smoothness);
+    let fp = FilterParams::FilterGallery { effects: vec![e] };
+    let src = s.read_region(b);
+    let out = apply_tiled(&s, &fp, b, b, None, 256, Some(b)).read_region(b);
+    (src.as_chunks::<4>().0.iter().map(|p| p[3]).collect(), out.as_chunks::<4>().0.iter().map(|p| p[3]).collect())
+}
+
+#[test]
+fn smoothness_leaves_a_partly_transparent_alpha_as_it_was() {
+    for smoothness in [1.0, 5.0, 15.0] {
+        let (src, out) = alphas(smoothness);
+        assert!(src.iter().any(|&a| a < 1.0));
+        assert_eq!(src, out, "smoothness {smoothness} changed alpha");
+    }
+}
+
+#[test]
+fn the_median_keeps_a_whole_halo_at_the_limit_of_the_coordinates() {
+    use crate::artistic_fx::run;
+    use crate::{Ctx, Image};
+
+    let area = Rect::new(0, i32::MAX - 16, 16, i32::MAX);
+    let mut src = Image::new(area, 4);
+    for (i, p) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let v = if (4..12).contains(&(i % 16)) && (4..12).contains(&(i / 16)) { 0.25 } else { 0.0 };
+        p.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    let mut e = GalleryEffect::new(GalleryFilter::GlowingEdges);
+    e.set("smoothness", 5.0);
+    let ctx = Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
+    let out = run(&[e], &src, area, &ctx);
+    assert_eq!(out.len(), 16 * 16 * 4);
+    assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
+}
+
 #[test]
 fn a_long_straight_edge_is_the_same_at_every_smoothness() {
     let step = |x: i32, _: i32| x >= 32;

@@ -1212,13 +1212,18 @@ fn median3(win: &mut Win, radius: i32) {
     if radius <= 0 {
         return;
     }
-    let area = win.r.inflate(radius);
+    // Local coordinates, so the halo stays complete when the window sits near the `i32` limits,
+    // where `Rect::inflate` would saturate.
+    let (w, h) = (win.w as i32, win.h as i32);
+    let area = Rect::new(0, 0, w + 2 * radius, h + 2 * radius);
     let mut padded = Image::new(area, 3);
     let pw = area.width() as usize;
     for (i, px) in padded.data.chunks_exact_mut(3).enumerate() {
-        px.copy_from_slice(&win.at(area.x0 + (i % pw) as i32, area.y0 + (i / pw) as i32));
+        let x = ((i % pw) as i32 - radius).clamp(0, w - 1) as usize;
+        let y = ((i / pw) as i32 - radius).clamp(0, h - 1) as usize;
+        px.copy_from_slice(&win.c[y * win.w + x]);
     }
-    let smoothed = median(&padded, win.r, radius as f32, None);
+    let smoothed = median(&padded, Rect::new(radius, radius, radius + w, radius + h), radius as f32, None);
     for (p, m) in win.c.iter_mut().zip(smoothed.chunks_exact(3)) {
         p.copy_from_slice(m);
     }
