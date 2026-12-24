@@ -587,29 +587,32 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
-            // Use Legacy (#18837) and the White balance eyedropper below the sliders (#18838), in the
-            // Properties panel only: Image › Adjustments › Vibrance always uses the older method.
+            // Use Legacy (#18837) and the White balance eyedropper in one row below the sliders (#18838,
+            // #28977), in the Properties panel only: Image › Adjustments › Vibrance always uses the older method.
             if !context.is_dialog() {
-                let check = Checkbox::new(Bind::given(legacy)).label(tl!("Use Legacy").to_string()).show(ui);
-                if let Some(&on) = check.events.value()
-                    && on != legacy
-                {
-                    let from = AdjustValue::Vibrance { values: values.clone(), use_legacy: legacy };
-                    *use_legacy = on;
-                    out.edit.push(EditEvent::set(
-                        Mixed::Same(from),
-                        AdjustValue::Vibrance { values: values.clone(), use_legacy: on },
-                        Arc::from("Use Legacy"),
-                        None,
-                    ));
-                }
-                let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
-                    .icon(IconId::new("eyedropper"))
-                    .enabled(setup.white_balance.is_some())
-                    .show(ui);
-                if let Some(on) = toggle.value().copied() {
-                    out.ask = Some(AdjustAsk::WhiteBalance(on));
-                }
+                // Wrapped: a panel too narrow for both puts the button on the next line.
+                ui.horizontal_wrapped(|ui| {
+                    let check = Checkbox::new(Bind::given(legacy)).label(tl!("Use Legacy").to_string()).show(ui);
+                    if let Some(&on) = check.events.value()
+                        && on != legacy
+                    {
+                        let from = AdjustValue::Vibrance { values: values.clone(), use_legacy: legacy };
+                        *use_legacy = on;
+                        out.edit.push(EditEvent::set(
+                            Mixed::Same(from),
+                            AdjustValue::Vibrance { values: values.clone(), use_legacy: on },
+                            Arc::from("Use Legacy"),
+                            None,
+                        ));
+                    }
+                    let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
+                        .icon(IconId::new("eyedropper"))
+                        .enabled(setup.white_balance.is_some())
+                        .show(ui);
+                    if let Some(on) = toggle.value().copied() {
+                        out.ask = Some(AdjustAsk::WhiteBalance(on));
+                    }
+                });
             }
             out
         }
@@ -899,3 +902,7 @@ mod curve_field_levels_tests;
 
 #[cfg(test)]
 mod hue_saturation_reset_tests;
+
+#[cfg(test)]
+#[path = "adjust_vibrance_properties_layout_tests.rs"]
+mod adjust_vibrance_properties_layout_tests;
