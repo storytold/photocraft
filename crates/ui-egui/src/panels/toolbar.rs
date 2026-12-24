@@ -640,7 +640,14 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
+    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    if mask || crate::panels::color::alpha_target(app) {
+        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
+        if mask && rgb8 && !crate::panels::color::alpha_target(app) {
+            return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+        }
         return colors.map(|c| {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
@@ -669,8 +676,8 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
 }
 
-/// What a one-channel target shows for a tool colour (#17567): the flat 8-bit grey level a brush writes into a
-/// colour channel (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
+/// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
+/// writes there (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
 /// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
 /// `None` when a conversion fails.
 fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
@@ -764,6 +771,10 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 #[cfg(test)]
 #[path = "../toolbar_bitmap_swatch_tests.rs"]
 mod toolbar_bitmap_swatch_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
+mod toolbar_mask_swatch_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
