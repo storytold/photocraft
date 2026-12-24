@@ -9,7 +9,7 @@ use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, ReorderMove, Revision, Show as _, Tracked, Trigger};
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
@@ -1935,31 +1935,64 @@ fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
     });
 }
 
-/// Tags the alert an empty Tool Preset Name opens.
-struct ToolPresetNameAlert;
+/// Tags the alert a refused tool preset name opens.
+struct ToolPresetNameAlert {
+    /// The rename dialog whose field goes back to the preset's own name once a taken name's alert is answered.
+    restore: Option<(DialogId, String)>,
+}
 
 /// The message of the alert an empty Tool Preset Name opens.
 const TOOL_PRESET_NAME_ALERT: &str = "You must specify a name for the tool preset.";
 
-/// Keeps the dialog open on an empty or blank name, and says why in an alert.
+/// The message of the alert a name another tool preset has opens, on Rename and on New.
+const TOOL_PRESET_NAME_TAKEN: &str = "A tool preset with this name already exists. Enter another name.";
+
+/// Keeps the dialog open on an empty or blank name and on one another preset has, and says why in an alert.
 fn check_tool_preset_name(app: &mut PhotocraftApp, result: &craft::ui::patterns::form_dialogs::ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
-    if result.fields.text("name").is_some_and(|name| !name.trim().is_empty()) {
-        return Ok(());
+    let typed = result.fields.text("name").unwrap_or_default().trim();
+    if typed.is_empty() {
+        return Err(alert_tool_preset_name(app, tl!(TOOL_PRESET_NAME_ALERT), None));
     }
-    let message = tl!(TOOL_PRESET_NAME_ALERT).to_owned();
+    // The name the engine would store: it cuts a long one.
+    let name: String = typed.chars().take(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME).collect();
+    let name = name.trim_end();
+    let captured = crate::dialogs::params::captured(app, TOOL_PRESET_NAME);
+    let current = captured["preset"].as_str().unwrap_or_default();
+    if name != current && app.session.presets().tool_presets.iter().any(|preset| preset.name == name) {
+        return Err(refuse_taken_tool_preset_name(app, Some((result.id, current.to_owned()))));
+    }
+    Ok(())
+}
+
+/// Says in an alert that another tool preset has the typed name; the returned label is the dialog's refusal. `restore`
+/// is the dialog, and the name its field goes back to once the alert is answered.
+pub(super) fn refuse_taken_tool_preset_name(app: &mut PhotocraftApp, restore: Option<(DialogId, String)>) -> craft::ui::runtime::env::Label {
+    alert_tool_preset_name(app, tl!(TOOL_PRESET_NAME_TAKEN), restore)
+}
+
+/// Opens the alert that says why a tool preset's name is refused, and returns `message` as the dialog's refusal.
+fn alert_tool_preset_name(app: &mut PhotocraftApp, message: &str, restore: Option<(DialogId, String)>) -> craft::ui::runtime::env::Label {
+    let message = message.to_owned();
     let alert = StandardPrompt::custom(message.clone())
         .title(tl!("PhotoCraft").to_owned())
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .tag(ToolPresetNameAlert);
+        .tag(ToolPresetNameAlert { restore });
     // One alert at a time: an OK pressed again while it is up opens no second one.
     let _ = crate::dialogs::alerts::open_prompt(app, alert);
-    Err(craft::ui::runtime::env::Label::from(message))
+    craft::ui::runtime::env::Label::from(message)
 }
 
-/// Takes the answer of the empty-name alert, which only closes it.
-pub(crate) fn answer_tool_preset_name_alert(_app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    answer.take_tag::<ToolPresetNameAlert>().is_some()
+/// Takes the answer of the refused-name alert: a rename to a taken name goes back to the preset's own name.
+pub(crate) fn answer_tool_preset_name_alert(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
+    let Some(ToolPresetNameAlert { restore }) = answer.take_tag::<ToolPresetNameAlert>() else { return false };
+    if let Some((id, name)) = restore
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+    {
+        dialog.set_field("name", FieldValue::Text(name));
+    }
+    true
 }
 
 /// OK: renames the preset the dialog opened on (the engine cuts a long name), and the selection follows it.
@@ -3149,3 +3182,7 @@ mod custom_shape_picker_tests;
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]
 mod tool_presets_inline_rename_empty_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_taken_name_tests.rs"]
+mod tool_presets_taken_name_tests;

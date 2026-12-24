@@ -203,27 +203,34 @@ fn name(f: &DialogFields) -> &str {
     f.text("name").unwrap_or("").trim()
 }
 
-/// Why OK is greyed out, if it is: no name, a name another tool preset has, or no room for one more.
+/// Why OK is greyed out, if it is: no name, or no room for one more preset.
 fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     let typed = typed.trim();
     if typed.is_empty() {
         Some(tl!("Enter a name for the tool preset"))
     } else if names.len() >= photocraft_engine::presets::tools::MAX_PRESETS {
         Some(tl!("The tool preset list is full. Delete some presets first."))
-    } else if names.iter().any(|n| n.eq_ignore_ascii_case(typed)) {
-        Some(tl!("A tool preset with this name already exists"))
     } else {
         None
     }
 }
 
+/// Judges OK before the dialog closes: a name another tool preset has, whatever its case, is refused with an alert.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
+    let typed = name(&result.fields);
+    if let Some(why) = problem(&names, typed) {
+        return Err(Label::from(why));
+    }
+    if names.iter().any(|n| n.eq_ignore_ascii_case(typed)) {
+        return Err(super::super::preset_browser::refuse_taken_tool_preset_name(app, None));
+    }
+    Ok(())
+}
+
 /// OK: add the preset of the tool the dialog was opened for, under the typed name, and select it.
 pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
-    if let Some(why) = problem(&names, name(f)) {
-        return alerts::report_error(app, why);
-    }
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
     let mut p = tool_presets::new_params(app, tool);
     p["name"] = json!(name(f));
