@@ -292,6 +292,41 @@ fn recovered_documents_survive_a_second_crash_until_saved_or_closed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two PhotoCraft processes on one folder (a portable copy started twice): the second doesn't take
+/// over the documents open in the first, so closing its window can't delete their recovery data.
+/// Both are apps in this process; the stores' locks are per handle, as between processes.
+#[test]
+fn a_second_photocraft_leaves_the_firsts_open_documents_alone() {
+    let dir = temp("recovery-two-running");
+    let mut first = launch(&dir);
+    let ctx = first.ctx().clone();
+    new_doc(&mut first, "#ff0000");
+    autosave(&mut first, &ctx);
+    assert!(first.services.flush_autosaves.as_mut().unwrap()().iter().all(|(.., r)| r.is_ok()));
+    assert_eq!(list_recovery(&dir).len(), 1);
+
+    let mut second = launch(&dir);
+    let second_ctx = second.ctx().clone();
+    while !second.session.documents().is_empty() {
+        second.run("file.close", json!({"document": 0})).unwrap();
+    }
+    prefs_ui::tick(&mut second, &second_ctx, std::time::Instant::now());
+    assert_eq!(list_recovery(&dir).len(), 1, "the first PhotoCraft still has the document open and unsaved");
+
+    // The first one was ending after a crash: the second finds the document when it looks again.
+    drop(first);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    prefs_ui::tick(&mut second, &second_ctx, later);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while second.session.has_jobs() && std::time::Instant::now() < deadline {
+        photocraft_ui_egui::jobs_ui::tick(&mut second, &second_ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(open_docs(&second), [(RED, true)]);
+    drop(second);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A background autosave that fails reaches the status line, and the same revision is written at
 /// the next interval with no edit in between (not before it). Time moves only through the `now`
 /// each tick hands the autosave timer; ticks repeated at one `now` queue nothing new.
