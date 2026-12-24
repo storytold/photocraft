@@ -123,7 +123,7 @@ fn the_more_menu_hides_the_bar_and_shows_properties_without_ending_the_compariso
     assert!(crate::panel_docking::is_front(h.state(), "properties") && on(h.state()));
 
     click(&mut h, Role::Button, "More options");
-    click(&mut h, Role::MenuItem, "Hide bar");
+    click(&mut h, Role::MenuItemCheckBox, "Hide bar");
     assert!(on(h.state()) && !has(&h, Role::ComboBox, "Compare") && !bar_visible(&h));
     invoke(&mut h, COMMAND, json!({"on": false}));
     assert!(!bar_visible(&h), "hidden outside the comparison too");
@@ -147,7 +147,7 @@ fn the_bars_controls_work_from_the_keyboard() {
     }
     focus(&mut h, Role::Button, "More options");
     press(&mut h, Key::Enter);
-    assert!(on(h.state()) && has(&h, Role::MenuItem, "Hide bar"), "Enter opens the menu");
+    assert!(on(h.state()) && has(&h, Role::MenuItemCheckBox, "Hide bar"), "Enter opens the menu");
     press(&mut h, Key::Escape);
     focus(&mut h, Role::Button, "Done");
     press(&mut h, Key::Enter);
