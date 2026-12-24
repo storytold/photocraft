@@ -877,7 +877,7 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
     let mut rows = Vec::new();
     for entry in registry::PANELS {
         let items = match entry.id {
-            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "properties" => super::properties::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
             "actions" => super::actions::menu::shortcut_rows(),
             _ => (entry.rows)(app),
