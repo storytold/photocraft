@@ -115,13 +115,13 @@ fn a_mask_or_another_zoom_draws_none() {
 #[test]
 fn paragraph_and_vertical_type_draw_none_with_snap_off() {
     for params in [
-        json!({"box": [100, 100, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
-        json!({"x": 100, "y": 100, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
+        json!({"box": [400, 560, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
+        json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
     ] {
         for snap in [true, false] {
             let mut app = document(START, snap);
             app.run("type.create", params.clone()).unwrap();
-            let lines = drag_by(&mut app, [110.0, 110.0], [67.0, 0.0]);
+            let lines = drag_by(&mut app, [410.0, 570.0], [67.0, 0.0]);
             assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
         }
     }
