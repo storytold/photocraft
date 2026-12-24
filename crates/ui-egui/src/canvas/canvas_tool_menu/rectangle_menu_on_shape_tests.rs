@@ -130,3 +130,36 @@ fn a_point_within_reach_in_document_units_but_beyond_it_on_the_screen_opens_noth
     opens_nothing(&mut h, [(widget[0] + 0.75 * reach) as f32, widget[1] as f32], "beside the widget, inside the rectangle");
     entries_at(&mut h, Tool::Rectangle, [widget[0] as f32, widget[1] as f32]);
 }
+
+/// Two views of the document side by side: the front one so small that the active rectangle shows no widgets, the
+/// other one at 200 %. A right-click on the other view goes by what that view shows.
+#[test]
+fn in_another_view_the_widgets_are_where_that_view_shows_them() {
+    use crate::canvas::document_display::CanvasHost;
+    use crate::canvas::document_windows::{front_key, view_mut, views_of};
+    let mut h = two_rectangles();
+    let ctx = h.ctx.clone();
+    for command in ["window.arrange.newWindowForDocument", "window.arrange.tile"] {
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(4);
+    }
+    let front = front_key(h.state(), 0).unwrap();
+    let other = views_of(h.state(), front.doc).into_iter().find(|key| *key != front).unwrap();
+    for (key, zoom) in [(front, 0.5), (other, 2.0)] {
+        let view = view_mut(h.state_mut(), key).unwrap();
+        view.zoom = zoom;
+        view.center = [100.0, 100.0];
+        view.clear_pending();
+    }
+    h.run_steps(4);
+    let canvas = CanvasHost { view: other.view, ..CanvasHost::main(0) }.canvas_id();
+    let view = craft::ui::canvas::ToolHost::shown_space(&h.ctx, canvas).unwrap().view;
+    let widget = 130.0 + f64::from(CornerWidgets::INSET) / view.zoom;
+    for (at, opens) in [(widget, true), (155.0, false)] {
+        let at = view.to_screen(craft::behavior::kurbo::Point::new(at, at));
+        super::tests::right_click(&mut h, at, egui::Modifiers::NONE);
+        assert_eq!(h.state().ui.canvas_tool_menu.is_some(), opens, "at {at:?}");
+        h.state_mut().ui.canvas_tool_menu = None;
+        h.run_steps(2);
+    }
+}
