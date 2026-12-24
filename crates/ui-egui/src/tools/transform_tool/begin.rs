@@ -1,5 +1,5 @@
 use craft::behavior::geometry::{BoxAllow, BoxState};
-use craft::behavior::kurbo::Rect;
+use craft::behavior::kurbo::{Point, Rect};
 use craft::draw::ui::transform::{Interpolation, TransformEdit, TransformRequest, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
@@ -912,9 +912,7 @@ fn begin_lone(
 fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
     let (x0, y0, x1, y1) =
         crate::vector_ui::free_transform_point_bounds(&params, &path).or_else(|| path.control_bounds()).ok_or("the path has no points to transform")?;
-    // A straight horizontal or vertical path still gets a box to turn.
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
-    open_path_box(app, params, path, rect, true)
+    open_path_box(app, params, path, [x0, y0, x1, y1], true)
 }
 
 /// Free Transform Path on a path the caller chose (`params` names it for `path.transform`), as the
@@ -935,15 +933,32 @@ pub fn begin_symmetry(app: &mut PhotocraftApp) -> Result<(), String> {
     let straight = st.symmetry.as_ref().and_then(|s| s.preset()).is_some();
     let path = photocraft_engine::symmetry_cmds::box_path(&app.session).ok_or("no painting symmetry on the canvas to transform")?;
     let (x0, y0, x1, y1) = path.control_bounds().ok_or("no painting symmetry on the canvas to transform")?;
-    // A straight axis gets a box one unit across, centred on it, so the box turns it about its own line.
-    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 0.5, (lo + hi) / 2.0 + 0.5) } else { (lo, hi) };
-    let ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
     open_path_box(app, json!({ "symmetry": true }), path, [x0, y0, x1, y1], !straight)
 }
 
-/// The Free Transform box over `rect` drawing `path` through it, for Free Transform Path (`params`
+/// The Free Transform box over `bounds` drawing `path` through it, for Free Transform Path (`params`
 /// is `path.transform`'s target) or Transform Symmetry (`{"symmetry": true}`).
-fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path, rect: [f64; 4], warp_ok: bool) -> Result<(), String> {
+///
+/// The box is at least one unit wide and high, so a straight horizontal or vertical path still gets
+/// a box to turn: a side thinner than one unit opens on the whole pixels around the line. A line on
+/// a whole pixel stays on the box's left or top edge, so the pixel-grid rounding of a pointer drag
+/// (which rounds every corner of an upright box) keeps it on a whole pixel with every handle; a line
+/// on a fraction (a centred axis on an odd-sized document) stays inside a box whose corners are
+/// already whole, so that rounding moves it only by whole pixels. The reference point opens at the
+/// middle of `bounds`, on the line, so a flip or a turn about it leaves the path on its line (#27075).
+fn open_path_box(
+    app: &mut PhotocraftApp,
+    params: serde_json::Value,
+    path: photocraft_doc::vector::Path,
+    bounds: [f64; 4],
+    warp_ok: bool,
+) -> Result<(), String> {
+    let [x0, y0, x1, y1] = bounds;
+    let [bx0, bx1] = whole_pixel_span(x0, x1);
+    let [by0, by1] = whole_pixel_span(y0, y1);
+    let rect = [bx0, by0, bx1, by1];
+    let mut start = BoxState::from_rect(frame_of(rect));
+    start.pivot = Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
@@ -961,7 +976,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
     });
     app.ui.transform = Some(FreeTransform {
         warp_opening: None,
-        session: open_session(app, rect, BoxAllow::default(), warp_ok),
+        session: started_on(app, &open_session(app, rect, BoxAllow::default(), warp_ok), start),
         id: session,
         layer: layer.0,
         layers: Vec::new(),
@@ -976,6 +991,29 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         canvas_focus_pending: false,
     });
     Ok(())
+}
+
+/// The span `lo..hi` of a box side: as it is when at least one unit long, else the whole pixels
+/// around it, one unit long at least (`lo` is on the span's start, so a line on a whole pixel stays
+/// on the near edge).
+fn whole_pixel_span(lo: f64, hi: f64) -> [f64; 2] {
+    if hi - lo >= 1.0 {
+        return [lo, hi];
+    }
+    let start = lo.floor();
+    [start, hi.ceil().max(start + 1.0)]
+}
+
+/// `session` starting on the box `start` instead of its frame's corners, with the same content rules and settings.
+fn started_on(app: &PhotocraftApp, session: &TransformSession<SessionWarp>, start: BoxState) -> TransformSession<SessionWarp> {
+    let mut stored = settings(app);
+    // What the session opened with, which is not always the stored choice (#17881).
+    stored.interpolation = Some(session.interpolation());
+    TransformSession::with_state(session.rect(), start)
+        .allow(session.allows())
+        .settings(&stored, session.interpolation())
+        .nudge_pause(crate::nudge_bundle::pause(app))
+        .paired_quarter_turn_readout()
 }
 
 /// The affine map taking `rect`'s corners to `quad`'s; `None` when the box was distorted out of a
