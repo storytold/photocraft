@@ -13,8 +13,10 @@
 //!
 //! Per frame the shader draws, in *device pixels*, the document's pixels alone, premultiplied: sampled trilinearly
 //! when zoomed out, bilinearly between 1× and 2×, and with an anti-aliased "sharp nearest" filter at integer scales
-//! and ≥ 2×. The framework canvas's `RasterDisplay` draws the checkerboard under them and the edge around them, and
-//! its pixel grid draws over them.
+//! and ≥ 2×. With a [`CheckerUnder`] ([`GpuCanvas::paint_over`]) it mixes them with the checkerboard's cells in linear
+//! light instead and draws the document's area opaque; without one, as in the Navigator, they blend over what the
+//! framework canvas's `RasterDisplay` draws under them. `RasterDisplay` also draws the edge around them, and its pixel
+//! grid draws over them.
 //!
 //! GPU resources live in the renderer's `callback_resources` type map; the per-frame callback only
 //! carries plain view parameters, so it is `Send + Sync` on every target (including wasm).
@@ -132,6 +134,17 @@ pub struct ViewParams {
     /// View › Pixel Art Preview: sample the texture's full-resolution level nearest at any zoom, so zoomed out each
     /// device pixel shows one stored texel instead of a filtered average (#9831).
     pub unfiltered: bool,
+}
+
+/// The transparency checkerboard the canvas draws under a picture, for the shader to mix the picture with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckerUnder {
+    /// Where a light cell's top-left corner sits, in egui points.
+    pub origin: egui::Pos2,
+    /// The side of a cell in device pixels.
+    pub cell: f32,
+    pub light: [u8; 3],
+    pub dark: [u8; 3],
 }
 
 /// When high-bit documents get an `Rgba16Float` canvas texture.
@@ -1258,7 +1271,13 @@ impl GpuCanvas {
 
     /// Add the paint callback drawing `params` into `rect` (clipped by the painter's clip rect).
     pub fn paint(painter: &egui::Painter, rect: egui::Rect, params: ViewParams) {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params }));
+        Self::paint_over(painter, rect, params, None);
+    }
+
+    /// [`Self::paint`] over the checkerboard `checker`: its cells and the picture are mixed in linear light, and the
+    /// document's area is drawn opaque.
+    pub fn paint_over(painter: &egui::Painter, rect: egui::Rect, params: ViewParams, checker: Option<CheckerUnder>) {
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params, checker }));
     }
 }
 
