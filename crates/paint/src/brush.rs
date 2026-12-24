@@ -292,6 +292,23 @@ impl Default for Pattern {
     }
 }
 
+/// The seed only [`Pattern::placeholder`] has: the panel gives 1, and the built-in presets have small ones.
+const PLACEHOLDER_SEED: u32 = u32::MAX;
+
+impl Pattern {
+    /// The generated pattern that stands for the library pattern [`Texture::pattern_id`] names until its tile is there.
+    /// Any other generated pattern is the brush's own, also next to an id: earlier builds kept the id of the library
+    /// pattern chosen before it, and saved both.
+    pub fn placeholder() -> Self {
+        Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: PLACEHOLDER_SEED }
+    }
+
+    /// Whether this is [`Self::placeholder`], whose size the Texture page can change.
+    pub fn is_placeholder(&self) -> bool {
+        matches!(self, Pattern::Procedural { seed: PLACEHOLDER_SEED, .. })
+    }
+}
+
 /// Texture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]

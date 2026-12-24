@@ -129,6 +129,25 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 _ => false,
             };
             let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
+            // So are the values four of its sections start from (#27447).
+            let mut current = current;
+            if outgoing_tool == Tool::Brush {
+                let mut start = fresh_brush(Tool::Brush, &current);
+                // Reset Tool gives the texture a pattern of its own.
+                (start.texture.pattern, start.texture.pattern_id) = (current.texture.pattern.clone(), current.texture.pattern_id.clone());
+                if current.scattering == start.scattering {
+                    current.scattering = fresh.scattering.clone();
+                }
+                if current.texture == start.texture {
+                    current.texture = fresh.texture.clone();
+                }
+                if current.dual_brush == start.dual_brush {
+                    current.dual_brush = fresh.dual_brush.clone();
+                }
+                if current.color_dynamics == start.color_dynamics {
+                    current.color_dynamics = fresh.color_dynamics.clone();
+                }
+            }
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,

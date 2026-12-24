@@ -2334,7 +2334,7 @@ pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
     match ref_pattern(&b.texture.pattern) {
         Some(pattern) => c.texture.pattern = pattern,
         // The library pattern comes back by its id, with the texture on or off (#27447).
-        None if b.texture.pattern_id.is_some() => c.texture.pattern = Pattern::default(),
+        None if b.texture.pattern_id.is_some() => c.texture.pattern = Pattern::placeholder(),
         // A texture that is off paints nothing, so its pattern does not keep the brush from being remembered (#27447).
         None if !b.texture.enabled => (c.texture.pattern, c.texture.pattern_id) = (Pattern::default(), None),
         None => return None,

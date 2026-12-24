@@ -7,8 +7,8 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use photocraft_engine::BrushSettings;
-use photocraft_engine::brush_cmds::{merge_brush, remembered_settings, restored_settings};
-use photocraft_engine::paint::{Control, MaskMode, Pattern};
+use photocraft_engine::brush_cmds::{merge_brush, remembered_settings, resolve_brush, restored_settings};
+use photocraft_engine::paint::{Control, MaskMode, Pattern, PatternStyle, Texture};
 use photocraft_engine::preset_store::PresetStoreExt;
 use serde_json::json;
 
@@ -90,6 +90,35 @@ fn reset_tool_with_another_painting_tool_keeps_its_section_values() {
         let (b, d) = (reset(&mut app(tool)), BrushSettings::default());
         assert_eq!((b.scattering, b.texture), (d.scattering, d.texture), "{tool:?}");
         assert_eq!((b.dual_brush, b.color_dynamics), (d.dual_brush, d.color_dynamics), "{tool:?}");
+    }
+}
+
+/// The other tools' sections weren't measured. A tool that starts with the Brush's settings gets the general values, as
+/// before, of each section that is still as the reset left it.
+#[test]
+fn a_tool_first_picked_after_the_reset_takes_over_only_the_sections_that_were_changed() {
+    let sections = |b: &BrushSettings| [json!(b.scattering), json!(b.texture), json!(b.dual_brush), json!(b.color_dynamics)];
+    let general = sections(&BrushSettings::default());
+    let edits = [
+        json!({"size": 40.0}),
+        json!({"scattering": {"count": 3}}),
+        json!({"texture": {"scale": 2.0}}),
+        json!({"dualBrush": {"flip": false}}),
+        json!({"colorDynamics": {"purity": 0.5}}),
+    ];
+    for tool in [Tool::MixerBrush, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::ColorReplacement, Tool::SpotHealing, Tool::Remove] {
+        for (edited, patch) in edits.iter().enumerate() {
+            let mut app = app(Tool::Brush);
+            reset(&mut app);
+            app.run("tools.setBrush", json!({"brush": patch})).unwrap();
+            let brush = sections(&app.session.tools.brush);
+            crate::tool_memory::select(&mut app, tool);
+            crate::paint_mouse::sync_tool_brush(&mut app);
+            for (n, section) in sections(&app.session.tools.brush).iter().enumerate() {
+                let expected = if n + 1 == edited { &brush[n] } else { &general[n] };
+                assert_eq!(section, expected, "{tool:?} after {patch}");
+            }
+        }
     }
 }
 
@@ -334,11 +363,42 @@ fn a_remembered_library_pattern_that_is_not_loaded_yet_comes_back_when_it_is() {
     let saved = remembered_settings(&b).unwrap();
     let held = app.session.patterns.items.remove(0);
     let waiting = restored_settings(&app.session, &saved).unwrap();
-    assert!(matches!(waiting.texture.pattern, Pattern::Procedural { .. }) && waiting.texture.pattern_id.as_deref() == Some(held.id.as_str()));
+    assert!(waiting.texture.pattern.is_placeholder() && waiting.texture.pattern_id.as_deref() == Some(held.id.as_str()));
     app.session.patterns.items.insert(0, held);
-    let mut loaded = waiting;
-    app.session.load_brush_tips(&mut loaded).unwrap();
-    assert_eq!(loaded, b);
+    let mut resized = waiting.clone();
+    let Pattern::Procedural { size, .. } = &mut resized.texture.pattern else { panic!("the placeholder is a generated pattern") };
+    *size = 300;
+    for mut loaded in [waiting, resized] {
+        app.session.load_brush_tips(&mut loaded).unwrap();
+        assert_eq!(loaded, b);
+    }
+}
+
+/// Earlier builds kept the id of a library pattern when a generated one was chosen after it, and saved the two together.
+#[test]
+fn a_generated_pattern_saved_with_the_id_of_an_earlier_one_stays() {
+    let mut app = app(Tool::Brush);
+    let store = photocraft_engine::preset_store::MemBackend::default();
+    assert!(app.session.attach_preset_store(photocraft_engine::preset_store::open(Box::new(store))).is_empty());
+    let mut b = reset(&mut app);
+    b.texture.enabled = true;
+    for in_the_library in [true, false] {
+        if !in_the_library {
+            app.session.patterns.items.remove(0);
+        }
+        for style in [PatternStyle::Paper, PatternStyle::Canvas] {
+            b.texture.pattern = Pattern::Procedural { style, size: 128, seed: 1 };
+            let saved = json!(b);
+            assert_eq!(saved["texture"]["patternId"], json!(b.texture.pattern_id));
+            let restored = restored_settings(&app.session, &saved).unwrap();
+            app.run("brush.presets.save", json!({"name": "Earlier", "brush": saved})).unwrap();
+            let stroke = resolve_brush(&app.session, &json!({"preset": "Earlier"}), "paint.brush").unwrap();
+            app.run("tools.setBrush", json!({"preset": "Earlier"})).unwrap();
+            for brush in [&restored, &stroke, &*app.session.tools.brush] {
+                assert_eq!(brush.texture, Texture { pattern_id: None, ..b.texture.clone() }, "{style:?}, in the library: {in_the_library}");
+            }
+        }
+    }
 }
 
 /// The pattern was deleted from the library before the next start: the texture is off instead of painting another pattern.
@@ -381,7 +441,7 @@ fn a_recorded_stroke_keeps_the_stand_in_of_a_missing_pattern() {
     let mut b = reset(&mut app);
     b.texture.enabled = true;
     assert!(b.texture.pattern_id.is_some());
-    let pattern = std::mem::take(&mut b.texture.pattern);
+    let pattern = std::mem::replace(&mut b.texture.pattern, Pattern::placeholder());
     crate::tool_memory::select(&mut app, Tool::HistoryBrush);
     crate::paint_mouse::sync_tool_brush(&mut app);
     *app.session.tools.brush = b.clone();
