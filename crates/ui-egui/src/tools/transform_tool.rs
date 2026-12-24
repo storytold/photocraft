@@ -206,6 +206,9 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// The session was opened by the Warp command, not switched to Warp from an open box: Undo stops at the
+    /// Warp it opened with (#29243, commit.rs `undo_leaves_opening_warp`).
+    opened_in_warp: bool,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
     /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
@@ -260,6 +263,7 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            opened_in_warp: false,
             sharpening: None,
             in_place: in_place::InPlace::new(session),
         }
