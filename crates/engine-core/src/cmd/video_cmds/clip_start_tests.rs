@@ -87,6 +87,18 @@ fn a_clip_that_fits_leaves_the_timeline_as_long_as_it_was() {
     assert_eq!(levels(&mut s, id, 4..6), [Some(204), Some(204)]);
 }
 
+/// The clip keeps its place, out of reach, until the timeline is long enough again.
+#[test]
+fn a_timeline_shorter_than_the_start_keeps_the_clip_where_it_is() {
+    let mut s = session(5, 4);
+    let id = add(&mut s, &footage("shorter"));
+    s.execute("timeline.setProps", json!({"duration": 3})).unwrap();
+    assert_eq!(clip(&mut s, 0), json!({"start": 4, "length": 1}));
+    assert_eq!(levels(&mut s, id, 0..3), [None; 3]);
+    s.execute("timeline.setProps", json!({"duration": 7})).unwrap();
+    assert_eq!(clip(&mut s, 0), json!({"start": 4, "length": 3}));
+}
+
 #[test]
 fn without_a_timeline_the_clip_starts_at_the_first_frame() {
     let mut s = crate::session();
@@ -137,8 +149,9 @@ fn paint_before_the_start_changes_no_frame() {
 
 #[test]
 fn frame_commands_act_on_the_frame_shown() {
+    let path = footage("commands");
     let mut s = session(5, 3);
-    let id = add(&mut s, &footage("commands"));
+    let id = add(&mut s, &path);
     go_to(&mut s, 4);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(levels(&mut s, id, 2..7), [None, Some(51), Some(102), Some(102), Some(204)]);
@@ -152,6 +165,7 @@ fn frame_commands_act_on_the_frame_shown() {
     assert_eq!(level(&s, id), Some(102), "the file's second frame");
 
     go_to(&mut s, 1);
+    std::fs::remove_file(path).unwrap();
     for command in ["insertBlankFrame", "duplicateFrame", "deleteFrame", "restoreFrame", "reloadFrame"] {
         let error = s.execute(&format!("layer.videoLayers.{command}"), json!({})).unwrap_err().to_string();
         assert!(error.contains("has not started"), "{command}: {error}");

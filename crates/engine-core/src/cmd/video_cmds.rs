@@ -139,11 +139,16 @@ fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize) -> Result<(
     Ok(())
 }
 
-/// Edit the frame the active video layer shows, as [`sync`] picks it. Refused where its clip has not started.
+/// The frame `v` shows at `at` frames into its clip, as [`sync`] picks it. Refused where the clip has not started.
+fn shown_frame(v: &VideoData, at: Option<usize>) -> Result<usize> {
+    let at = at.ok_or_else(|| EngineError::Other("the video layer's clip has not started at the playhead".into()))?;
+    Ok(at.min(v.frames.len().saturating_sub(1)))
+}
+
+/// Edit the [`shown_frame`] of the active video layer.
 fn edit_frame(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<()>) -> Result<Value> {
     edit_video(s, label, |v, at| {
-        let at = at.ok_or_else(|| EngineError::Other("the video layer's clip has not started at the playhead".into()))?;
-        let shown = at.min(v.frames.len().saturating_sub(1));
+        let shown = shown_frame(v, at)?;
         f(v, shown)
     })
 }
@@ -623,6 +628,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .layer(id)
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
+        shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
         (v.source.clone(), st.doc.pixel_format())
     };
     let photocraft_doc::VideoSource::File { path } = src else {

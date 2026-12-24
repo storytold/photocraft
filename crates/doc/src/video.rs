@@ -136,8 +136,10 @@ pub fn layer_tracks(doc: &Document) -> Vec<VideoTrack> {
             if let Some(children) = l.children() {
                 rec(children, duration, background, out);
             } else if Some(l.id) != background {
-                let clip_start = l.video.as_ref().map_or(0, |v| v.start.min(duration - 1));
-                let clip_len = l.video.as_ref().map_or(duration, |v| v.len().clamp(1, duration - clip_start));
+                // A clip starts past the end once the timeline was made shorter than its start.
+                let clip_start = l.video.as_ref().map_or(0, |v| v.start);
+                let room = duration.saturating_sub(clip_start).max(1);
+                let clip_len = l.video.as_ref().map_or(duration, |v| v.len().clamp(1, room));
                 out.push(VideoTrack { layer: l.id, name: l.name.clone(), clip_start, clip_len });
             }
         }
