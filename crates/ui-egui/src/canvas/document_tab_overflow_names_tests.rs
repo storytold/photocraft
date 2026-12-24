@@ -160,3 +160,18 @@ fn two_views_of_a_document_keep_their_titles_in_the_list() {
     assert_eq!(texts.iter().filter(|text| text.starts_with("Doc03 @ ")).count(), 2, "both views by their titles: {texts:?}");
     assert_eq!(texts.iter().filter(|text| text.contains('@')).count(), 2, "the other documents by name: {texts:?}");
 }
+
+/// A second view in its own window is not in this bar, so the docked one needs nothing to tell it apart.
+#[test]
+fn a_document_whose_other_view_floats_is_listed_by_name() {
+    let mut h = harness(15);
+    run(&mut h, "window.arrange.newWindowForDocument");
+    run(&mut h, "window.arrange.floatInWindow");
+    let doc = h.state().session.documents()[2].doc.id;
+    assert_eq!(super::views_of(h.state(), doc).len(), 2, "the document still has two views");
+    assert_eq!(super::docked_views_of(h.state(), 2).len(), 1, "one of them is docked");
+
+    let window = h.ctx.content_rect();
+    open_list(&mut h, window);
+    assert_eq!(texts(&rows(&h)), names(1..=15), "every document by its name");
+}
