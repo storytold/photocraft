@@ -104,19 +104,19 @@ Check of 2026-12-24 (standards/naming.md rule 4), for "host menu", "Host Menu", 
 
 - *Owner's trademark list:* none to check. The name was not taken from another product's interface and
   names no company or product.
-- *Web search:* no registration of "Host Menu" was found; the nearest results were marks that hold one
-  of the two words (HOST CONCEPTS, MENU WIZARD). Three unrelated products use "Host menu" descriptively
-  for a menu of their own, none with ™ or ®: the documentation of two monitoring systems by different
-  makers (Zabbix, a menu of shortcuts for a monitored host; Checkmk, the menu of a host's views), and an
-  installation guide by VMS Software that sends its reader to the Host menu of VMware's ESXi host
-  client. In all three the host is a machine, not a launching program. The search also showed that the
+- *Web search:* no registration of "Host Menu" was found; the nearest results were marks that hold only
+  one of the two words. Three unrelated products use "Host menu" descriptively for a menu of their own,
+  none with ™ or ®: the documentation of two monitoring systems by different makers (in one a menu of
+  shortcuts for a monitored host, in the other the menu of a host's views), and an installation guide
+  that sends its reader to the Host menu of a hypervisor's host client. In all three the host is a
+  machine, not a launching program. The search also showed that the
   documentation of two production-pipeline frameworks uses "host" for the application an integration
   runs in, the reverse of the use here: to their users PhotoCraft would be the host.
 - *Registers:* USPTO Trademark Search, word mark holding the phrase, live or dead: no results for
   "host menu", "hostmenu", "host menus" or "host events". EUIPO eSearch, verbal element holding the
   words: no results for "host menu", "hostmenu" or "menu host". Both were asked through the data
   endpoint their search page calls, since neither page renders without a browser; the same query finds
-  DEV MODE in both, so an empty answer is a real one. TMview was not searched: it rejected the request.
+  a mark known to be registered in both, so an empty answer is a real one. TMview was not searched: it rejected the request.
   The WIPO Global Brand Database was not searched: its result page stands behind an automated-access
   check.
 - *Decision:* kept, as two ordinary descriptive words. The TMview and WIPO searches are still open, and

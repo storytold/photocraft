@@ -541,15 +541,19 @@ call without one, drops choices the first has not seen.
 - The rows are `host.menu.<id>` in `ui.menu.list`, and `ui.menu.invoke {"id": "host.menu.<id>"}`
   is the click: it queues the choice and replies `{queued: "<id>", seq}`. An id of no item is an
   `unknown_command` error. They are not engine commands: `engine.commands` does not list them,
-  and Edit › Keyboard Shortcuts and Edit › Menus have no rows for them.
+  and Edit › Keyboard Shortcuts and Edit › Menus have no rows for them. `engine.execute` with a
+  row's id still queues the choice, as it runs any menu id that is no engine command.
 - A choice does not have to come from a person. Any client of the control channel can send
-  `ui.menu.invoke {"id": "host.menu.<id>"}`. PhotoCraft queues such a choice like a click and
-  reports it in the status line the same way, and `host.events` does not tell the two apart, so
-  the action of the program that started PhotoCraft then starts without anybody having clicked.
-  That program decides what its entries may do: one that publishes, overwrites or deletes should
-  ask the person in the program's own window before it acts. The agent in Window › Agent is held
-  to more: a host row counts as acting outside the document, so its `ui_menu_invoke` tool waits
-  for the person's Allow before it invokes one.
+  `ui.menu.invoke {"id": "host.menu.<id>"}` or `engine.execute` with that id (over MCP:
+  `ui_menu_invoke`, `command_run`, `command_batch`). PhotoCraft queues such a choice like a click
+  and reports it in the status line the same way, and `host.events` does not tell the two apart,
+  so the action of the program that started PhotoCraft then starts without anybody having
+  clicked. That program decides what its entries may do: one that publishes, overwrites or
+  deletes should ask the person in the program's own window before it acts. The agent in
+  Window › Agent is held to more while its panel's "Ask before actions outside the document" is
+  ticked, as it is at every start: a host row counts as acting outside the document, so a tool
+  call that names one waits for the person's Allow. With the box unticked that agent queues a
+  choice like any other client.
 - While a modal dialog or a full-window workspace is open, a shortcut is being recorded, or a
   crop is waiting to be applied (the Crop tool's box, not a Perspective Crop), the rows are
   greyed as most of PhotoCraft's own are, and a click is refused with `command_disabled`, so no
