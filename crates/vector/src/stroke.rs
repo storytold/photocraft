@@ -458,12 +458,19 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         // The vertex at `b` is a join inside a dash: keep it (already pushed when reached).
     }
     // A zero-length gap that ends exactly at the path's end is already over, as at the start:
-    // advance to the on phase after it so a zero-length dash there still dots.
+    // advance through any consecutive zero-length phases so each zero-length dash there
+    // still dots. At most one pattern cycle is examined, so this always terminates; the
+    // first nonzero phase stops it (a nonzero dash starting at the end draws nothing).
     if cur.is_none() && left <= 1e-12 {
-        idx = (idx + 1) % pat.len();
-        left = pat[idx];
-        if left <= 1e-12 {
-            cur = Some(Polyline { pts: vec![*pts.last().unwrap()], knot: vec![true], closed: false });
+        for _ in 0..pat.len() {
+            idx = (idx + 1) % pat.len();
+            left = pat[idx];
+            if left > 1e-12 {
+                break;
+            }
+            if idx % 2 == 0 {
+                out.push(Polyline { pts: vec![*pts.last().unwrap()], knot: vec![true], closed: false });
+            }
         }
     }
     // A one-point final piece is kept only when it is a zero-length dash at the path's end
@@ -545,6 +552,12 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].pts, [(4.0, 0.0)]);
         assert_eq!(dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 8.0, 2.0], 0.0).len(), 1);
+        // Consecutive zero-length phases at the end each dot: two zero dashes separated
+        // by zero gaps are two cap dots, not one.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 0.0, 0.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        assert_eq!(d[2].pts, [(4.0, 0.0)]);
         // A one-point path dots in an on phase and not in a gap, as an undashed one does.
         let dot = line(&[(5.0, 5.0)], false);
         assert_eq!(dash_polyline(&dot, &[0.0, 12.0], 0.0).len(), 1);
