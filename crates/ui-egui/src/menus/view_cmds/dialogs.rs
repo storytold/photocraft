@@ -1649,19 +1649,9 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows
         }
         "image.calculations" => {
-            // Image ▸ Calculations lists the channels of the source it reads (#14521), not the shared
-            // list: the form sends no source layer yet, which is Merged, and a merged source has no
-            // Layer Mask or Transparency of its own. Colour modes the issue marks not measured keep the
-            // shared list, as they keep its default - and so does a Merged source on a document without
-            // a Background, which the issue marks not measured as well (whether Transparency is listed
-            // there).
-            let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
-            let (list, default) =
-                calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
-            // The rows themselves, in the reference application's order, live with the dialog (#14526); this arm
-            // hands them the Channel list of the source the form reads, the Blending row (#14523) and the Mask group
-            // (#14528).
-            crate::dialogs::calculations_ui::rows(list, &default, calculations_blending(), apply_image_mask_rows(app, true))
+            // The rows after the two source groups live with the dialog (#14526); this arm hands them the Blending row
+            // (#14523) and the Mask group (#14528). `calculations_sources` puts the source groups in front (#14520).
+            crate::dialogs::calculations_ui::rows(calculations_blending(), apply_image_mask_rows(app, true))
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
@@ -2243,9 +2233,9 @@ mod apply_image_layout_tests;
 /// and takes no separators (only the blend row draws group lines, from the mode keys), so this list
 /// carries that group as an order and the drawn rule waits on the framework.
 ///
-/// `layer` is the source layer the dialog chose. The form sends no layer until #14520 adds its Layer
-/// dropdown, which is Merged, so it offers neither Layer Mask nor Transparency. `None` is returned
-/// for the colour modes the issue marks *not measured* (CMYK, Lab, Indexed and the rest), and for a
+/// `layer` is the source layer the dialog chose, or `None` for Merged, which offers neither Layer
+/// Mask nor Transparency. `None` is returned for the colour modes the issue marks *not measured*
+/// (CMYK, Lab, Indexed and the rest), and for a
 /// Merged source on a document without a Background, which the issue marks *not measured* too
 /// (`has_background`): whether that source lists Transparency is unknown, so its list and default
 /// stay the shared ones of [`channel_form`]. A row starts at the source's first colour channel,

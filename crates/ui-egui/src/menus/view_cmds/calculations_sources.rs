@@ -48,6 +48,8 @@ impl Sources {
         Value::Object(fixed)
     }
 
+    /// The dialog's rows: a group per source, built for the document and layer `fields` names, then the rows of
+    /// `params` from Blending on.
     pub(super) fn with_rows(&self, params: &[Param], fields: &mut DialogFields) -> Vec<Param> {
         let documents: Vec<_> = self.documents.iter().map(|source| (source.index.to_string(), Label::from(source.doc.name.clone()))).collect();
         let target = self.target.to_string();
@@ -102,8 +104,9 @@ impl Sources {
             rows.push(choice(channel_key, channel_label, channel_options, &default_channel).not_remembered());
             rows.push(Param::new(invert_key, invert_label, ParamKind::bool(false)).not_remembered());
         }
-        // Blending and the Mask group do not belong to Source 2.
+        // Ends the Source 2 group: Blending and the rows after it are not part of it (#24857).
         rows.push(Param::section_end("__source2End"));
+        // An open form passes the rows of its last pass: their source groups are the ones rebuilt above.
         rows.extend(params.iter().skip_while(|param| param.key != "blending").cloned());
         rows
     }
@@ -143,7 +146,8 @@ fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<L
         let composite = composite_name(mode);
         let colors = color_names(mode);
         options.retain(|(id, _)| id != composite && !colors.contains(&id.as_str()));
-        if let Some((id, _)) = options.first() {
+        // The layer's own plane first: in some lists the document's alpha channels stand before it.
+        if let Some((id, _)) = options.iter().find(|(id, _)| matches!(id.as_str(), "mask" | "transparency")).or_else(|| options.first()) {
             default.clone_from(id);
         }
     }

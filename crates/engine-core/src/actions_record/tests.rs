@@ -370,3 +370,35 @@ fn liquify_on_pixels_records_no_target() {
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
+
+#[test]
+fn a_recorded_calculation_follows_the_document_it_replays_on() {
+    let mut s = session();
+    let background = background(&s);
+    new_layer(&mut s, "Top");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    // The form sends the tab index and the layer id of both sources.
+    let source = |channel: &str| json!({"document": 0, "layer": background, "channel": channel, "invert": false});
+    let step = json!({"source1": source("Red"), "source2": source("Green"), "blending": "multiply"});
+    s.execute("image.calculations", step).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    new_layer(&mut s, "Top");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1, "the other document gets the result channel");
+}
+
+#[test]
+fn a_recorded_calculation_keeps_a_source_in_another_document() {
+    let mut s = session();
+    let other = background(&s);
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let own = background(&s);
+    let step = json!({"source1": {"document": 0, "layer": other}, "source2": {"document": 1, "layer": own}, "result": "newDocument"});
+    s.execute("image.calculations", step).unwrap();
+    let recorded = &last(&s).1;
+    assert_eq!(recorded["source1"], json!({"document": 0, "layer": {"name": "Background"}}));
+    assert_eq!(recorded["source2"], json!({"layer": {"name": "Background"}}));
+}

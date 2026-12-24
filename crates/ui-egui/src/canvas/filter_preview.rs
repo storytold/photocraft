@@ -139,15 +139,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let k = if cmd == crate::dialogs::calculations_ui::COMMAND && k > 1 && !photocraft_engine::channel_cmds::calculations_proxy_faithful(&app.session, &params)
     {
-        // Budget the two dense source planes, an optional mask and the output together.
-        // Do not turn a large reduced request into a full-size render just to show a preview.
-        if st.doc.size.area().saturating_mul(4) > crate::proxy::PREVIEW_PIXELS {
-            if app.filter_preview.as_ref().is_some_and(|preview| preview.key.dialog == id && preview.key.command == cmd) {
-                app.filter_preview = None;
-            }
-            app.filter_live = craft::imaging::ui::LivePreview::new(craft::imaging::ui::PreviewLane::Dialog);
-            return None;
-        }
+        // A source a reduced copy would draw wrongly (effect sizes, uncached shapes and patterns) previews at
+        // full size, as a document with a filter layer does (`proxy::app_factor`).
         1
     } else {
         k

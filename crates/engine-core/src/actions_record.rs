@@ -11,6 +11,8 @@
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
+//! - a Calculations source in the active document drops its tab index, and a source layer's id
+//!   becomes its name where that is unique;
 //! - the Type tool's keystrokes fold into the `type.create` that made the layer. On an existing
 //!   layer, each replacement stays separate so replay keeps style runs between edited spans.
 //!
@@ -180,6 +182,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
+    if id == "image.calculations" {
+        portable_calculations_sources(s, doc, &mut params);
+    }
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
     }
@@ -197,6 +202,31 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// The two sources of a Calculations step: one in the document the step ran on (`target`) follows the
+/// document it replays on, and a source layer goes by its name where that is unique. The lookup runs
+/// after the command, whose New Document result is appended and so moves no index.
+fn portable_calculations_sources(s: &Session, target: &Document, params: &mut Value) {
+    for key in ["source1", "source2"] {
+        let Some(source) = params.get_mut(key).and_then(Value::as_object_mut) else { continue };
+        let index = source.get("document").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+        let doc = match index {
+            None => target,
+            Some(i) => match s.documents().get(i) {
+                Some(state) if state.doc.id == target.id => {
+                    source.remove("document");
+                    target
+                }
+                Some(state) => &state.doc,
+                None => continue,
+            },
+        };
+        let Some(layer) = source.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(LayerId(id))) else { continue };
+        if !layer.name.is_empty() && doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).count() == 1 {
+            source.insert("layer".into(), json!({"name": layer.name}));
+        }
+    }
 }
 
 /// Record the selection when the ordered list represents the whole selection. Otherwise keep the

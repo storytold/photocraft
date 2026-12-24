@@ -370,7 +370,7 @@ fn a_merged_pattern_calculations_preview_keeps_the_pattern_at_its_document_scale
 }
 
 #[test]
-fn a_large_unfaithful_calculations_request_drops_the_previous_overlay() {
+fn a_large_styled_source_previews_at_full_size() {
     let mut app = proxy_fixture(1000);
     run(&mut app, "layer.new.layer", json!({"name": "Styled"}));
     run(&mut app, "layer.layerStyle.stroke", json!({"size": 8, "color": "#000000", "position": "outside"}));
@@ -380,13 +380,9 @@ fn a_large_unfaithful_calculations_request_drops_the_previous_overlay() {
     reduced_preview(&mut app, id, 2, 1, &background);
     assert!(shown_plane(&mut app).0 > 1);
     reduced_preview(&mut app, id, 1, 1, "merged");
-    let ctx = app.ctx().clone();
-    assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none());
-    assert!(app.filter_preview.is_none());
-    assert_eq!(fields(&app, id)["preview"], true);
-    assert_eq!(fields(&app, id)["source1Layer"], "merged");
+    assert_eq!(shown_plane(&mut app).0, 1, "a source that cannot be reduced still previews");
     reduced_preview(&mut app, id, 1, 1, &background);
-    assert!(shown_plane(&mut app).0 > 1, "returning to a supported source restores the preview");
+    assert!(shown_plane(&mut app).0 > 1, "a source that can be reduced uses the proxy again");
 }
 
 #[test]
@@ -464,4 +460,21 @@ fn cmyk_adjustment_offers_only_readable_sources_and_the_default_previews_and_app
     let saved = doc.channels.last().unwrap().surface.read_region(doc.bounds());
     assert_eq!(shown.len(), saved.len());
     assert!(shown.iter().zip(&saved).all(|(shown, saved)| (shown - saved).abs() <= 1.0 / 255.0));
+}
+
+#[test]
+fn a_layer_without_pixels_starts_at_its_own_plane_and_not_at_an_alpha_channel() {
+    for mode in ["rgb", "cmyk"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        run(&mut app, "file.new", json!({"width": 16, "height": 12, "mode": mode, "background": "white"}));
+        run(&mut app, "select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 12}));
+        run(&mut app, "select.saveSelection", json!({"name": "Alpha 1"}));
+        run(&mut app, "select.deselect", json!({}));
+        run(&mut app, "layer.newAdjustmentLayer.invert", json!({}));
+        app.sync_views();
+        let (rows, initial) = channel_form(&app, CALC).unwrap();
+        assert!(labels(&rows, "source2Channel").contains(&"Alpha 1"), "{mode}: the alpha channel stays selectable");
+        assert!(matches!(initial.text("source2Channel"), Some("mask" | "transparency")), "{mode}: {:?}", initial.text("source2Channel"));
+    }
 }
