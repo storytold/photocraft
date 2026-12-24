@@ -1065,7 +1065,7 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
         let snapshot = saved.map_or_else(|| walk.iter().map(|(_, _, l)| (l.id, l.visible)).collect(), |(_, v)| v.clone());
         // Layers inside the shown layer keep their visibility.
         let rows = walk.iter().filter(|(p, _, _)| p.len() <= path.len() || !p.starts_with(&path)).map(|(p, _, _)| (p.clone(), path.starts_with(p))).collect();
-        ("Show Only This Layer", rows, Some((id, snapshot)))
+        ("Layer Visibility", rows, Some((id, snapshot)))
     } else {
         let before: Option<std::collections::HashMap<LayerId, bool>> = saved.map(|(_, v)| v.iter().copied().collect());
         // Layers added since the snapshot keep their current visibility.
@@ -1665,6 +1665,10 @@ mod layer_from_background_history_tests;
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
+
+#[cfg(test)]
+#[path = "layer_show_only_history_name_tests.rs"]
+mod layer_show_only_history_name_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
