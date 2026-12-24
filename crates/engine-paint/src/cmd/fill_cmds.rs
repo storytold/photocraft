@@ -348,7 +348,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     // The reference writes a colour's one grey into every ink channel; it is not split into inks.
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
-    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
+    // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
             Source::Color(multichannel_grey(s, c))
@@ -627,7 +628,8 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
 }
 
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
+/// document's own swatch grey), or of an 8- or 16-bit RGB document (0.30 R + 0.59 G + 0.11 B on the depth's own grid,
+/// #17485, #28220; see `rgb_quick_mask_gray`). None
 /// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
@@ -642,9 +644,10 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-/// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
-/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). Both depths work in whole levels,
-/// so the .5 cases round up.
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: 0.30 R + 0.59 G + 0.11 B, rounded
+/// in whole levels so the .5 cases round up. 8 bit weighs on the 0..=255 grid, so pure red gives 77 where the
+/// channel's own Rec.601 conversion gives 76 (#17485). 16 bit weighs on the 0..=32768 grid and scales the result to
+/// the 16-bit level, so pure red gives 9830/32768 = 19660/65535, a selection of 76 (#28220).
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
