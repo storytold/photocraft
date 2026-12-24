@@ -1037,8 +1037,7 @@ fn smart_filter_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId, row: 
         return vec![
             Entry::new(smart_filter_menu_id(id, None, "disable"), label.to_string()).enabled(live("layer.smartFilter.disableSmartFilters")),
             Entry::separator(),
-            Entry::new(smart_filter_menu_id(id, None, "deleteMask"), tl!("Delete Filter Mask").to_string())
-                .enabled(live("layer.smartFilter.deleteFilterMask")),
+            Entry::new(smart_filter_menu_id(id, None, "deleteMask"), tl!("Delete Filter Mask").to_string()).enabled(live("layer.smartFilter.deleteFilterMask")),
             Entry::separator(),
             Entry::new(smart_filter_menu_id(id, None, "clear"), tl!("Clear Smart Filters").to_string()).enabled(live("layer.smartFilter.clearSmartFilters")),
         ];
