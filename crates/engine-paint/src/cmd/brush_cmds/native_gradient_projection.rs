@@ -1,7 +1,8 @@
 //! One fallible style preparation per capture, borrowed by every compositor band.
 
 use super::bad;
-use crate::color_cmds::ColorExt;
+use crate::color_cmds::gradient_projection::{Conversion, try_project, try_project_stops};
+use crate::color_cmds::{ColorExt, Separation};
 use crate::{EngineError, Result, Session};
 use photocraft_color::{Color, ColorMode};
 use photocraft_compose::{
@@ -78,21 +79,20 @@ fn copy_contour(contour: &Contour, used: &mut usize, limit: usize) -> Result<Con
     })
 }
 
-fn convert_color(c: &mut Color, from: ColorMode, transform: &craft_cms::Transform) {
-    photocraft_color::convert::convert_color_with_transform(c, from, ColorMode::Grayscale, transform);
+fn convert_color(c: &mut Color, conversion: &Conversion) {
+    photocraft_color::convert::convert_color_with_transform(c, conversion.from, conversion.to, conversion.transform);
 }
 
-fn project_fill(fill: &Fill, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Fill> {
+fn project_fill(fill: &Fill, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Fill> {
     match fill {
         Fill::Solid(original) => {
             let mut color = *original;
-            convert_color(&mut color, from, transform);
+            convert_color(&mut color, conversion);
             Ok(Fill::Solid(color))
         }
         Fill::Gradient { .. } => {
-            let projection =
-                crate::color_cmds::gradient_projection::try_project(fill, None, from, ColorMode::Grayscale, transform, max_bytes.saturating_sub(*used))?
-                    .ok_or_else(|| crate::allocation::error(PURPOSE, "expected a gradient fill"))?;
+            let projection = try_project(fill, None, conversion, max_bytes.saturating_sub(*used))?
+                .ok_or_else(|| crate::allocation::error(PURPOSE, "expected a gradient fill"))?;
             charge(used, projection.preparation_bytes, max_bytes)?;
             Ok(projection.fill)
         }
@@ -103,16 +103,16 @@ fn project_fill(fill: &Fill, from: ColorMode, transform: &craft_cms::Transform, 
     }
 }
 
-fn project_fx_paint(paint: &FxPaint, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<FxPaint> {
+fn project_fx_paint(paint: &FxPaint, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<FxPaint> {
     match paint {
         FxPaint::Color(original) => {
             let mut color = *original;
-            convert_color(&mut color, from, transform);
+            convert_color(&mut color, conversion);
             Ok(FxPaint::Color(color))
         }
         FxPaint::Gradient(g) => {
             let mut stops = copy_slice(&g.stops, used, max_bytes)?;
-            stops.iter_mut().for_each(|s| convert_color(&mut s.1, from, transform));
+            stops.iter_mut().for_each(|s| convert_color(&mut s.1, conversion));
             let opacity_stops = copy_slice(&g.opacity_stops, used, max_bytes)?;
             Ok(FxPaint::Gradient(Gradient { stops, opacity_stops, ..*g }))
         }
@@ -122,40 +122,32 @@ fn project_fx_paint(paint: &FxPaint, from: ColorMode, transform: &craft_cms::Tra
     }
 }
 
-fn project_shadow(s: &Shadow, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Shadow> {
+fn project_shadow(s: &Shadow, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Shadow> {
     let mut color = s.color;
-    convert_color(&mut color, from, transform);
+    convert_color(&mut color, conversion);
     Ok(Shadow { common: s.common.clone(), color, contour: copy_contour(&s.contour, used, max_bytes)?, ..*s })
 }
 
-fn project_glow(g: &Glow, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Glow> {
-    let paint = project_fx_paint(&g.paint, from, transform, used, max_bytes)?;
+fn project_glow(g: &Glow, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Glow> {
+    let paint = project_fx_paint(&g.paint, conversion, used, max_bytes)?;
     Ok(Glow { common: g.common.clone(), paint, contour: copy_contour(&g.contour, used, max_bytes)?, ..*g })
 }
 
-fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Effect> {
+fn project_effect(effect: &Effect, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Effect> {
     Ok(match effect {
-        Effect::DropShadow(s) => Effect::DropShadow(project_shadow(s, from, transform, used, max_bytes)?),
-        Effect::InnerShadow(s) => Effect::InnerShadow(project_shadow(s, from, transform, used, max_bytes)?),
-        Effect::OuterGlow(g) => Effect::OuterGlow(project_glow(g, from, transform, used, max_bytes)?),
-        Effect::InnerGlow(g) => Effect::InnerGlow(project_glow(g, from, transform, used, max_bytes)?),
+        Effect::DropShadow(s) => Effect::DropShadow(project_shadow(s, conversion, used, max_bytes)?),
+        Effect::InnerShadow(s) => Effect::InnerShadow(project_shadow(s, conversion, used, max_bytes)?),
+        Effect::OuterGlow(g) => Effect::OuterGlow(project_glow(g, conversion, used, max_bytes)?),
+        Effect::InnerGlow(g) => Effect::InnerGlow(project_glow(g, conversion, used, max_bytes)?),
         Effect::Stroke(s) => {
             let paint = match &s.paint {
                 FxPaint::Gradient(g) => {
                     let opacity_stops = copy_slice(&g.opacity_stops, used, max_bytes)?;
-                    let proj = crate::color_cmds::gradient_projection::try_project_stops(
-                        &g.stops,
-                        &g.opacity_stops,
-                        s.fill.interpolation.as_ref(),
-                        from,
-                        ColorMode::Grayscale,
-                        transform,
-                        max_bytes.saturating_sub(*used),
-                    )?;
+                    let proj = try_project_stops(&g.stops, &g.opacity_stops, s.fill.interpolation.as_ref(), conversion, max_bytes.saturating_sub(*used))?;
                     charge(used, proj.preparation_bytes, max_bytes)?;
                     FxPaint::Gradient(Gradient { stops: proj.stops, opacity_stops, ..*g })
                 }
-                paint => project_fx_paint(paint, from, transform, used, max_bytes)?,
+                paint => project_fx_paint(paint, conversion, used, max_bytes)?,
             };
             Effect::Stroke(StrokeFx {
                 common: s.common.clone(),
@@ -168,20 +160,12 @@ fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Trans
         }
         Effect::ColorOverlay { common, color } => {
             let mut converted = *color;
-            convert_color(&mut converted, from, transform);
+            convert_color(&mut converted, conversion);
             Effect::ColorOverlay { common: common.clone(), color: converted }
         }
         Effect::GradientOverlay { common, gradient, dither, interpolation } => {
             let opacity_stops = copy_slice(&gradient.opacity_stops, used, max_bytes)?;
-            let proj = crate::color_cmds::gradient_projection::try_project_stops(
-                &gradient.stops,
-                &gradient.opacity_stops,
-                interpolation.as_ref(),
-                from,
-                ColorMode::Grayscale,
-                transform,
-                max_bytes.saturating_sub(*used),
-            )?;
+            let proj = try_project_stops(&gradient.stops, &gradient.opacity_stops, interpolation.as_ref(), conversion, max_bytes.saturating_sub(*used))?;
             charge(used, proj.preparation_bytes, max_bytes)?;
             let copy = Gradient { stops: proj.stops, opacity_stops, ..*gradient };
             Effect::GradientOverlay { common: common.clone(), gradient: copy, dither: *dither, interpolation: None }
@@ -192,13 +176,13 @@ fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Trans
         }
         Effect::Satin(s) => {
             let mut color = s.color;
-            convert_color(&mut color, from, transform);
+            convert_color(&mut color, conversion);
             Effect::Satin(Satin { common: s.common.clone(), color, contour: copy_contour(&s.contour, used, max_bytes)?, ..*s })
         }
         Effect::BevelEmboss(b) => {
             let (mut highlight_color, mut shadow_color) = (b.highlight_color, b.shadow_color);
-            convert_color(&mut highlight_color, from, transform);
-            convert_color(&mut shadow_color, from, transform);
+            convert_color(&mut highlight_color, conversion);
+            convert_color(&mut shadow_color, conversion);
             let contour = match &b.contour {
                 Some(c) => Some(BevelContour { contour: copy_contour(&c.contour, used, max_bytes)?, ..*c }),
                 None => None,
@@ -232,6 +216,9 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
     let transform = craft_cms::Transform::new(&s.color().document_profile(doc), &working_gray, s.color().settings.intent(), s.color().settings.bpc)
         .map_err(|e| bad("brush.defineFromSelection", format!("cannot convert brush source to gray: {e}")))?;
 
+    let to = ColorMode::Grayscale;
+    let conversion = Conversion { from: doc.mode, to, transform: &transform, separation: Separation::leaving(doc, to) };
+
     let mut gradient_count = 0usize;
     let mut effect_count = 0usize;
     let mut shape_count = 0usize;
@@ -260,17 +247,10 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
     let mut prepared_effects = crate::allocation::capacity(effect_count, PURPOSE)?;
     let mut prepared_shapes = crate::allocation::capacity(shape_count, PURPOSE)?;
 
-    let mut project = |layer: &Layer| {
+    walk_visible(&doc.layers, 0, &mut |layer| {
         if let LayerContent::Fill(fill @ Fill::Gradient { .. }) = &layer.content {
-            let projection = crate::color_cmds::gradient_projection::try_project(
-                fill,
-                layer.fill_cache.as_ref().map(|cache| &cache.fill),
-                doc.mode,
-                ColorMode::Grayscale,
-                &transform,
-                max_bytes.saturating_sub(used),
-            )?
-            .ok_or_else(|| crate::allocation::error(PURPOSE, "expected a gradient fill"))?;
+            let projection = try_project(fill, layer.fill_cache.as_ref().map(|cache| &cache.fill), &conversion, max_bytes.saturating_sub(used))?
+                .ok_or_else(|| crate::allocation::error(PURPOSE, "expected a gradient fill"))?;
             charge(&mut used, projection.preparation_bytes, max_bytes)?;
             let ramp_bytes = Ramp::preparation_bytes(&projection.fill).map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
             charge(&mut used, ramp_bytes, max_bytes)?;
@@ -286,22 +266,20 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
             charge(&mut used, items_bytes, max_bytes)?;
             let mut items = crate::allocation::capacity(enabled_count, PURPOSE)?;
             for item in layer.effects.items.iter().filter(|e| e.enabled()) {
-                items.push(project_effect(item, doc.mode, &transform, &mut used, max_bytes)?);
+                items.push(project_effect(item, &conversion, &mut used, max_bytes)?);
             }
             prepared_effects.push(PreparedEffects::new(layer.id, Effects { enabled: true, items, psd_raw: None, reference: layer.effects.reference }));
         }
         if let LayerContent::Shape(sh) = &layer.content
             && let Some(stroke) = &sh.stroke
         {
-            let fill = sh.fill.as_ref().map(|f| project_fill(f, doc.mode, &transform, &mut used, max_bytes)).transpose()?;
+            let fill = sh.fill.as_ref().map(|f| project_fill(f, &conversion, &mut used, max_bytes)).transpose()?;
             let dashes = copy_slice(&stroke.dashes, &mut used, max_bytes)?;
-            let projected_stroke = ShapeStroke { paint: project_fill(&stroke.paint, doc.mode, &transform, &mut used, max_bytes)?, dashes, ..*stroke };
+            let projected_stroke = ShapeStroke { paint: project_fill(&stroke.paint, &conversion, &mut used, max_bytes)?, dashes, ..*stroke };
             prepared_shapes.push(PreparedShape::new(layer.id, fill, Some(projected_stroke)));
         }
         Ok(())
-    };
-    // RGB gradient stops are separated with the document's own profile, as Mode does (#28530).
-    photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || walk_visible(&doc.layers, 0, &mut project))?;
+    })?;
 
     prepared_gradients.sort_unstable_by_key(PreparedGradient::layer);
     prepared_effects.sort_unstable_by_key(PreparedEffects::layer);
