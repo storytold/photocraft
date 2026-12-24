@@ -49,9 +49,18 @@ fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
+/// Keeps the tool's options in step with the active layer: the dropdown's kind, and Add wherever a stroke would make
+/// a new layer, as Subtract acts on an existing adjustment layer's mask only.
+pub fn follow_active_layer(app: &mut PhotocraftApp) {
+    follow_kind(app);
+    if app.ui.tool_options.adjustment_brush_subtract && !ab::paints_active(&app.session, kind(app)) {
+        app.ui.tool_options.adjustment_brush_subtract = false;
+    }
+}
+
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
 /// pick in the dropdown sticks.
-pub fn follow_active_layer(app: &mut PhotocraftApp) {
+fn follow_kind(app: &mut PhotocraftApp) {
     let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
     if app.ui.tool_options.adjustment_brush_followed == active {
         return;
@@ -65,8 +74,11 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
 }
 
 /// Subtract (black over white) or Add (white over black): the mode and the colours the stroke
-/// paints the mask with.
+/// paints the mask with. Subtract does nothing where a stroke would make a new layer.
 pub fn set_subtract(app: &mut PhotocraftApp, subtract: bool) {
+    if subtract && !ab::paints_active(&app.session, kind(app)) {
+        return;
+    }
     app.ui.tool_options.adjustment_brush_subtract = subtract;
     let (fg, bg) = if subtract { ("#000000", "#ffffff") } else { ("#ffffff", "#000000") };
     if let Err(e) = app.run("tools.setColors", json!({"foreground": fg, "background": bg})) {

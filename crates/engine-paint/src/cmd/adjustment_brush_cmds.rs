@@ -200,7 +200,7 @@ pub fn active_kind(s: &Session) -> Option<&'static str> {
 }
 
 /// Does a stroke of `kind` paint into the active layer's mask: is that an adjustment layer of this kind with a mask?
-fn paints_active(s: &Session, kind: &str) -> bool {
+pub fn paints_active(s: &Session, kind: &str) -> bool {
     active_kind(s) == Some(kind) && s.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.mask.is_some())
 }
 
@@ -383,7 +383,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !offered {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
-    let subtract = subtract_param(p)?;
+    // Subtract acts on an existing layer's mask only: in a new layer's black mask it would show nothing.
+    let subtract = subtract_param(p)? && paints_active(s, kind);
     // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
     // behaviour without the UI.
     match (point_param(p)?, rect_param(p)?) {
