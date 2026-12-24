@@ -250,10 +250,11 @@ fn outside_zone(t: &FreeTransform, to_screen: impl Fn(Point) -> egui::Pos2) -> e
 }
 
 /// Whether `apply` is a click outside a Free Transform box within its zone. Not measured in the reference, so `false`:
-/// the other modes, the Frame tool's box, and a box that is turned, skewed or distorted.
+/// the other modes, Content-Aware Scale, the Frame tool's box, and a box that is turned, skewed or distorted.
 fn near_click(ui: &egui::Ui, t: &FreeTransform, apply: Option<&ApplyBy>) -> bool {
     let Some(ApplyBy::ClickOutside { at, .. }) = apply else { return false };
-    if t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) || !upright(t.session.quad()) {
+    let free_transform = t.session.current_mode() == TransformMode::Free && t.content_aware.is_none() && !crate::frame_tool::frame_transform(t);
+    if !free_transform || !upright(t.session.quad()) {
         return false;
     }
     let Some(space) = canvas_space(&Env::of(ui).view()) else { return false };

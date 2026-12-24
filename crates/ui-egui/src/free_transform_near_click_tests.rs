@@ -137,8 +137,8 @@ fn the_zone_follows_the_box() {
     assert!(app.ui.transform.is_none(), "OTHER is 240 points from the moved box");
 }
 
-/// Not measured in the reference, so as before: near a turned box, in another mode and for Transform Selection, a
-/// click on the pasteboard applies.
+/// Not measured in the reference, so as before: near a turned box, in another mode, for Content-Aware Scale and for
+/// Transform Selection, a click on the pasteboard applies.
 #[test]
 fn cases_not_measured_still_apply_on_a_near_pasteboard_click() {
     let (mut turned, _, _) = app();
@@ -148,13 +148,18 @@ fn cases_not_measured_still_apply_on_a_near_pasteboard_click() {
     let ctx = skewing.ctx().clone();
     crate::menus::invoke(&mut skewing, &ctx, "edit.transform.skew", json!({})).unwrap();
 
+    let (mut content_aware, _, _) = app();
+    crate::transform_tool::cancel(&mut content_aware);
+    let ctx = content_aware.ctx().clone();
+    crate::menus::invoke(&mut content_aware, &ctx, "edit.contentAwareScale", json!({})).unwrap();
+
     let (mut selection, _, _) = app();
     crate::transform_tool::cancel(&mut selection);
     selection.run("select.rect", json!({"x": 40, "y": 40, "width": 60, "height": 40})).unwrap();
     let ctx = selection.ctx().clone();
     crate::menus::invoke(&mut selection, &ctx, "select.transformSelection", json!({})).unwrap();
 
-    for (case, mut app) in [("turned", turned), ("skew", skewing), ("selection", selection)] {
+    for (case, mut app) in [("turned", turned), ("skew", skewing), ("content-aware", content_aware), ("selection", selection)] {
         testing::shown(&mut app);
         assert!(app.ui.transform.is_some(), "{case}: a box is open");
         click(&mut app, PASTEBOARD);
