@@ -151,9 +151,10 @@ pub struct OpenPreview {
     styled: Option<StyledPreview>,
     /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
     navigator_styled: std::sync::OnceLock<StyledPreview>,
-    /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
-    /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
-    /// (#4560) is `styled` with texels that still hold the adjustments over it.
+    /// The moving texels are read without the layer's style and the adjustments over it, for a
+    /// composite that lays those on itself (flattened texels never hold its opacity and fill). A layer
+    /// composited only for its unlinked mask (#4560) or a group's (#27058) is `styled` with texels that
+    /// still hold the adjustments over it.
     bare: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
@@ -269,6 +270,11 @@ impl OpenPreview {
 
     pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
         &self.backdrop
+    }
+
+    /// Whether the box moves the whole layer, not only its selected part.
+    pub(crate) fn moves_whole(&self) -> bool {
+        self.clip.is_some()
     }
 }
 

@@ -768,8 +768,16 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             bare = Some(c.frame());
         }
     }
-    // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
-    // which the composite now applies: prepare them again without, over the same rectangle.
+    // A mask given to a group around the layer clips the moving pixels in place (#27058), also those
+    // of a selected part, which have no `clip`. The composite takes the texels as they are: they hold no
+    // opacity, fill or group's mask, nor a style given to the layer since they were read.
+    let pixels_move = t.layers.is_empty() && !t.selection && t.target.is_none() && t.path.is_none();
+    let plain = pixels_move && t.content_aware.is_none() && !crate::frame_tool::frame_transform(t) && pv.styled.is_none();
+    if plain && crate::transform_fx::in_group_with_mask(&st.doc, LayerId(t.layer)) {
+        pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+    }
+    // A flattened layer's texels (type, shapes, smart objects, groups) may hold the adjustments over
+    // it, which the composite now applies: prepare them again without, over the same rectangle.
     if let Some((b, max_side)) = bare
         && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
     {
@@ -781,7 +789,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         super::clip::show_with_ancestors(&mut doc, moving.id);
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
         // Smart objects stay without their smart filters.
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true, &pv.unfiltered);
+        let flat = super::preview::Flat::box_phase(pv.bare);
+        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
@@ -805,7 +814,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // A group composited in its place in the stack shows the live layers in it: a smart object shown or
     // edited since the box opened is drawn without its smart filters too.
     if t.layers.is_empty()
-        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| super::in_place::blends_through(l, st.doc.mode))
+        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| matches!(l.content, LayerContent::Group(_)))
+        && (super::in_place::blends_through(group, st.doc.mode) || crate::transform_fx::in_styled_masked_group(&st.doc, group.id))
     {
         let authorize = pv.source_authorize.or(authorize);
         photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
