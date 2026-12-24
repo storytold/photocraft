@@ -744,6 +744,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
             st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
+            // The name field is in the Layers panel, which the Home screen does not show.
+            if app.home_screen_up() {
+                return Err(EngineError::Other(tl!("Leave the Home screen to rename a layer.").into()));
+            }
+            crate::panel_docking::show_over_hidden(app, "layers").map_err(EngineError::Other)?;
             app.layers_rename = Some(id);
             Ok(Value::Null)
         })()),

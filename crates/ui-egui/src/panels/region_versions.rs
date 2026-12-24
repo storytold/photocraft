@@ -235,7 +235,13 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
-            let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
+            let requests = (
+                super::panel_docking::renamed_layer(app),
+                app.find_layers_focus,
+                app.pending_reveal.as_ref().map(|(layer, _)| *layer),
+                app.move_pick,
+                filter_pick,
+            );
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
             // The platform can report a new monitor profile without running an editor command.
