@@ -1488,8 +1488,9 @@ pub(crate) fn merged_to_keep(
 /// the opened file's paths block lists, so edits to the document don't change the answer. The same
 /// name wins. Otherwise it is the one name whose characters fit the bytes: `?` stands for any
 /// character outside ASCII, and so does a byte outside ASCII, whose meaning depends on the writer's
-/// code page; read as Latin-1 it only tells several such names apart. With no such name, or
-/// several, the bytes are read as UTF-8.
+/// code page; read as Latin-1 it only tells several such names apart. Such a byte may also be half
+/// of a two-byte character, so it does not stand for a character when the bytes may spell another
+/// name that way. With no such name, or several, the bytes are read as UTF-8.
 pub(crate) fn clipping_path_name(data: &[u8], doc: &Document) -> String {
     let raw = craft_psd::path::clipping_path_name(data).unwrap_or_default();
     let read = String::from_utf8_lossy(raw).into_owned();
@@ -1506,7 +1507,34 @@ pub(crate) fn clipping_path_name(data: &[u8], doc: &Document) -> String {
         });
         found.next().filter(|_| found.next().is_none()).cloned()
     };
-    find(false).or_else(|| find(true)).unwrap_or(read)
+    find(false).or_else(|| find(true).filter(|found| !opened.iter().any(|other| other != found && may_spell(other, raw)))).unwrap_or(read)
+}
+
+/// Whether `raw` may be `name` in a code page that gives a character one or two bytes.
+fn may_spell(name: &str, raw: &[u8]) -> bool {
+    // A writer cuts a longer name at 255 bytes, or at 254 so as not to split a character.
+    let cut = raw.len() >= 254;
+    // The byte positions at which the characters so far can end.
+    let mut ends = vec![0];
+    for c in name.chars() {
+        if cut && ends.contains(&raw.len()) {
+            return true;
+        }
+        let mut next = Vec::new();
+        for &at in &ends {
+            let (first, second) = (raw.get(at).copied(), raw.get(at + 1).copied());
+            if first.is_some_and(|b| c == char::from(b) || (!c.is_ascii() && (b == b'?' || !b.is_ascii()))) {
+                next.push(at + 1);
+            }
+            if !c.is_ascii() && matches!((first, second), (Some(0x81..=0xfe), Some(0x40..=0xfe))) {
+                next.push(at + 2);
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        ends = next;
+    }
+    ends.contains(&raw.len())
 }
 
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a

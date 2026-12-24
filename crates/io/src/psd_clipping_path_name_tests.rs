@@ -80,6 +80,23 @@ fn stored_byte_tells_two_similar_names_apart() {
 }
 
 #[test]
+fn two_byte_short_name_is_not_taken_for_another_path() {
+    // `8a` is "\u{e4}" in the Mac's code page: no other name can be meant, so it is found.
+    let opened = import("a.psd", &with_short_name(&document("Pf\u{e4}d"), b"Pf\x8ad")).unwrap().document;
+    assert_eq!(opened.clipping_path.unwrap().name, "Pf\u{e4}d");
+
+    // Shift-JIS `93 fa` is one character, but two bytes: as many as "ab\u{e7}\u{e9}" has left.
+    let mut doc = document("ab\u{65e5}");
+    doc.paths.push(NamedPath { name: "ab\u{e7}\u{e9}".into(), ..doc.paths[0].clone() });
+    let bytes = with_short_name(&doc, b"ab\x93\xfa");
+    let opened = import("a.psd", &bytes).unwrap().document;
+    assert_ne!(opened.clipping_path.as_ref().unwrap().name, "ab\u{e7}\u{e9}");
+    let saved = export(&opened, "b.psd", &ExportOptions::default()).unwrap().bytes;
+    assert_eq!(resource(&saved), resource(&bytes));
+    assert_ne!(import("b.psd", &saved).unwrap().document.clipping_path.unwrap().name, "ab\u{e7}\u{e9}");
+}
+
+#[test]
 fn flatness_edit_keeps_the_other_bytes() {
     let mut doc = import("a.psd", &with_short_name(&document("Pf\u{e4}d"), b"Pf\xe4d")).unwrap().document;
     doc.clipping_path.as_mut().unwrap().flatness = 5.0;
