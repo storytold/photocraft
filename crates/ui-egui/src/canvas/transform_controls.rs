@@ -283,19 +283,37 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 const CONTROLS_LABEL: &str = "Transform controls";
 
 /// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
-/// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:
-/// opposing 23.5-pixel outer reaches must fit without overlapping. Rotated views were not measured.
-/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 0..=7
-/// belong to the corner, 1..=10 beside it to the edge, 11..=23 to rotation, and 24 and beyond to Move.
-/// The line itself and the inside are Move's, except within 11 pixels of a corner or middle handle (#28324).
+/// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones.
+/// Rotated views were not measured.
+/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 1..=12 belong to the
+/// edge, 13..=24 to rotation, and 25 and beyond to Move. A corner or middle handle takes a press within 11 pixels
+/// (#28327). The line itself and the inside are Move's, except near the handles (#28324).
+/// At other display scales than 100 %, where nothing was measured, the edge ends at 10 and rotation at 23, and a corner
+/// takes 7 outside the box.
+/// A Free Transform session shares the zones ([`session_bands`]).
 fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<MeasuredBands> {
     let scale = view.zoom * f64::from(pixels_per_point);
     let fits = [start.width(), start.height()].into_iter().all(|side| side * scale > 47.0);
     let measured = view.rotation == 0.0 && view.aspect == 1.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0;
     (measured && fits).then(|| {
-        let [line, edge, corner, rotate, handle] = [LINE, 10.5, 7.5, 23.5, 11.0].map(|pixels| pixels / pixels_per_point);
+        let (edge, rotate) = if unscaled(pixels_per_point) { (12.5, 24.5) } else { (10.5, 23.5) };
+        let [line, edge, corner, rotate, handle] = [LINE, edge, 7.5, rotate, 11.0].map(|pixels| pixels / pixels_per_point);
         MeasuredBands { line, edge, corner, rotate, handle }
     })
+}
+
+/// Whether a point is one screen pixel, as where the zones were measured.
+fn unscaled(pixels_per_point: f32) -> bool {
+    (pixels_per_point - 1.0).abs() < 1e-3
+}
+
+/// The zones of a Free Transform session's box over `quad`, where they were measured ([`measured_bands`], at a display
+/// scale of 100 %): the Move tool's, with all of the outside past the edges rotating. `None` keeps the box's own zones.
+/// Pass the quad the running drag began on, so a box dragged small keeps the zone the press went down on.
+pub(crate) fn session_bands(view: &craft::behavior::CanvasView, quad: [kurbo::Point; 4], pixels_per_point: f32) -> Option<MeasuredBands> {
+    let [a, b, c, d] = quad;
+    let bounds = kurbo::Rect::from_points(a, b).union(kurbo::Rect::from_points(c, d));
+    measured_bands(view, bounds, pixels_per_point).filter(|_| unscaled(pixels_per_point))
 }
 
 /// How far off a side's line, in screen pixels, a press still is on it.
@@ -303,17 +321,17 @@ const LINE: f32 = 0.5;
 
 /// The zones of [`measured_bands`], in screen points from the box.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct MeasuredBands {
+pub(crate) struct MeasuredBands {
     /// Where an edge's zone starts, outside its line.
-    line: f32,
+    pub(crate) line: f32,
     /// Where an edge's zone ends and the rotation's starts.
-    edge: f32,
+    pub(crate) edge: f32,
     /// Half the side of a corner's square.
-    corner: f32,
+    pub(crate) corner: f32,
     /// Where the rotation's zone ends.
-    rotate: f32,
-    /// How far inside the box a corner or middle handle takes a press.
-    handle: f32,
+    pub(crate) rotate: f32,
+    /// How far inside the box a corner or middle handle takes a press; at 100 % display scale a corner outside too.
+    pub(crate) handle: f32,
 }
 
 /// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
@@ -351,7 +369,8 @@ fn controls_box(
         .session_arrows(false)
         .id(id);
     if let Some(MeasuredBands { line, edge, corner, rotate, handle }) = measured_bands(view, bounds, pixels_per_point) {
-        control.control_bands(-line, edge, corner, rotate).control_handles(handle)
+        let control = control.control_bands(-line, edge, corner, rotate).control_handles(handle);
+        if unscaled(pixels_per_point) { control.control_corners(handle) } else { control }
     } else {
         control
     }

@@ -25,6 +25,7 @@ use photocraft_geom::warp::{Warp, WarpStyle};
 use super::in_place::InPlaceSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
+use crate::canvas::MeasuredBands;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
 use crate::transform_fx::LayerStyleSource;
 
@@ -207,6 +208,10 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     } else {
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))
                     };
+                    let overlay = match box_bands(ui, t) {
+                        Some(MeasuredBands { line, edge, corner, rotate, handle }) => overlay.control_bands(-line, edge, corner, rotate, handle),
+                        None => overlay,
+                    };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, pv) {
@@ -228,6 +233,16 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 /// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
 /// (#19616) and a plain press past it is an outside click.
 const OUTSIDE_ROTATION_REACH: f32 = 200.0;
+
+/// The measured zones of the box's handles and edges (#28327), in the mode they were measured in; frame geometry and
+/// the other modes keep the box's own.
+fn box_bands(ui: &egui::Ui, t: &FreeTransform) -> Option<MeasuredBands> {
+    if t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) {
+        return None;
+    }
+    let view = canvas_space(&Env::of(ui).view())?.view;
+    crate::canvas::session_bands(&view, t.session.applied_state().quad, ui.ctx().pixels_per_point())
+}
 
 /// Use the initial press and the box's own hit result so a covered press or a drag that starts
 /// nearby and crosses the boundary cannot apply the transform.
