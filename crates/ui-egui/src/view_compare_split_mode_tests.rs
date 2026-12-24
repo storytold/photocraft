@@ -341,6 +341,22 @@ fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
 }
 
 #[test]
+fn a_command_that_reads_does_not_drop_a_floating_selection() {
+    let mut h = harness();
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    h.state_mut().run("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let state = |h: &H| h.state().session.active().map(|st| (st.floating.is_some(), st.history.past_len()));
+    let before = state(&h);
+    assert!(before.is_some_and(|(floating, _)| floating), "starting leaves it afloat");
+    for id in ["document.pixel", "document.inspect", "command.list"] {
+        assert!(h.state_mut().run(id, json!({"x": 1, "y": 1})).unwrap_err().contains("compare"), "{id}");
+    }
+    assert_eq!(state(&h), before);
+    h.state_mut().run("document.before", json!({})).unwrap();
+}
+
+#[test]
 fn automation_switches_it_and_sets_and_reads_the_line() {
     let mut h = harness();
     let answer = invoke(&mut h, COMMAND, json!({"on": true, "position": 0.3})).unwrap();

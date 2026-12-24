@@ -36,8 +36,8 @@ fn before_is_refused_while_its_pixels_are_unreadable_and_right_afterwards() {
     };
     write(&vec![0; good.len()]);
     let st = s.active().unwrap();
-    assert!(st.before_image().is_err(), "the reads fail while it is made");
-    assert!(st.before_image().is_err(), "and nothing was kept");
+    assert!(s.before_image().is_err(), "the reads fail while it is made");
+    assert!(s.before_image().is_err(), "and nothing was kept");
 
     write(&good);
     for doc in [st.opened_document(), &st.doc] {
@@ -45,7 +45,7 @@ fn before_is_refused_while_its_pixels_are_unreadable_and_right_afterwards() {
             tile.try_bytes().unwrap();
         }
     }
-    let before = st.before_image().unwrap();
+    let before = s.before_image().unwrap();
     let pixel = photocraft_compose::render(&before, Rect::from_xywh(100, 100, 1, 1)).px[0];
     assert_eq!(pixel, [1.0, 0.0, 0.0, 1.0]);
     drop((before, s, file));
