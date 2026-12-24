@@ -17,6 +17,8 @@ craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "1
 craft-font-manager = { git = "https://github.com/storytold/craft-libs", rev = "19be1116be92cb5cd691dcb5f12493faf735690d", default-features = false }
 craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "19be1116be92cb5cd691dcb5f12493faf735690d" }
 craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "19be1116be92cb5cd691dcb5f12493faf735690d" }
+# Haptic mouse pulses (Windows; a no-op elsewhere).
+craft-haptics = { git = "https://github.com/storytold/craft-libs", rev = "19be1116be92cb5cd691dcb5f12493faf735690d" }
 # internal
 photocraft-geom = { path = "crates/geom" }
 photocraft-color = { path = "crates/color" }
