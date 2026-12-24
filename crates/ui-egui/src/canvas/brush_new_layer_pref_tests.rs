@@ -245,7 +245,7 @@ fn other_presses_on_these_layers_still_ask_or_refuse() {
     let refused = |mut app: Box<PhotocraftApp>, what: &str| {
         let (before, steps) = (stack(&app), past(&app));
         stroke(&mut app);
-        assert!(alerts::prompt_open(&app), "{what}: a question or alert opens");
+        assert!(!app.framework.dialogs.open_dialogs().is_empty(), "{what}: a question or alert opens");
         assert_eq!((stack(&app), past(&app)), (before, steps), "{what}: nothing changes");
     };
     for command in CONTENT_LAYERS {

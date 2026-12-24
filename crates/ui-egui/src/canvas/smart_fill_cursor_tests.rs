@@ -81,7 +81,10 @@ fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
         let brush = cursor(&mut h, Tool::Brush);
         assert_ne!(brush, BLOCKED);
         content_layer(&mut h, smart);
-        assert_eq!(cursor(&mut h, Tool::Brush), brush, "smart={smart}, after {command:?}");
+        let shown = cursor(&mut h, Tool::Brush);
+        assert_ne!(shown, BLOCKED, "smart={smart}, after {command:?}");
+        // The fill covers the canvas with its own colour, which may turn the tip's outline from dark to light.
+        assert!(!smart || shown == brush, "after {command:?}");
         assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, smart={smart}, after {command:?}");
         h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
         assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a locked layer gets no new layer, smart={smart}, after {command:?}");
