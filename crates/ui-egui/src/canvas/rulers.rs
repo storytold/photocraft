@@ -3,7 +3,7 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent, GesturePhase, RulerUnits, Ticks};
+use craft::behavior::{Axis, CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft::theme::Rgba;
 use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
@@ -12,7 +12,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, UiDensity, Unit};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -313,11 +313,19 @@ pub(crate) fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
 /// Percent against its width and height. The rulers count, label and snap in them; without them the canvas measures in
 /// pixels whatever the unit (#22160).
 pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, RulerText)> {
+    texts_in(app, idx, None)
+}
+
+/// [`texts`] for the rulers of the canvas shown in `view`: the left one leaves its numbers in view room.
+pub(crate) fn texts_in(app: &PhotocraftApp, idx: usize, view: Option<&CanvasView>) -> Option<(RulerText, RulerText)> {
     let doc = &app.session.documents().get(idx)?.doc;
     let ur = &app.session.prefs().units_and_rulers;
     let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
-    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), ruler_ticks(unit)), unit_kind(unit));
-    Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
+    let per_px = |extent: f64| unit.from_px(1.0, dpi, extent, ppi);
+    let text = |per_px: f64, ticks: Ticks| RulerText::new(RulerUnits::new(per_px, ticks), unit_kind(unit));
+    let (across, down) = (per_px(f64::from(doc.size.width)), per_px(f64::from(doc.size.height)));
+    let digits = whole_digits(farthest_down(doc, view) * down);
+    Some((text(across, ticks::<ACROSS, false>(unit)), text(down, left_ticks(unit, digits, larger_text(app)))))
 }
 
 /// The least distance between two labelled ticks, in screen points: at 100 % a 300 ppi document is labelled every
@@ -326,17 +334,73 @@ const LABEL_GAP: f64 = 40.0;
 /// How wide one unit must be on screen before its labels step in fractions of it: below this an inch, a centimetre
 /// or a pica is labelled whole, as at 100 %.
 const FRACTIONS_FROM: f64 = 8.0 * LABEL_GAP;
+/// The `DIGITS` of [`ticks`] for numbers written across.
+const ACROSS: u32 = 0;
+
+/// The farthest a point of `doc`, or of what `view` shows, lies above or below the zero point, in document pixels.
+fn farthest_down(doc: &photocraft_doc::Document, view: Option<&CanvasView>) -> f64 {
+    let [x, y] = doc.ruler_origin;
+    let shown = view.map(|view| view.level(Point::new(x, y))).map(|level| [level.rect.left_top(), level.rect.left_bottom()].map(|at| level.to_doc(at).y));
+    let ends = [0.0, f64::from(doc.size.height)].into_iter().chain(shown.into_iter().flatten());
+    ends.map(|end| (end - y).abs()).fold(0.0, f64::max)
+}
+
+/// The digits of the whole part of `value`.
+fn whole_digits(value: f64) -> u32 {
+    value.max(1.0).log10().floor() as u32 + 1
+}
+
+/// Whether the interface's text is larger than by default.
+fn larger_text(app: &PhotocraftApp) -> bool {
+    let interface = &app.session.prefs().interface;
+    interface.density == UiDensity::Comfortable || crate::theme::font_scale(interface.ui_font_size) > 1.0
+}
+
+/// The left ruler stacks the characters of a number, so its labels stand further apart the more `digits` they have
+/// (#26874).
+fn left_ticks(unit: Unit, digits: u32, larger_text: bool) -> Ticks {
+    if larger_text { stacked_ticks::<true>(unit, digits) } else { stacked_ticks::<false>(unit, digits) }
+}
+
+fn stacked_ticks<const LARGER_TEXT: bool>(unit: Unit, digits: u32) -> Ticks {
+    match digits {
+        1 => ticks::<1, LARGER_TEXT>(unit),
+        2 => ticks::<2, LARGER_TEXT>(unit),
+        3 => ticks::<3, LARGER_TEXT>(unit),
+        4 => ticks::<4, LARGER_TEXT>(unit),
+        5 => ticks::<5, LARGER_TEXT>(unit),
+        6 => ticks::<6, LARGER_TEXT>(unit),
+        _ => ticks::<7, LARGER_TEXT>(unit),
+    }
+}
 
 /// How the rulers step their labels in `unit` (#26013): pixels in whole 1, 2, 5 × 10ⁿ; points in multiples of 12
 /// (and 6, 3, 2, 1 when zoomed in); the other units in whole 1, 2, 5 × 10ⁿ, in fractions only once one unit is wider
-/// than [`FRACTIONS_FROM`]. Guides snap to the same ticks with Shift.
-fn ruler_ticks(unit: Unit) -> Ticks {
+/// than [`FRACTIONS_FROM`]. Guides snap to the same ticks with Shift. `DIGITS` is the most a stacked number has
+/// before its decimals, or [`ACROSS`].
+fn ticks<const DIGITS: u32, const LARGER_TEXT: bool>(unit: Unit) -> Ticks {
     match unit {
-        Unit::Pixels => Ticks::Custom(pixel_step),
-        Unit::Points => Ticks::Custom(point_step),
-        Unit::Picas => Ticks::Custom(pica_step),
-        _ => Ticks::Custom(unit_step),
+        Unit::Pixels => Ticks::Custom(|scale| pixel_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        Unit::Points => Ticks::Custom(|scale| point_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        Unit::Picas => Ticks::Custom(|scale| pica_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        _ => Ticks::Custom(|scale| unit_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
     }
+}
+
+/// The least distance between two ticks labelled every `step` units, in screen points.
+fn label_gap<const DIGITS: u32, const LARGER_TEXT: bool>(step: f64) -> f64 {
+    if DIGITS == ACROSS {
+        return LABEL_GAP;
+    }
+    let decimals = *RulerUnits::new(1.0, Ticks::decimal(false)).label_decimals(step).end();
+    let point = usize::from(decimals > 0);
+    stack_height(DIGITS as usize + point + decimals, LARGER_TEXT).max(LABEL_GAP)
+}
+
+/// The room `characters` take one under the other, set as close as they stay clear of each other, in screen points.
+fn stack_height(characters: usize, larger_text: bool) -> f64 {
+    let (first, next) = if larger_text { (22.0, 11.5) } else { (15.3, 8.4) };
+    first + next * (characters - 1) as f64
 }
 
 /// 1, 2, 5 × 10ⁿ for n from 0 up.
@@ -349,41 +413,40 @@ fn fraction_steps() -> impl Iterator<Item = f64> {
     (-6..0).flat_map(|e| [1.0, 2.0, 2.5, 5.0].map(|m| m * 10f64.powi(e)))
 }
 
-/// The first of `steps` (units) at least [`LABEL_GAP`] wide when a unit is `points_per_unit` points; `None` when
+/// The first of `steps` (units) at least its `gap` wide when a unit is `points_per_unit` points; `None` when
 /// none is, or the scale is no number.
-fn first_wide(points_per_unit: f64, steps: impl Iterator<Item = f64>) -> Option<f64> {
-    let least = LABEL_GAP / points_per_unit;
-    (least.is_finite() && least > 0.0).then_some(())?;
-    steps.into_iter().find(|step| *step >= least)
+fn first_wide(points_per_unit: f64, gap: fn(f64) -> f64, steps: impl Iterator<Item = f64>) -> Option<f64> {
+    (points_per_unit.is_finite() && points_per_unit > 0.0).then_some(())?;
+    steps.into_iter().find(|step| *step * points_per_unit >= gap(*step))
 }
 
 /// A whole step, or a fraction of the unit once it is wider than [`FRACTIONS_FROM`].
-fn decimal_step(points_per_unit: f64) -> f64 {
-    let fraction = (points_per_unit > FRACTIONS_FROM).then(|| first_wide(points_per_unit, fraction_steps())).flatten();
-    fraction.or_else(|| first_wide(points_per_unit, whole_steps())).unwrap_or(1.0)
+fn decimal_step(points_per_unit: f64, gap: fn(f64) -> f64) -> f64 {
+    let fraction = (points_per_unit > FRACTIONS_FROM).then(|| first_wide(points_per_unit, gap, fraction_steps())).flatten();
+    fraction.or_else(|| first_wide(points_per_unit, gap, whole_steps())).unwrap_or(1.0)
 }
 
-fn pixel_step(points_per_unit: f64) -> (f64, u32) {
-    (first_wide(points_per_unit, whole_steps()).unwrap_or(1.0), 10)
+fn pixel_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    (first_wide(points_per_unit, gap, whole_steps()).unwrap_or(1.0), 10)
 }
 
-fn unit_step(points_per_unit: f64) -> (f64, u32) {
-    (decimal_step(points_per_unit), 10)
+fn unit_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    (decimal_step(points_per_unit, gap), 10)
 }
 
 /// Points: 1, 2, 3, 6, 12, 24, 36, 72, then 144 × 1, 2, 5 × 10ⁿ; a step of 6 or more is cut in sixths.
-fn point_step(points_per_unit: f64) -> (f64, u32) {
+fn point_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
     if points_per_unit > FRACTIONS_FROM {
-        return unit_step(points_per_unit);
+        return unit_step(points_per_unit, gap);
     }
     let ladder = [1.0, 2.0, 3.0, 6.0, 12.0, 24.0, 36.0, 72.0].into_iter().chain(whole_steps().map(|step| step * 144.0));
-    let step = first_wide(points_per_unit, ladder).unwrap_or(1.0);
+    let step = first_wide(points_per_unit, gap, ladder).unwrap_or(1.0);
     (step, if step >= 6.0 { 6 } else { 10 })
 }
 
 /// Picas: as the other units, with a whole pica cut in sixths (2 pt).
-fn pica_step(points_per_unit: f64) -> (f64, u32) {
-    let step = decimal_step(points_per_unit);
+fn pica_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    let step = decimal_step(points_per_unit, gap);
     (step, if step == 1.0 { 6 } else { 10 })
 }
 
