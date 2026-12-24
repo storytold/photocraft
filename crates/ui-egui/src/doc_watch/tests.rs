@@ -528,3 +528,80 @@ fn a_version_written_right_after_a_save_under_another_spelling_is_found() {
     frames(&mut app);
     assert_eq!(width(&app), 40);
 }
+
+// A file an automation save named is not read back by the desktop: automation may have been given
+// write access to it alone. A save by the user makes it the document's file again, and a save of the
+// document's own file is not such a naming.
+#[test]
+fn a_file_an_automation_save_named_is_not_watched() {
+    let (mut app, dir, file) = app();
+    let doc = app.session.active().unwrap().doc.id;
+    app.doc_watch.saved_by_automation(doc, &file, Some(&file));
+    frames(&mut app);
+    assert_eq!(app.doc_watch.files.len(), 1, "its own file, saved again");
+    let named = dir.path().join("named.png").to_string_lossy().into_owned();
+    std::fs::write(&named, png(16, 12)).unwrap();
+    app.session.active_mut().unwrap().path = Some(named.clone());
+    app.doc_watch.saved_by_automation(doc, &named, Some(&file));
+    app.remember_stamp(doc, &named);
+    frames(&mut app);
+    assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
+    write_elsewhere(&named, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "nothing is read from the file");
+    // Saved again by automation, to that file: still named by automation.
+    app.doc_watch.saved_by_automation(doc, &named, Some(&named));
+    frames(&mut app);
+    assert!(app.doc_watch.files.is_empty());
+    app.doc_watch.saved_by_user(doc);
+    frames(&mut app);
+    assert_eq!(app.doc_watch.files.len(), 1, "the user's file");
+}
+
+// The setting was turned off by a request that ran before the next frame: a save that completes
+// meanwhile reads nothing back through the authority.
+#[test]
+fn a_save_reads_nothing_back_once_the_setting_is_off() {
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let (mut app, _dir, file) = automation_app_reading(move |_| {
+        counted.set(counted.get() + 1);
+        Ok(png(16, 12))
+    });
+    let doc = app.session.active().unwrap().doc.id;
+    app.session.edit_prefs(|p| p.general.auto_update_open_documents = false);
+    let before = reads.get();
+    app.remember_stamp(doc, &file);
+    app.automation_document_saved(doc);
+    assert_eq!(reads.get(), before, "no read");
+}
+
+// A version the authority refused is read again once the automation services are installed anew.
+#[test]
+fn a_refused_version_is_read_again_when_the_automation_services_come_back() {
+    let (mut app, _dir, file, authority) = automation_app();
+    *authority.borrow_mut() = Err("the agent link is off".into());
+    write_elsewhere(&file, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16);
+    *authority.borrow_mut() = Ok(png(40, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "the services are the same: nothing to retry");
+    app.services.automation_generation += 1;
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
+// The path automation opened a document by names another file once the folders changed: its bytes
+// are not read into the document.
+#[test]
+fn a_path_that_names_another_file_now_is_not_read() {
+    let (mut app, _dir, file, authority) = automation_app();
+    *authority.borrow_mut() = Ok(png(40, 12));
+    app.services.automation_locate = Some(Box::new(|_: &str| Some("/elsewhere/art.png".into())));
+    write_elsewhere(&file, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16);
+    assert!(app.ui.status.contains("another file"), "{}", app.ui.status);
+}

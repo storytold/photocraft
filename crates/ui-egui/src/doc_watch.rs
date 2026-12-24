@@ -26,9 +26,14 @@
 //!   only ever read through that authority again: the watcher looks at the file's size and
 //!   times alone, takes no digest of it, and a new version is read by asking the authority for
 //!   the path the agent asked for. A file the authority refuses (it now leads outside those
-//!   folders, or the agent link is off) is not read, and the status bar says why. Once such a
+//!   folders, or the agent link is off) is not read, and the status bar says why; the version is
+//!   read again once the automation services are installed anew (the agent link back). So is a
+//!   path that names another file than it did at the open (the folders changed). Once such a
 //!   document is saved to another file (Save As), no path of the authority's is known for that
 //!   file, so it is no longer watched.
+//! - **A file an automation save named** (a document automation did not open) is not watched
+//!   either: automation may have been given write access to it alone. A save by the user makes it
+//!   the document's file again.
 //! - **A path that is not a full one** is not watched: relative to an automation root, it
 //!   names no file of the desktop's.
 //!
@@ -78,6 +83,14 @@ pub(crate) struct DocWatch {
     /// The version a save's worker wrote, while that save is recorded: one another app wrote
     /// before the save's frame came is a change.
     wrote: Option<FileStamp>,
+    /// New versions of documents automation opened whose read the authority refused, to be read
+    /// again once the automation services are installed anew (the agent link back, other folders).
+    refused: HashMap<u64, Changed<u64>>,
+    /// [`crate::Services::automation_generation`] as the last idle frame saw it.
+    generation: u64,
+    /// Documents whose file an automation save named, by that path: automation may have been given
+    /// write access to it alone, so the desktop does not read it back.
+    saved_by_automation: HashMap<u64, String>,
 }
 
 /// The version the file at `path`, a full path, has now.
@@ -93,6 +106,9 @@ struct Automation {
     /// The document's own file then, which `asked` names to the authority. A document saved to
     /// another file since is not that file any more.
     path: String,
+    /// Where the read authority found the file `asked` names when the document was opened. The
+    /// authority is asked again only while it still names that file: its folders may have changed.
+    located: Option<String>,
     /// The hash of the bytes the document was last read from or saved as; `None` when the file
     /// couldn't be read through the authority after a save.
     loaded: Option<u64>,
@@ -128,6 +144,9 @@ impl Default for DocWatch {
             on: false,
             reading: HashMap::new(),
             wrote: None,
+            refused: HashMap::new(),
+            generation: 0,
+            saved_by_automation: HashMap::new(),
         }
     }
 }
@@ -141,10 +160,13 @@ impl DocWatch {
     }
 
     /// Automation opened `doc`, whose own file is `path`, from `bytes`, which its read authority
-    /// read for the path `asked`; `read` is the version the file had just before that.
-    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, path: &str, bytes: &[u8], read: Option<FileStamp>) {
+    /// read for the path `asked`, which it located at `located`; `read` is the version the file
+    /// had just before that.
+    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, located: Option<&str>, path: &str, bytes: &[u8], read: Option<FileStamp>) {
         let own = read.or_else(|| version_at(path));
-        self.automation.insert(doc.0, Automation { asked: asked.to_owned(), path: path.to_owned(), loaded: Some(hash(bytes)), own });
+        self.saved_by_automation.remove(&doc.0);
+        self.automation
+            .insert(doc.0, Automation { asked: asked.to_owned(), located: located.map(str::to_owned), path: path.to_owned(), loaded: Some(hash(bytes)), own });
         // Without it the watcher would start from the version it finds first.
         if self.on {
             self.watch.known_stamp_only_as(doc.0, Path::new(path), own);
@@ -160,6 +182,25 @@ impl DocWatch {
     /// The version the save being recorded wrote, once.
     pub(crate) fn take_wrote(&mut self) -> Option<FileStamp> {
         self.wrote.take()
+    }
+
+    /// An automation save wrote `doc`, which was at `before` (its file until then), to `path`, and
+    /// the file is the document's now. Unless it already was the document's file, or the document
+    /// is one automation opened (its file is read through the read authority), automation may
+    /// have been given write access to `path` alone: the desktop doesn't watch it.
+    pub(crate) fn saved_by_automation(&mut self, doc: DocId, path: &str, before: Option<&str>) {
+        let marked = before.is_some_and(|before| self.saved_by_automation.get(&doc.0).is_some_and(|marked| marked == before));
+        let own_file = before.is_some_and(|before| photocraft_engine::file_cmds::same_file(before, path));
+        if self.automation.contains_key(&doc.0) || (own_file && !marked) {
+            self.saved_by_automation.remove(&doc.0);
+        } else {
+            self.saved_by_automation.insert(doc.0, path.to_owned());
+        }
+    }
+
+    /// The user saved `doc`: its file is the user's, whoever named it before.
+    pub(crate) fn saved_by_user(&mut self, doc: DocId) {
+        self.saved_by_automation.remove(&doc.0);
     }
 
     /// An open is about to read the file at `path`.
@@ -190,6 +231,7 @@ impl DocWatch {
     pub(crate) fn known_as(&mut self, doc: DocId, path: &str, read: Option<FileStamp>) {
         self.checking.remove(&doc.0);
         self.ask.remove(&doc.0);
+        self.refused.remove(&doc.0);
         if !Path::new(path).is_absolute() || self.opening_for_automation {
             return;
         }
@@ -293,19 +335,21 @@ impl PhotocraftApp {
         // A full path only: one relative to an automation read root names no file of the desktop's.
         // And not a document automation opened that was since saved to another file: the read
         // authority has no path for that file.
-        let automation = &self.doc_watch.automation;
+        // Nor a file an automation save named: automation may only write there.
+        let (automation, written) = (&self.doc_watch.automation, &self.doc_watch.saved_by_automation);
         let listed: Vec<(u64, String)> = self
             .session
             .documents()
             .iter()
             .filter_map(|d| Some((d.doc.id.0, d.path.clone()?)))
-            .filter(|(id, path)| Path::new(path).is_absolute() && automation.get(id).is_none_or(|a| a.path == *path))
+            .filter(|(id, path)| Path::new(path).is_absolute() && automation.get(id).is_none_or(|a| a.path == *path) && written.get(id) != Some(path))
             .collect();
         let relist = listed != self.doc_watch.listed;
         if relist {
             let open = |id: &u64| listed.iter().any(|(doc, _)| doc == id);
             self.doc_watch.checking.retain(|id, _| open(id));
             self.doc_watch.ask.retain(|id, _| open(id));
+            self.doc_watch.refused.retain(|id, _| open(id));
             self.doc_watch.files = listed.iter().filter(|(_, path)| !Path::new(path).is_dir()).map(|(id, path)| (*id, path.into())).collect();
             self.doc_watch.listed = listed;
         }
@@ -340,12 +384,21 @@ impl PhotocraftApp {
         for change in self.doc_watch.watch.take_changes() {
             // An older version still being compared, or waiting to be asked about, is no longer the file's.
             self.doc_watch.ask.remove(&change.key);
+            self.doc_watch.refused.remove(&change.key);
             if self.doc_watch.automation.contains_key(&change.key) {
                 self.automation_file_changed(change);
                 continue;
             }
             let check = self.doc_watch.watch.check_disk(&change.key, &change.path, None);
             self.doc_watch.checking.insert(change.key, (change, check));
+        }
+        // The automation services were installed anew (the agent link is back, or reads other
+        // folders): a version the authority refused before is read again through it.
+        let generation = self.services.automation_generation;
+        if std::mem::replace(&mut self.doc_watch.generation, generation) != generation {
+            for (_, change) in std::mem::take(&mut self.doc_watch.refused) {
+                self.automation_file_changed(change);
+            }
         }
         // The comparisons that have answered; the watcher's wake runs a frame for the others.
         let answered: Vec<(u64, bool)> = self.doc_watch.checking.iter_mut().filter_map(|(id, (_, check))| Some((*id, check.answer()?))).collect();
@@ -395,6 +448,8 @@ impl PhotocraftApp {
         match self.automation_bytes(change.key) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
+                // Read again once the automation services are installed anew.
+                self.doc_watch.refused.insert(change.key, change.clone());
                 let name = crate::file_open::display_name(&change.path.to_string_lossy());
                 self.ui.status = crate::i18n::fmt(tl!("{name} changed on disk and can't be read: {error}"), &[("name", name.as_str()), ("error", &e)]);
                 self.ui.status_error = true;
@@ -413,6 +468,11 @@ impl PhotocraftApp {
             return Err("the document was saved to another file".into());
         }
         let asked = automation.asked.clone();
+        // The authority's folders may have changed since: the path must still name the file it did.
+        let located = self.services.automation_locate.as_ref().and_then(|locate| locate(&asked));
+        if located != automation.located {
+            return Err("the path the document was opened by names another file now".into());
+        }
         match self.services.automation_read.as_mut() {
             Some(read) => read(&asked).map(|file| file.bytes).map_err(|e| e.to_string()),
             None => Err("automation read authority is not configured".into()),
@@ -442,6 +502,9 @@ impl PhotocraftApp {
     /// still has the version the save wrote. While the setting is off nothing is read.
     pub(crate) fn automation_document_saved(&mut self, doc: DocId) {
         let path = self.session.documents().iter().find(|d| d.doc.id == doc).and_then(|d| d.path.clone());
+        // The setting as it is now: the watcher's own view of it is the last frame's, and a control
+        // request that turned it off runs before the next frame.
+        let on = self.doc_watch.on && self.session.prefs().general.auto_update_open_documents;
         let Some(automation) = self.doc_watch.automation.get_mut(&doc.0) else { return };
         // Saved under another spelling of the same file's path: still the authority's file.
         if let Some(path) = path
@@ -451,13 +514,13 @@ impl PhotocraftApp {
             automation.path = path;
             // The watcher knows the version by the old spelling only: without this it would start
             // from the version it finds first.
-            if self.doc_watch.on {
+            if on {
                 self.doc_watch.watch.known_stamp_only_as(doc.0, Path::new(&automation.path), automation.own);
                 self.doc_watch.untold = true;
             }
         }
         let (own, file) = (automation.own, automation.path.clone());
-        let loaded = if self.doc_watch.on { self.automation_bytes(doc.0).ok().map(|bytes| hash(&bytes)) } else { None };
+        let loaded = if on { self.automation_bytes(doc.0).ok().map(|bytes| hash(&bytes)) } else { None };
         // Another app may have written the file between the save and that read.
         let loaded = loaded.filter(|_| own.is_some() && FileStamp::at(Path::new(&file)) == own);
         if let Some(automation) = self.doc_watch.automation.get_mut(&doc.0) {

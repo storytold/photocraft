@@ -1942,7 +1942,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             app.doc_watch.opening_for_automation(false);
             #[cfg(not(target_arch = "wasm32"))]
             if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
-                app.doc_watch.opened_by_automation(doc, path, &own, &bytes, version);
+                app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

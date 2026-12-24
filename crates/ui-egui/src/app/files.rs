@@ -830,6 +830,14 @@ impl PhotocraftApp {
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
                 if arm && app.session.active().is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let before = app.session.active().and_then(|st| st.path.clone());
+                        match kind {
+                            SaveKind::Automation => app.doc_watch.saved_by_automation(doc, path, before.as_deref()),
+                            SaveKind::User => app.doc_watch.saved_by_user(doc),
+                        }
+                    }
                     app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
