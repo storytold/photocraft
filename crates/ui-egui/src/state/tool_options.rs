@@ -307,11 +307,32 @@ pub struct WarpGuideOptions {
     pub density: f32,
     /// Auto / Always / Never Show Guides.
     pub show: WarpGuideShow,
+    /// The last mode used other than Always: Toggle Guides swaps between it and Always (#28970).
+    pub other: WarpGuideShow,
+}
+
+impl WarpGuideOptions {
+    /// Picks a Show Guides mode, remembering the one it leaves for [`Self::toggle`].
+    pub fn set_show(&mut self, show: WarpGuideShow) {
+        if self.show != WarpGuideShow::Always {
+            self.other = self.show;
+        }
+        self.show = show;
+    }
+
+    /// Toggle Guides: Always becomes the last other mode, any other mode becomes Always.
+    pub fn toggle(&mut self) {
+        self.set_show(match (self.show, self.other) {
+            (WarpGuideShow::Always, WarpGuideShow::Never) => WarpGuideShow::Never,
+            (WarpGuideShow::Always, _) => WarpGuideShow::Auto,
+            _ => WarpGuideShow::Always,
+        });
+    }
 }
 
 impl Default for WarpGuideOptions {
     fn default() -> Self {
-        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always, other: WarpGuideShow::Auto }
     }
 }
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
