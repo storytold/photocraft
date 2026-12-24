@@ -81,6 +81,43 @@ fn a_style_gains_and_loses_no_attribute() {
     }
 }
 
+/// One font name holds family, weight and slant, so the name alone does not tell which of them the
+/// style sets, nor that a weight's family is the one of Basic Paragraph.
+#[test]
+fn a_style_keeps_exactly_the_font_attributes_it_sets() {
+    let styles = [
+        ("Weight", json!({"weight": 700})),
+        ("Regular weight", json!({"weight": 400})),
+        ("Upright", json!({"italic": false})),
+        ("Slant", json!({"italic": true})),
+        ("Family", json!({"font_family": "Verdana"})),
+        ("Default family in bold", json!({"font_family": "Inter", "weight": 700})),
+        ("Family, regular and upright", json!({"font_family": "Verdana", "weight": 400, "italic": false})),
+    ];
+    for basic in [json!({}), json!({"font_family": "Georgia"}), json!({"font_family": "Georgia", "postscript_name": "Georgia"})] {
+        let mut doc = styled_document(blue_48_pt(), &styles);
+        doc.text_styles.basic.char_attrs = basic.as_object().unwrap().clone();
+        let mut back = reopened(&doc);
+        for (name, want) in &styles {
+            assert_eq!(attrs(&back, name), *want, "{name} on {basic}");
+        }
+        // Basic Paragraph is not in the file; the second save starts from other inherited values.
+        back = reopened(&back);
+        for (name, want) in &styles {
+            assert_eq!(attrs(&back, name), *want, "{name} on {basic}, saved again");
+        }
+    }
+}
+
+/// A style redefined from text sets every attribute, those equal to the text's and to the defaults too.
+#[test]
+fn a_style_that_sets_everything_keeps_everything() {
+    let mut all = photocraft_doc::text_styles::char_attrs(&blue_48_pt());
+    all.remove("postscript_name");
+    let back = reopened(&styled_document(blue_48_pt(), &[("All", Value::Object(all.clone()))]));
+    assert_eq!(attrs(&back, "All"), Value::Object(all));
+}
+
 #[test]
 fn a_second_save_and_reopen_changes_nothing_more() {
     let styles = [("Empty", json!({})), ("Size", json!({"size_pt": 48.0})), ("Font", json!({"font_family": "Georgia", "weight": 700}))];
