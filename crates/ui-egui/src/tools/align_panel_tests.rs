@@ -147,6 +147,6 @@ fn the_gears_options_are_on_by_default_saved_and_reset_with_the_move_tool() {
     (options.move_show_hover_bounds, options.move_expand_group_on_click, options.move_show_layers_hover_bounds) = (false, false, false);
     let saved = serde_json::to_value(&app.ui.tool_options).unwrap();
     assert_eq!(flags(&serde_json::from_value(saved).unwrap()), [false; 3], "saved with the tool options");
-    app.run(crate::tool_reset::RESET, json!({})).unwrap();
+    crate::tool_reset::invoke(&mut app, crate::tool_reset::RESET, &json!({})).unwrap().unwrap();
     assert_eq!(flags(&app.ui.tool_options), [true; 3], "Reset Tool turns them on again");
 }
