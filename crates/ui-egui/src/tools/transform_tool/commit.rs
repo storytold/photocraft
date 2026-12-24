@@ -885,6 +885,10 @@ fn reread_texels(
     let warped = warp_read.map(|(image, uv)| textures(format!("transform-{session}-warp"), image, uv));
     // The session's mode takes `textures`, the other mode's are kept.
     let (shown, kept) = if in_warp { (warped, paired.then_some(boxed)) } else { (Some(boxed), warped) };
+    if stored_warp && !in_warp && kept.is_none() {
+        // The source can't be rendered without its warp any more: Warp's texels are stale, and are not gone back to.
+        pv.other_texels = None;
+    }
     if let Some(kept) = kept {
         match pv.other_texels.as_mut() {
             Some(o) => o.texture = kept,

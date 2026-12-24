@@ -588,7 +588,11 @@ pub(super) fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: boo
 pub(super) fn put_moved(l: &mut Layer, moved: Surface) {
     let rest = l.children_mut().and_then(|c| (!c.is_empty()).then(|| c.remove(0)));
     l.content = match rest {
-        Some(rest) => Layer::group(l.name.clone(), vec![rest, Layer::new(l.name.clone(), LayerContent::Raster(moved))]).content,
+        Some(rest) => {
+            // A mask that hides nothing lays a group's effects out over the canvas, but not a pixel layer's.
+            l.mask.take_if(|m| m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999));
+            Layer::group(l.name.clone(), vec![rest, Layer::new(l.name.clone(), LayerContent::Raster(moved))]).content
+        }
         None => LayerContent::Raster(moved),
     };
 }
@@ -601,16 +605,19 @@ pub(super) fn spans_frame(doc: &Document, id: LayerId) -> bool {
         .is_some_and(|path| (1..=path.len()).any(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(photocraft_compose::effects::spans_frame)))
 }
 
-/// What `under`, the document under the box, shows of the frames layer `id`'s moved pixels are part of: what a
-/// selection leaves of the layer, and the rest of a group holding it, where that one's effects span it. Empty
+/// The area `under`, the document under the box, shows of the frames layer `id`'s moved pixels are part of: what a
+/// selection leaves of the layer, and the rest of a group holding it, where that one's effects span it, with the
+/// styles drawn around them. Empty
 /// without such effects.
 pub(super) fn frame_stays(under: &Document, id: LayerId) -> Rect {
     let Some(path) = under.path_of(id) else { return Rect::EMPTY };
     (1..=path.len())
         .filter_map(|n| under.layer_at(path.get(..n)?))
         .filter(|l| l.visible && photocraft_compose::effects::spans_frame(l))
-        .map(|l| photocraft_compose::layer_bounds(l, under.bounds()))
-        .filter(|r| !r.is_empty())
+        .map(|l| (l, photocraft_compose::layer_bounds(l, under.bounds())))
+        .filter(|(_, r)| !r.is_empty())
+        // What changes with the frame reaches as far as the styles on and in it draw.
+        .map(|(l, r)| r.inflate(super::style_reach(under, &[l.id])))
         .fold(Rect::EMPTY, |all, r| if all.is_empty() { r } else { all.union(&r) })
 }
 

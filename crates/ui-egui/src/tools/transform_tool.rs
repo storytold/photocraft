@@ -391,22 +391,28 @@ impl Several {
 /// own, the layers' inside them and the groups' around them, since a group's style draws around
 /// its children's composite and so adds to theirs.
 fn style_reach(doc: &Document, ids: &[LayerId]) -> i32 {
-    let reach_of =
-        |l: &photocraft_doc::Layer| if l.visible && photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l).max(0) } else { 0 };
-    // The groups around each layer: everything on its path but itself.
-    let around =
-        |id: LayerId| doc.path_of(id).map_or(0, |p| (1..p.len()).filter_map(|n| doc.layer_at(p.get(..n)?)).fold(0i32, |r, g| r.saturating_add(reach_of(g))));
     // An explicit stack rather than recursion: documents can nest deeply.
-    let mut stack: Vec<(&photocraft_doc::Layer, i32)> = ids.iter().filter_map(|id| Some((doc.layer(*id)?, around(*id)))).collect();
+    let mut stack: Vec<(&photocraft_doc::Layer, i32)> = ids.iter().filter_map(|id| Some((doc.layer(*id)?, style_reach_around(doc, *id)))).collect();
     let mut reach = 0;
     while let Some((l, outer)) = stack.pop() {
-        let here = outer.saturating_add(reach_of(l));
+        let here = outer.saturating_add(own_style_reach(l));
         reach = reach.max(here);
         if let LayerContent::Group(g) = &l.content {
             stack.extend(g.children.iter().map(|c| (c, here)));
         }
     }
     reach
+}
+
+/// How far past its content the style of `l` itself can draw.
+fn own_style_reach(l: &photocraft_doc::Layer) -> i32 {
+    if l.visible && photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l).max(0) } else { 0 }
+}
+
+/// How far past layer `id`'s pixels the styles of the groups around it can draw: everything on its path but itself.
+fn style_reach_around(doc: &Document, id: LayerId) -> i32 {
+    let Some(path) = doc.path_of(id) else { return 0 };
+    (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).fold(0, |reach, group| reach.saturating_add(own_style_reach(group)))
 }
 
 /// The preview texels of the transform mode the session is not in ([`OpenPreview::other_texels`]).

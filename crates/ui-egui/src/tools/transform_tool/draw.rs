@@ -433,7 +433,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         let (points, uv) = whole_texture(area);
         push(texture, &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
     } else if in_place.is_none()
-        && stack.is_none()
+        && stack.as_ref().is_none_or(|stack| stack.widened().is_none())
         && let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref())
     {
         let mesh = map.build(f64::from(scale), uv);

@@ -8,7 +8,7 @@ use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
 use serde_json::json;
 
 use super::in_place_preview_tests::{add, compare, document, edit, pixels};
-use super::several_preview_stack_order_tests::{document_at, move_box, open_box, preview_points};
+use super::several_preview_stack_order_tests::{document_at, move_box, open_box, over, premultiplied, preview_points, rendered, straight};
 use crate::PhotocraftApp;
 use crate::tools::transform_tool::warp::set_warp;
 use crate::tools::transform_tool::{follow_edits, navigator_shapes, styled_composite};
@@ -415,9 +415,32 @@ fn the_navigator_composites_several_layers_under_a_blended_layer() {
     assert!(pv.several.as_ref().is_some_and(|s| s.stack.is_some()), "the box composites its stack");
     let ctx = app.ctx().clone();
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 160.0));
-    assert!(!navigator_shapes(&app, &ctx, rect).is_empty(), "the Navigator shows the layers");
+    let mut shapes = Vec::new();
+    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| shapes = navigator_shapes(&app, ui.ctx(), rect));
     let pv = app.transform_preview.as_ref().unwrap();
     assert_eq!(pv.navigator_styled.get().map(|c| c.builds()), Some(1), "composited for the Navigator, in its own cache");
+    let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("one composite: {shapes:?}") };
+    let image = out.textures_delta.set.get(&mesh.texture_id).and_then(|changes| changes.last()).map(|delta| match &delta.image {
+        egui::ImageData::Color(image) => std::sync::Arc::clone(image),
+    });
+    let image = image.expect("the composite's pixels");
+    // In the moved layers alone, under the band, under the layer between them, and beside them all.
+    let points = [(100, 60), (125, 110), (90, 75), (105, 75), (130, 75), (20, 150)];
+    let shown = points.map(|(x, y)| {
+        let area = mesh.calc_bounds();
+        let at = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+        let under = rendered(&pv.doc, x, y);
+        if !area.contains(at) {
+            return straight(under);
+        }
+        let texel = (at - area.min) / area.size() * egui::vec2(image.size[0] as f32, image.size[1] as f32);
+        straight(over(premultiplied(image.pixels[texel.y as usize * image.size[0] + texel.x as usize]), under))
+    });
+    crate::tools::transform_tool::commit(&mut app);
+    for ((x, y), p) in points.into_iter().zip(shown) {
+        let committed = document_at(&app, x, y);
+        assert!(p.iter().zip(committed).all(|(a, b)| a.abs_diff(b) <= 3), "at {x},{y}: Navigator {p:?}, committed {committed:?}");
+    }
 }
 
 /// Warp's texels of a smart object with a stored warp are the source without it: a layer over it that comes to
@@ -683,4 +706,105 @@ fn a_gradient_overlay_spans_what_stays_past_a_box_over_several_layers() {
     assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
     // What stays of the first layer, past the box; and the moved part.
     points_match_the_commit(&mut app, 1.0, &[(112, 30), (115, 50), (118, 70), (30, 90)]);
+}
+
+/// An outside stroke 12 px wide, in one colour or a gradient across the layer's frame.
+fn with_an_outside_stroke(mut l: Layer, gradient: bool) -> Layer {
+    let red = photocraft_color::Color::rgb(0.9, 0.1, 0.1);
+    let paint = if gradient {
+        photocraft_doc::FxPaint::Gradient(photocraft_doc::Gradient {
+            stops: vec![(0.0, red), (1.0, photocraft_color::Color::rgb(0.1, 0.1, 0.9))],
+            angle: 0.0,
+            align: true,
+            ..Default::default()
+        })
+    } else {
+        photocraft_doc::FxPaint::Color(red)
+    };
+    l.effects.items = vec![photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 12.0,
+        position: photocraft_doc::StrokePosition::Outside,
+        paint,
+        overprint: false,
+        fill: Default::default(),
+    })];
+    l.effects.enabled = true;
+    l
+}
+
+/// Two layers of a group that moves neither them all nor itself, the group's look on `group`, a blended layer over
+/// it, and the box open over the two.
+fn two_layers_of(group: impl FnOnce(Layer) -> Layer, stays: Option<Layer>) -> Box<PhotocraftApp> {
+    let a = pixels("first", Rect::new(20, 20, 50, 50), [0.9, 0.9, 0.9, 1.0]);
+    let b = pixels("second", Rect::new(60, 20, 90, 50), [0.3, 0.9, 0.3, 1.0]);
+    let (a_id, b_id) = (a.id, b.id);
+    let mut children = vec![a, b];
+    children.extend(stays);
+    let mut app = document();
+    add(&mut app, group(Layer::group("group", children)));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a_id.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b_id.0, "mode": "add" })).unwrap();
+    open_box(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().several.as_ref().is_some_and(|s| s.stack.is_some()), "composited as a stack");
+    app
+}
+
+/// A group's outside stroke in a gradient is laid out anew around a layer that stays too, where it lies outside that
+/// layer's own pixels.
+#[test]
+fn a_groups_gradient_stroke_follows_two_moving_layers_around_the_one_that_stays() {
+    let mut app = two_layers_of(|g| with_an_outside_stroke(g, true), Some(pixels("stays", Rect::new(20, 110, 60, 135), [0.9, 0.9, 0.9, 1.0])));
+    move_box(&mut app, 90.0, 0.0);
+    // The stroke left of, under and right of what stays; and around a moved layer.
+    points_match_the_commit(&mut app, 1.0, &[(12, 120), (40, 142), (66, 120), (103, 35), (186, 35)]);
+}
+
+/// The same for what a layer that stays draws around itself: the group's gradient colours that as well.
+#[test]
+fn a_groups_gradient_covers_the_stroke_of_a_layer_that_stays() {
+    let stays = with_an_outside_stroke(pixels("stays", Rect::new(20, 110, 60, 135), [0.9, 0.9, 0.9, 1.0]), false);
+    let overlay = with_a_gradient_overlay(0.0).effects;
+    let mut app = two_layers_of(
+        |mut g| {
+            g.effects = overlay;
+            g
+        },
+        Some(stays),
+    );
+    move_box(&mut app, 90.0, 0.0);
+    points_match_the_commit(&mut app, 1.0, &[(12, 120), (40, 142), (66, 120), (125, 35), (165, 35)]);
+}
+
+/// A group's style is drawn around layers moving whole at its own size, however small the box gets.
+#[test]
+fn a_groups_stroke_is_not_cut_around_two_shrunken_layers() {
+    let mut app = two_layers_of(|g| with_an_outside_stroke(g, false), None);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.25, 0.25));
+    // The two shrink to about 46-64 x 31-39.
+    points_match_the_commit(&mut app, 1.0, &[(37, 35), (72, 35), (50, 22), (50, 47)]);
+}
+
+/// Layers moved just past the canvas still draw their group's style into it.
+#[test]
+fn a_groups_stroke_shows_from_layers_moved_past_the_canvas() {
+    let mut app = two_layers_of(|g| with_an_outside_stroke(g, false), None);
+    // The second ends 4 px left of the canvas.
+    move_box(&mut app, -94.0, 0.0);
+    points_match_the_commit(&mut app, 1.0, &[(1, 35), (5, 35), (12, 35)]);
+}
+
+/// A mask that hides nothing leaves the gradient of a layer with a selected part laid out over that layer.
+#[test]
+fn an_empty_unlinked_mask_keeps_the_gradient_of_a_layer_with_a_selected_part() {
+    let mut l = with_a_gradient_overlay(0.0);
+    let mut mask = LayerMask::reveal_all();
+    mask.linked = false;
+    l.mask = Some(mask);
+    let (mut app, _) = stacked(l, vec![band(BlendMode::Multiply)]);
+    app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 50, "height": 60})).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 0.0, 70.0);
+    points_match_the_commit(&mut app, 1.0, &[(80, 50), (115, 50), (25, 120), (65, 120)]);
 }

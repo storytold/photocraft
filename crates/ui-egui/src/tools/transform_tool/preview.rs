@@ -1262,6 +1262,13 @@ impl<'a> StackSource<'a> {
         })
     }
 
+    /// How far past layer `id`'s moved pixels the stack draws styles, at their own size however small the box gets.
+    /// A layer moving whole has its own style in its pixels, and the stack draws those of the groups around it; of a
+    /// lifted layer it draws both.
+    fn drawn_reach(&self, id: LayerId) -> i32 {
+        if self.lifted.iter().any(|(l, _)| *l == id) { super::style_reach(self.doc, &[id]) } else { super::style_reach_around(self.doc, id) }
+    }
+
     /// The area to composite when it is more than the box: what stays of a moving layer, or of a group holding one,
     /// past the box shows effects spanning its frame anew. `None` when the box's own rectangle covers it.
     pub(crate) fn widened(&self) -> Option<[Point; 4]> {
@@ -1293,10 +1300,8 @@ impl StyledSource for StackSource<'_> {
     }
 
     fn reach(&self, scale: f64) -> i32 {
-        // The styles of layers moving whole are in their pixels, which the box's rectangle covers. A lifted
-        // layer's is drawn around them at its own size, however small the box gets.
-        let lifted: Vec<LayerId> = self.lifted.iter().map(|(id, _)| *id).collect();
-        (f64::from(super::style_reach(self.doc, &lifted)) * scale).ceil() as i32
+        let reach = self.layers.iter().map(|(id, _)| self.drawn_reach(*id)).max().unwrap_or(0);
+        (f64::from(reach) * scale).ceil() as i32
     }
 
     fn compose(&self, plan: &StylePlan, _: &StyledContent) -> Option<egui::ColorImage> {
@@ -1315,8 +1320,8 @@ impl StyledSource for StackSource<'_> {
         hide_ids(self.covering, &mut d.layers);
         for (id, image) in self.layers {
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
-            // The style of a lifted layer is drawn here, also from pixels past the area.
-            let r = if lifted { r.inflate(super::style_reach(self.doc, &[*id])) } else { r };
+            // Styles drawn here show in the area also from pixels past it.
+            let r = r.inflate(self.drawn_reach(*id));
             let moved = resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), self.nearest);
             let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
             let flat: Vec<f32> = moved.texels.iter().flat_map(|p| *p).collect();

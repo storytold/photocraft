@@ -304,7 +304,10 @@ fn type_under_a_blended_layer_is_set_again_when_scaled_up() {
     let after = h.state().transform_preview.as_ref().unwrap().textures.size();
     assert!(after[0] * after[1] > 16 * before[0] * before[1], "the texels follow the box's scale: {before:?} -> {after:?}");
     assert!(most_opaque(h.state()) > 0.9, "still read bare: the composite applies the opacity once");
-    assert!(crate::tools::transform_tool::styled_composite(h.state(), 1.0).is_some(), "composited in its place");
+    let (composite, _) = crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place");
+    // Half of the type's colour over what is under it: the darkest pixel keeps about half of the white Background.
+    let darkest = composite.pixels.iter().filter(|p| p.a() == 255).map(|p| p.r().max(p.g()).max(p.b())).min().expect("opaque pixels");
+    assert!((100..=155).contains(&darkest), "the type's opacity applies once in the composite: {darkest}");
 }
 
 /// The layer over the type goes back to Normal while the box is open: the type is set again at the box's scale too,
