@@ -981,9 +981,14 @@ fn take_diffuse_closing_preview(ctx: &egui::Context) -> Option<bool> {
     preview
 }
 
-fn store_diffuse_preview(ctx: &egui::Context, preview: bool) {
+/// Stores the box of confirmation number `serial`, unless a later confirmation that succeeded already stored its own: jobs
+/// of different documents can end in another order than they were confirmed in, and the last successful OK wins.
+fn store_diffuse_preview(app: &mut PhotocraftApp, serial: u64, preview: bool) {
     use craft::ui::runtime::memory::{SaveKey, set_saved_value};
-    set_saved_value(ctx, &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
+    if serial > app.jobs.diffuse_stored {
+        app.jobs.diffuse_stored = serial;
+        set_saved_value(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
+    }
 }
 
 /// The confirmed Diffuse run answered with `reply`: the dialog's Preview box is stored when the run finished. A run that
@@ -991,18 +996,20 @@ fn store_diffuse_preview(ctx: &egui::Context, preview: bool) {
 fn remember_diffuse_preview(app: &mut PhotocraftApp, reply: &Value) {
     let ctx = app.ctx().clone();
     let Some(preview) = take_diffuse_closing_preview(&ctx) else { return };
+    app.jobs.diffuse_confirmed += 1;
+    let serial = app.jobs.diffuse_confirmed;
     match crate::jobs_ui::pending_job(reply) {
-        Some(job) => app.jobs.diffuse_previews.push((job, preview)),
-        None => store_diffuse_preview(&ctx, preview),
+        Some(job) => app.jobs.diffuse_previews.push((job, preview, serial)),
+        None => store_diffuse_preview(app, serial, preview),
     }
 }
 
 /// A job ended: when it was a confirmed Diffuse run, its Preview box is stored only if the run was applied.
 pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
-    let Some(i) = app.jobs.diffuse_previews.iter().position(|(job, _)| *job == e.id) else { return };
-    let (_, preview) = app.jobs.diffuse_previews.remove(i);
+    let Some(i) = app.jobs.diffuse_previews.iter().position(|(job, ..)| *job == e.id) else { return };
+    let (_, preview, serial) = app.jobs.diffuse_previews.remove(i);
     if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-        store_diffuse_preview(app.ctx(), preview);
+        store_diffuse_preview(app, serial, preview);
     }
 }
 

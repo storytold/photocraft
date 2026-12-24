@@ -225,7 +225,12 @@ pub struct JobsUi {
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
-    pub(crate) diffuse_previews: Vec<(JobId, bool)>,
+    /// Each carries the number of its confirmation (see `diffuse_confirmed`).
+    pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
+    /// How many Diffuse dialogs were confirmed, which numbers each confirmation in the order of the OKs.
+    pub(crate) diffuse_confirmed: u64,
+    /// The number of the confirmation whose box is stored: an earlier one that ends later does not replace it.
+    pub(crate) diffuse_stored: u64,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,

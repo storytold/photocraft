@@ -137,7 +137,7 @@ fn a_background_run_stores_the_box_only_when_it_is_applied() {
 
     for outcome in [JobOutcome::Failed("refused".into()), JobOutcome::Cancelled] {
         let job = photocraft_engine::jobs::JobId(u64::MAX);
-        app.jobs.diffuse_previews.push((job, false));
+        app.jobs.diffuse_previews.push((job, false, app.jobs.diffuse_confirmed + 1));
         let event = JobEvent { id: job, command: COMMAND.into(), label: String::new(), document: None, outcome: outcome.clone(), error: None };
         crate::filter_dialog::on_diffuse_job_event(&mut app, &event);
         assert_eq!(app.jobs.diffuse_previews.len(), 1, "{outcome:?} ends its own wait and not the running job's");
@@ -155,4 +155,25 @@ fn a_background_run_stores_the_box_only_when_it_is_applied() {
     assert!(app.jobs.diffuse_previews.is_empty(), "the finished job ended the wait");
     let id = open(&mut app);
     assert!(!previewing(&app, id), "stored once the job was applied");
+}
+
+/// Two confirmed runs whose jobs end in the other order: the box of the later OK is the one that stays, and an earlier
+/// success still supplies it when the later run fails.
+#[test]
+fn the_box_of_the_last_successful_ok_stays_whatever_order_the_jobs_end_in() {
+    use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+    let event = |id: JobId, outcome: JobOutcome| JobEvent { id, command: COMMAND.into(), label: String::new(), document: None, outcome, error: None };
+    let done = || JobOutcome::Done(json!({}));
+    for (first, second, kept_on) in [(done(), done(), true), (done(), JobOutcome::Cancelled, false)] {
+        let mut app = app();
+        // The first OK had Preview off, the second one on; the second job ends first.
+        app.jobs.diffuse_confirmed = 2;
+        app.jobs.diffuse_previews.push((JobId(u64::MAX - 1), false, 1));
+        app.jobs.diffuse_previews.push((JobId(u64::MAX), true, 2));
+        crate::filter_dialog::on_diffuse_job_event(&mut app, &event(JobId(u64::MAX), second));
+        crate::filter_dialog::on_diffuse_job_event(&mut app, &event(JobId(u64::MAX - 1), first));
+        assert!(app.jobs.diffuse_previews.is_empty());
+        let id = open(&mut app);
+        assert_eq!(previewing(&app, id), kept_on, "the last successful OK decides");
+    }
 }
