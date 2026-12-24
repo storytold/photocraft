@@ -364,7 +364,11 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
             v.set_alpha_visible_by_user(i, on);
             v.mark_alpha_eye_set(i);
         }
-        ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
+        ChanRef::QuickMask => {
+            v.quick_mask_hidden = !visible(!v.quick_mask_hidden);
+            // Set by hand, so leaving an alpha channel no longer changes it.
+            v.quick_mask_hidden_by_alpha = false;
+        }
         _ => return Err(bad(cmd, "that channel has no visibility")),
     }
     fix_view_now(st);

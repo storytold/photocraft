@@ -59,6 +59,10 @@ pub struct ChannelView {
     /// `all_inks` as it was when Quick Mask was entered, so leaving it gives every ink back (#19850).
     #[serde(skip)]
     pub all_inks_before_quick_mask: bool,
+    /// Targeting an alpha channel turned the Quick Mask eye off (#28367): it comes back on when that
+    /// channel stops being the target. An eye turned off by hand stays off.
+    #[serde(skip)]
+    pub quick_mask_hidden_by_alpha: bool,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
     /// The adjustment layer whose own icon, not its mask, is the Layers panel's target (the
@@ -196,6 +200,21 @@ impl ChannelView {
         self.color_hidden = vec![true; colors];
         self.alpha_visible = (0..n).map(|c| c == i).collect();
     }
+    /// The targeted alpha channel is about to stop being the target: the Quick Mask eye it turned
+    /// off comes back on (#28367).
+    pub(super) fn leave_alpha_target(&mut self) {
+        let hidden = std::mem::take(&mut self.quick_mask_hidden_by_alpha);
+        if hidden && matches!(self.target, ChannelTarget::Alpha(_)) {
+            self.quick_mask_hidden = false;
+        }
+    }
+    /// An alpha channel that [`hides_quick_mask`] is about to become the target: the Quick Mask eye goes off with it.
+    pub(super) fn hide_quick_mask_for_alpha(&mut self) {
+        if !self.quick_mask_hidden {
+            self.quick_mask_hidden = true;
+            self.quick_mask_hidden_by_alpha = true;
+        }
+    }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
     /// deleted target leaves the composite with every colour channel shown, or, in a Multichannel
     /// document, which has no composite, a channel that is left in `doc`, the document after the
@@ -220,6 +239,9 @@ impl ChannelView {
             // One ink is a single target, not every ink of several; alpha channels don't count.
             self.all_inks = false;
             self.all_inks_before_quick_mask = false;
+        }
+        if self.target == ChannelTarget::Alpha(i) {
+            self.leave_alpha_target();
         }
         self.target = match (self.target, next) {
             // In Quick Mask the composite is the Quick Mask, which stays the target.
@@ -300,6 +322,14 @@ impl ChannelView {
     }
 }
 
+/// Whether targeting `t` turns the Quick Mask eye off: in Quick Mask an alpha channel is shown alone. A spot channel
+/// and a Multichannel document keep the eye as it is: neither was measured (#28367).
+pub(super) fn hides_quick_mask(doc: &Document, t: ChannelTarget) -> bool {
+    doc.quick_mask.is_some()
+        && doc.mode != ColorMode::Multichannel
+        && matches!(t, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_none()))
+}
+
 /// The channel targeted after the targeted channel `i` was deleted from a Multichannel document,
 /// leaving `doc`: the ink that took its place, or the last ink, or with no ink left another
 /// channel. `None` in the other modes, which go back to their composite, and with nothing left.
@@ -344,6 +374,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
     let multichannel = st.doc.mode == ColorMode::Multichannel;
     let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
+    let hides_target = hides_quick_mask(&st.doc, st.channel_view.target);
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
@@ -361,8 +392,19 @@ pub(crate) fn fix_view(st: &mut DocState) {
             v.activate_quick_mask();
             v.before_quick_mask = None;
         }
+        // The slot no longer holds a channel that hides the Quick Mask (a history jump put a spot channel there,
+        // Channel Options made it one, the mode or Quick Mask itself changed): the eye it turned off comes back (#28367).
+        // While another row is the target, which a command may set for the length of an edit (the Pen tool's commit), the
+        // hide stays with the alpha channel that is targeted again afterwards; only the end of Quick Mask ends it then.
+        let alpha_target = matches!(v.target, ChannelTarget::Alpha(_));
+        if v.quick_mask_hidden_by_alpha && ((alpha_target && !hides_target) || !quick) {
+            v.leave_alpha_target();
+        }
         match v.target {
-            ChannelTarget::Alpha(i) if i >= n => v.target = ChannelTarget::Composite,
+            ChannelTarget::Alpha(i) if i >= n => {
+                v.leave_alpha_target();
+                v.target = ChannelTarget::Composite;
+            }
             ChannelTarget::Color(k) if k >= colors || colors < 2 => v.target = ChannelTarget::Composite,
             ChannelTarget::LayerMask if missing_layer_mask => {
                 v.target = ChannelTarget::Composite;
@@ -488,7 +530,13 @@ impl RedoView {
                 v.show_lone_ink(doc, true);
             }
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
-            Self::TargetAlpha(i) => v.target_alpha_alone(i, doc.channels.len(), color_count(doc)),
+            Self::TargetAlpha(i) => {
+                v.leave_alpha_target();
+                if hides_quick_mask(doc, ChannelTarget::Alpha(i)) {
+                    v.hide_quick_mask_for_alpha();
+                }
+                v.target_alpha_alone(i, doc.channels.len(), color_count(doc));
+            }
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
                 v.before_quick_mask = ink.then_some(v.target);
@@ -512,6 +560,7 @@ impl RedoView {
                 }
             }
             Self::TargetLayerMask => {
+                v.leave_alpha_target();
                 // A single channel targeted since the undo showed alone; the eyes stay otherwise.
                 if matches!(v.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
                     v.color_hidden.clear();
@@ -601,27 +650,47 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 }
 
 /// After a step that ended Quick Mask: when the Quick Mask row was not the active one, undoing the step leaves it so (#28363).
+/// Likewise when a targeted alpha channel had turned the Quick Mask eye off: undo shows that channel alone again (#28367).
 pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
-    if before.as_ref().is_some_and(|(_, view)| view.quick_mask_inactive) {
+    if before.as_ref().is_some_and(|(_, view)| keeps_quick_mask_view(view)) {
+        // A step that kept its view already (a mode change keeps `ChangeMode`) keeps it: replacing the entry would lose
+        // that redo change. The view it saved is the same one from before the step, so only the redo list grows.
+        if let Some(st) = s.active_mut()
+            && let Some(to) = st.history.row_id(st.history.past_len())
+            && let Some((.., redo)) = st.undo_channel_views.iter_mut().find(|(_, kept_to, view, _)| *kept_to == to && view.is_some())
+        {
+            if !redo.contains(&RedoView::ExitQuickMask) {
+                redo.push(RedoView::ExitQuickMask);
+            }
+            return;
+        }
         keep_view_for_undo_and_redo(s, before, RedoView::ExitQuickMask);
     }
+}
+
+/// The Quick Mask view `view` had before Quick Mask ended is one undo must bring back: its row was not the active one
+/// (#28363), or a targeted alpha channel had turned its eye off (#28367).
+fn keeps_quick_mask_view(view: &ChannelView) -> bool {
+    view.quick_mask_inactive || view.quick_mask_hidden_by_alpha
 }
 
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
-/// session the inactive row belonged to (a jump installs only its last document, so `fix_view` never sees the states in
+/// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
+/// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
 /// between); the step's own saved view, if any, then applies on top.
 pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
+        st.channel_view.leave_alpha_target();
     }
     let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
     let (from, to) = if undoing { (id, left) } else { (left, id) };
     let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
     let v = &mut st.channel_view;
     // A step kept without a view (`None`) leaves the view alone.
-    let was_inactive = before.as_ref().is_some_and(|view| view.quick_mask_inactive);
+    let was_inactive = before.as_ref().is_some_and(keeps_quick_mask_view);
     if undoing {
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
