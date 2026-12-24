@@ -1166,8 +1166,11 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let Picked::Paths(paths) = picked else { return Err(crate::file_dialog::UNEXPECTED.into()) };
         let path = paths.first().and_then(|p| p.to_str()).ok_or(crate::file_dialog::UNEXPECTED)?;
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        // The command reads the selected path with the profile byte limit before allocating.
-        let imported = app.run("edit.importProfile", json!({"path": path, "name": name}))?;
+        let imported = match builtin_copy(&cmd, path) {
+            Some(builtin) => builtin,
+            // The command reads the selected path with the profile byte limit before allocating.
+            None => app.run("edit.importProfile", json!({"path": path, "name": name}))?,
+        };
         finish_profile_load(app, id, &cmd, &imported);
         Ok(Value::Null)
     });
@@ -1178,7 +1181,32 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     }
 }
 
-/// Apply the dialog selection after the profile has already been copied into the Profiles folder.
+/// The built-in working space Color Settings lists with the same bytes as the file at `path`, shaped as an
+/// `edit.importProfile` reply, so loading a saved copy selects that entry instead of adding a second one.
+fn builtin_copy(cmd: &str, path: &str) -> Option<Value> {
+    if cmd != "edit.colorSettings" {
+        return None;
+    }
+    let path = std::path::Path::new(path);
+    let len = std::fs::metadata(path).ok()?.len();
+    let listed: Vec<String> = Param::parse_list(photocraft_engine::commands::find(cmd)?.params)
+        .into_iter()
+        .filter(|p| matches!(p.key.as_str(), "workingRgb" | "workingCmyk" | "workingGray"))
+        .flat_map(|p| match p.kind {
+            ParamKind::Choice { options, .. } => options.into_iter().map(|(id, _)| id).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let builtin = craft::cms::Builtin::ALL.iter().filter(|b| listed.iter().any(|id| id == b.id())).find(|b| {
+        let bytes = b.profile().to_bytes();
+        bytes.len() as u64 == len && photocraft_format::read_file_limited(path, len).is_ok_and(|file| file.as_slice() == bytes.as_slice())
+    })?;
+    let space = format!("{:?}", builtin.profile().color_space).to_lowercase();
+    // Every listed built-in can be a working space, which `display` stands for in `imported_profile_field`.
+    Some(json!({"path": builtin.id(), "description": builtin.description(), "class": "display", "colorSpace": space}))
+}
+
+/// Apply the dialog selection once the profile is in the Profiles folder, or was found installed or built in.
 fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, imported: &Value) {
     let path = imported.get("path").and_then(Value::as_str).unwrap_or("");
     let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("");
@@ -2935,4 +2963,23 @@ fn batch_folder_completion_distinguishes_clean_no_output_from_logged_failures() 
     use serde_json::json;
     assert!(batch_output_completed(&json!({"files": [], "errors": []})), "a Batch action can succeed without a save");
     assert!(!batch_output_completed(&json!({"files": [], "errors": [{"message": "failed"}]})));
+}
+
+#[cfg(test)]
+#[test]
+fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("my copy.icc");
+    let path = file.to_str().unwrap();
+    let mut bytes = craft::cms::Builtin::DotGain20Compat.profile().to_bytes().to_vec();
+    std::fs::write(&file, &bytes).unwrap();
+    let found = builtin_copy("edit.colorSettings", path).unwrap();
+    assert_eq!(found["path"], "dot-gain-20-compat");
+    assert_eq!(found["colorSpace"], "gray");
+    assert_eq!(builtin_copy("view.proofSetup", path), None);
+
+    // The same description and size but another creation date is a different profile.
+    bytes[24] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    assert_eq!(builtin_copy("edit.colorSettings", path), None);
 }
