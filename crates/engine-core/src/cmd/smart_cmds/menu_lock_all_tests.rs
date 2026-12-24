@@ -107,6 +107,12 @@ fn the_lock_on_the_targeted_smart_object_counts_not_the_active_layer() {
 #[test]
 fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
     let (mut s, id) = smart_session();
+    // Export Contents wants an embedded smart object (#27007).
+    for locked in [true, false] {
+        s.execute("layer.lockLayers", json!({"all": locked})).unwrap();
+        assert_eq!(layer(&s, id).locks.all, locked);
+        assert!(s.is_enabled("layer.smartObjects.exportContents"), "Export Contents enabled, Lock All {locked}");
+    }
     // Embed All Linked needs a linked smart object; make this one linked.
     s.edit("link", |doc, _| {
         let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
@@ -115,7 +121,6 @@ fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
     })
     .unwrap();
     let kept = [
-        "layer.smartObjects.exportContents",
         "layer.smartObjects.embedAllLinked",
         "layer.smartObjects.convertToLinked",
         "layer.smartObjects.updateAllModifiedContent",
