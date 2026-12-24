@@ -37,8 +37,12 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// Twirl turns the picture clockwise for a positive `angle`: by all of it in the centre, by nothing at the edge of the
+/// ellipse, and in between by the share measured for #32296. The centre is the middle of the pixel right and below the
+/// middle of the bounds, so that pixel stays in place.
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    let (cx, cy) = (cx + 0.5, cy + 0.5);
     let a = angle.to_radians();
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         if hx <= 0.0 || hy <= 0.0 {
@@ -49,9 +53,8 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
         if r >= 1.0 {
             return (x, y);
         }
-        let t = a * (1.0 - r);
-        let (s, c) = t.sin_cos();
-        (cx + (u * c - v * s) * hx, cy + (u * s + v * c) * hy)
+        let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
+        (cx + (u * c + v * s) * hx, cy + (v * c - u * s) * hy)
     })
 }
 
