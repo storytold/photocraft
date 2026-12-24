@@ -56,7 +56,20 @@ choice!(
 );
 choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
-choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+choice!(
+    /// General › Image Interpolation: the reference application's six methods in its order (#25919). Preserve Details
+    /// is a method of Image Size only.
+    Interpolation { Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", BicubicAutomatic = "bicubicAutomatic" } default BicubicAutomatic
+);
+
+/// [`Interpolation`] as stored: the `preserveDetails` earlier versions offered loads as Bicubic Automatic (#25919).
+fn interpolation_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Interpolation, D::Error> {
+    let name = String::deserialize(d)?;
+    match name.as_str() {
+        "preserveDetails" => Ok(Interpolation::BicubicAutomatic),
+        other => Interpolation::parse(other).ok_or_else(|| serde::de::Error::unknown_variant(other, Interpolation::NAMES)),
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
@@ -87,6 +100,45 @@ choice!(
     /// --socket=x11 ai.storyteller.photocraft` does it instead. Other platforms ignore it.
     LinuxDisplayServer { Auto = "auto", X11 = "x11" } default Auto
 );
+choice!(
+    /// Preferences › Performance › Cache Tile Size (#25958), as the reference application lists it. Each entry stands
+    /// for a side of the GPU canvas texture tiles ([`CacheTileSize::tile_side`]); 1028K is today's tile.
+    CacheTileSize { K128 = "128K", K132 = "132K", K1024 = "1024K", K1028 = "1028K" } default K1028
+);
+
+impl CacheTileSize {
+    /// The side of the GPU canvas texture tiles, in pixels: smaller for the two small entries than for the two large
+    /// ones.
+    pub fn tile_side(self) -> u32 {
+        match self {
+            Self::K128 | Self::K132 => 4096,
+            Self::K1024 | Self::K1028 => 8192,
+        }
+    }
+
+    /// The entry nearest a tile side in pixels, as earlier versions stored it; of two entries with the same tile
+    /// side, the later one (the reference's own picks, 132K and 1028K).
+    pub fn nearest(pixels: u64) -> Self {
+        let distance = |entry: &Self| u64::from(entry.tile_side()).abs_diff(pixels);
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).rev().min_by_key(distance).unwrap_or_default()
+    }
+}
+
+/// [`CacheTileSize`] as stored: an entry's name, or the tile side in pixels earlier versions saved.
+fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<CacheTileSize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Name(String),
+        Pixels(u64),
+        Fraction(f64),
+    }
+    match Stored::deserialize(d)? {
+        Stored::Name(name) => CacheTileSize::parse(&name).ok_or_else(|| serde::de::Error::unknown_variant(&name, CacheTileSize::NAMES)),
+        Stored::Pixels(pixels) => Ok(CacheTileSize::nearest(pixels)),
+        Stored::Fraction(pixels) => Ok(CacheTileSize::nearest(pixels.max(0.0) as u64)),
+    }
+}
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
@@ -368,6 +420,7 @@ impl PointSize {
 pub struct General {
     pub color_picker: ColorPicker,
     /// Default resampling for Image Size and transforms.
+    #[serde(deserialize_with = "interpolation_compat")]
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
     pub export_clipboard: bool,
@@ -387,6 +440,9 @@ pub struct General {
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
     pub auto_show_home_screen: bool,
+    /// Desktop: an open document whose file another program changed is read again by itself; one with unsaved
+    /// changes asks first (#25927). Off, no open document's file is watched.
+    pub auto_update_open_documents: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
 }
@@ -407,6 +463,7 @@ impl Default for General {
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
             auto_show_home_screen: true,
+            auto_update_open_documents: false,
             automatically_check_updates: true,
         }
     }
@@ -798,6 +855,8 @@ mod files;
 #[cfg(test)]
 mod guides_grid_defaults_tests;
 #[cfg(test)]
+mod image_interpolation_choices_tests;
+#[cfg(test)]
 mod legacy_channel_tests;
 #[cfg(test)]
 mod legacy_undo_tests;
@@ -813,7 +872,10 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
+pub use cmds::{
+    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
+    specs,
+};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -830,8 +892,8 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, WINDOWS_ONLY, check_value, choices, gpu_adapter_matches, gridline_range, is_color,
+    is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -1062,8 +1124,9 @@ pub struct Performance {
     /// the web build, which counts on the UI thread, reduces documents from a quarter of the size
     /// the desktop does. Uncached Refresh always counts at level 1.
     pub cache_levels: u32,
-    /// Side of the GPU canvas texture tiles, in pixels (applies at next launch).
-    pub cache_tile_size: u32,
+    /// Cache Tile Size: the GPU canvas texture tiles' side ([`CacheTileSize::tile_side`]; applies at next launch).
+    #[serde(deserialize_with = "cache_tile_size_compat")]
+    pub cache_tile_size: CacheTileSize,
     /// Draw the canvas with the GPU (applies at next launch).
     pub use_gpu: bool,
     /// Explicit rendering policy. None preserves older useGpu/gpuBackend preferences.
@@ -1095,6 +1158,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Composite on several threads. Off: the CPU compositor works on one (the pixels are the same).
+    pub multithreaded_compositing: bool,
     /// Cache the stack above a repeatedly edited layer in the GPU compositor.
     pub foreground_composite_caching: bool,
 }
@@ -1170,7 +1235,7 @@ impl Default for Performance {
             memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
-            cache_tile_size: 8192,
+            cache_tile_size: CacheTileSize::K1028,
             use_gpu: true,
             rendering_mode: None,
             gpu_backend: GpuBackend::Auto,
@@ -1181,6 +1246,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            multithreaded_compositing: true,
             foreground_composite_caching: true,
         }
     }
@@ -2707,7 +2773,7 @@ impl Session {
     }
 
     /// Push engine-relevant preferences into live state: every document's history limit and
-    /// linearity, the transform and layer-effect cache budgets and the text engine's
+    /// linearity, the transform and layer-effect cache budgets, multithreaded compositing and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
@@ -2729,6 +2795,7 @@ impl Session {
             }
         }
         photocraft_compose::set_effect_cache_budget(budget);
+        photocraft_compose::set_multithreaded(self.prefs().performance.multithreaded_compositing);
         // Without waiting for the system font scan: this runs on the UI thread at launch.
         photocraft_text::set_shared_missing_glyph_protection(self.prefs().type_.missing_glyph_protection());
         for applied in &crate::registry::hooks().prefs_applied {
@@ -2779,6 +2846,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_on_quit_tests.rs"]
+mod reset_on_quit_tests;
 
 #[cfg(test)]
 #[path = "prefs/transparency_preset_colors_tests.rs"]

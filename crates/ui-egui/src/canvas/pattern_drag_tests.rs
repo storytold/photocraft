@@ -86,7 +86,7 @@ fn a_linked_pattern_fill_drag_moves_in_document_space_at_any_view() {
                 // The pattern drag must be independent of all three.
                 app.ui.views[0].zoom = zoom;
                 app.ui.views[0].rotation = rotation;
-                app.ui.view.flip_horizontal = flip;
+                app.ui.views[0].flip_horizontal = flip;
                 clear_of_dialogs(&mut app, [20.0, 15.0]);
                 let before = app.session.active().unwrap().doc.clone();
                 let count = app.session.active().unwrap().history.entries().len();

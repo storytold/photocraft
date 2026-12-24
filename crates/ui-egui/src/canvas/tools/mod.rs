@@ -17,7 +17,11 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
+#[cfg(test)]
+mod space_pan_floating_document_tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -622,10 +626,12 @@ impl CanvasTool for Preflight<'_, '_> {
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
     /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
     /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || self.shape_lends(cx))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -654,6 +660,16 @@ impl CanvasTool for Preflight<'_, '_> {
 }
 
 impl Preflight<'_, '_> {
+    /// Whether an ⌥-press of the selected shape tool at the pointer would go to the Eyedropper stand-in (`press`).
+    fn shape_lends(&self, cx: &ToolContext<'_>) -> bool {
+        if self.dialog || !self.own_tool || !self.alt_stand_in {
+            return false;
+        }
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| super::cursor_policy::shape_alt_hover_samples(app, cx.mods, [at.x, at.y]))
+    }
+
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
     /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
     /// (its one-time alert). Each says why itself; true when the press is refused.
@@ -672,10 +688,11 @@ impl Preflight<'_, '_> {
             if tool == Tool::AdjustmentBrush {
                 return crate::adjustment_brush::press_refused(app);
             }
-            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
+            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
+            // the selection picks nothing while a layer is active (#27053); with none, it picks.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
             let flip = mods.cmd && app.ui.tool == Tool::Move;
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
+            let picks = tool == Tool::Move && !crate::move_ui::press_inside_selection(app, at) && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -1163,8 +1180,8 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    if let Some(step) = response.zoom_step {
-        zoom_all_windows::follow(app, source, step);
+    if let (Some(_), Some(next)) = (response.zoom_step, response.view) {
+        zoom_all_windows::follow(app, source, next);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.

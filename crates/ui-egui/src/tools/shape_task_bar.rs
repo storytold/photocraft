@@ -5,13 +5,16 @@
 //! 2. `Fill` and `Stroke` with their paint chips: the shape options bar's chips (`shape_paint_ui`), editing the layer
 //!    with `shape.edit`;
 //! 3. the stroke width and the stroke type button (the framework's `StrokeCells`, which the options bar shows too);
-//! 4. Corner radius: a popover with the radius of all corners, then Top Left, Top Right, Bottom Left and Bottom Right;
+//! 4. Corner radius, for a shape that has one ([`Corners`]): a popover with the radius of all corners, then for a
+//!    rectangle Top Left, Top Right, Bottom Left and Bottom Right;
 //! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
 //! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
 //!
-//! Shown while exactly one layer is selected and it is a shape layer holding one live rectangle, Window › Contextual
-//! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. Other shapes (an ellipse, a
-//! path, several shapes in one layer) were not measured in the reference, so they keep no bar.
+//! Shown while exactly one layer is selected and it is a shape layer, Window › Contextual Task Bar is ticked, and no
+//! Crop tool, transform, canvas gesture or dialog is running. A custom shape is a plain path once drawn, so every path
+//! shows its bar, except the one the Pen is still drawing (#29033). A shape other than a live rectangle gives way to the
+//! selection's bar while a selection has pixels on the canvas. The reference also has buttons for a line's arrowheads
+//! and a polygon's sides and star ratio; what they open was not measured, so the bar leaves them out.
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
@@ -67,6 +70,39 @@ struct Target {
     locked: bool,
 }
 
+/// The corner radii a shape has, which the bar's Corner radius popover edits.
+#[derive(Clone, Copy)]
+enum Corners {
+    /// A rectangle's, one per corner: top left, top right, bottom right, bottom left.
+    Each([f64; 4]),
+    /// One radius for every corner: a triangle's, a polygon's or a star's.
+    Uniform(f64),
+}
+
+impl Corners {
+    /// `None` for a shape without corners to round: an ellipse, a line or a path.
+    fn of(shape: &ShapeLayer) -> Option<Self> {
+        match shape.live.as_ref()? {
+            LiveShape::Rect { radii, .. } => Some(Self::Each(*radii)),
+            LiveShape::Polygon { corner_radius, .. } | LiveShape::Triangle { corner_radius, .. } => Some(Self::Uniform(*corner_radius)),
+            LiveShape::Ellipse { .. } | LiveShape::Line { .. } | LiveShape::ArrowLine { .. } => None,
+        }
+    }
+
+    /// The `shape.edit` patch that sets the radius of `corner` (`None`: every corner) to `r`.
+    fn patch(self, corner: Option<usize>, r: f64) -> Option<Value> {
+        match (self, corner) {
+            (Self::Each(_), None) => Some(json!({"radii": [r, r, r, r]})),
+            (Self::Each(mut radii), Some(i)) => {
+                *radii.get_mut(i)? = r;
+                Some(json!({"radii": radii}))
+            }
+            (Self::Uniform(_), None) => Some(json!({"cornerRadius": r})),
+            (Self::Uniform(_), Some(_)) => None,
+        }
+    }
+}
+
 fn target(app: &PhotocraftApp) -> Option<Target> {
     target_with(app, crate::view_cmds::chrome_hiding(app))
 }
@@ -87,13 +123,19 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
-    // Hidden by itself or by a group around it: the shape is not on the canvas.
-    if !st.doc.shown_at(&st.doc.path_of(*id)?) {
+    // As in the reference, a hidden shape layer keeps its bar and one that Lock All or Lock Position holds, by itself or
+    // by a group around it, has none (#29097). A shape in a hidden group was not measured: it has none.
+    let path = st.doc.path_of(*id)?;
+    let locks = st.doc.locks_at(&path);
+    if locks.all || locks.position || !path.split_last().is_some_and(|(_, groups)| st.doc.shown_at(groups)) {
         return None;
     }
     let LayerContent::Shape(shape) = &layer.content else { return None };
-    // Only a live rectangle was measured in the reference; other shapes keep no bar.
-    if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+    // The other shapes were measured with no selection: with one, its own bar shows. A path the Pen is drawing would
+    // have the bar in the way of its next anchors; a refused draft waits in `ui.pen` under other tools and documents too.
+    let drawing =
+        app.ui.pen_doc.is_none_or(|doc| doc == st.doc.id) && app.ui.pen.as_ref().is_some_and(|pen| pen.owns_undo(app.ui.tool) && !pen.draft.knots.is_empty());
+    if !matches!(shape.live, Some(LiveShape::Rect { .. })) && (drawing || crate::tools::selection_task_bar::selection_on_canvas(app)) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
@@ -101,8 +143,14 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !bounds.iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
         return None;
     }
-    let locks = st.doc.effective_locks(*id);
-    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.all || locks.pixels })
+    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.pixels })
+}
+
+/// Whether the one selected layer is a shape whose bar a selection on the canvas hides: any but a live rectangle.
+fn gives_way_to_selection(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let [id] = st.selected_layers() else { return false };
+    st.doc.layer(*id).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if !matches!(shape.live, Some(LiveShape::Rect { .. }))))
 }
 
 /// Whether the bar can show now.
@@ -158,6 +206,9 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
+    if app.ui.panels.context_task_bar && gives_way_to_selection(app) {
+        crate::tools::selection_task_bar::cache_selection_bounds(app);
+    }
     let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
@@ -166,10 +217,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let [x0, y0, x1, y1] = t.bounds;
     let anchor = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
     let appearance = crate::shape_paint_ui::appearance_of(&t.shape, t.locked);
-    let radii = match t.shape.live {
-        Some(LiveShape::Rect { radii, .. }) => radii,
-        _ => [0.0; 4],
-    };
+    let corners = Corners::of(&t.shape);
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, (PICKER, p)).map(|c| (p, c)));
@@ -212,7 +260,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 run.changes.extend(cells.events.into_iter().map(Change::Cells));
                 run.out_of_range = cells.out_of_range.or(run.out_of_range.take());
                 let corners_open = &mut row.memory.shown::<CornersOpen>(row.id).0;
-                corner_radius(ui, &words, radii, corners_open, &mut run);
+                match corners {
+                    Some(corners) => corner_radius(ui, &words, corners, (t.doc, t.layer.0), corners_open, &mut run),
+                    // Else the popover would open by itself on the next shape with corners.
+                    None => *corners_open = false,
+                }
             });
             if IconButton::new(IconId::new("copy")).label(Label::from(tl!("Duplicate layer").to_owned())).show(ui).clicked() {
                 run.changes.push(Change::Duplicate);
@@ -232,7 +284,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let r = shown.output.rect;
     ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { layer: t.layer.0, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
     let Some(run) = shown.inner else { return true };
-    apply(app, &ctx, &t, radii, &gradients, inks, run.changes);
+    apply(app, &ctx, &t, &gradients, inks, run.changes);
     if let Some(which) = run.pick_color {
         // The Color Picker starts from the layer's own paint.
         let which = match which {
@@ -250,44 +302,45 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     true
 }
 
-/// The Corner radius button and its popover: the radius of all corners, then one field per corner.
-fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, radii: [f64; 4], open: &mut bool, run: &mut Run) {
+/// The Corner radius button and its popover: the radius of all corners, then for a rectangle one field per corner.
+/// A radius typed for one layer and not yet committed is dropped when the bar moves to another: `target` is the
+/// document and layer the fields edit.
+fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, corners: Corners, target: (u64, u64), open: &mut bool, run: &mut Run) {
     let button =
         IconButton::new(IconId::new("stroke_join_round")).label(words.corner_radius.clone()).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
     if clicked(&button) {
         *open = !*open;
     }
-    let all = radii.iter().all(|r| (r - radii[0]).abs() < f64::EPSILON).then_some(radii[0]);
-    // The reference's order: Top Left, Top Right, Bottom Left, Bottom Right; the radii order is TL, TR, BR, BL.
-    let corners = [(&words.top_left, 0), (&words.top_right, 1), (&words.bottom_left, 3), (&words.bottom_right, 2)];
+    let all = match corners {
+        Corners::Each(radii) => radii.iter().all(|r| (r - radii[0]).abs() < f64::EPSILON).then_some(radii[0]),
+        Corners::Uniform(r) => Some(r),
+    };
     let _ = Popover::new(words.corner_radius.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
         FieldGroup::new(words.corner_radius.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             let mut field = |ui: &mut egui::Ui, caption: &Label, value: Option<f64>, corner: Option<usize>| {
                 let events = Field::new(caption.clone())
                     .id_salt(("shape-task-bar-radius", corner))
-                    .show(ui, |ui, _| NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Pixels).show(ui).edit.events)
+                    .show(ui, |ui, _| {
+                        NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Pixels).edit_target(target).show(ui).edit.events
+                    })
                     .inner
                     .unwrap_or_default();
                 run.changes.extend(events.into_iter().map(|event| Change::Radius(corner, event)));
             };
             field(ui, &words.corner_radius, all, None);
-            for (caption, index) in corners {
-                field(ui, caption, radii.get(index).copied(), Some(index));
+            if let Corners::Each([tl, tr, br, bl]) = corners {
+                // The reference's order: Top Left, Top Right, Bottom Left, Bottom Right.
+                for (caption, radius, index) in [(&words.top_left, tl, 0), (&words.top_right, tr, 1), (&words.bottom_left, bl, 3), (&words.bottom_right, br, 2)]
+                {
+                    field(ui, caption, Some(radius), Some(index));
+                }
             }
         });
     });
 }
 
 /// Runs each change the bar asked for on the target layer, one history step per change.
-fn apply(
-    app: &mut PhotocraftApp,
-    ctx: &egui::Context,
-    t: &Target,
-    radii: [f64; 4],
-    gradients: &[photocraft_doc::Fill; 2],
-    inks: [Option<[f32; 4]>; 2],
-    changes: Vec<Change>,
-) {
+fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[photocraft_doc::Fill; 2], inks: [Option<[f32; 4]>; 2], changes: Vec<Change>) {
     let mut recent = None;
     let mut remembered = Vec::new();
     for change in changes {
@@ -328,20 +381,12 @@ fn apply(
             }
             Change::Radius(corner, event) => {
                 let Some(r) = event.value().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
-                let next = match corner {
-                    None => [r; 4],
-                    Some(i) => {
-                        let mut next = radii;
-                        let Some(slot) = next.get_mut(*i) else { continue };
-                        *slot = r;
-                        next
-                    }
-                };
+                let Some(patch) = Corners::of(&t.shape).and_then(|corners| corners.patch(*corner, r)) else { continue };
                 let field = match corner {
                     None => "radius-all".to_owned(),
                     Some(i) => format!("radius-{i}"),
                 };
-                (json!({"radii": next}), coalesce(t, &field, event))
+                (patch, coalesce(t, &field, event))
             }
         };
         patch["layer"] = json!(t.layer.0);
@@ -402,6 +447,10 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_hidden_locked_tests.rs"]
+mod task_bar_shape_layer_hidden_locked_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]

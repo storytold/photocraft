@@ -191,6 +191,7 @@ pub(crate) struct PhotoComposite<'a> {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log: Option<&'a SourceLog<Shown>>,
+    part: Option<DRect>,
 }
 
 /// A [`PhotoComposite`] prepared for this pass with the app borrowed mutably (the picture brought up to date, the
@@ -202,31 +203,61 @@ pub(crate) struct CompositePrep {
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
     sampled: bool,
+    /// The pixels of the picture's document it shows; `None`: all of them.
+    part: Option<DRect>,
 }
 
 impl CompositePrep {
     /// Document `idx`'s picture on `output` (`None`: the main window's display); `None` when no such document is open.
     /// `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
+        Self::in_view(app, ctx, idx, output, live, None)
+    }
+
+    /// [`new`](Self::new) for a view at `shown`: its zoom (device pixels per document pixel) and the document area it
+    /// shows. A drag that redraws much of the document then draws that area alone, at the zoom's size
+    /// ([`drag_picture`](super::drag_picture)).
+    pub(crate) fn in_view(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        shown: Option<(f32, DRect)>,
+    ) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
         let sampled = app.ui.view.pixel_art_preview;
+        let seen = app.raster_logs.get(&cache_key(p.id, output)).and_then(|l| l.composite.entries.back()).map(|(_, s)| (s.revision, s.key));
+        let part = shown.filter(|_| !sampled).zip(seen).and_then(|(shown, seen)| super::drag_picture::show_part(app, ctx, idx, &mut p, seen, shown));
         let shown = Shown::of(&p, p.display_key, sampled);
-        let revision = shown.revision(p.id, 0);
+        // A part's size follows the zoom, also over the same area.
+        let revision = shown.revision(p.id, part.map_or(0, |part| (u64::from(part.width()) << 32) | u64::from(part.height())));
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        Some(CompositePrep { idx, picture: p, display, revision, log_key, sampled })
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, sampled, part })
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.composite);
         let display_key = self.picture.display_key;
-        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key, self.sampled), display: self.display, revision: self.revision, log }
+        PhotoComposite {
+            picture: Picture::new(app, self.idx, self.picture, display_key, self.sampled),
+            display: self.display,
+            revision: self.revision,
+            log,
+            part: self.part,
+        }
     }
 }
 
 impl<'a> PhotoComposite<'a> {
+    /// Whether it shows a drag's part of the document, in pixels of its own over [`bounds`](Self::bounds).
+    pub(crate) fn is_part(&self) -> bool {
+        self.part.is_some()
+    }
+
     /// Where the picture lies in the document, in document pixels: the document's bounds, or a filter preview's own
     /// area when it is reduced or changes the canvas size (its pixels are then its own, `size` of them over this).
     pub(crate) fn bounds(&self) -> DRect {
@@ -236,7 +267,7 @@ impl<'a> PhotoComposite<'a> {
 
 impl RasterSource for PhotoComposite<'_> {
     fn size(&self) -> PixelSize {
-        self.picture.size()
+        self.part.map_or_else(|| self.picture.size(), |part| PixelSize::new(part.width(), part.height()))
     }
 
     fn revision(&self) -> Revision {
@@ -255,6 +286,8 @@ impl RasterSource for PhotoComposite<'_> {
         // View › Pixel Art Preview: a reduced texture (a document past the texture side) holds one of the document's
         // pixels per texel, not their average, as the display then samples it (#9831).
         let sampled = self.picture.shown.sampled;
+        let (x, y) = self.part.map_or((0, 0), |part| (part.x0, part.y0));
+        let region = PixelRect::new(region.x0 + x, region.y0 + y, region.x1 + x, region.y1 + y);
         self.picture.read(region, factor, out, |area, factor| {
             let buf = if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
             let img = display_image(self.display.as_deref(), &buf);

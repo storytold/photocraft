@@ -32,6 +32,15 @@ fn pad_coverage(bounds: Rect, cov: &[f32], m: i32) -> (Rect, Vec<f32>) {
 /// Seamless-clone `src` into `dst` over the mask (both regions cover the same rect). The solve runs
 /// only on the mask's bounding box plus a one-pixel Dirichlet ring; the rest is `dst`.
 pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool]) -> Region {
+    heal_region_with(fmt, src, dst, mask, poisson::seamless_clone)
+}
+
+/// A seamless-clone solver: width, height, channels, source, destination, mask.
+type CloneSolver = fn(usize, usize, usize, &[f32], &[f32], &[bool]) -> Vec<f32>;
+
+/// [`heal_region`] with the solver given: Proximity Match uses the one that distrusts boundary
+/// pixels the translated patch does not match (#12585).
+fn heal_region_with(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool], clone: CloneSolver) -> Region {
     let w = dst.width();
     let bbox = mask.iter().enumerate().filter(|(_, m)| **m).fold(Rect::EMPTY, |r, (i, _)| {
         let (x, y) = (dst.rect.x0 + (i % w) as i32, dst.rect.y0 + (i / w) as i32);
@@ -44,7 +53,7 @@ pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &
     let r = bbox.inflate(1).intersect(&dst.rect);
     let (s, d) = (src.crop(r), dst.crop(r));
     let m: Vec<bool> = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).map(|(x, y)| mask[dst.index(x, y)]).collect();
-    let mut data = poisson::seamless_clone(d.width(), d.height(), d.ch, &s.data, &d.data, &m);
+    let mut data = clone(d.width(), d.height(), d.ch, &s.data, &d.data, &m);
     clamp_samples(fmt, &mut data);
     let (n, rw) = (dst.ch, r.width() as usize);
     for y in r.y0..r.y1 {
@@ -561,16 +570,30 @@ pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photo
     mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
 }
 
+/// Whether a History Brush stroke with params `p` (not Erase to History) paints a mask whose locked
+/// alert was measured (#28462), outside Indexed and Bitmap documents.
+fn history_brush_mask_target(st: &crate::DocState, layer: &photocraft_doc::Layer, p: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    target_of(p) == Target::Mask
+        && !flag(p, "eraseToHistory", false)
+        && !matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+        && photocraft_engine_core::hidden_target::history_brush_mask_measured(layer)
+}
+
 /// The History Brush's group and locks on a layer's pixels, with the reference application's alert
-/// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
+/// texts (#12850), and Lock All on a pixel layer's mask (#28462); the other locks let the mask be
+/// painted. A channel target and the other masks keep the shared refusals (not measured).
 fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
-    // Erase to History, a mask or channel target and Indexed or Bitmap documents keep the shared
+    // Erase to History, a channel target and Indexed or Bitmap documents keep the shared
     // refusals; the measured texts are the History Brush's alone (#12850).
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
+    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    if history_brush_mask_target(st, layer, p) {
+        return if st.doc.effective_locks(id).all { Err(EngineError::Other(HISTORY_BRUSH_LOCKED.into())) } else { Ok(()) };
+    }
     if !history_brush_measured(st, "paint.historyBrush", p) {
         return Ok(());
     }
-    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
     if layer.is_group() {
         return Err(EngineError::Other(HISTORY_BRUSH_GROUP.into()));
     }
@@ -618,8 +641,15 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
         .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
         .flatten();
+    // A mask's lock is refused before the source (#28462), a layer's pixels after it (#12850).
+    let mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    if mask {
+        refuse_history_brush_layer(s, id, p)?;
+    }
     let HistorySource { surface: src_surface, past_end, indices: source_indices } = history_source_indexed(s, id, p, CMD, within)?;
-    refuse_history_brush_layer(s, id, p)?;
+    if !mask {
+        refuse_history_brush_layer(s, id, p)?;
+    }
     let label = if erase { "History Eraser" } else { "History Brush" };
     // What the painted pixels' indices are read from.
     let repainted = source_indices.map(|indices| (src_surface.clone(), indices));
@@ -918,7 +948,8 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
-    let healed = heal_region(&fmt, &src, &img, &heal_mask);
+    let solver = if kind == SpotType::ProximityMatch { poisson::seamless_clone_trimmed } else { poisson::seamless_clone };
+    let healed = heal_region_with(&fmt, &src, &img, &heal_mask, solver);
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
     Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
@@ -998,6 +1029,10 @@ mod history_brush_mask_channel_refusal_tests;
 #[cfg(test)]
 #[path = "history_brush_airbrush_hold_tests.rs"]
 mod history_brush_airbrush_hold_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_proximity_tests.rs"]
+mod spot_healing_proximity_tests;
 
 #[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]

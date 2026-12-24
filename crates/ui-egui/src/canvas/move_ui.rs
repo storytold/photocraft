@@ -3,7 +3,7 @@
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
-//! With a selection, the Move tool drags the selected pixels instead (#578): they float
+//! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
 //! command drops them, as one "Move" history step.
 
@@ -21,7 +21,7 @@ use crate::state::Tool;
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
-/// moves alone. The canvas cursor asks before the
+/// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -34,12 +34,32 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .active_layer
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
-        && app.session.is_enabled("select.float")
+        && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
+}
+
+/// Is document point `p` inside the selection, where it is shown: moved along with a floating piece?
+pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(selection) = st.doc.selection.as_ref() else { return false };
+    let (outline, (dx, dy)) = match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => (f.parts.outline().unwrap_or(selection), f.offset),
+        None => (selection, (0, 0)),
+    };
+    let mut v = [0.0f32];
+    outline.read_pixel((p[0].floor() as i32).saturating_sub(dx), (p[1].floor() as i32).saturating_sub(dy), &mut v);
+    v[0] > 0.0
+}
+
+/// Does a press at document point `p` count as inside the selection for Auto-Select's pick? Only with an active layer
+/// to keep: with none (after Deselect Layers) the press picks the layer under the pointer as outside a selection, and its
+/// selected pixels then float.
+pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.is_some()) && inside_selection(app, p)
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
 /// time, or with `copy` (⌥) floats a duplicate and leaves them; `copy` on a piece already floating
-/// drops it where it is and floats a copy of it. False when it failed (reported in the status bar).
+/// drops it where it is and floats a copy of it. False when it failed ([`report_float_error`]).
 pub(crate) fn float_selected(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64) -> bool {
     float_selected_as(app, copy, dx, dy, None)
 }
@@ -56,10 +76,24 @@ fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step
     match dropped.and_then(|_| app.run("select.float", json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name}))) {
         Ok(_) => true,
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            report_float_error(app, e);
             false
         }
+    }
+}
+
+/// Says why selected pixels could not float: an alert when the selected area is empty (#27188), at the press or the
+/// arrow key as in the reference application; the status bar for anything else.
+pub(crate) fn report_float_error(app: &mut PhotocraftApp, error: String) {
+    use photocraft_engine::float_cmds::EMPTY_AREA_ERROR;
+    if error == EMPTY_AREA_ERROR {
+        // The failed run put the error in the status bar; the alert that says it takes its place.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
+    } else {
+        app.ui.status = error;
+        app.ui.status_error = true;
     }
 }
 
@@ -106,6 +140,18 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
+/// The most pixel memory clearing the canvas an ink plate's move uncovers can write (`shift_inks`): none for a plate that
+/// is empty where it stores no tile. One stored as solid ink gets a horizontal and a vertical strip, whose fully covered
+/// tiles share one, so only the tiles along each strip's two long edges are written.
+fn cleared_bytes(ink: &photocraft_raster::Surface, canvas: Rect) -> u64 {
+    if ink.default_pixel().iter().all(|v| *v == 0.0) {
+        return 0;
+    }
+    let t = photocraft_geom::TILE_SIZE as u64;
+    let along = u64::from(canvas.width()).div_ceil(t) + u64::from(canvas.height()).div_ceil(t);
+    (along * 2).saturating_mul(t * t).saturating_mul(ink.format().bytes_per_pixel() as u64)
+}
+
 /// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what
 /// `moved_target` shifts: a target whose unlinked mask is dragged alone (`aim`) copies that mask
 /// only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts
@@ -115,6 +161,10 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
+        if photocraft_engine::layer_multi_cmds::moves_inks(doc, *id) {
+            let inks = doc.channels.iter().filter(|c| c.spot.is_some());
+            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)).saturating_add(cleared_bytes(&c.surface, doc.bounds())));
+        }
         let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
             let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
             total = total.saturating_add(mask.map_or(0, |m| shift_bytes(&m.surface)));
@@ -499,7 +549,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
@@ -539,7 +594,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .unwrap_or(0);
         let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
         let dependent = mockups.iter().any(|id| !moving.contains(id));
-        let bounds = if dependent { None } else { bounds };
+        // A Multichannel Background moves the inks, which print anywhere on the canvas.
+        let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
+        let bounds = if dependent || inks { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
@@ -919,12 +976,15 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
 /// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
-/// selected pixels can't float, so the layers move and the marching ants follow them.
+/// selected pixels can't float, so the layers move and the marching ants follow them. So does any
+/// layer dragged from outside the selection (#27053).
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         let selected = st.selected_layers();
         st.doc.selection.is_some()
-            && (selected.len() > 1 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+            && (app.move_mods.takes_selection()
+                || selected.len() > 1
+                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
     })
 }
 

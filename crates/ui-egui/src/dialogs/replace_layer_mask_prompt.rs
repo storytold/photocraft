@@ -2,13 +2,11 @@
 //! mask asks "Replace Layer Mask?" first, as in Photoshop (#16787): Yes (the default) moves the mask
 //! there, or copies it with Alt, replacing the mask in one undo step; No changes nothing. A ticked
 //! "Don't show again" (kept with the other dialog preferences under [`PREF`]) makes later drops
-//! replace without asking.
-//!
-//! Groups and adjustment layers that have a mask still refuse the drop: what Photoshop does there was
-//! not measured.
+//! replace without asking. Every kind of layer asks, also groups, artboards and adjustment layers
+//! (#27085).
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use photocraft_doc::{Layer, LayerContent, LayerId};
+use photocraft_doc::{Layer, LayerId};
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -30,9 +28,9 @@ pub(crate) struct ReplaceMask {
 }
 
 /// Whether a layer mask dropped on `target` replaces its mask after the question: it has a layer
-/// mask and is neither a group nor an adjustment layer.
+/// mask, whatever kind of layer it is.
 pub(crate) fn asks_before_replacing(target: &Layer) -> bool {
-    target.mask.is_some() && !matches!(target.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+    target.mask.is_some()
 }
 
 /// The `layer.layerMask.moveTo` step that moves (or with `copy` copies) the mask of `from` onto

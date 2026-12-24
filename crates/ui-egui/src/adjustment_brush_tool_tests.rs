@@ -141,8 +141,8 @@ fn the_first_stroke_makes_the_layer_in_one_history_state() {
     stroke(&mut app, 100.0);
     assert_eq!((layers(&app), steps(&app)), (n + 1, past + 1), "{}", app.ui.status);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("New Adjustment Layer"));
-    assert_eq!(active(&app).name, "Levels 1");
-    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Levels { .. })));
+    assert_eq!(active(&app).name, "Light 1", "the tool starts on Light");
+    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Light { .. })));
     assert!(mask_at(&app, 100, 100) > 0.98 && mask_at(&app, 100, 10) == 0.0);
     assert!(app.ui.mask_target, "the new mask is targeted");
     // A second stroke paints the same mask.
@@ -189,14 +189,64 @@ fn selecting_an_adjustment_layer_sets_the_dropdown() {
     assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Exposure 1"));
 }
 
-/// The brush can't paint Grain, so selecting a Grain layer leaves the chosen adjustment alone.
+/// A Brightness/Contrast layer counts as Light (#25441): the click paints its mask, in 8 bit RGB too, where
+/// a new layer is a Light layer. Off that layer the dropdown keeps Light.
 #[test]
-fn selecting_a_grain_layer_keeps_the_chosen_adjustment() {
+fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
+    let mut app = app();
+    let pixels = active(&app).id.0;
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20, "contrast": 10})).unwrap();
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    app.ui.tool_options.adjustment_brush_subtract = true;
+    let (n, id, before) = (layers(&app), active(&app).id, active(&app).content.clone());
+    stroke(&mut app, 100.0);
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
+    assert_eq!((layers(&app), active(&app).id), (n, id), "{}", app.ui.status);
+    assert!(active(&app).content == before, "its values stay");
+    assert!(mask_at(&app, 100, 100) < 0.02 && mask_at(&app, 100, 10) == 1.0, "Subtract painted its mask");
+
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    crate::adjustment_brush::follow_active_layer(&mut app);
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
+    stroke(&mut app, 100.0);
+    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Light { .. })), "{}", app.ui.status);
+}
+
+/// A Brightness/Contrast layer without a mask can't be painted, but Light works here all the same: the
+/// dropdown follows to it and the stroke makes a Light layer of its own.
+#[test]
+fn a_maskless_brightness_contrast_layer_sets_light_and_the_stroke_makes_a_layer() {
+    let mut app = app();
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    assert!(active(&app).mask.is_none());
+    let n = layers(&app);
+    stroke(&mut app, 100.0);
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
+    assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Light 1"), "{}", app.ui.status);
+}
+
+/// Multichannel has no Light entry: there such a layer leaves the chosen adjustment alone.
+#[test]
+fn a_maskless_brightness_contrast_layer_keeps_the_choice_in_multichannel() {
+    let mut app = app();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    crate::adjustment_brush::follow_active_layer(&mut app);
+    assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+}
+
+/// The brush paints Grain (#25442), so selecting a Grain layer picks it.
+#[test]
+fn selecting_a_grain_layer_sets_the_dropdown() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.grain", json!({"amount": 40})).unwrap();
     crate::adjustment_brush::follow_active_layer(&mut app);
-    assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+    assert_eq!(crate::adjustment_brush::kind(&app), "grain");
 }
 
 #[test]
@@ -204,9 +254,9 @@ fn greyed_entries_fall_back_to_the_first_offered_one() {
     let mut app = app();
     app.run("image.mode.bits32", json!({})).unwrap();
     app.ui.tool_options.adjustment_brush_kind = "posterize".into();
-    assert_eq!(crate::adjustment_brush::kind(&app), "levels");
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
     stroke(&mut app, 100.0);
-    assert_eq!(active(&app).name, "Levels 1", "{}", app.ui.status);
+    assert_eq!(active(&app).name, "Light 1", "{}", app.ui.status);
 }
 
 #[test]

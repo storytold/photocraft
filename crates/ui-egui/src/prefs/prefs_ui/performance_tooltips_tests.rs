@@ -16,14 +16,18 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::SpinButton, "Memory Usage Percent"),
     (Role::SpinButton, "History states"),
     (Role::SpinButton, "Cache levels"),
-    (Role::SpinButton, "Cache tile size"),
+    (Role::ComboBox, "Cache tile size"),
     (Role::ComboBox, "GPU Backend"),
     (Role::CheckBox, "Low resolution previews"),
     (Role::CheckBox, "Low-Latency Drawing (vsync off, applies at next launch)"),
     (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
     (Role::SpinButton, "Effect cache mb"),
     (Role::ComboBox, "Rendering Mode"),
+    (Role::CheckBox, "Multithreaded compositing"),
     (Role::CheckBox, "Foreground composite caching"),
+    (Role::Button, "Web / UI Design"),
+    (Role::Button, "Default / Photos"),
+    (Role::Button, "Huge Pixel Dimensions"),
 ];
 
 /// Where the pointer rests away from every control: outside the Preferences window.

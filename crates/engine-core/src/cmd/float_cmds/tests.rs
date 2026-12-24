@@ -415,7 +415,7 @@ fn the_outline_is_what_the_moved_pixels_took() {
 }
 
 /// Where the selection is the moved piece already (the Background, which has no transparency)
-/// or the piece has no outline (a mask, or only transparent pixels), the selection just moves.
+/// or the piece has no outline (a mask), the selection just moves. Only transparent pixels do not float (#27188).
 #[test]
 fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // The Background.
@@ -428,10 +428,15 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // Only transparent pixels selected.
     let (mut s, _) = session();
     s.execute("select.rect", json!({"x": 40, "y": 5, "width": 10, "height": 10})).unwrap();
-    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    assert!(floating(s.active().unwrap()).unwrap().parts.outline().is_none());
+    let steps = s.active().unwrap().history.past_len();
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 5, "dy": 0, "copy": copy})).unwrap_err();
+        assert_eq!(err.to_string(), super::EMPTY_AREA_ERROR);
+        assert!(floating(s.active().unwrap()).is_none());
+    }
     s.execute("select.drop", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(45, 5, 55, 15), "an empty piece");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 5, 50, 15), "an empty area stays");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
     // The mask: it has no transparency of its own.
     let (mut s, id) = session();
     s.edit("mask", |doc, _| {
@@ -443,6 +448,53 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     s.execute("select.float", json!({"dx": 5, "dy": 0, "target": "mask"})).unwrap();
     s.execute("select.drop", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 5, 50, 45), "the mask");
+}
+
+/// A layer whose default pixel is opaque has pixels where it stores no tile, so its selected area is not empty (#27188).
+#[test]
+fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
+    let (mut s, id) = session();
+    s.edit("opaque default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    // A hole cleared in it holds no pixels.
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// A 32-bit alpha of -0.0 is transparent, though its bytes are not all zero (#27188).
+#[test]
+fn a_negative_zero_alpha_is_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, -0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// The faintest pixel of a 16-bit layer is a pixel, though its alpha rounds to nothing in an 8-bit selection (#27188).
+#[test]
+fn the_faintest_pixel_is_not_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, 1.0 / 65535.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
 }
 
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the
@@ -629,4 +681,51 @@ fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+#[test]
+fn float_with_the_mask_target_works_on_adjustment_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(s.is_enabled_with("select.float", &json!({"target": "mask"})), "mask float is enabled on adjustment layer");
+    assert!(!s.is_enabled("select.float"), "pixel float stays disabled without mask target");
+    let mask_at = |s: &Session, x, y| s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Copy-float moves a duplicate of the selected mask patch and moves the selection with it.
+    s.execute("select.float", json!({"dx": 25, "dy": 0, "copy": true, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert_eq!(mask_at(&s, 15, 15), 0.0, "original mask patch stays");
+    assert_eq!(mask_at(&s, 40, 15), 0.0, "copied mask patch landed");
+    assert_eq!(mask_at(&s, 70, 15), 1.0, "untouched mask stays white");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(35, 10, 55, 30));
+    // Cut-float moves the selected mask patch and fills the vacated hole with the background colour.
+    s.tools.background = [0.5, 0.5, 0.5, 1.0];
+    s.execute("select.float", json!({"dx": 0, "dy": 20, "copy": false, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert!((mask_at(&s, 40, 15) - 0.5).abs() < 0.01, "vacated hole takes background colour");
+    assert_eq!(mask_at(&s, 40, 35), 0.0, "cut mask patch moved");
+    // A locked adjustment layer still refuses mask float.
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+    // An adjustment layer without a mask refuses mask float.
+    s.edit("drop mask", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.locks.all = false;
+        l.mask = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
 }

@@ -53,7 +53,7 @@ fn document(blend: BlendMode, selected: &str) -> (Box<PhotocraftApp>, [LayerId; 
 }
 
 /// Edit › Free Transform, with its preview ready.
-fn open_box(app: &mut PhotocraftApp) {
+pub(super) fn open_box(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, "edit.freeTransform", json!({})).unwrap();
     super::finish_preview(app, &ctx, true);
@@ -61,7 +61,7 @@ fn open_box(app: &mut PhotocraftApp) {
 }
 
 /// Moves the box by (`dx`, `dy`), as a drag of it or the options bar's X and Y do.
-fn move_box(app: &mut PhotocraftApp, dx: f64, dy: f64) {
+pub(super) fn move_box(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(Vec2::new(dx, dy)));
 }
 
@@ -96,7 +96,7 @@ fn preview_at(app: &PhotocraftApp, zoom: f32, x: i32, y: i32) -> [u8; 4] {
 }
 
 /// [`preview_at`] for each of `points`, from one composite.
-fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<[u8; 4]> {
+pub(super) fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<[u8; 4]> {
     let composite = styled_composite(app, zoom);
     points.iter().map(|&(x, y)| painted(app, composite.as_ref(), x, y)).collect()
 }
@@ -122,7 +122,9 @@ fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::ima
         }
     };
     if let Some(m) = moving {
-        c = over(premultiplied(m), c);
+        // The canvas tints the bare texture with the layer's opacity and fill; a composite has them.
+        let tint = if composite.is_some() { 1.0 } else { pv.opacity };
+        c = over(premultiplied(m).map(|v| v * tint), c);
     }
     if let Some((image, r)) = pv.above.as_ref().and_then(|a| a.shown.as_ref())
         && r.contains(x, y)
@@ -135,7 +137,7 @@ fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::ima
 }
 
 /// The document's straight 8-bit RGBA at `(x, y)`.
-fn document_at(app: &PhotocraftApp, x: i32, y: i32) -> [u8; 4] {
+pub(super) fn document_at(app: &PhotocraftApp, x: i32, y: i32) -> [u8; 4] {
     straight(rendered(&app.session.active().unwrap().doc, x, y))
 }
 

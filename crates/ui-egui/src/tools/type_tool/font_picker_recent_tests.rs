@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use super::font_picker_first_style_tests::{scroll_until, shown_rows};
 use crate::{PhotocraftApp, Services};
 
 const SETTLE_STEPS: u64 = 64;
@@ -42,6 +43,15 @@ fn rows(h: &H) -> Vec<String> {
     rows.retain(|(_, l)| l.starts_with("Inter") || l.starts_with("JetBrains Mono"));
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, l)| l).collect()
+}
+
+/// Scrolls to where the open list has `family` again, below its recent section: a second row of that name, or one under
+/// a family that is not a recent.
+fn find_below_the_recents(h: &mut H, family: &str) {
+    scroll_until(h, &format!("{family} among all families"), |rows| {
+        let below = |pair: &[String]| pair[1] == family && !["Inter", "JetBrains Mono"].contains(&pair[0].as_str());
+        rows.iter().filter(|row| *row == family).count() == 2 || rows.windows(2).any(below)
+    });
 }
 
 fn close(h: &mut H) {
@@ -82,22 +92,26 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["Inter", "JetBrains Mono"], "the recents come first, newest first: {shown:?}");
-    assert_eq!(shown.iter().filter(|r| *r == "Inter").count(), 2, "the recent family is listed again with all families: {shown:?}");
+    find_below_the_recents(&mut h, "Inter");
     close(&mut h);
 
     pick(&mut h, "JetBrains", "enter");
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["JetBrains Mono", "Inter"], "an Enter pick moves its family to the top: {shown:?}");
+    // Under the two recents: all families, as far as they show.
+    let all = shown_rows(&h).split_off(2);
     close(&mut h);
 
     // At most the preference's number of families shows.
     h.state_mut().run("prefs.set", json!({"path": "type.recentFonts", "value": 1})).unwrap();
     h.run();
     open(&mut h);
-    let shown = rows(&h);
-    assert_eq!(shown.iter().filter(|r| *r == "Inter").count(), 1, "the older recent leaves the section: {shown:?}");
+    let shown = shown_rows(&h);
     assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
+    assert!(shown[1..].starts_with(&all), "the older recent leaves the section, all families follow: {shown:?}, {all:?}");
+    assert!(shown.iter().filter(|r| *r == "Inter").count() <= 1, "Inter is listed once: {shown:?}");
+    scroll_until(&mut h, "Inter among all families", |rows| rows.iter().any(|row| row == "Inter"));
 }
 
 #[test]
@@ -107,7 +121,8 @@ fn a_search_hides_the_recent_section() {
     pick(&mut h, "JetBrains Mono", "click");
     pick(&mut h, "Inter", "click");
     open(&mut h);
-    assert_eq!(rows(&h).iter().filter(|r| *r == "Inter").count(), 2, "the recent section shows without a search");
+    assert_eq!(rows(&h)[..2], ["Inter", "JetBrains Mono"], "the recent section shows without a search");
+    find_below_the_recents(&mut h, "Inter");
     field(&h).type_text("Mono");
     h.run();
     let shown = rows(&h);

@@ -12,10 +12,11 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::patterns::preferences::appearance::AppearanceGroup;
+use craft::ui::patterns::preferences::{PageSetting, PathSetting, setting_row};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
@@ -24,7 +25,7 @@ use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
-use craft::ui::text::{HexField, NumberField, TextField, TextWords};
+use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -41,10 +42,13 @@ pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 
+/// File Handling › Recent File List Contains, the length of File › Open Recent.
+pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
 pub(super) const HISTORY_STATES: &str = "performance.historyStates";
 pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
+const CACHE_TILE_SIZE: &str = "performance.cacheTileSize";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -80,6 +84,7 @@ pub(super) const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
 pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// A picker request for the first color of Custom…, followed by the second on OK.
 pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
+pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
 /// Interface › Canvas Color, and the colour its Custom entry applies.
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
 pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
@@ -118,6 +123,21 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// Whether the Agents page has the Let Agents Connect box.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offers_connect(&self) -> bool {
+        !self.mcp_flag && self.has_agent_link
+    }
+
+    /// The settings the Agents page draws, for the search's suggestions and results (#25898).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn agents_settings(&self, app: &str) -> Vec<PageSetting> {
+        let connect = PageSetting::new(CONNECT_AGENTS, Word::plain("Let Agents Connect"))
+            .description(Word::plain("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+        let rows = craft::automation::ui::agents::AgentsPage::settings(AGENTS_PAGE, app, self.mcp_flag);
+        self.offers_connect().then_some(connect).into_iter().chain(rows).collect()
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -151,9 +171,15 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
-                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
-                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
-                }
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    // A browser tab closes without the exit hook that runs the reset.
+                    if !cfg!(target_arch = "wasm32") && Button::new(tl!("Reset Preferences On Quit")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_preferences_on_quit_id(), true));
+                    }
+                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
@@ -184,12 +210,28 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
-            GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
+            GAMUT_COLOR => {
+                let settings = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut").unwrap_or_default();
+                let [r, g, b] = settings.gamut_color();
+                let color = craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b));
+                let swatch = Swatch::new(tl!("Color"), color).picker(GAMUT_COLOR).tooltip(tl!("Color to use for out of gamut image areas")).show(ui);
+                if let Some(request) = swatch.pick_color {
+                    *self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+                }
+            }
+            GAMUT_OPACITY => {
+                Row::new().show(ui, |ui, _| {
+                    gamut_warning_opacity_row(ui, draft);
+                    Text::new("%").show(ui);
+                });
+            }
             RECENT_FONTS => recent_fonts_row(ui, draft),
+            RECENT_FILE_COUNT => recent_file_count_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
+            super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
@@ -207,7 +249,6 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
-            GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK => grid_swatch_row(ui, draft, key, &self.pending_color),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -223,8 +264,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         if page == AGENTS_PAGE {
             // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
             // (nightly) can't accept agents, so it has no box to tick.
-            if !self.mcp_flag && self.has_agent_link {
-                connect_agents_row(ui, draft, &self.agent_status);
+            if self.offers_connect() {
+                setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
@@ -245,6 +286,34 @@ fn type_engine_note(ui: &mut egui::Ui) {
             "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
         ))
         .show(ui);
+    });
+}
+
+/// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
+/// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
+/// focus, so a change is announced; a preset that is already set says nothing.
+fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let presets = [
+        (tl!("Web / UI Design"), 2_u32, "132K", tl!("Sets few cache levels and small tiles, for small images with many layers.")),
+        (tl!("Default / Photos"), 4, "1028K", tl!("Sets the cache levels and tile size of a new install, for images of ordinary size.")),
+        (tl!("Huge Pixel Dimensions"), 6, "1028K", tl!("Sets many cache levels and large tiles, for very large images.")),
+    ];
+    Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
+    Row::new().show(ui, |ui, _| {
+        for (label, levels, tile, tip) in presets {
+            let new_levels = draft.get::<u32>(CACHE_LEVELS) != Some(levels);
+            let new_tile = draft.get::<String>(CACHE_TILE_SIZE).as_deref() != Some(tile);
+            if Button::new(label).tooltip(tip).show(ui).clicked() && (new_levels || new_tile) {
+                draft.set(CACHE_LEVELS, &levels);
+                draft.set(CACHE_TILE_SIZE, &tile);
+                let note = match (new_levels, new_tile) {
+                    (true, false) => tl!("Cache Levels changed."),
+                    (false, _) => tl!("Cache Tile Size changed."),
+                    (true, true) => tl!("Cache Levels and Cache Tile Size changed."),
+                };
+                craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+            }
+        }
     });
 }
 
@@ -311,6 +380,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
+    egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
@@ -509,8 +582,14 @@ fn gamut_warning_opacity_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let env = Env::of(ui);
     let codec = NumberCodec::new(env.units().reader(None), 0).parse_with(parse_gamut_opacity);
     let label = Word::keyed("setting.transparencyAndGamut.gamutWarningOpacity", "Gamut warning opacity");
-    let shown =
-        NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).popup_slider(lo..=hi).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .popup_slider(lo..=hi)
+        .tooltip(tl!("Opacity for the out of gamut colored areas"))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten() {
         let next = next.round().clamp(lo, hi) as u32;
         if next != stored {
@@ -596,6 +675,47 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if shown.out_of_range.is_some() {
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
+}
+
+/// File Handling › Recent File List Contains (#25911): typing takes digits and a minus only. A number past the saved
+/// range keeps the closest end and leaves [`whole_range_alert`]'s message; an emptied field, or a minus alone, gets its
+/// previous value back and leaves the alert that says so.
+fn recent_file_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FILE_COUNT) else { return };
+    let stored: u32 = draft.get(RECENT_FILE_COUNT).unwrap_or_else(|| prefs::FileHandling::default().recent_file_count);
+    // Enter over text that is no number stays the field's, so the window waits under the alert below; over a number it
+    // commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::unique("photocraft.prefs.recent_file_count_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    // The value is a plain number, not an optional one: empty text is no value, so the field refuses it.
+    let label = Word::keyed("setting.fileHandling.recentFileCount", "Recent File List Contains");
+    let mut field = NumberField::named(label, Bind::given(f64::from(stored)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(true)
+        .numeric_only(true)
+        .refuse_typed_decimal(true)
+        .invalid_entries();
+    if holds_text {
+        field = field.submits();
+    }
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    if let Some(next) = shown.edit.events.landed() {
+        let next = next.round().clamp(lo, hi) as u32;
+        if next != stored {
+            draft.set(RECENT_FILE_COUNT, &next);
+        }
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    } else if shown.invalid_entry.is_some() {
+        let env = Env::of(ui);
+        let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+        let message = env.words::<TextWords>().invalid_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
         let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
     }
@@ -905,6 +1025,7 @@ fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
 fn grid_settings(draft: &SettingsDraft) -> prefs::TransparencyAndGamut {
     let defaults = prefs::TransparencyAndGamut::default();
     prefs::TransparencyAndGamut {
+        grid_size: draft.get("transparencyAndGamut.gridSize").unwrap_or(defaults.grid_size),
         grid_colors: draft.get(GRID_COLORS).unwrap_or_default(),
         custom_light: draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light),
         custom_dark: draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark),
@@ -923,13 +1044,14 @@ fn grid_picker(key: &str, color: [u8; 3]) -> ColorRequest {
 /// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
 /// separator, and the five colour presets, each with a small checker icon in its two colours.
 fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
-    let grid = grid_settings(draft);
-    let current = grid.grid_colors;
+    let mut grid = grid_settings(draft);
     let pair = grid.colors();
-    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid }.colors();
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid.clone() }.colors();
     let entries = grid_color_entries();
-    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+    let picked = Select::new(tl!("Grid Colors"), Bind::given(grid.grid_colors), &entries)
         .id_salt(GRID_COLORS)
+        .enabled(grid.square().is_some())
+        .tooltip(tl!("Colors to use for the transparency background"))
         .picture(move |choice, cx, rect| {
             let pair = if *choice == prefs::CheckerColors::Custom {
                 custom
@@ -946,28 +1068,48 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
         *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(grid_picker(GRID_PICK_PAIR, pair[0]));
     } else if let Some(picked) = picked {
         draft.set(GRID_COLORS, &picked);
+        grid.grid_colors = picked;
     }
+    grid_samples(ui, &grid, pending);
 }
 
-/// A swatch shows the active preset's color (or the stored custom color), and edits just that color.
-fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pending: &Mutex<Option<ColorRequest>>) {
-    let grid = grid_settings(draft);
-    let pair = grid.colors();
-    let [light, dark] = pair;
-    let (label, [r, g, b]) = if key == GRID_CUSTOM_LIGHT { (tl!("Custom light"), light) } else { (tl!("Custom dark"), dark) };
-    let color = Rgba::rgb(r, g, b);
-    Row::new().show(ui, |ui, _| {
-        let request = Swatch::new(label, Srgba::from(color)).picker(key).id_salt("choose").show(ui).pick_color;
-        if let Some(request) = request {
-            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+/// Show the selected pair, keeping the two picker requests on the original custom colour keys.
+fn grid_samples(ui: &mut egui::Ui, grid: &prefs::TransparencyAndGamut, pending: &Mutex<Option<ColorRequest>>) {
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::primitives::Checker;
+    use craft::ui::style::DataColor;
+
+    const SWATCH: f32 = 42.0;
+    const PREVIEW: f32 = 94.0;
+    let [light, dark] = grid.colors();
+    let square = grid.square();
+    ui.horizontal_wrapped(|ui| {
+        for (key, rgb, label) in
+            [(GRID_CUSTOM_LIGHT, light, tl!("First transparency background color")), (GRID_CUSTOM_DARK, dark, tl!("Second transparency background color"))]
+        {
+            let [r, g, b] = rgb;
+            let color = square.map(|_| craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b)));
+            let (_, rect) = ui.allocate_space(egui::Vec2::splat(SWATCH));
+            let swatch = Swatch::optional(label, color).id_salt(key).picker(key).enabled(color.is_some()).tooltip(label).show_at(ui, rect);
+            if let Some(request) = swatch.pick_color {
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+            }
         }
-        let hex = HexField::hex(label, Bind::given(color)).id_salt("hex").show(ui);
-        // Custom previews a color while it is typed. A preset becomes Custom only on commit, so an abandoned edit keeps
-        // the preset.
-        let next = if grid.grid_colors == prefs::CheckerColors::Custom { hex.events.landed() } else { hex.events.committed() };
-        if let Some(next) = next.filter(|next| **next != color) {
-            let _ = grid_color_picked(ui.ctx(), draft, key, pair, Srgba::from(*next));
+        let remaining = ui.available_size_before_wrap().x;
+        if remaining.is_finite() && remaining > PREVIEW {
+            ui.add_space((remaining - PREVIEW).floor());
         }
+        let (_, rect) = ui.allocate_space(egui::Vec2::splat(PREVIEW));
+        Picture::painter(tl!("Transparency preview"), ThumbAspect::SQUARE, |cx, rect| {
+            if let Some(side) = square {
+                let color = |[r, g, b]: [u8; 3]| DataColor::new(egui::Color32::from_rgb(r, g, b));
+                cx.checker_with(&Checker::new().size(side).colors(color(light), color(dark)), rect, egui::CornerRadius::ZERO);
+            } else {
+                cx.data_shapes([egui::Shape::rect_filled(rect, 0.0, egui::Color32::WHITE)]);
+            }
+        })
+        .checker(false)
+        .show_at(ui, rect);
     });
 }
 
@@ -1533,6 +1675,27 @@ pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
     Word::plain("The color of the preview shown while you edit a brush."),
 ];
 
+/// The settings [`cursors_rows`] draws, each in a `setting_row`, for the search's suggestions and results (#25898).
+pub(super) fn cursors_settings() -> Vec<PageSetting> {
+    let setting = |key: &str, label| PageSetting::new(key, Word::plain(label));
+    let described = |key: &str, label, description| setting(key, label).description(Word::plain(description));
+    vec![
+        setting(CURSOR_PAINTING, "Painting Cursors"),
+        described(CURSOR_OUTLINE, "Brush Tip Outline", "How thick the brush outline is drawn on the canvas."),
+        described(CURSOR_CROSSHAIR, "Show Crosshair in Brush Tip", "Draws a crosshair at the center of the brush outline."),
+        described(CURSOR_ONLY, "Show Only Crosshair While Painting", "Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+        described(CURSOR_HIDE, "No Cursor While Painting", "Hides the cursor during a stroke, which keeps large brushes responsive."),
+        described(
+            CURSOR_LEASH,
+            "Show Brush Leash While Smoothing",
+            "While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer.",
+        ),
+        described(CURSOR_LEASH_COLOR, "Brush Leash Color", "The color of the line that joins a smoothed stroke to the pointer."),
+        setting(CURSOR_OTHER, "Other Cursors"),
+        described(CURSOR_COLOR, "Brush Preview Color", "The color of the preview shown while you edit a brush."),
+    ]
+}
+
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
@@ -1541,30 +1704,34 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
             cursor_preview(ui, painting_preview(draft), true);
             let before = painting.clone();
-            RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    for (value, label, tooltip) in [
-                        ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
-                        ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
-                        ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
-                        ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
-                    ] {
-                        Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
-                    }
+            setting_row(ui, CURSOR_PAINTING, |ui| {
+                RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        for (value, label, tooltip) in [
+                            ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
+                            ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
+                            ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
+                            ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
+                        ] {
+                            Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
+                        }
+                    });
                 });
             });
             if painting != before {
                 draft.set(CURSOR_PAINTING, &painting);
             }
-            brush_tip_outline_row(ui, draft);
+            setting_row(ui, CURSOR_OUTLINE, |ui| brush_tip_outline_row(ui, draft));
             let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
             let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
             let mut checked = stored || painting == "precise";
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Crosshair in Brush Tip"))
-                .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
-                .enabled(enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_CROSSHAIR, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Crosshair in Brush Tip"))
+                    .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
+                    .enabled(enabled)
+                    .show(ui);
+            });
             if enabled && checked != stored {
                 draft.set(CURSOR_CROSSHAIR, &checked);
             }
@@ -1574,11 +1741,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let hide = !only && draft.get::<bool>(CURSOR_HIDE).unwrap_or(false);
             let only_enabled = enabled && !hide;
             let mut checked = only;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Only Crosshair While Painting"))
-                .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
-                .enabled(only_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_ONLY, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Only Crosshair While Painting"))
+                    .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
+                    .enabled(only_enabled)
+                    .show(ui);
+            });
             if only_enabled && checked != only {
                 draft.set(CURSOR_ONLY, &checked);
                 if !checked {
@@ -1588,11 +1757,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             }
             let hide_enabled = !only;
             let mut checked = hide;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("No Cursor While Painting"))
-                .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
-                .enabled(hide_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_HIDE, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("No Cursor While Painting"))
+                    .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
+                    .enabled(hide_enabled)
+                    .show(ui);
+            });
             if hide_enabled && checked != hide {
                 draft.set(CURSOR_HIDE, &checked);
             }
@@ -1600,34 +1771,40 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             // leash is off.
             let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
             let mut checked = stored;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Brush Leash While Smoothing"))
-                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
-                .show(ui);
+            setting_row(ui, CURSOR_LEASH, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Brush Leash While Smoothing"))
+                    .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                    .show(ui);
+            });
             if checked != stored {
                 draft.set(CURSOR_LEASH, &checked);
             }
             let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Brush Leash Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Leash Color"), color)
-                    .picker(CURSOR_LEASH_COLOR)
-                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
-                }
+            setting_row(ui, CURSOR_LEASH_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Brush Leash Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                        .picker(CURSOR_LEASH_COLOR)
+                        .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                    }
+                });
             });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
             cursor_preview(ui, other_preview(draft), false);
             let before = other.clone();
-            RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
-                    Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+            setting_row(ui, CURSOR_OTHER, |ui| {
+                RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
+                        Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+                    });
                 });
             });
             if other != before {
@@ -1637,15 +1814,17 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
         GroupBox::new(tl!("Brush Preview"), None).fill(false).show(ui, |ui, _| {
             let value: String = draft.get(CURSOR_COLOR).unwrap_or_else(|| "#ff0000".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 0, 0, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Preview Color"), color)
-                    .picker(CURSOR_COLOR)
-                    .tooltip(tl!("The color of the preview shown while you edit a brush."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
-                }
+            setting_row(ui, CURSOR_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Preview Color"), color)
+                        .picker(CURSOR_COLOR)
+                        .tooltip(tl!("The color of the preview shown while you edit a brush."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
+                    }
+                });
             });
         });
     });
@@ -1783,6 +1962,10 @@ mod raw_resolution_alert_tests;
 mod recent_fonts_range_tests;
 
 #[cfg(test)]
+#[path = "recent_count_entry_tests.rs"]
+mod recent_count_entry_tests;
+
+#[cfg(test)]
 #[path = "type_page_labels_tests.rs"]
 mod type_page_labels_tests;
 
@@ -1793,3 +1976,7 @@ mod performance_range_alert_tests;
 #[cfg(test)]
 #[path = "select_custom_canvas_color_tests.rs"]
 mod select_custom_canvas_color_tests;
+
+#[cfg(test)]
+#[path = "transparency_gamut_page_tests.rs"]
+mod transparency_gamut_page_tests;

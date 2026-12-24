@@ -108,6 +108,8 @@ pub(crate) fn install(
     crate::testing::emulate_system_pointer(ctx);
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
+    ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -178,6 +180,8 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The windows PhotoCraft's parts show in, for the screen mode commands a floating one is sent.
+    pub(crate) windows: crate::shortcut_dispatch::WindowInstances,
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
@@ -191,6 +195,9 @@ pub struct Framework {
     /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
     /// suite's selection is read.
     started: bool,
+    /// Whether the theme on screen is one the open Preferences window picked and has not saved: a library theme the
+    /// suite is loading must not keep it on screen once the pick is gone (#25942).
+    pub(crate) preview_shown: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -417,6 +424,7 @@ struct SharedCycleOverrides {
 #[derive(PartialEq)]
 struct CatalogLayout {
     tools: BTreeMap<String, String>,
+    tool_alternates: BTreeMap<String, Vec<String>>,
     shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
@@ -427,6 +435,12 @@ impl CatalogLayout {
         let prefs = app.session.prefs();
         Self {
             tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
+            tool_alternates: prefs
+                .alternate_shortcuts
+                .iter()
+                .filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some())
+                .map(|(id, keys)| (id.clone(), keys.clone()))
+                .collect(),
             shared: (!crate::tool_shortcuts::shared_letters(app).is_empty())
                 .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
@@ -473,11 +487,13 @@ impl Framework {
             declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            windows: Default::default(),
             brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
             started: false,
+            preview_shown: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }
@@ -653,7 +669,8 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // An installed theme Preferences only previews is in the library but not loaded: `preview` has it too.
+        let Some(def) = self.suite.preview(id) else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };
@@ -928,6 +945,9 @@ impl PhotocraftApp {
         if self.framework.sync_theme(&mut self.session) {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
+        // Before the pass, so every window and the runtime's own root take a theme picked in Preferences, or the saved
+        // one after Cancel, in the same frame (#25942).
+        crate::prefs_ui::sync_appearance(self, ctx);
         let mut held = std::mem::take(&mut self.framework.held_states);
         command_states(self, &mut held);
         self.framework.held_states = held;

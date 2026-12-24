@@ -5,8 +5,8 @@ use super::rendering::{
 };
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
-    Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
-    affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
+    Affine, Arc, ColorMode, DocId, Document, EngineError, Layer, LayerContent, LayerId, Metadata, Result, SampleType, Session, SmartContentsId, SmartLink,
+    SmartObject, SmartSource, Value, affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
 };
 use photocraft_geom::warp::{Warp, WarpStyle};
 
@@ -304,7 +304,7 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Optio
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
         WarpStyle::Custom => match w.mesh.as_ref() {
-            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased)),
+            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased).with_corners(&w.corners)),
             None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
         WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
@@ -589,15 +589,69 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
     Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
 }
 
+/// The file name and new bytes of an embedded PNG whose edited contents `child` a PNG still holds (#27006); `None` for
+/// any other contents, which are stored in PhotoCraft's own format so that nothing in them is lost.
+fn png_contents(parent: &Document, contents_id: SmartContentsId, child: &Document) -> Option<(String, Vec<u8>)> {
+    let first = *instances(parent, contents_id).first()?;
+    let (name, bytes) = match &smart(parent, first).ok()?.source {
+        SmartSource::Embedded { file_name, bytes } => (file_name.clone(), bytes.as_slice()),
+        // A file embedded in an opened PSD; one linked on disk has no such block.
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(&parent.metadata, path)?,
+    };
+    let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n") && name.to_ascii_lowercase().ends_with(".png");
+    if !is_png || !fits_png(child) {
+        return None;
+    }
+    // An export that had to change or drop something says so in its warnings.
+    // The file's `sTER` stereo pairing, which `fits_png` lets through, is written back as File › Save writes it.
+    let mut opts = photocraft_io::ExportOptions::default();
+    photocraft_io::apply_file_encoding(child, &mut opts.encode);
+    photocraft_io::export(child, "png", &opts).ok().filter(|r| r.warnings.is_empty()).map(|r| (name, r.bytes))
+}
+
+/// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas (clear beyond it), in RGB or Grayscale at 8 or 16 bits, and
+/// nothing else set in the layer or the document. Comparing with a bare layer and a bare document covers every other
+/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, and a stereo PNG's `sTER`
+/// mark, which the export writes again.
+fn fits_png(doc: &Document) -> bool {
+    let [layer] = &doc.layers[..] else { return false };
+    let LayerContent::Raster(pixels) = &layer.content else { return false };
+    let bare_layer = Layer { id: layer.id, locks: layer.locks, ..Layer::new(layer.name.clone(), layer.content.clone()) };
+    let bare = Document {
+        id: doc.id,
+        resolution_dpi: doc.resolution_dpi,
+        icc_profile: doc.icc_profile.clone(),
+        layers: doc.layers.clone(),
+        selection: doc.selection.clone(),
+        // The PNG's `sTER` pairing is written again on export; any other remembered encoding setting is not.
+        file_encoding: photocraft_doc::FileEncoding { png_stereo: doc.file_encoding.png_stereo, ..Default::default() },
+        metadata: Metadata { xmp: doc.metadata.xmp.clone(), exif: doc.metadata.exif.clone(), text: doc.metadata.text.clone(), ..Default::default() },
+        ..Document::new(doc.name.clone(), doc.size, doc.mode, doc.depth)
+    };
+    matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale)
+        && matches!(doc.depth, SampleType::U8 | SampleType::U16)
+        // Only a clear default leaves everything outside the canvas empty: with an opaque one `covered_bounds` is just
+        // where pixels differ from it, and the default's own area beyond the canvas would be lost.
+        && pixels.default_is_clear()
+        && doc.bounds().contains_rect(&pixels.covered_bounds())
+        && *layer == bare_layer
+        && *doc == bare
+}
+
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
-/// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+/// parent) and marks it saved, unless it has a file of its own, which this doesn't write. Returns
+/// `None` if `index` isn't an Edit Contents document, else the warnings for the instances it
+/// re-rendered (a PSD warp that could not be read, #10518).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
-    let bytes = Arc::new(encode_source(&child)?);
+    let png = s.docs.get(parent).and_then(|st| png_contents(&st.doc, link.contents_id, &child));
+    let (png_name, bytes) = match png {
+        Some((name, bytes)) => (Some(name), Arc::new(bytes)),
+        None => (None, Arc::new(encode_source(&child)?)),
+    };
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
@@ -623,7 +677,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                 SmartSource::Linked { .. } => child.name.as_str(),
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-            sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            let file_name = png_name.clone().unwrap_or_else(|| format!("{stem}.pcraft"));
+            sm.source = SmartSource::Embedded { file_name, bytes: bytes.clone() };
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
@@ -633,7 +688,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.active = prev;
     s.note_active_change();
     let warnings = r?;
-    if let Some(st) = s.docs.get_mut(index) {
+    // Contents saved as a file of their own stay changed: that file doesn't hold these edits (#27790).
+    if let Some(st) = s.docs.get_mut(index)
+        && st.path.is_none()
+    {
         st.saved_revision = st.revision;
     }
     Ok(Some(warnings))
@@ -684,6 +742,9 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     Ok(json!({"updated": updated, "warnings": warnings}))
 }
 
+#[cfg(test)]
+#[path = "edit_contents_keeps_format_tests.rs"]
+mod edit_contents_keeps_format_tests;
 #[cfg(test)]
 #[path = "edit_contents_topmost_tests.rs"]
 mod edit_contents_topmost_tests;

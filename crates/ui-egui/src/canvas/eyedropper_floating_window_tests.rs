@@ -77,6 +77,14 @@ struct Desktop {
 
 impl Desktop {
     fn new() -> Self {
+        Self::build(false)
+    }
+    /// Where the platform offers no OS windows: the floating windows are drawn on the fallback layer inside the
+    /// root viewport.
+    fn fallback() -> Self {
+        Self::build(true)
+    }
+    fn build(embed: bool) -> Self {
         let host = Rc::new(RefCell::new(Host::default()));
         let shared = host.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
@@ -86,7 +94,7 @@ impl Desktop {
             let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
             let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
             PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
-            cc.egui_ctx.set_embed_viewports(false);
+            cc.egui_ctx.set_embed_viewports(embed);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             app.background_jobs = false;
             app.run("file.new", json!({"name":"Source A","width":800,"height":600,"background":"white"})).unwrap();
@@ -143,7 +151,8 @@ impl Desktop {
         });
         let mut result = Self { h, host, a: ids.0, b: ids.1 };
         result.steps(6);
-        assert_eq!(result.host.borrow().windows.len(), 2, "two actual floating OS viewports");
+        let windows = result.host.borrow().windows.len();
+        assert_eq!(windows, if embed { 0 } else { 2 }, "OS viewports exist only when windows are not embedded");
         result
     }
     fn steps(&mut self, count: usize) {
@@ -178,6 +187,31 @@ impl Desktop {
         self.event(b, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers });
         self.event(b, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
         self.steps(2);
+    }
+    /// Feeds `event` to the main window, whose input the windows drawn inside it share.
+    fn inside_main(&mut self, event: Event) {
+        self.h.input_mut().events.push(event);
+        self.steps(1);
+    }
+    fn click_inside_main(&mut self, at: Pos2) {
+        self.inside_main(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            self.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        self.steps(2);
+    }
+    fn delete_inside_main(&mut self) {
+        for pressed in [true, false] {
+            self.inside_main(Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        }
+        self.steps(3);
+    }
+    /// Samples B in its window inside the main window, which leaves A active. Returns where.
+    fn sample_b_inside_main(&mut self) -> Pos2 {
+        let at = self.at(true, [150.0, 150.0]);
+        self.click_inside_main(at);
+        assert_eq!(self.h.state().session.active_index(), Some(0), "sampling B leaves A active");
+        at
     }
 }
 
@@ -396,6 +430,247 @@ fn a_key_from_b_keeps_its_document_when_focus_changes_before_the_drain() {
     assert_eq!(app.session.documents()[0].history.past_len(), before[0].1);
     assert_ne!(app.session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "B's queued edit still applies to B");
     assert_eq!(app.session.documents()[1].history.past_len(), before[1].1 + 1);
+}
+
+/// The documents and their History lengths, to tell which document an input edited.
+fn contents(desktop: &Desktop) -> Vec<(std::sync::Arc<photocraft_doc::Document>, usize)> {
+    desktop.h.state().session.documents().iter().map(|state| (state.doc.clone(), state.history.past_len())).collect()
+}
+/// Whether the document at `index` is as it was in `before`, its History included.
+fn untouched(desktop: &Desktop, before: &[(std::sync::Arc<photocraft_doc::Document>, usize)], index: usize) -> bool {
+    let state = &desktop.h.state().session.documents()[index];
+    std::sync::Arc::ptr_eq(&state.doc, &before[index].0) && state.history.past_len() == before[index].1
+}
+
+#[test]
+fn a_key_after_an_eyedropper_sample_promotes_a_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key after sampling B promotes B");
+    assert!(untouched(&desktop, &before, 0), "the key must not edit A");
+    assert_ne!(desktop.h.state().session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "the key edits B");
+}
+
+#[test]
+fn a_paste_after_an_eyedropper_sample_lands_in_the_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    desktop.h.state_mut().run("select.all", json!({})).unwrap();
+    desktop.h.state_mut().run("edit.copy", json!({})).unwrap();
+    desktop.sample_b_inside_main();
+    let before = contents(&desktop);
+    desktop.inside_main(Event::Paste(String::new()));
+    desktop.steps(3);
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the paste after sampling B promotes B");
+    assert!(untouched(&desktop, &before, 0), "the paste must not edit A");
+    assert!(desktop.h.state().session.documents()[1].doc.layers.len() > before[1].0.layers.len(), "the paste adds a layer to B");
+}
+
+#[test]
+fn a_press_outside_the_sampled_fallback_layer_window_keeps_the_next_key_in_the_active_document() {
+    // The options bar, above both windows, stands for a panel.
+    for (place, same_pass) in [("A", false), ("A", true), ("panel", false), ("panel", true)] {
+        let mut desktop = Desktop::fallback();
+        desktop.sample_b_inside_main();
+        let at = if place == "A" { desktop.at(false, [400.0, 300.0]) } else { pos2(1000.0, 45.0) };
+        let before = contents(&desktop);
+        desktop.inside_main(Event::PointerMoved(at));
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        if same_pass {
+            desktop.h.input_mut().events.push(press(true));
+            desktop.delete_inside_main();
+            desktop.inside_main(press(false));
+        } else {
+            desktop.inside_main(press(true));
+            desktop.inside_main(press(false));
+            desktop.delete_inside_main();
+        }
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().session.active_index(), Some(0), "a press on {place} ends the wait for B (same pass: {same_pass})");
+        assert!(untouched(&desktop, &before, 1), "the key after a press on {place} must not edit B (same pass: {same_pass})");
+        assert!(!untouched(&desktop, &before, 0), "the key after a press on {place} edits A (same pass: {same_pass})");
+    }
+}
+
+#[test]
+fn a_key_that_arrives_just_before_a_press_elsewhere_still_acts_on_the_sampled_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let at = desktop.at(false, [400.0, 300.0]);
+    let before = contents(&desktop);
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    assert!(untouched(&desktop, &before, 0), "the key came before the press on A");
+    assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
+fn a_press_on_the_sampled_fallback_layer_windows_title_bar_keeps_the_next_key_in_it() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let before = contents(&desktop);
+    let b = desktop.b;
+    let rect = desktop.h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == b).unwrap().1;
+    desktop.click_inside_main(rect.center_top() + vec2(0.0, 10.0));
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
+    assert!(untouched(&desktop, &before, 0));
+    assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
+fn a_middle_press_in_the_sampled_fallback_layer_window_keeps_the_next_key_in_it() {
+    let mut desktop = Desktop::fallback();
+    let at = desktop.sample_b_inside_main();
+    let before = contents(&desktop);
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(2);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
+    assert!(untouched(&desktop, &before, 0));
+    assert!(!untouched(&desktop, &before, 1), "the key edits B");
+}
+
+#[test]
+fn a_modifier_click_on_the_other_fallback_layer_window_in_the_keys_pass_leaves_the_key_with_the_sampled_one() {
+    // A is sampled while B is active; the key comes before B's Ctrl-click in the same input, whichever window draws first.
+    for a_drawn_first in [true, false] {
+        let mut desktop = Desktop::fallback();
+        desktop.h.state_mut().run("document.activate", json!({"document":1})).unwrap();
+        if !a_drawn_first {
+            desktop.h.state_mut().ui.document_windows.floating.swap(0, 1);
+        }
+        desktop.steps(3);
+        let sample = desktop.at(false, [150.0, 150.0]);
+        desktop.click_inside_main(sample);
+        assert_eq!(desktop.h.state().session.active_index(), Some(1), "sampling A leaves B active");
+        let on_b = desktop.at(true, [150.0, 150.0]);
+        let before = contents(&desktop);
+        desktop.inside_main(Event::PointerMoved(on_b));
+        desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        for pressed in [true, false] {
+            desktop.inside_main(Event::PointerButton { pos: on_b, button: PointerButton::Primary, pressed, modifiers: Modifiers::CTRL });
+        }
+        desktop.steps(4);
+        assert!(untouched(&desktop, &before, 1), "the key came before the click on B (A drawn first: {a_drawn_first})");
+        assert!(!untouched(&desktop, &before, 0), "the key edits the sampled A (A drawn first: {a_drawn_first})");
+    }
+}
+
+#[test]
+fn a_view_that_replaces_the_sampled_one_in_its_fallback_layer_window_does_not_inherit_the_next_key() {
+    // With the key in a later pass, and in the first pass after the change (a command run after the pass's settling
+    // closed the sampled view, so no settling came in between).
+    for settled_first in [true, false] {
+        let mut desktop = Desktop::fallback();
+        desktop.sample_b_inside_main();
+        // The sampled view went (its tab closed with no press or activation elsewhere) and another view of the window's
+        // document, which was not sampled, took its place.
+        let b = desktop.b;
+        let b_doc = desktop.h.state().session.documents()[1].doc.id;
+        let view = desktop.h.state().ui.views[1].clone();
+        let state = desktop.h.state_mut();
+        let second = state.ui.extra_views.mint(b_doc);
+        state.ui.extra_views.insert(second, view);
+        let (group, _) = state.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == b).unwrap();
+        group.documents = vec![second];
+        group.shown = Some(second);
+        if settled_first {
+            desktop.steps(3);
+        }
+        let before = contents(&desktop);
+        desktop.delete_inside_main();
+        assert_eq!(desktop.h.state().session.active_index(), Some(0), "the key does not make the window's new view active (settled first: {settled_first})");
+        assert!(untouched(&desktop, &before, 1), "the key must not edit B through the view that took the sampled one's place (settled first: {settled_first})");
+        assert!(!untouched(&desktop, &before, 0), "the key edits A (settled first: {settled_first})");
+    }
+}
+
+#[test]
+fn a_sample_elsewhere_in_the_keys_pass_leaves_the_key_with_the_window_sampled_before() {
+    // Three documents: A is active, B is sampled, then one input holds Delete and a sampling press on C, which draws
+    // before B.
+    let mut desktop = Desktop::fallback();
+    let state = desktop.h.state_mut();
+    state.run("file.new", json!({"name":"Source C","width":400,"height":300,"background":"#10c010"})).unwrap();
+    state.run("document.activate", json!({"document":0})).unwrap();
+    state.sync_views();
+    state.ui.views[2].center = [200.0, 150.0];
+    state.ui.views[2].zoom = 0.5;
+    state.ui.views[2].pending.clear();
+    let c_doc = state.session.documents()[2].doc.id;
+    let c = state.ui.document_windows.float(&crate::state::ViewKey::first(c_doc), Rect::from_min_size(pos2(760.0, 560.0), vec2(500.0, 300.0))).unwrap();
+    let floating = &mut state.ui.document_windows.floating;
+    let last = floating.len() - 1;
+    floating.swap(1, last);
+    desktop.steps(6);
+    desktop.sample_b_inside_main();
+    let host = CanvasHost { idx: 2, window: Some(c), view: 0 };
+    let view = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view;
+    let on_c = view.to_screen(Point::new(100.0, 100.0));
+    assert!(view.rect.contains(on_c));
+    let before = contents(&desktop);
+    desktop.inside_main(Event::PointerMoved(on_c));
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: on_c, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(4);
+    assert!(untouched(&desktop, &before, 0), "the key came before the press on C, after the sample in B");
+    assert!(untouched(&desktop, &before, 2), "the key must not edit C");
+    assert!(!untouched(&desktop, &before, 1), "the key edits the sampled B");
+}
+
+#[test]
+fn a_press_while_the_active_document_shows_full_screen_keeps_the_next_key_in_it() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    desktop.steps(3);
+    assert!(super::full_screen_shows_active(desktop.h.state()), "A shows alone, without the floating windows");
+    desktop.click_inside_main(pos2(700.0, 450.0));
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "view.screenMode.standard", json!({})).unwrap();
+    desktop.steps(6);
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "the press on A ended the wait for B");
+    assert!(untouched(&desktop, &before, 1), "the key must not edit B");
+    assert!(!untouched(&desktop, &before, 0), "the key edits A");
+}
+
+#[test]
+fn a_held_modifier_alone_does_not_promote_a_sampled_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    desktop.sample_b_inside_main();
+    desktop.inside_main(Event::ModifiersChanged(Modifiers::SHIFT));
+    desktop.steps(3);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "no key was pressed");
+}
+
+#[test]
+fn a_sample_in_the_window_a_key_just_promoted_leaves_no_mark_for_a_later_active_change() {
+    let mut desktop = Desktop::fallback();
+    let at = desktop.sample_b_inside_main();
+    // A key and a second sample land in one pass: the key promotes B, and the sample is then in the active window.
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key promoted B");
+    // Another way than a press makes A active: the next key must edit A, not promote the sampled B again.
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(2);
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "a key after a change to A must not promote B");
+    assert!(untouched(&desktop, &before, 1));
 }
 
 #[test]

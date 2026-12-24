@@ -1,5 +1,5 @@
-//! The Move tool on the canvas host: a drag moves the selected layers, or the selected pixels
-//! (they float until dropped), and a press on empty canvas with Auto-Select draws the layer
+//! The Move tool on the canvas host: a drag moves the selected layers, or from inside a selection the selected
+//! pixels (they float until dropped), and a press on empty canvas with Auto-Select draws the layer
 //! marquee. The same tool is the ⌘ stand-in of every family that refuses ⌘ (`StandInKey::Command`).
 //!
 //! The tool's state is [`MoveTool`], kept in `app.canvas_tools.mover`. [`MoveRun`] pairs it with the
@@ -11,6 +11,8 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::snap_ui;
+use crate::move_mods::DragOf;
+use crate::move_ui::inside_selection;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets, across_axis};
 use craft::behavior::kurbo::{self, Point};
@@ -20,7 +22,7 @@ use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, T
 use craft::ui::canvas_controls::Measure;
 use craft::ui::dialog::DialogId;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, Units};
 use photocraft_engine::float_cmds::Floating;
 use photocraft_engine::snap::{PointTypeGuides, point_type_guides};
 use serde_json::json;
@@ -50,8 +52,10 @@ struct Run {
     gesture: Option<MoveGesture>,
     /// The press, in document units.
     start: [f64; 2],
-    /// The moved layers' (or selected pixels') box at the press, in document units.
+    /// The moved layers' (or selected pixels') box at the press, in document units, as it snaps.
     box_rect: Option<[f64; 4]>,
+    /// The box the moved layers show at the press, a shape's stroke included: what the ⌥-drag's distances run between.
+    shown_rect: Option<[f64; 4]>,
     /// The baseline origin and fractional glyph edges for a single moving point-type layer.
     type_guides: Option<PointTypeGuides>,
     /// The whole-pixel offset so far, as a vector.
@@ -62,6 +66,9 @@ struct Run {
     moved: bool,
     /// The refusal message was shown.
     prompted: bool,
+    /// The refused drag would have moved whole layers (one from outside the selection, or a ⌘ stand-in), so the alert
+    /// ignores the locks of the selected pixels, as `move_lock::blocked` does.
+    whole_layers: bool,
     /// The float at the press of a pixels drag (an ⌥-drag drops it and floats a copy).
     floating_before: Option<Floating>,
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
@@ -82,11 +89,13 @@ impl Run {
             gesture: None,
             start,
             box_rect: None,
+            shown_rect: None,
             type_guides: None,
             delta: [0.0; 2],
             offset: (0, 0),
             moved: false,
             prompted: false,
+            whole_layers: false,
             floating_before: None,
             picked: false,
             lines: Vec::new(),
@@ -167,6 +176,12 @@ impl MoveTool {
         Some((r.box_rect?, r.delta))
     }
 
+    /// [`Self::dragged_box`] as the layers show, a shape's stroke included.
+    pub(crate) fn dragged_shown_box(&self) -> Option<([f64; 4], [f64; 2])> {
+        let (_, delta) = self.dragged_box()?;
+        Some((self.run.as_ref()?.shown_rect?, delta))
+    }
+
     /// The drag under way when it moves layers or selected pixels.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
         let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels))?;
@@ -214,16 +229,6 @@ fn note_move_pick(app: &mut PhotocraftApp, active_before: Option<photocraft_doc:
     }
 }
 
-fn covers(sel: &photocraft_raster::Surface, p: [f64; 2]) -> bool {
-    let mut v = [0.0f32];
-    sel.read_pixel(p[0].floor() as i32, p[1].floor() as i32, &mut v);
-    v[0] > 0.0
-}
-
-fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
-    app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|sel| covers(sel, p))
-}
-
 fn rect4(r: photocraft_geom::Rect) -> [f64; 4] {
     [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)]
 }
@@ -235,8 +240,19 @@ fn inside_document(app: &PhotocraftApp, [x, y]: [f64; 2]) -> bool {
     })
 }
 
+/// `p` is an empty spot of an artboard: the board is the topmost visible layer there, and Auto-Select picks nothing (it
+/// picks type anywhere inside its text's bounds).
+fn on_empty_board(app: &PhotocraftApp, [x, y]: [f64; 2]) -> bool {
+    use photocraft_engine::pick_cmds::{layers_at, move_auto_select_target};
+    let (x, y) = (x.floor() as i32, y.floor() as i32);
+    app.session.active().filter(|st| st.doc.has_artboards()).is_some_and(|st| {
+        layers_at(&st.doc, x, y).first().and_then(|id| st.doc.layer(*id)).is_some_and(|l| l.artboard().is_some())
+            && move_auto_select_target(&st.doc, x, y, false).is_none()
+    })
+}
+
 /// The box of what a drag moves, where it is at the press: the selected pixels' outline (the float's
-/// piece once cut), else the union of the frames of what moves: a group carries its layers and linked layers go
+/// piece once cut), else the union of the boxes what moves snaps by: a group carries its layers and linked layers go
 /// along.
 fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
     let st = app.session.active()?;
@@ -248,10 +264,13 @@ fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
         };
         return (!b.is_empty()).then(|| rect4(b));
     }
-    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
-        .into_iter()
-        .filter_map(|id| crate::snap_ui::tree_rect(&st.doc, id))
-        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    layers_box(st, crate::snap_ui::snapping_rect)
+}
+
+/// The union of what `rect` gives for each layer a drag moves.
+fn layers_box(st: &photocraft_engine::DocState, rect: fn(&photocraft_doc::Document, photocraft_doc::LayerId) -> Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let movers = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
+    photocraft_engine::snap::union(movers.into_iter().filter_map(|id| rect(&st.doc, id)))
 }
 
 fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
@@ -269,14 +288,23 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // (production's `command_moves_layer` check in tool_input.rs `tool_event_with_view`). With the tools on which ⌘ is
     // the Move tool, the press picks the layer under the pointer first and the lock check below refuses only a move.
     if standing_in && super::family(app.ui.tool) == super::Family::Selection && crate::move_lock::blocked(app, true) {
-        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+        let mut run = Run::plain(Kind::Refused, p);
+        run.whole_layers = true;
+        return (ToolAction::Claimed, Some(run));
     }
     let marquee = |app: &mut PhotocraftApp, add: bool, auto: bool, clear: bool| {
         // PLAN: assumed `move_box::begin(app, p, add, move_auto_select, clear_on_empty)` as today.
         crate::move_box::begin(app, p, add, auto, clear);
         (ToolAction::Claimed, Some(Run::plain(Kind::Marquee, p)))
     };
-    let pixels_now = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+    // A press inside the selection keeps the active layer and drags its selected pixels. One outside it is an ordinary
+    // press: it picks as without a selection, and its drag moves whole layers and takes the selection along (#27053).
+    // With no active layer (after Deselect Layers) a press inside the selection has none to keep: it picks like one outside,
+    // and the picked layer's selected pixels float.
+    let in_selection = inside_selection(app, p);
+    let inside = crate::move_ui::press_inside_selection(app, p);
+    let outside = !in_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    let mut pixels_now = inside && crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     let mut picked = false;
     // A press that doesn't drag the floating piece drops it first.
     if !pixels_now && app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
@@ -287,15 +315,15 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
         return (ToolAction::Done, None);
     }
-    // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when
-    // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour, and takes
+    // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not
+    // inside the selection. A stand-in keeps the ordinary point-pick behaviour, and takes
     // Auto-Select as it is set, as in Photoshop: the ⌘ that summons it doesn't turn it round too
     // (#9619). Only in the Move tool itself does ⌘ flip the option.
     let flip = mods.cmd && !standing_in;
     // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
     // through the lock route below, as with Auto-Select off (#24802).
     let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
-    if !pixels_now && !converts && app.ui.tool_options.move_auto_select != flip {
+    if !inside && !converts && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {
@@ -312,13 +340,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             let empty = if standing_in { crate::move_box::empty_or_board_at(app, p) } else { crate::move_box::empty_at(app, p) };
             if empty || auto {
                 if !empty {
-                    // Pressing locked selected pixels is a move-lock refusal; otherwise a
-                    // locked-only hit can start a marquee (#4058).
-
-                    if inside_selection(app, p) && crate::move_lock::blocked(app, standing_in) {
-                        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
-                    }
-                    // Shift preserves the base selection for its additive marquee.
+                    // A locked-only hit starts a marquee (#4058). Shift preserves the base selection for its additive marquee.
                     if !mods.shift {
                         let _ = app.run("select.deselectLayers", json!({}));
                     }
@@ -338,21 +360,30 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             let revealed = crate::layer_reveal::mark(app);
             // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
             let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
-            let _ = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
+            let pick = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
                 Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
                 None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
             };
+            let refused = pick.is_ok() && crate::layer_filter_ui::settle::refuse_hidden_pick(app);
             picked = app.session.active().and_then(|st| st.active_layer) != active_before;
             note_move_pick(app, active_before);
             crate::layer_reveal::file(app, revealed);
+            if refused {
+                return (ToolAction::Done, None);
+            }
             if locked_hit {
                 return marquee(app, mods.shift, false, false);
             }
         }
     }
+    // A press inside the selection that picked a layer floats the picked layer's selected pixels.
+    if picked && in_selection {
+        pixels_now = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+    }
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).
-    if crate::move_lock::blocked(app, standing_in) {
+    // Outside the selection the drag moves whole layers, so only their own locks count.
+    if crate::move_lock::blocked(app, standing_in || outside) {
         // Offer conversion only on the lock-refusal route, after Auto-Select could have started a marquee.
         if !standing_in
             && mods == Mods::NONE
@@ -365,24 +396,35 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             return (ToolAction::Claimed, Some(run));
         }
         let Some(guides) = crate::move_lock::released_drag(app, standing_in) else {
-            return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+            let mut run = Run::plain(Kind::Refused, p);
+            run.whole_layers = standing_in || outside;
+            return (ToolAction::Claimed, Some(run));
         };
         let mut run = Run::plain(Kind::LockedDrag, p);
+        run.whole_layers = standing_in || outside;
         if guides {
             run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
             run.box_rect = moving_box(app, false);
         }
         return (ToolAction::Claimed, Some(run));
     }
+    // ⌥ copies the layers, which Indexed Color, Bitmap and Multichannel documents refuse: the drag must not move the
+    // original instead (#27888).
+    let copy_refused = mods.alt
+        && !pixels_now
+        && app.session.active().is_some_and(|st| !st.selected_layers().is_empty())
+        && app.session.disabled_reason("layer.duplicate").is_some();
+    if copy_refused {
+        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+    }
     let gesture = MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight);
-    // With a selection: cut the selected pixels (⌥ copies them) and drag them as a floating piece,
-    // from anywhere.
-    if crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+    // Inside the selection: cut the selected pixels (⌥ copies them) and drag them as a floating piece.
+    if pixels_now {
         let before = app.session.active().and_then(photocraft_engine::float_cmds::floating).cloned();
         if !crate::move_ui::float_selected_for_drag(app, mods.alt) {
             return (ToolAction::Done, None);
         }
-        crate::move_mods::begin(app, mods.alt);
+        crate::move_mods::begin(app, mods.alt, DragOf::Pixels);
         let mut run = Run::plain(Kind::Pixels, p);
         run.gesture = Some(gesture);
         run.box_rect = moving_box(app, true);
@@ -391,16 +433,15 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         return (ToolAction::Claimed, Some(run));
     }
     // PLAN: assumed `move_mods::begin(app, alt)` (tools-w65) latches ⌥ for the duplicate.
-    crate::move_mods::begin(app, mods.alt);
+    crate::move_mods::begin(app, mods.alt, if outside { DragOf::LayersAndSelection } else { DragOf::Layers });
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
+    run.shown_rect = app.session.active().and_then(|st| layers_box(st, crate::snap_ui::tree_rect));
     run.type_guides = moving_type_guides(app);
     run.picked = picked;
     run.unsnapped = app.session.active().is_some_and(|st| {
-        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
-            .iter()
-            .any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
+        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| crate::move_lock::background_moves_freely(st, *id))
     });
     (ToolAction::Claimed, Some(run))
 }
@@ -427,7 +468,7 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 /// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
 /// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
 /// none either.
-fn equal_gaps(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
@@ -439,22 +480,42 @@ fn equal_gaps(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<Measur
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
     let label = |gap: &EqualGap| {
         let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
-        format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
+        crate::prefs::ruler_length(units, ur, gap.len(), dpi, extent)
     };
     targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
 }
 
 /// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached
-/// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules. With Snap on the drag's start box
-/// `start` is a target, as in the canvas snap the drag used; with Snap off the targets are [`exact_lines`]'.
+/// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules, with the [`start_lines`] the drag
+/// showed for its start box `start`.
 fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !(options.on || options.smart_guides) || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return Vec::new();
     }
-    let start = options.on.then_some(start);
-    snap_ui::move_snap_targets_from(app, idx, options, false, start).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
+    let mut lines = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+    lines.extend(start_lines(app, moved, start, mods));
+    lines
+}
+
+/// With View › Snap and Smart Guides on, the smart guides of `moved` (the box at the offset the drag commits) on the box
+/// `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
+/// layer against no other target (#27204). Where another target lines up at the same place, its line stands alone.
+fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
+    let Some(idx) = app.session.active_index() else { return Vec::new() };
+    let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    let suspended = craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false);
+    if !options.on || !options.layers || !options.smart_guides || suspended {
+        return Vec::new();
+    }
+    let Some(marks) = snap_ui::start_marks(app, start) else { return Vec::new() };
+    let mut lines = marks.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+    if !lines.is_empty() {
+        let others = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+        lines.retain(|line| !others.iter().any(|o| o.along == line.along && (o.position - line.position).abs() < EXACT));
+    }
+    lines
 }
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
@@ -592,10 +653,13 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none() && !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        if run.kind != Kind::Pixels {
+            cx.add_snapped(start_lines(app, moved, b, pointer.mods));
+        }
         // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
         // move's marks and keeps them while the drag rests.
         if run.kind == Kind::Layers {
-            cx.add_measures(equal_gaps(app, moved, pointer.mods));
+            cx.add_measures(equal_gaps(app, &cx.units(), moved, pointer.mods));
             // Outlined only while the other guides are: Snap on, and the suspend key not held.
             let options = snap_ui::options(app, app.session.active().map(|st| st.doc.id));
             let suspended = craft::ui::canvas::snap_suspended(pointer.mods, craft::keymap::Platform::current(), options.suspend, false);
@@ -608,7 +672,16 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
         let y_arrow = if dy < 0 { "↑" } else { "↓" };
-        cx.readout(vec![(Label::from(x_arrow), format!("{} px", dx.unsigned_abs())), (Label::from(y_arrow), format!("{} px", dy.unsigned_abs()))]);
+        let Some(st) = app.session.active() else { return };
+        let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
+        let prefs = &app.session.prefs().units_and_rulers;
+        let (unit, units) = (prefs.rulers, cx.units());
+        // In the ruler unit, percent of the canvas along each axis (#28921).
+        let distance = |px: i32, extent: u32| {
+            let value = unit.from_px(f64::from(px.unsigned_abs()), dpi, f64::from(extent), prefs.point_size.per_inch());
+            units.text(crate::prefs::unit_kind(unit), value, 0..=unit.decimals())
+        };
+        cx.readout(vec![(Label::from(x_arrow), distance(dx, size.width)), (Label::from(y_arrow), distance(dy, size.height))]);
     }
 }
 
@@ -663,7 +736,8 @@ impl CanvasTool for MoveRun<'_> {
             }
             Kind::Refused => {
                 if !std::mem::replace(&mut run.prompted, true) {
-                    self.scope.with_app(crate::move_lock::prompt);
+                    let whole = run.whole_layers;
+                    self.scope.with_app(|app| if whole { crate::move_lock::prompt_whole_layers(app) } else { crate::move_lock::prompt(app) });
                 }
             }
             Kind::LockedDrag if run.gesture.is_none() => run.moved = true,
@@ -706,7 +780,8 @@ impl CanvasTool for MoveRun<'_> {
             // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
             // alert closes.
             if run.moved {
-                let id = self.scope.with_app(crate::move_lock::prompt);
+                let whole = run.whole_layers;
+                let id = self.scope.with_app(|app| if whole { crate::move_lock::prompt_whole_layers(app) } else { crate::move_lock::prompt(app) });
                 cx.add_snapped(run.lines.iter().copied());
                 let canvas = self.scope.with_app(|app| canvas_of(app, self.host));
                 self.state.held = canvas.filter(|_| !run.lines.is_empty()).map(|canvas| (canvas, id, std::mem::take(&mut run.lines)));
@@ -727,6 +802,8 @@ impl CanvasTool for MoveRun<'_> {
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 follow(&mut run, app, pointer, cx, false, pre_pick_snap);
+                // Asked before the move is recorded, after `follow` made any ⌥ copy still to come.
+                let copy_on_top = crate::move_mods::copy_on_top(app);
                 let (dx, dy) = run.offset;
                 if run.kind == Kind::Layers {
                     if run.moved {
@@ -748,7 +825,7 @@ impl CanvasTool for MoveRun<'_> {
                     // began: the drag's preview is spent.
                     app.move_preview = None;
                 }
-                crate::move_mods::finish(app);
+                crate::move_mods::finish(app, copy_on_top);
             }
         });
     }
@@ -780,6 +857,17 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+        // The keys go to the ⌘ stand-in while it has the pointer, so ⌘-arrows nudge here, not in the preflight (#28294).
+        if let ToolKey::Nudge { direction, mods, .. } = key {
+            let time = self.scope.ctx().input(|i| i.time);
+            return self.state.run.is_none()
+                && self.scope.with_app(|app| {
+                    app.ui.tool != Tool::Move
+                        && mods.cmd
+                        && crate::hold_keys::cmd_nudges(app)
+                        && crate::move_mods::arrow_key(app, *direction, *mods, time, false)
+                });
+        }
         let enter = match key {
             ToolKey::Submit => true,
             ToolKey::Kept(chord) => *chord == DROP_KEYS[0],
@@ -830,7 +918,8 @@ impl CanvasTool for MoveRun<'_> {
     /// The arrow with the four-way cross below right of it, the hotspot on the arrow's tip (#16819), also inside the
     /// transform box; the plain arrow inside a selection, and ⌥'s copy arrow before a drag. A layer or pixels drag shows
     /// the small arrowhead, ⇧ and ⌥ alike: hollow for the layer that was already active or the selected pixels, solid
-    /// for a layer Auto-Select picked at the press (#18160). The layer marquee keeps the hover cursor.
+    /// for a layer Auto-Select picked at the press (#18160). The layer marquee keeps the hover cursor. With Auto-Select on,
+    /// the plain arrow over an empty spot of an artboard, where a press moves nothing (#25451).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let alt = cx.mods.alt;
         let at = cx.pointer.as_ref().zip(cx.space()).map(|(pointer, space)| space.view.to_doc(pointer.pos));
@@ -866,6 +955,17 @@ impl CanvasTool for MoveRun<'_> {
             {
                 return Cursor::Painted(PaintedCursor::arrow(false));
             }
+            // Measured with no modifier and without the transform controls. Inside a selection the arrow was returned
+            // above; outside it a press on an empty spot picks nothing and draws a marquee.
+            if cx.mods == Mods::NONE
+                && app.ui.tool == Tool::Move
+                && app.ui.tool_options.move_auto_select
+                && self.state.run.is_none()
+                && at.is_some_and(|at| on_empty_board(app, [at.x, at.y]))
+                && crate::canvas::transform_controls_frame(app).is_none()
+            {
+                return Cursor::System(CursorIcon::Default);
+            }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
         })
     }
@@ -888,6 +988,12 @@ impl CanvasTool for MoveRun<'_> {
 }
 
 #[cfg(test)]
+#[path = "move_artboard_label_tests.rs"]
+mod move_artboard_label_tests;
+#[cfg(test)]
+#[path = "move_auto_select_with_selection_tests.rs"]
+mod move_auto_select_with_selection_tests;
+#[cfg(test)]
 #[path = "move_board_outline_tests.rs"]
 mod move_board_outline_tests;
 #[cfg(test)]
@@ -902,6 +1008,9 @@ mod move_cursor_cross_tests;
 #[cfg(test)]
 #[path = "move_drag_cursor_tests.rs"]
 mod move_drag_cursor_tests;
+#[cfg(test)]
+#[path = "move_empty_selected_area_alert_tests.rs"]
+mod move_empty_selected_area_alert_tests;
 #[cfg(test)]
 #[path = "../move_locked_drag_guides_tests.rs"]
 mod move_locked_drag_guides_tests;

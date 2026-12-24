@@ -269,8 +269,11 @@ impl PhotocraftApp {
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
-            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            // Contents with a file of their own are still unsaved there (#27790): go on to save that too.
+            if !self.session.active().is_some_and(|st| st.path.is_some() && st.is_dirty()) {
+                let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+                return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            }
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -286,13 +289,16 @@ impl PhotocraftApp {
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
         let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
+        let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
-            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb")
-                || (matches!(e.as_str(), "tif" | "tiff") && photocraft_io::tiff_layers::keeps_layers(&st.doc))
+            e == photocraft_format::EXTENSION
+                || (matches!(e.as_str(), "psd" | "psb") && holds_psd)
+                || (matches!(e.as_str(), "tif" | "tiff") && holds_psd && photocraft_io::tiff_layers::keeps_layers(&st.doc))
                 || (e == "ora" && holds_ora)
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
@@ -306,6 +312,7 @@ impl PhotocraftApp {
                 let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
+                    _ if !holds_psd => "pcraft",
                     Some("kra" | "krz") => "ora",
                     _ => "psd",
                 };
@@ -564,21 +571,40 @@ impl PhotocraftApp {
             // Export As has its own settings, its TGA bits included (#7207).
             return crate::export_dialog::replay(self, params);
         }
-        let choices = FormatChoices::from_step(params, id)?;
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
-            let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
+            // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
+            if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
+                choices.tiff.get_or_insert_default().layers.get_or_insert(false);
+            }
+            // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
+            let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
             crate::type_tool::commit_before_reading(self);
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
+            if let Some(index) = self.session.active_index() {
+                self.session.own_mask_overlay(index);
+            }
+            let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
+            }
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
-                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, path, choices);
+                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
+                return crate::view_cmds::write_copy(self, &copy, &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, path, choices);
+            return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
@@ -807,12 +833,22 @@ impl PhotocraftApp {
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
                 if arm && app.session.active().is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let before = app.session.active().and_then(|st| st.path.clone());
+                        match kind {
+                            SaveKind::Automation => app.doc_watch.saved_by_automation(doc, path, before.as_deref()),
+                            SaveKind::User => app.doc_watch.saved_by_user(doc),
+                        }
+                    }
                     app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -844,9 +880,8 @@ impl PhotocraftApp {
             if hooks {
                 self.push_recent(path);
             }
-        } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
-            // A copy written over the document's own file is this app's change too.
-            self.remember_stamp(doc, path);
+        } else {
+            self.restamp_own_file(doc, path);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -870,8 +905,51 @@ impl PhotocraftApp {
         self.sync_views();
     }
 
+    /// A Save a Copy the user approved over `doc`'s own file records `overwrite`, which its replay asks for (#7437).
+    pub(crate) fn record_copy_overwrite(&self, doc: photocraft_doc::DocId, path: &str, step: &mut Value) {
+        let own = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.as_deref());
+        if own.is_some_and(|own| photocraft_engine::file_cmds::same_file(path, own))
+            && let Some(step) = step.as_object_mut()
+        {
+            step.insert("overwrite".into(), true.into());
+        }
+    }
+
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
+    pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
+        if let Some(own) = own {
+            self.remember_stamp(doc, &own);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.automation_document_saved(doc);
+        }
+    }
+
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        self.record_disk_stamp(doc, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A background save's file may have been written again since its worker wrote it.
+            let wrote = self.doc_watch.take_wrote();
+            if let Some(wrote) = wrote {
+                self.record_disk_version(doc, path, wrote);
+            }
+            self.doc_watch.known_as(doc, path, wrote);
+        }
+    }
+
+    /// [`Self::record_disk_stamp`] of `version`, which the document read or wrote, whatever the file is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_disk_version(&mut self, doc: photocraft_doc::DocId, path: &str, version: craft::platform::watch::FileStamp) {
+        if self.services.file_stamp.is_some() {
+            let stamp = crate::services::FileStamp { len: version.len(), modified: version.modified() };
+            self.disk_stamps.insert(doc, (path.to_string(), stamp));
+        }
+    }
+
+    /// The part of [`Self::remember_stamp`] that File › Save's "changed on disk" question reads.
+    pub(crate) fn record_disk_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
         match self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)) {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
@@ -907,6 +985,9 @@ impl PhotocraftApp {
             // Before the save renames the document: a Save As that keeps its own name records
             // only the folder (#5305).
             app.record_answered_save_as(record, &mut step);
+            if record == "file.saveACopy" {
+                app.record_copy_overwrite(doc, &path, &mut step);
+            }
             app.write_document(path, settings, copy)
         });
         if written.is_ok() {

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use craft::ui::patterns::preferences::SettingRule;
+use craft::ui::runtime::env::Word;
 use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -71,6 +72,7 @@ impl Serialize for GeneralPage {
 const GENERAL_KEY_ORDER: &[&str] = &[
     "colorPicker",
     "imageInterpolation",
+    "autoUpdateOpenDocuments",
     "autoShowHomeScreen",
     "skipTransformWhenPlacing",
     "useLegacyFreeTransform",
@@ -82,7 +84,8 @@ const GENERAL_KEY_ORDER: &[&str] = &[
 
 /// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
 /// Settings PhotoCraft lacks leave their slot out.
-const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
+const GENERAL_OPTIONS_LEFT: [(&str, &str); 4] = [
+    ("autoUpdateOpenDocuments", "Auto-Update Open File-based Documents"),
     ("autoShowHomeScreen", "Auto show the Home Screen"),
     ("skipTransformWhenPlacing", "Skip Transform when Placing"),
     ("useLegacyFreeTransform", "Use Legacy Free Transform"),
@@ -304,13 +307,13 @@ impl Default for NotificationsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
+/// nothing is saved for it.
+pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
 /// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
 /// draws itself carry theirs in `custom_rows.rs`.
 const PERFORMANCE_HELP: [(&str, &str); 6] = [
-    (
-        "cacheTileSize",
-        "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers. Applies at next launch.",
-    ),
+    ("cacheTileSize", "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers."),
     (
         "lowResolutionPreviews",
         "Live previews of large documents draw from a smaller copy while you adjust: faster, but blocky when zoomed in. Applies at once.",
@@ -350,6 +353,11 @@ pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 pub(super) mod raw_workflow_presets;
 
 impl PrefPages {
+    /// The Interface page's settings.
+    pub(super) fn interface(&self) -> &prefs::Interface {
+        &self.interface
+    }
+
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
@@ -448,7 +456,50 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     if path == "general.colorPicker" {
         labelled.sort_by_key(|(id, _)| *id != "system");
     }
+    if path == "general.imageInterpolation" {
+        for (id, label) in &mut labelled {
+            if let Some(hinted) = interpolation_label(id) {
+                *label = hinted.into();
+            }
+        }
+    }
     labelled
+}
+
+/// General › Image Interpolation's entries with the reference application's hints (#25919). Kept apart from
+/// [`choice_label`], whose ids other settings share (RAW Defaults has a `bilinear` too).
+fn interpolation_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "nearestNeighbor" => "Nearest Neighbor (preserve hard edges)",
+        "bilinear" => "Bilinear",
+        "bicubic" => "Bicubic (best for smooth gradients)",
+        "bicubicSmoother" => "Bicubic Smoother (best for enlargement)",
+        "bicubicSharper" => "Bicubic Sharper (best for reduction)",
+        "bicubicAutomatic" => "Bicubic Automatic",
+        _ => return None,
+    })
+}
+
+/// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
+/// Color Picker, #21967), and read at launch.
+fn availability(rules: &mut BTreeMap<String, SettingRule>, path: &str) {
+    if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path) {
+        tweak(rules, path, |r| r.hidden());
+    }
+    if prefs::LINUX_ONLY.contains(&path) {
+        tweak(rules, path, |r| r.linux_only());
+    }
+    if !cfg!(target_os = "windows") && prefs::WINDOWS_ONLY.contains(&path) {
+        tweak(rules, path, |r| r.hidden());
+    }
+    if read_at_launch(path) {
+        tweak(rules, path, |r| r.restart());
+    }
+}
+
+/// The search label of the General page's reset buttons: the web build has no Reset Preferences On Quit.
+fn reset_row_label() -> &'static str {
+    if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
 }
 
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
@@ -484,15 +535,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             } else if default.is_string() && prefs::is_color(&path) {
                 tweak(&mut rules, &path, |r| r.color());
             }
-            if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path.as_str()) {
-                tweak(&mut rules, &path, |r| r.hidden());
-            }
-            if prefs::LINUX_ONLY.contains(&path.as_str()) {
-                tweak(&mut rules, &path, |r| r.linux_only());
-            }
-            if read_at_launch(&path) {
-                tweak(&mut rules, &path, |r| r.restart());
-            }
+            availability(&mut rules, &path);
         }
     }
 
@@ -561,6 +604,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.multithreadedCompositing", |r| {
+        r.label("Multithreaded compositing")
+            .help("Combines the layers on several processor cores at once, which is usually faster. Switch it off if images look wrong. Applies at once.")
+    });
+    // The web build composites on one thread anyway.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
+    }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
         r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
@@ -586,6 +637,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     plugins_page(&mut rules);
+    workspace_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -593,16 +645,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // Transparency & Gamut › Grid Colors and its two swatches follow the effective pair (#25986, #25994).
-    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_LIGHT, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_DARK, |r| r.custom());
+    transparency_gamut_page(&mut rules);
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     // History States and Cache Levels alert on a value typed past their range (#25960).
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
@@ -681,9 +729,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
-    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label(reset_row_label()).custom_rows());
     performance_help(&mut rules);
     general_page(&mut rules);
+    tweak(&mut rules, OPTIMIZE_CACHE, |r| r.label("Optimize Cache Levels and Tile Size for:").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control.
@@ -714,6 +763,13 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     for (key, label) in GENERAL_OPTIONS_RIGHT {
         tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP).second_column());
     }
+    tweak(rules, "general.autoUpdateOpenDocuments", |r| {
+        r.help("An open document whose file another program changed is read again by itself. One with unsaved changes asks first.")
+    });
+    // The web build has no files to watch (#25927).
+    if cfg!(target_arch = "wasm32") {
+        tweak(rules, "general.autoUpdateOpenDocuments", |r| r.hidden());
+    }
     tweak(rules, RESET_WARNING_DIALOGS_ROW, |r| r.untitled_group("below options"));
     tweak(rules, "general.automaticallyCheckUpdates", |r| r.untitled_group("below options"));
     for (shown, stored, label) in TOOLS_ZOOM_ROWS {
@@ -731,6 +787,37 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
+}
+
+/// Preferences › Workspace (#26014): the panel and tab settings in Options, the narrow options bar in More Options, as in
+/// the reference application, and PhotoCraft's own Remember workspace changes untitled below both. Groups show in the
+/// order of their first row, so `prefs::Workspace` lists its fields in this order. Each renamed row keeps its old label
+/// as a search word: Search matches one run of text, and "Auto collapse icon panels" is not inside the new label.
+fn workspace_page(rules: &mut BTreeMap<String, SettingRule>) {
+    for (key, old_label, group) in [
+        ("autoCollapseIconPanels", "Auto collapse icon panels", "Options"),
+        ("autoShowHiddenPanels", "Auto show hidden panels", "Options"),
+        ("openDocumentsAsTabs", "Open documents as tabs", "Options"),
+        ("enableFloatingDocumentWindowDocking", "Enable floating document window docking", "Options"),
+        ("largeTabs", "Large tabs", "Options"),
+        ("enableNarrowOptionsBar", "Enable narrow options bar", "More Options"),
+    ] {
+        tweak(rules, &format!("workspace.{key}"), |r| r.group(group).search_words([Word::plain(old_label)]));
+    }
+    tweak(rules, "workspace.rememberWorkspaceChanges", |r| r.untitled_group("below more options"));
+}
+
+/// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
+/// stored custom colours share the Grid Colors row with the live sample.
+fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
+    use super::custom_rows::{GAMUT_COLOR, GAMUT_OPACITY, GRID_COLORS, GRID_CUSTOM_DARK, GRID_CUSTOM_LIGHT};
+    tweak(rules, "transparencyAndGamut.gridSize", |r| r.label("Grid Size:").group("Transparency Settings"));
+    tweak(rules, GRID_COLORS, |r| r.label("Grid Colors:").group("Transparency Settings").custom());
+    for path in [GRID_CUSTOM_LIGHT, GRID_CUSTOM_DARK] {
+        tweak(rules, path, |r| r.hidden());
+    }
+    tweak(rules, GAMUT_COLOR, |r| r.label("Color:").group("Gamut Warning").custom());
+    tweak(rules, GAMUT_OPACITY, |r| r.label("Opacity:").group("Gamut Warning").custom());
 }
 
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
@@ -780,7 +867,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
-    row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list"));
+    row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list").custom());
     for key in [
         "recoverOnLaunch",
         "pdfDpi",
@@ -880,6 +967,22 @@ const TOOLS_HELP: [(&str, &str); 21] = [
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];
 
+/// English hover text of the General rows the window draws, which the search's results panel shows under their labels
+/// (#25898).
+const GENERAL_HELP: [(&str, &str); 11] = [
+    ("colorPicker", "Which color picker opens when you click a color: the system's or PhotoCraft's own."),
+    ("imageInterpolation", "How Image Size and transforms work out new pixels, unless you choose another way there."),
+    ("autoShowHomeScreen", "Shows the Home screen whenever no document is open."),
+    ("skipTransformWhenPlacing", "Places a file at once, without the transform box to size and turn it first."),
+    ("useLegacyFreeTransform", "Dragging a corner handle scales freely, and Shift keeps the proportions; off, it is the other way round."),
+    ("beepWhenDone", "Plays a sound when a long operation ends."),
+    ("exportClipboard", "Copied pixels can be pasted into other apps too."),
+    ("resizeImageDuringPlace", "Fits a placed image that is larger than the document to the document's size."),
+    ("alwaysCreateSmartObjectsWhenPlacing", "Placed files become Smart Objects; off, they become pixel layers."),
+    ("createNewLayerWhenBrushing", "Painting on a Smart Object or type layer goes into a new layer above it; off, PhotoCraft asks to rasterize it."),
+    ("automaticallyCheckUpdates", "Looks for a newer release once each time PhotoCraft starts."),
+];
+
 /// English hover text of the Workspace rows the window draws.
 const WORKSPACE_HELP: [(&str, &str); 6] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
@@ -893,7 +996,12 @@ const WORKSPACE_HELP: [(&str, &str); 6] = [
 /// A rule's help is the control's translated hover text and accessible description. Rows the app
 /// draws itself (such as Pressure Curve) put their tips on their own controls.
 fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
-    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
+    for (section, rows) in [
+        ("general", GENERAL_HELP.as_slice()),
+        ("tools", TOOLS_HELP.as_slice()),
+        ("workspace", WORKSPACE_HELP.as_slice()),
+        ("interface", INTERFACE_HELP.as_slice()),
+    ] {
         for (key, text) in rows {
             tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
         }
@@ -983,6 +1091,13 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        // Workspace, as the reference application labels its checkboxes (#26014).
+        "autoCollapseIconPanels" => "Auto-Collapse Iconic Panels",
+        "autoShowHiddenPanels" => "Auto-Show Hidden Panels",
+        "openDocumentsAsTabs" => "Open Documents as Tabs",
+        "enableFloatingDocumentWindowDocking" => "Enable Floating Document Window Docking",
+        "largeTabs" => "Large Tabs",
+        "enableNarrowOptionsBar" => "Enable Narrow Options Bar",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
@@ -1075,6 +1190,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "srgb" => "sRGB IEC61966-2.1".into(),
         "glossy" => "Glossy Paper".into(),
         "matte" => "Matte Paper".into(),
+        // Performance › Cache Tile Size, as the reference application lists it (#25958).
+        "128K" | "132K" | "1024K" | "1028K" => v.into(),
         v => spelled(v),
     }
 }
@@ -1108,6 +1225,8 @@ pub(super) fn read_at_launch(path: &str) -> bool {
         "interface.systemTitleBar" => cfg!(all(not(target_arch = "wasm32"), not(target_os = "macos"))),
         // The WinTab context is opened once, when the window starts.
         "tools.tabletInput" => cfg!(target_os = "windows"),
+        // The GPU canvas sizes its tiles once, when it starts.
+        "performance.cacheTileSize" => true,
         _ => false,
     }
 }
@@ -1133,6 +1252,9 @@ mod general_page_tests;
 #[cfg(test)]
 #[path = "../color_picker_choice_tests.rs"]
 mod color_picker_choice_tests;
+#[cfg(test)]
+#[path = "../image_interpolation_labels_tests.rs"]
+mod image_interpolation_labels_tests;
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
@@ -1163,6 +1285,10 @@ mod gamut_opacity_field_tests;
 #[cfg(test)]
 #[path = "transparency_grid_colors_menu_tests.rs"]
 mod transparency_grid_colors_menu_tests;
+
+#[cfg(test)]
+#[path = "performance_cache_presets_tests.rs"]
+mod performance_cache_presets_tests;
 
 #[cfg(test)]
 #[path = "interface_tooltips_tests.rs"]

@@ -880,6 +880,70 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
 }
 
+/// #28159: the Source Layer menu lists the layers of the document `source` names now, not of those open at first.
+/// Both the helper the row reads and the entries the dialog draws are checked.
+#[test]
+fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use photocraft_doc::{Color, ColorMode, SampleType, Size};
+
+    let make = |name: &str| {
+        let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.layers[0].name = format!("{name} layer");
+        doc
+    };
+    let listed = |app: &PhotocraftApp, id| rows::source_layers(&fields_of(app, id)).map(|layers| layers.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
+    // The menu of the Source Layer row as drawn: whether it is enabled, and the entries it opens with.
+    let drawn = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        h.run_steps(3);
+        let combo = h
+            .query_all_by_role(Role::ComboBox)
+            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Source Layer"))
+            .expect("Source Layer menu");
+        let enabled = !combo.accesskit_node().is_disabled();
+        combo.click();
+        h.run_steps(2);
+        let entries = h.query_all_by_role(Role::ListBoxOption).map(|node| node.accesskit_node().label().unwrap_or_default()).collect::<Vec<_>>();
+        if !entries.is_empty() {
+            // Close the menu again with the entry that is already chosen.
+            h.query_all_by_role(Role::ListBoxOption).next().expect("an entry").click();
+            h.run_steps(2);
+        }
+        (enabled, entries)
+    };
+    let mut session = photocraft_engine::Session::new();
+    for name in ["earlier", "reference", "target"] {
+        session.add_document(make(name), None);
+    }
+    let mut h = harness(PhotocraftApp::new(session, Default::default()), egui::vec2(900.0, 1000.0));
+    let id = open(h.state_mut(), MATCH_COLOR).unwrap();
+    set(h.state_mut(), id, "source", json!("1"));
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), id).text("source"), Some("0"), "the same document at its new index");
+    assert_eq!(listed(h.state(), id), Some(vec!["reference layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "reference layer".to_owned()]), "the menu draws the source's own layers");
+
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(listed(h.state(), id), None, "a closed source lists no layers");
+    assert!(try_set(h.state_mut(), id, "sourceLayer", json!(1)).is_err(), "its menu is disabled");
+    assert_eq!(drawn(&mut h), (false, vec![]), "the drawn menu is disabled and opens no layers");
+
+    for name in ["second", "third", "late"] {
+        h.state_mut().session.add_document(make(name), None);
+    }
+    h.run_steps(3);
+    // Index 3 did not exist when the dialog opened.
+    let layer = h.state().session.documents()[3].doc.layers[0].id;
+    h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("source", FieldValue::Text("3".into()));
+    assert_eq!(listed(h.state(), id), Some(vec!["late layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "late layer".to_owned()]), "the menu draws a document opened after the dialog");
+    set(h.state_mut(), id, "sourceLayer", json!(layer));
+    assert_eq!(field_json(h.state(), id, "sourceLayer"), json!(layer));
+}
+
 /// Send an actual control-protocol request and require its synchronous reply.
 fn match_color_control(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (request, _) = crate::control::ControlRequest::new(method, params);
@@ -1502,6 +1566,104 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+/// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
+#[test]
+fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize alone allows 3 (9 / 3 = its minimum), which 20 px cells do not divide.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 2);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1, true), 1);
+}
+
+/// #27718: an edit to a Smart Filter is planned with the settings it leaves, not with the ones it replaces.
+#[test]
+fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20, "seed": 3})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let edit = |params: Value| json!({"layer": layer.0, "index": 0, "params": params});
+    // 20 px cells would have capped the factor at 2; 18 px cells allow 3.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"cellSize": 18})), 4, true), 3);
+    // An edit of another setting merges into the stored size, which stays; a replacing edit has none.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"seed": 5})), 4, true), 4);
+    let mut replacing = edit(json!({"seed": 5}));
+    replacing["replace"] = json!(true);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4, true), 4);
+}
+
+/// #27718: a stored size out of 3 to 300 previews as the size OK runs.
+#[test]
+fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(1000.0), crystallize(302.0), crystallize(2.0), crystallize(f64::INFINITY)), (4, 4, 1, 4));
+    // 300 px cells divided by 150 would be 2 proxy px, which the filter runs as 3: 450 px cells.
+    let far = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 150, exact);
+    assert_eq!((far(300.0, true), far(1000.0, true), far(1000.0, false)), (100, 100, 100));
+    let scaled = |c: f64, k: u32| {
+        let mut p = json!({"cellSize": c});
+        scale_preview_params("filter.pixelate.crystallize", &mut p, k);
+        p["cellSize"].as_f64().unwrap()
+    };
+    assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
+}
+
+/// #27718: where a full-size preview freezes the page (the web build), a Crystallize size with no divisor above 1
+/// keeps the reduced factor; one with a divisor still previews exactly.
+#[test]
+fn an_inline_preview_never_falls_back_to_full_size_for_a_prime_crystallize_size() {
+    let crystallize = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4, exact);
+    assert_eq!((crystallize(293.0, true), crystallize(10.6, true)), (1, 1), "exact: no divisor above 1");
+    // 10.6 runs as 11, and its minimum caps the factor at 3 (11 / 3 stays above 3 px).
+    assert_eq!((crystallize(293.0, false), crystallize(10.6, false)), (4, 3));
+    assert_eq!((crystallize(18.0, false), crystallize(20.0, false), crystallize(2.0, false)), (3, 4, 1));
+    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 293.0}), 4), 1);
+
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 293})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize lowers the factor to 3, which 293 does not divide either.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, false), 3);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 1);
+}
+
+#[test]
+fn crystallize_picks_its_divisor_at_the_factor_the_view_allows() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.25;
+    let doc = &app.session.active().unwrap().doc;
+    let limit = crate::proxy::app_factor(&app, doc);
+    assert_eq!(limit, 6);
+    // The view allows 4. A cell of 18 px divides by 6, which the view does not allow, and by 3, which 4 would not
+    // preview: the preview picks 3, not 4 with 18 / 4 = 4.5 proxy px rounded to 5 = 20 px.
+    // The web build has no view cap: the document's own 6 divides 18.
+    let expected = if cfg!(target_arch = "wasm32") { 6 } else { 3 };
+    let params = json!({"cellSize": 18.0});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.pixelate.crystallize", &params), expected);
+}
+
 #[test]
 fn warp_text_style_choice_keeps_its_label_and_the_layers_preset() {
     use egui::accesskit::Role;
@@ -1611,7 +1773,9 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
 fn proxy_previews_never_clamp_pixel_sized_params() {
     let pointillize = |c: f64| preview_factor("filter.pixelate.pointillize", &json!({"cellSize": c}), 4);
     assert_eq!((pointillize(5.0), pointillize(7.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
-    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
+    // 10 px at k = 3 would be 3.33 proxy px, which the filter rounds to 3 = 9 px cells (#27718).
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(10.0), crystallize(40.0), crystallize(7.0)), (2, 4, 1));
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
     // Hostile params never panic and leave the factor alone; a full-size document stays at 1.
@@ -2091,7 +2255,7 @@ fn replace_color_eyedropper_samples_the_image() {
     assert!(crate::dialogs::canvas_input::armed(&app).is_some());
     assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
     assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 1.0, 0.0]));
-    // #4457: where it was picked, for Localized Color Clusters.
+    // #4457: where it was picked, kept in `points` (it plays no part in Localized Color Clusters, #26049).
     assert_eq!(field_json(&app, id, "points"), json!([[4.0, 4.0]]));
     // Off-image: the click is consumed, nothing changes and the eyedropper stays armed.
     assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
@@ -2202,33 +2366,36 @@ fn replace_color_result_swatch_sets_the_sliders() {
     assert_eq!(fields_of(h.state(), id).number("lightness"), Some(10.0));
 }
 
-/// #4457: Localized Color Clusters and its Range, as in Photoshop's dialog; the sampled point
-/// and both settings reach the command.
+/// #4457, #26049: Localized Color Clusters as in the reference application's dialog, which has no Range control; the
+/// sampled point and the setting reach the command, and the colour changes wherever it matches, far from the point too.
 #[test]
 fn replace_color_localized_color_clusters() {
-    // Left half red, right half red too: localized on the left point, the right half stays.
+    // All red: localized on the left point, the far right changes as the left does.
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
+    let spec = photocraft_engine::commands::find(REPLACE_COLOR).unwrap().params;
+    let rows = params(&mut app, REPLACE_COLOR, spec);
+    assert!(rows.iter().any(|row| row.key == "localized"), "the dialog has Localized Color Clusters");
+    assert!(rows.iter().all(|row| row.key != "range"), "the dialog has no Range control");
     let id = open(&mut app, REPLACE_COLOR).unwrap();
     passes(&mut app, 2);
     assert!(color_eyedropper_sample(&mut app, 2.0, 5.0, egui::Modifiers::NONE));
     set(&mut app, id, "localized", json!(true));
-    set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
     let fields = fields_of(&app, id);
     assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
     let params = command_params(REPLACE_COLOR, &fields);
     assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
     assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // OK applies the localized hue shift only near (2, 5).
+    // OK applies the hue shift near (2, 5) and far from it alike.
     let before = history(&app);
     assert!(ok(&mut app, id));
     assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
-    assert!(px(38)[0] > 0.9 && px(38)[1] < 0.1, "far away: still red {:?}", px(38));
+    assert!(px(38)[1] > 0.5, "far away: shifted to green too {:?}", px(38));
 }
 
 #[test]
@@ -2369,12 +2536,12 @@ fn preview_source_revisions_follow_only_referenced_documents() {
 }
 
 /// The Indexed Color matte menu and its colour picker reach the command: each fixed choice and a
-/// colour picked under Other… change the edge colour OK applies.
+/// colour picked under Custom… change the edge colour OK applies.
 #[test]
 fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     use egui::accesskit::Role;
 
-    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Other…", [0.0, 0.0, 1.0])]
+    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Custom…", [0.0, 0.0, 1.0])]
     {
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
@@ -2394,7 +2561,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
         harness.run_steps(2);
         harness.get_by_label(choice).click();
         harness.run_steps(3);
-        if choice == "Other…" {
+        if choice == "Custom…" {
             assert_eq!(top_dialog(harness.state()), id, "the matte colour is a row of the dialog, not a child picker");
             set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
             harness.run_steps(3);
@@ -2411,9 +2578,9 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     }
 }
 
-/// Other… shows the Matte Color row in the same dialog, None hides it again.
+/// Custom… shows the Matte Color row in the same dialog, None hides it again.
 #[test]
-fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
+fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     use egui::accesskit::Role;
 
     let mut session = photocraft_engine::Session::new();
@@ -2425,13 +2592,13 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "no colour row while the matte is None");
     harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("None")).expect("Matte dropdown").click();
     harness.run_steps(2);
-    harness.get_by_label("Other…").click();
+    harness.get_by_label("Custom…").click();
     harness.run_steps(3);
-    assert_eq!(top_dialog(harness.state()), id, "Other… opens no child dialog");
+    assert_eq!(top_dialog(harness.state()), id, "Custom… opens no child dialog");
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("custom"));
     set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
 
-    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Other…")).expect("Matte dropdown").click();
+    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Custom…")).expect("Matte dropdown").click();
     harness.run_steps(2);
     harness.get_by_label("None").click();
     harness.run_steps(3);

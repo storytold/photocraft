@@ -3,13 +3,14 @@
 //! The app keeps one [`BrushTip`] for the brush (`PhotocraftApp::brush_tip`), rebuilt by [`sync_tip`] only when
 //! a field the outline depends on changes, so the framework reuses its cursor image while the pointer moves.
 //! The Pencil and the Eraser in Pencil or Block mode have no held tip: their pixel cell follows the pointer, so
-//! [`cursor`] builds it per call.
+//! [`cursor`] builds it per call. The Pencil's pointer is a small cross; the canvas outlines the pixels a click fills
+//! under it, traced only when the brush changes ([`AliasedOutline`]).
 //!
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
 
-use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
+use craft::behavior::kurbo::{BezPath, Point, Rect, Vec2};
+use craft::behavior::{CanvasView, Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
@@ -31,6 +32,7 @@ pub(crate) struct TipKey {
     // and sampled registration even when its content key, dimensions and eligibility fields stay the same.
     bitmap_loaded: bool,
     angle: f32,
+    /// As drawn: a thin tip gets rounder as the brush shrinks.
     roundness: f32,
     hardness: f32,
     flip_x: bool,
@@ -40,12 +42,15 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only tips with an odd axis can change registration. Keep their eligibility in the
+/// Only tips with an odd axis can change registration, and only fractional reduced sizes the diameter. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
-    native: bool,
+    /// A size the renderer may round to whole pixels, so the diameter is rebuilt with it.
+    fractional_size: Option<f32>,
+    /// The renderer's own gate reads the roundness as set, which can differ while the drawn one stays the same.
+    full_roundness: bool,
     aliased: bool,
     dual: bool,
     active_shape_dynamics: bool,
@@ -58,14 +63,15 @@ impl TipKey {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
             angle: b.angle,
-            roundness: b.roundness,
+            roundness: photocraft_paint::outline::effective_roundness(b),
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
-                native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
+                fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
+                full_roundness: b.roundness >= 1.0,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
                 active_shape_dynamics: b.shape_dynamics.is_active(),
@@ -82,13 +88,13 @@ fn is_plain(b: &BrushSettings) -> bool {
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
 /// Eraser's square Block (`true`), which takes the block size. With the stylus eraser projecting a painting tool's
-/// tip, the Pencil-mode size is that tip's.
+/// tip, the Pencil-mode size is that tip's, unless it erases to history, which paints with the Eraser's own.
 pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
-    // A stylus eraser erases at the projected tip's size, so the cell takes it too.
-    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    // A stylus eraser erases at the projected tip's size, so the cell takes it too; not while it erases to history.
+    let brush = painted_brush(app, tool);
     (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((brush.size, false))
 }
 
@@ -104,11 +110,16 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     if aliased(app, app.ui.tool).is_some() {
         return;
     }
-    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    let brush = painted_brush(app, app.ui.tool);
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
-    if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
-        if let Some((_, tip)) = &mut app.brush_tip {
+    // A fractional reduced size is in the key, so the held diameter is already its own.
+    let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
+    // The round ring's radii are in pixels, so it is rebuilt with the size, also where it stands in for a bitmap
+    // without a traceable outline (#27511).
+    let fits = |tip: &BrushTip| fractional || !matches!(tip.outline, BrushTipOutline::Round { .. }) || tip.diameter == size;
+    if app.brush_tip.as_ref().is_some_and(|(held, tip)| *held == key && fits(tip)) {
+        if let Some((_, tip)) = app.brush_tip.as_mut().filter(|_| !fractional) {
             tip.diameter = size;
         }
     } else {
@@ -124,18 +135,122 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     if !matches!(app.ui.tool, Tool::Brush | Tool::Eraser) {
         return None;
     }
-    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
-    if crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false) != Some(app.ui.tool) {
+    if planned_tool(app) != Some(app.ui.tool) {
         return None;
     }
+    target_format(app)
+}
+
+/// The tool a press now would paint with: the History Brush for an Eraser that erases to history, which ⌥ reverses.
+fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
+    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
+    crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false)
+}
+
+/// The brush whose tip the stroke `tool` would paint now has: a stylus eraser's borrowed tip, except for an Eraser that
+/// erases to history, which paints with the session brush as the History Brush does.
+fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
+    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
+    let to_history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, alt, false) == Some(Tool::HistoryBrush);
+    let borrowed = if to_history { None } else { crate::stylus::Stylus::eraser_tip_brush(app) };
+    borrowed.unwrap_or(&app.session.tools.brush)
+}
+
+/// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
+fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     let st = app.session.active()?;
     let params = serde_json::json!({"target": crate::canvas::paint_target(app)});
     photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &params).ok().map(|surface| surface.format())
 }
 
+/// The pixels the aliased tip fills around a dab at the origin, with what they were traced for.
+#[derive(Clone)]
+pub(crate) struct AliasedOutline {
+    key: AliasedKey,
+    /// `None` for a tip that cannot be traced ([`photocraft_paint::outline::aliased_outline`]).
+    rings: Option<Vec<Vec<[i32; 2]>>>,
+}
+
+/// What the pixels of an aliased dab depend on.
+#[derive(Clone, PartialEq)]
+struct AliasedKey {
+    tip: TipShape,
+    /// See [`TipKey::bitmap_loaded`].
+    bitmap_loaded: bool,
+    size: f32,
+    angle: f32,
+    roundness: f32,
+    /// The hardness that picks the measured rim (`BrushSettings::pencil_rim_hardness`).
+    rim: f32,
+    flip: [bool; 2],
+    square: bool,
+    format: Option<photocraft_color::PixelFormat>,
+}
+
+/// How far under one device pixel a document pixel at exactly 100 % may come out: the view's zoom is per point, so at a
+/// fractional display scale it is rounded on the way there and back. No zoom a user can tell from 100 % is this close.
+const PIXEL_ROUNDING: f32 = 1e-5;
+
+/// The boundary of the pixels a click of the aliased tip at document point `at` fills, in document units, traced again
+/// only when the brush or the target's format changed. `None` while a document pixel is under a device pixel on screen,
+/// where the steps cannot be told from the smooth disc, and for a tip that cannot be traced.
+fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_per_point: f32) -> Option<BezPath> {
+    let shows_pixels = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].iter().all(|axis| view.map_vec(*axis).length() * pixels_per_point >= 1.0 - PIXEL_ROUNDING);
+    if !shows_pixels || !(at.x.is_finite() && at.y.is_finite()) {
+        return None;
+    }
+    let format = target_format(app);
+    let to_history = app.ui.tool == Tool::Eraser && planned_tool(app) == Some(Tool::HistoryBrush);
+    let brush = painted_brush(app, app.ui.tool);
+    let size = brush.size;
+    let key = AliasedKey {
+        tip: (*brush.tip).clone(),
+        bitmap_loaded: brush.tip.is_loaded(),
+        size,
+        angle: brush.angle,
+        roundness: brush.roundness,
+        // Erase to History has the hard rim whatever the tip's hardness, as its command paints.
+        rim: if to_history { 1.0 } else { brush.hardness },
+        flip: [brush.flip_x, brush.flip_y],
+        // A stylus eraser's borrowed tip (`Stylus::eraser_tip_params`) leaves the stroke this flag of the tool's own brush.
+        square: app.session.tools.brush.square,
+        format,
+    };
+    if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
+        let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), square: key.square, ..brush.clone() };
+        let rings = photocraft_paint::outline::aliased_outline(&brush, format);
+        app.aliased_outline = Some(AliasedOutline { key, rings });
+    }
+    let rings = app.aliased_outline.as_ref()?.rings.as_ref()?;
+    // The dab lands on the pixel grid, so its pixels move by whole ones.
+    let ((cx, cy), (ox, oy)) = (photocraft_paint::grid_center(at.x, at.y, size), photocraft_paint::grid_center(0.0, 0.0, size));
+    let (dx, dy) = (f64::from(cx - ox), f64::from(cy - oy));
+    // In an upright view every side lies on whole device pixels, so the line stays crisp at any zoom.
+    let snap = |p: Point| {
+        if !view.axis_aligned() {
+            return p;
+        }
+        let on_screen = view.to_screen(p).to_vec2() * pixels_per_point;
+        view.to_doc((on_screen.round() / pixels_per_point).to_pos2())
+    };
+    let mut path = BezPath::new();
+    for ring in rings {
+        for (i, [x, y]) in ring.iter().enumerate() {
+            let p = snap(Point::new(f64::from(*x) + dx, f64::from(*y) + dy));
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close_path();
+    }
+    Some(path)
+}
+
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
 fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> BrushTip {
-    let size = f64::from(brush.size);
+    let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
     if !is_plain(brush)
         && let (Some(mut normal), Some(mut full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
     {
@@ -151,19 +266,28 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
         }
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
-    // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
-    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail. Normal is not clamped: a tip
-    // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
+    // The reference application's rings for a round tip of radius r, fitted to its outer widths at 100 % zoom, which
+    // include about 3 px of stroke (#16831, #25362, #25431). Each ring has a soft and a hard end with the hardness mixing
+    // them; at a soft end the larger of two lines counts, the first for small tips and the second for large ones:
+    // - Normal, a little inside the nominal edge: soft 40 px -> 31, 100 -> 78, 2000 -> 1565; hard 40 px -> 41, 1000 -> 999,
+    //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
+    // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
+    //   may cut through the dab's faint outer tail.
+    // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
+    // (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    // The 3 px ring stroke made the small-brush fit too tight for big tips, so the Normal ring gets an extra share that
-    // grows with the log of the size: none up to 40 px, all of it at 2000 px (#25362). Only the two ends were checked
-    // against the reference; sizes and hardness values in between follow the interpolation, as #25362 asks (a fit
-    // through both ends).
+    let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
     let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
-    let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
-    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    if !is_plain(brush) {
+        // A shaped or angled tip with nothing to trace keeps the placeholder ring it had before #25431, which only
+        // measured plain round tips.
+        let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
+        let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+        return BrushTip::new(size, BrushTipOutline::round(normal, full));
+    }
+    let normal = mix((0.68 * radius).max(0.7825 * radius - 1.5), radius * (0.98 + 0.018 * large));
+    let full = mix((1.5 * radius).max(1.65 * radius - 2.0), radius).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 
@@ -409,9 +533,17 @@ pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
     }
 }
 
+/// The Pencil's pointer: only the small cross of a brush ring, on the hotspot. The pixels it fills move by whole pixels,
+/// so they cannot say where in a pixel the pointer is (#27044).
+fn pencil_cross(tone: RingTone) -> Cursor {
+    Cursor::Painted(PaintedCursor::outline(Vec::new()).marked(true, None).toned(tone))
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
-/// tip it is the system arrow. The ring takes the [`ring_tone`] of the backdrop, held while `painting`.
-pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
+/// tip it is the system arrow. `stroke` is the running stroke's modifiers, whose sign Quick Selection's ring keeps until the
+/// release; the ring takes the [`ring_tone`] of the backdrop, held during a stroke.
+pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Option<Mods>) -> Cursor {
+    let painting = stroke.is_some();
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
@@ -440,11 +572,19 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // The whole-pixel cell the dab fills at the pointer; without a pointer there is nothing to outline.
         let Some(pointer) = cx.pointer.as_ref() else { return arrow };
         let at = space.view.to_doc(pointer.pos);
-        // The Block's square is the one it erases around the pointer (#17667).
-        let square = if block { photocraft_engine::paint::block_square } else { photocraft_engine::paint::grid_square };
-        let [x0, y0, x1, y1] = square(at.x, at.y, size);
+        // The Block's square is the one it erases around the pointer (#17667). A square tip the brush itself carries fills
+        // such a block too, around the grid point the press snaps to (`snap_aliased_tip`).
+        let square_tip = !block && app.session.tools.brush.square;
+        let [x0, y0, x1, y1] = if block {
+            photocraft_engine::paint::block_square(at.x, at.y, size)
+        } else if square_tip {
+            let (x, y) = photocraft_engine::paint::grid_center(at.x, at.y, size);
+            photocraft_engine::paint::block_square(f64::from(x), f64::from(y), size)
+        } else {
+            photocraft_engine::paint::grid_square(at.x, at.y, size)
+        };
 
-        let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
+        let round = !block && !square_tip && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
         // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and
@@ -452,15 +592,24 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
         // A cell small enough for the framework's small tip draws it in the backdrop's tone, like the round ring.
         let tone = ring_tone(app, cx, painting);
-        let brush = BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).tone(tone);
+        // Show Crosshair in Brush Tip swaps the Block's square for the crosshair; the Pencil has its cross without it.
+        let brush = BrushCursor::new(&tip).centre(block && centre).painting(painting).icon(icon).tone(tone);
         let cursor = brush.cursor(cx, &options, &space.view);
         // The framework hides the pointer for a cell as wide as the crosshair and leaves the cell to the tool: the
         // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
         if cursor == Cursor::Painted(PaintedCursor::Hidden) {
+            use crate::tools::brush_feedback::{TipCellOutline, TipFootprint};
+            if !block && let Some(path) = pixel_footprint(app, at, &space.view, space.pixels_per_point) {
+                app.tip_cell = Some(TipFootprint::Pixels(path));
+                return pencil_cross(tone);
+            }
             let cell = Rect::new(x0, y0, x1, y1);
             let square_pixels = (space.view.aspect - 1.0).abs() <= f64::EPSILON;
             let boxed = space.view.axis_aligned() && (!round || square_pixels);
-            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, boxed });
+            app.tip_cell = Some(TipFootprint::Cell(TipCellOutline { cell, round, boxed }));
+            if !block {
+                return pencil_cross(tone);
+            }
         }
         return cursor;
     }
@@ -475,11 +624,11 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         &options,
         &space.view,
     );
-    // Quick Selection's "−" goes on its ring only: the icon and crosshair the other Painting Cursors settings, Caps
+    // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
-    let held = Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods };
+    let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
     match (cursor, crate::canvas::cursor_policy::quick_selection_badge(app, held)) {
-        (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(centre, Some(badge))),
+        (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(false, Some(badge))),
         (cursor, _) => cursor,
     }
 }
@@ -496,12 +645,20 @@ mod eraser_block_caps_lock_cursor_tests;
 mod sampled_cursor_hotspot_tests;
 
 #[cfg(test)]
+#[path = "brush_cursor_small_tip_limit_tests.rs"]
+mod brush_cursor_small_tip_limit_tests;
+
+#[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
 mod brush_tip_outline_tests;
 
 #[cfg(test)]
 #[path = "../canvas/pencil_tip_cell_tests.rs"]
 mod pencil_tip_cell_tests;
+
+#[cfg(test)]
+#[path = "../canvas/pencil_cursor_cross_tests.rs"]
+mod pencil_cursor_cross_tests;
 
 #[cfg(test)]
 #[path = "../canvas/no_cursor_while_painting_tests.rs"]
@@ -514,3 +671,7 @@ mod brush_cursor_soft_size_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_ring_large_tests.rs"]
 mod brush_cursor_soft_ring_large_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_ring_size_tests.rs"]
+mod brush_cursor_soft_ring_size_tests;

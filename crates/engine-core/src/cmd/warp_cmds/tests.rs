@@ -333,9 +333,9 @@ fn split_cuts_existing_sections_instead_of_replacing_the_grid() {
     let plain = Warp::custom(BezierMesh::identity(b, 1, 1), b);
     let cut = split_warp(&plain, Some([b[0] + 0.25 * 90.0, 30.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
-    assert_eq!(m.us.len(), 3, "the cut at 0.25 replaces the vertical thirds: {:?}", m.us);
+    assert_eq!(m.us.len(), 3, "only the cut at 0.25: {:?}", m.us);
     assert!((m.us[1] - 0.25).abs() < 1e-6, "{:?}", m.us);
-    assert_eq!(m.vs, vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    assert_eq!(m.vs, vec![0.0, 1.0]);
     let grid = BezierMesh::identity(b, 3, 3);
     let cut = split_warp(&Warp::custom(grid.clone(), b), Some([45.0, 10.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
@@ -401,16 +401,35 @@ fn smart_object_warp_is_lossless() {
 }
 
 #[test]
-fn crosswise_split_of_an_identity_custom_warp_is_four_by_four() {
+fn crosswise_split_of_an_identity_custom_warp_is_two_by_two() {
     let mut s = session(8);
     let r = s.execute("edit.transform.splitWarpCrosswise", json!({"style": "custom", "rect": [0.0, 0.0, 90.0, 60.0]})).unwrap();
     let out: Warp = serde_json::from_value(r["warp"].clone()).unwrap();
     let m = out.mesh.unwrap();
-    assert_eq!((m.us.len(), m.vs.len()), (5, 5), "thirds, then the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
-    for u in [0.0, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0] {
+    assert_eq!((m.us.len(), m.vs.len()), (3, 3), "only the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
+    for u in [0.0, 0.5, 1.0] {
         assert!(m.us.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.us);
         assert!(m.vs.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.vs);
     }
+}
+
+#[test]
+fn a_crosswise_split_adds_the_line_that_fits() {
+    let w = Warp::custom(BezierMesh::identity([200.0, 150.0, 600.0, 450.0], 1, 1), [200.0, 150.0, 600.0, 450.0]);
+    // At s = 0.005, inside the refused 1 % of the box edge, and past the bottom edge: one line of the two.
+    for (at, knots) in [([202.0, 300.0], (2, 3)), ([400.0, 451.0], (3, 2)), ([400.0, 300.0], (3, 3))] {
+        let m = split_warp(&w, Some(at), Split::Crosswise).unwrap().mesh.unwrap();
+        assert_eq!((m.us.len(), m.vs.len()), knots, "{at:?}");
+    }
+    // In the corner neither fits.
+    assert!(split_warp(&w, Some([202.0, 151.0]), Split::Crosswise).is_none());
+    // A crossing on a line the mesh has already makes the other line only.
+    let cut = split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).unwrap();
+    let again = split_warp(&cut, Some([400.0, 200.0]), Split::Crosswise).unwrap();
+    let m = again.mesh.unwrap();
+    assert_eq!((m.us.len(), m.vs.len()), (3, 4));
+    // Both lines already there: nothing to change.
+    assert!(split_warp(&cut, Some([400.0, 300.0]), Split::Crosswise).is_none());
 }
 
 #[test]
@@ -596,7 +615,7 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
+    let r = warp_layer(Some(Lift::of(&sel)), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
 }
 

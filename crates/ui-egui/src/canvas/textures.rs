@@ -75,8 +75,7 @@ pub(crate) fn canvas_picture(
 ) -> Option<CanvasPicture> {
     let (revision, last_damage, id, committed) = {
         let st = app.session.documents().get(idx)?;
-        let reach = |r: DRect| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) };
-        (st.revision, (st.damage_from(), st.last_damage.map(reach)), st.doc.id, st.doc.bounds())
+        (st.revision, committed_damage(st), st.doc.id, st.doc.bounds())
     };
     let (mut doc, mut preview_key) = display_doc_live(app, idx, live);
     // A filter dialog's live preview: the GPU canvas draws it from its own texture, but the CPU canvas (no usable
@@ -131,7 +130,7 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc, st.active_layer)) });
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
@@ -240,13 +239,18 @@ pub(crate) fn damage_since(
     }
     let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
     let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc())) })
+    let painted = app.session.documents().get(idx).and_then(|st| st.active_layer);
+    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc(), painted)) })
 }
 
-/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
-/// and what the filter layers read past them.
-fn stroke_reach(doc: &Document) -> i32 {
-    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
+/// How far beyond a brush stroke's dabs on layer `painted` the composite of `doc` can change: the
+/// [`effect_reach`] without the spatial adjustment layers the stroke does not pass through (a dab
+/// into a Light layer's mask, or above one, changes nothing it reads), and what the filter layers
+/// read past them.
+pub(super) fn stroke_reach(doc: &Document, painted: Option<photocraft_doc::LayerId>) -> i32 {
+    let spatial =
+        painted.and_then(|id| photocraft_compose::spatial_reach_above(&doc.layers, id)).unwrap_or_else(|| photocraft_compose::spatial_reach_in(&doc.layers));
+    effects_only_reach(&doc.layers).saturating_add(spatial).saturating_add(photocraft_compose::filter_layer::spread(doc))
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces
@@ -278,7 +282,20 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 /// How far beyond an edit's damage rect the composite can change: layer effects (shadows, glows,
 /// strokes, …) on the edited layer and on the groups around it reach that far, and so does a
 /// feathered layer mask: its blur carries a dab painted into the mask past the dab's rect (#11351).
+/// The spatial adjustment layers (Clarity and Dehaze) above it reach their summed reach further.
 pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
+    effects_only_reach(layers).saturating_add(photocraft_compose::spatial_reach_in(layers))
+}
+
+/// Document `st`'s damage span start and its last damage, grown by its layer effects' reach. The
+/// engine's damage already covers what the spatial adjustment layers above the edit carry it: grown
+/// by all of theirs, a dab into a Light layer's mask redrew the whole canvas.
+pub(super) fn committed_damage(st: &photocraft_engine::DocState) -> (u64, Option<DRect>) {
+    let grow = |r: DRect| if r.is_empty() { r } else { r.inflate(effects_only_reach(&st.doc.layers)) };
+    (st.damage_from(), st.last_damage.map(grow))
+}
+
+fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     layers
         .iter()
         .filter(|l| l.visible)
@@ -287,7 +304,7 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
             let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
                 .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
-                LayerContent::Group(g) => effect_reach(&g.children),
+                LayerContent::Group(g) => effects_only_reach(&g.children),
                 _ => 0,
             };
             own.saturating_add(inner)
@@ -302,11 +319,7 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
 /// `scale` is the view's physical pixels per document pixel, for a deferred redraw's first reduced picture.
 pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, visible: DRect, live: LiveProposal<'_>, scale: f32) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
-    let Some((revision, last_damage, id)) =
-        app.session.documents().get(idx).map(|st| {
-            (st.revision, (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })), st.doc.id)
-        })
-    else {
+    let Some((revision, last_damage, id)) = app.session.documents().get(idx).map(|st| (st.revision, committed_damage(st), st.doc.id)) else {
         return false;
     };
     let (doc, raw_key) = display_doc_live(app, idx, live);

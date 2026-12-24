@@ -1,9 +1,8 @@
 //! #18173: with snapping on, a Single Row / Single Column Marquee click acts on the line under the
 //! pointer. The selection's edges are no snap target for these tools, so a click on the last
-//! selected line no longer lands on the line beside it; the other marquees still snap to them.
+//! selected line no longer lands on the line beside it (more on the box marquees: `marquee_selection_snap_tests`).
 
 use egui::Modifiers;
-use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -95,21 +94,21 @@ fn clicks_beside_a_selected_line_select_the_line_under_the_pointer() {
     }
 }
 
+/// #28094: nor do the box marquees snap to it, at the press either.
 #[test]
-fn the_rectangular_marquee_still_snaps_to_the_selection_edge() {
+fn the_rectangular_marquee_starts_beside_the_selection_edge() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": W, "height": H})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
     app.ui.extras.snap = true;
     app.ui.tool = Tool::RectMarquee;
     let m = Modifiers::NONE;
-    tool_event(&mut app, ToolEvent::Down { x: 201.5, y: 150.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Down { x: 203.0, y: 150.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 240.0, y: 170.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 280.0, y: 190.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 280.0, y: 190.0 }, m);
     let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
-    assert_eq!(got.x0, 200, "the press snapped onto the old selection's right edge: {got:?}");
-    assert!(got.x1 > got.x0 && got != Rect::new(100, 100, 200, 200), "a new rectangle: {got:?}");
+    assert!((202..=204).contains(&got.x0), "the box starts where pressed, not on the old selection's edge at 200: {got:?}");
 }
 
 /// With Command held the line marquees hand the press to the Move stand-in. With two layers selected it moves them
@@ -149,21 +148,23 @@ fn command_pressed_during_a_line_drag_keeps_the_selection_out() {
     }
 }
 
-/// A Command drag pressed outside the selection goes to the Move stand-in, which drags the selected pixels. Its own
-/// selection stays out of the targets after Command is let go before the release: the stand-in's press, not the live
-/// modifiers, decides what the drag moves.
+/// A Command drag pressed outside the selection goes to the Move stand-in, which drags the layer and takes the selection
+/// along (#27053). That selection stays out of the targets after Command is let go before the release: the stand-in's
+/// press, not the live modifiers, decides what the drag moves. (Inside it, the marquee drags the pixels itself.)
 #[test]
-fn a_command_pixel_drag_keeps_its_selection_out_after_command_is_released() {
+fn a_command_drag_keeps_the_selection_it_takes_along_out_after_command_is_released() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
     for tool in TOOLS {
         let mut app = app(tool);
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("edit.fill", json!({"contents": "color", "color": "#b01020"})).unwrap();
+        // The press lands on the locked Background: it drags the active layer only without a pick.
+        app.ui.tool_options.move_auto_select = false;
         let [x, y] = point(tool, 300.5);
         let [to_x, to_y] = if tool == Tool::SingleRowMarquee { [x, y + 20.0] } else { [x + 20.0, y] };
         tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, command);
         tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, command);
-        assert_eq!(app.canvas_tools.mover.drag_moves_selection(), Some(true), "{tool:?}: the stand-in drags the selected pixels");
+        assert!(app.canvas_tools.mover.has_active_press() && app.move_mods.takes_selection(), "{tool:?}: the stand-in drags the layer and the selection");
         assert!(!super::options(&app, None).selection, "{tool:?}: with Command held the drag leaves its selection out");
         tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
         assert!(!super::options(&app, None).selection, "{tool:?}: Command let go, the drag still leaves its selection out");
