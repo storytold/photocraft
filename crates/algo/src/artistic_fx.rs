@@ -1226,9 +1226,11 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     let scale = (1.0 + shading).max(0.0);
     let lit_col = map(col, |ch| ch * scale + lift);
     // A bright rim can push a channel over 1: scale all channels down together instead of
-    // clipping them one by one, which would shift the hue.
+    // clipping them one by one, which would shift the hue. A color already over 1 (32-bit float)
+    // is only scaled back to its own brightest channel, not down to 1.
+    let limit = peak.max(1.0);
     let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
-    if top > 1.0 { map(lit_col, |ch| ch / top) } else { lit_col }
+    if top > limit { map(lit_col, |ch| ch * limit / top) } else { lit_col }
 }
 
 /// Stylize and Texture filters.

@@ -80,3 +80,15 @@ fn bright_rims_keep_the_hue_of_three_distinct_channels() {
         }
     }
 }
+
+#[test]
+fn colors_over_one_are_not_pulled_down_to_one() {
+    // A 32-bit float color with red over 1: away from the rims it must not be scaled by red's peak.
+    let out = patchwork([2.0, 1.0, 0.5], 8.0);
+    for line in (9..SIDE as usize).step_by(9) {
+        for x in 0..SIDE as usize {
+            let face = (line + 5) * SIDE as usize + x;
+            assert!(out[face * 4 + 1] > 0.75 && out[face * 4 + 2] > 0.375, "face darkened at {x},{line}");
+        }
+    }
+}
