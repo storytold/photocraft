@@ -19,7 +19,8 @@ fn document(layers: &[(&str, [i32; 4])], snap: bool) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [400.0, 400.0];
+    // The tests' window is 800 x 600: the presses, the topmost at y 120, land on the canvas, clear of its edges.
+    app.ui.views[0].center = [400.0, 300.0];
     app.ui.views[0].clear_pending();
     for (name, [x0, y0, x1, y1]) in layers {
         app.run("layer.new.layer", json!({"name": name})).unwrap();
@@ -146,7 +147,7 @@ fn a_group_is_pulled_to_where_its_layers_started() {
 
 #[test]
 fn a_group_of_one_layer_goes_back_from_seven_pixels_but_not_from_eight() {
-    let b = ("B", [600, 420, 750, 540]);
+    let b = ("B", [300, 120, 450, 240]);
     for (dx, lands) in [(2, 0), (5, 0), (7, 0), (8, 8)] {
         let mut app = document(&[b], true);
         group(&mut app, &["B"], "G");

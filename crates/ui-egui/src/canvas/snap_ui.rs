@@ -244,13 +244,14 @@ fn add_start_box(targets: &mut SnapTargets, [x0, y0, x1, y1]: [f64; 4], except: 
 /// stays out of the targets that pull. Groups and several layers line up with the start boxes of their layers instead,
 /// not with `rect`, their union (#28346); with View › Snap on (`snap_on`) a group's are also targets that pull, which
 /// [`build`] adds. With Snap off a single layer's marks are those measured for #28343: at 100 %, for a layer without a
-/// mask or effects that is not the Background.
+/// mask or effects that is neither type nor the Background.
 pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
     let st = app.session.active()?;
     let mut marks = SnapTargets::new().reach_past_spans();
     match start_drag(app)? {
         StartDrag::Layer(only) => {
-            let plain = st.doc.layer(only).is_some_and(is_plain) && !st.doc.is_background(only);
+            let measured = |l: &Layer| is_plain(l) && !matches!(l.content, LayerContent::Text(_));
+            let plain = st.doc.layer(only).is_some_and(measured) && !st.doc.is_background(only);
             if !snap_on && !(plain && app.current_zoom() == 1.0) {
                 return None;
             }
