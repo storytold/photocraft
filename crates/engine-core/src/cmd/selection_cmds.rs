@@ -712,7 +712,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
         "expand" => sel::expand(&padded, pw, ph, r),
-        "contract" => sel::contract(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
