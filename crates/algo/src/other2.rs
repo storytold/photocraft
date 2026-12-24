@@ -1,4 +1,4 @@
-//! Filter › Other: Custom (5×5 convolution) and HSB/HSL.
+//! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernel of Filter › Blur › Blur.
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -34,81 +34,99 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
     res
 }
 
-/// Fixed 3×3 Blur kernel: `[0 1 0; 1 4 1; 0 1 0] / 8`, weighting colour by
-/// alpha when the surface has transparency.
-pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+/// The pixels the Blur kernel `[0 1 0; 1 4 1; 0 1 0] / 8` reads, with their weights in eighths.
+const BLUR_KERNEL: [(i32, i32, u8); 5] = [(0, 0, 4), (-1, 0, 1), (1, 0, 1), (0, -1, 1), (0, 1, 1)];
+
+/// Whether Blur weights the colour of a layer by its alpha, blurs it alone, or leaves the pixel.
+enum BlurColor {
+    Weighted,
+    Plain,
+    Skip,
+}
+
+impl BlurColor {
+    fn of(ctx: &Ctx, locked: bool, alpha: f32) -> Self {
+        match (ctx.alpha, locked) {
+            (false, _) => Self::Plain,
+            (true, false) => Self::Weighted,
+            (true, true) if alpha > 0.0 => Self::Plain,
+            (true, true) => Self::Skip,
+        }
+    }
+}
+
+/// Channel `c` of the neighbour at `dx, dy`. With transparency `locked`, an empty neighbour has no
+/// colour of its own and counts as the pixel itself.
+fn blur_sample(src: &Image, (x, y): (i32, i32), (dx, dy): (i32, i32), c: usize, locked: bool) -> f32 {
+    if locked && src.get(x + dx, y + dy, src.ch - 1) <= 0.0 { src.get(x, y, c) } else { src.get(x + dx, y + dy, c) }
+}
+
+/// Blur: the fixed [`BLUR_KERNEL`]. Colour is weighted by alpha, or with transparency `locked`
+/// blurred alone, keeping alpha.
+pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
+    let locked = locked && ctx.alpha;
+    // Weights that add up to 1, so a large 32-bit value cannot overflow the sum.
+    let k = BLUR_KERNEL.map(|(dx, dy, w)| (dx, dy, f32::from(w) / 8.0));
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        if ctx.alpha {
-            let a0 = src.get(x, y, cc);
-            let al = src.get(x - 1, y, cc);
-            let ar = src.get(x + 1, y, cc);
-            let au = src.get(x, y - 1, cc);
-            let ad = src.get(x, y + 1, cc);
-            let sum_a = 4.0 * a0 + al + ar + au + ad;
-            px[cc] = sum_a * 0.125;
-            if sum_a > 0.0 {
+        let sum = |c: usize| -> f32 { k.iter().map(|&(dx, dy, w)| w * blur_sample(src, (x, y), (dx, dy), c, locked)).sum() };
+        match BlurColor::of(ctx, locked, px[n - 1]) {
+            BlurColor::Skip => {}
+            BlurColor::Plain => {
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    let sum_c = 4.0 * src.get(x, y, c) * a0
-                        + src.get(x - 1, y, c) * al
-                        + src.get(x + 1, y, c) * ar
-                        + src.get(x, y - 1, c) * au
-                        + src.get(x, y + 1, c) * ad;
-                    *v = sum_c / sum_a;
-                }
-            } else {
-                for v in px.iter_mut().take(cc) {
-                    *v = 0.0;
+                    *v = sum(c);
                 }
             }
-        } else {
-            for (c, v) in px.iter_mut().enumerate().take(n) {
-                let sum = 4.0 * src.get(x, y, c) + src.get(x - 1, y, c) + src.get(x + 1, y, c) + src.get(x, y - 1, c) + src.get(x, y + 1, c);
-                *v = sum * 0.125;
+            BlurColor::Weighted => {
+                let alpha = sum(cc);
+                for (c, v) in px.iter_mut().enumerate().take(cc) {
+                    let weighted: f32 = k.iter().map(|&(dx, dy, w)| w * src.get(x + dx, y + dy, cc) * src.get(x + dx, y + dy, c)).sum();
+                    *v = if alpha > 0.0 { weighted / alpha } else { 0.0 };
+                }
+                px[cc] = alpha;
             }
         }
     }
     res
 }
 
-/// 8-bit exact Blur kernel matching `(sum + 4) / 8` half-up rounding and
-/// 8-bit alpha-weighted colour convolution.
-pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+/// [`blur_kernel`] in 8-bit whole numbers, rounded as the reference application does: every sum is
+/// `(sum + 4) / 8`, and colour is multiplied by alpha, and divided by it again, in 8-bit steps.
+/// CMYK rounds on `255 - ink`; Lab's a and b are weighted by their distance from neutral (128).
+pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
+    let locked = locked && ctx.alpha;
+    let sub = crate::fxutil::subtractive(ctx);
+    let q8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+    let light = |v: i32| if sub { 255 - v } else { v };
+    let neutral = |c: usize| if ctx.mode == ColorMode::Lab && (1..3).contains(&c) { 128 } else { 0 };
+    let eighths = |f: &dyn Fn(i32, i32) -> i32| (BLUR_KERNEL.iter().map(|&(dx, dy, w)| i32::from(w) * f(dx, dy)).sum::<i32>() + 4).div_euclid(8);
     let mut res = src.crop(out);
-    let q8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        if ctx.alpha {
-            let a0 = q8(src.get(x, y, cc));
-            let al = q8(src.get(x - 1, y, cc));
-            let ar = q8(src.get(x + 1, y, cc));
-            let au = q8(src.get(x, y - 1, cc));
-            let ad = q8(src.get(x, y + 1, cc));
-            let a_out = (4 * a0 + al + ar + au + ad + 4) / 8;
-            px[cc] = a_out as f32 / 255.0;
-            for (c, v) in px.iter_mut().enumerate().take(cc) {
-                let c_out = if let Some(div) = std::num::NonZeroU32::new(a_out) {
-                    let p0 = (q8(src.get(x, y, c)) * a0 + 127) / 255;
-                    let pl = (q8(src.get(x - 1, y, c)) * al + 127) / 255;
-                    let pr = (q8(src.get(x + 1, y, c)) * ar + 127) / 255;
-                    let pu = (q8(src.get(x, y - 1, c)) * au + 127) / 255;
-                    let pd = (q8(src.get(x, y + 1, c)) * ad + 127) / 255;
-                    let p_out = (4 * p0 + pl + pr + pu + pd + 4) / 8;
-                    ((p_out * 255 + a_out / 2) / div).min(255)
-                } else {
-                    0
-                };
-                *v = c_out as f32 / 255.0;
+        let color = |dx: i32, dy: i32, c: usize| light(q8(blur_sample(src, (x, y), (dx, dy), c, locked)));
+        match BlurColor::of(ctx, locked, px[n - 1]) {
+            BlurColor::Skip => {}
+            BlurColor::Plain => {
+                for (c, v) in px.iter_mut().enumerate().take(cc) {
+                    *v = light(eighths(&|dx, dy| color(dx, dy, c))) as f32 / 255.0;
+                }
             }
-        } else {
-            for (c, v) in px.iter_mut().enumerate().take(n) {
-                let sum = 4 * q8(src.get(x, y, c)) + q8(src.get(x - 1, y, c)) + q8(src.get(x + 1, y, c)) + q8(src.get(x, y - 1, c)) + q8(src.get(x, y + 1, c));
-                *v = ((sum + 4) / 8) as f32 / 255.0;
+            BlurColor::Weighted => {
+                let alpha_at = |dx: i32, dy: i32| q8(src.get(x + dx, y + dy, cc));
+                let alpha = eighths(&alpha_at);
+                for (c, v) in px.iter_mut().enumerate().take(cc) {
+                    let zero = neutral(c);
+                    let weighted = eighths(&|dx, dy| ((color(dx, dy, c) - zero) * alpha_at(dx, dy) + 127).div_euclid(255));
+                    // Rounds half away from the neutral value.
+                    let level = (weighted.abs() * 255 + alpha / 2).checked_div(alpha).map(|v| (zero + v * weighted.signum()).clamp(0, 255));
+                    *v = level.map_or(0.0, |v| light(v) as f32 / 255.0);
+                }
+                px[cc] = alpha as f32 / 255.0;
             }
         }
     }
