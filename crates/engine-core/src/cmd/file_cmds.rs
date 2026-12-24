@@ -138,8 +138,10 @@ pub fn color_lookup_check(doc: &Document) -> std::result::Result<(), String> {
 
 fn has_shape(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Shape(_)) => Ok(()),
+    match d.active_layer.and_then(|id| d.doc.layer(id)) {
+        // The layer's own eye only: a visible layer in a hidden group stays available (#30853).
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err("the active layer is hidden".into()),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Ok(()),
         _ => Err("the active layer is not a shape layer".into()),
     }
 }
