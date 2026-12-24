@@ -33,9 +33,10 @@ const UNSNAPPED: [Unsnapped; 3] = [Unsnapped::SnapOff, Unsnapped::LayersOff, Uns
 fn document(layers: &[[i32; 4]], state: Unsnapped) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+    // Room around the document at 100 %: a drag near the canvas's edge would scroll the view.
+    crate::canvas::testing::window(&mut app, egui::vec2(1600.0, 1200.0));
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
-    // The document centred in the frames' window: every point these tests use lands on the canvas.
     app.ui.views[0].center = [500.0, 400.0];
     app.ui.views[0].clear_pending();
     for [x, y, width, height] in layers {
