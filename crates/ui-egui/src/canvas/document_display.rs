@@ -626,7 +626,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     } else if jumped {
         canvas = canvas.jumped();
     }
-    if let Some((x, y)) = super::rulers::texts(app, idx) {
+    if let Some((x, y)) = super::rulers::texts_in(app, idx, Some(&drawn)) {
         canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
