@@ -166,7 +166,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     });
     let prims = render2::flame(&spec, &paths);
-    draw(s, "Flame…", p, prims, json!({ "usedPath": used_path }))
+    draw(s, "Flame", p, prims, json!({ "usedPath": used_path }))
 }
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
