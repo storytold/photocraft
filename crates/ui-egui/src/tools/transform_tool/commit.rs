@@ -892,8 +892,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     let t = app.ui.transform.as_ref()?;
     // One box over several layers doesn't warp (#6501), nor one over a group (#16731) or a layer linked to the
-    // Background (#28320), and not
-    // while its commit runs either.
+    // Background (#28320), and not while its commit runs either.
     if matches!(
         id,
         "edit.transform.warp"

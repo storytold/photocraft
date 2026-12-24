@@ -34,8 +34,8 @@ pub fn linked_to_others(doc: &Document, targets: &[LayerId]) -> bool {
 }
 
 /// Edit › Transform › Warp takes one layer: not several (whatever their kind), not one that linked layers move with
-/// (visible or not, locked or not, the Background too), and not a group or an artboard, the targets the menu greys (#18500, #25370,
-/// #25371).
+/// (visible or not, locked or not, the Background too), and not a group or an artboard, the targets the menu greys
+/// (#18500, #25370, #25371).
 fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
     has_layer(s)?;
