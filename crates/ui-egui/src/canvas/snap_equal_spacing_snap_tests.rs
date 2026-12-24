@@ -43,7 +43,11 @@ fn column() -> Box<PhotocraftApp> {
 /// The issue's row: A 100,100 to 300,260, C 400,100 to 500,200 and B (150 x 120) at 600,600, away from both across
 /// the row. Equal gaps of 100 with B's left edge at 600.
 fn row() -> Box<PhotocraftApp> {
-    document(&[("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 600, 150, 120])])
+    let mut app = document(&[("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 600, 150, 120])]);
+    // Halfway between B's centre at the press (row 660) and at the release (row 180): both land on the canvas, clear of
+    // the tab bar and the scroll bar.
+    app.ui.views[0].center[1] = 420.0;
+    app
 }
 
 /// Drags the active layer by `by` from its centre `from` and releases it.
@@ -88,7 +92,8 @@ fn a_row_pulls_the_same_8_px() {
     for (left, ends) in [(608, 600), (609, 609)] {
         let mut app = row();
         drag(&mut app, [675.0, 660.0], [f64::from(left) - 600.0, 120.0 - 600.0]);
-        assert_eq!(bounds_of(&app, "B").x0, ends, "released with its left edge at {left}");
+        let b = bounds_of(&app, "B");
+        assert_eq!((b.x0, b.y0), (ends, 120), "released with its left edge at {left}");
     }
 }
 
