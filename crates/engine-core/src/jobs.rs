@@ -1062,6 +1062,8 @@ pub fn edit_job_then<R: Send + 'static>(
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    // Meant for this edit: held until it lands, or another document's next edit would use it up.
+    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
     run(
         s,
         label,
@@ -1074,6 +1076,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
+            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1232,6 +1235,14 @@ impl Session {
     /// first failure.
     pub fn set_batch_failure_questions(&mut self, on: bool) {
         self.jobs.batch_failure_questions = on;
+    }
+
+    /// Runs `f` with its job-capable steps inline: a command made of several edits needs each one done before the next.
+    pub(crate) fn with_inline_jobs<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let spawn = std::mem::replace(&mut self.jobs.spawn, false);
+        let r = f(self);
+        self.jobs.spawn = spawn;
+        r
     }
 
     /// Defer sample conversions for a captured document until the caller drops its token.

@@ -624,7 +624,7 @@ impl PhotocraftApp {
     }
 
     /// Tells in the status bar what a successful command did that the canvas does not show.
-    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+    pub(crate) fn tell_side_results(&mut self, id: &str, reply: &Value) {
         let removed = self.session.take_samplers_removed();
         if removed > 0 && !self.ui.status_error {
             // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color

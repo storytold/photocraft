@@ -2136,6 +2136,60 @@ fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
     assert_eq!(pixels(&s), before, "{cmd}: undo");
 }
 
+/// Mode, depth, size and turn changes and the slow adjustments run in the background: the same document, result and
+/// Color Sampler points as inline, one undo step, whatever another document does meanwhile.
+#[test]
+fn slow_image_commands_run_as_jobs_with_the_inline_result() {
+    let shown = |s: &Session, i: usize| {
+        let st = &s.documents()[i];
+        let layers: Vec<_> =
+            st.doc.walk().into_iter().filter_map(|(_, _, l)| Some((l.name.clone(), l.surface()?.read_region(l.surface()?.content_bounds())))).collect();
+        (st.doc.mode, st.doc.depth, st.doc.size, st.color_samplers.clone(), st.history.past_len(), st.doc.selection.is_some(), layers)
+    };
+    let fresh = || {
+        let mut s = session(90, 60);
+        s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 5})).unwrap();
+        s.active_mut().unwrap().color_samplers.push([40.5, 20.5]);
+        s
+    };
+    for (cmd, p) in [
+        ("image.mode.bits16", json!({})),
+        ("image.mode.cmyk", json!({})),
+        ("image.mode.indexedColor", json!({})),
+        ("image.imageSize", json!({"width": 45})),
+        ("image.rotation.arbitrary", json!({"angle": 7})),
+        ("image.adjustments.matchColor", json!({"luminance": 150})),
+        ("image.adjustments.hdrToning", json!({})),
+        ("image.applyImage", json!({"blending": "multiply"})),
+        ("image.calculations", json!({"result": "selection"})),
+        ("layer.layerStyle.createLayer", json!({})),
+    ] {
+        let mut inline = fresh();
+        let before = shown(&inline, 0);
+        let expected = inline.execute(cmd, p.clone()).unwrap();
+        assert_ne!(shown(&inline, 0), before, "{cmd} changes the document");
+
+        let mut s = fresh();
+        let id = job(s.start(cmd, p).unwrap());
+        assert_eq!(shown(&s, 0), before, "{cmd}: unchanged until the job lands");
+        s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let e = wait_event(&mut s, id);
+        assert_eq!(e.outcome, JobOutcome::Done(expected), "{cmd}");
+        assert_eq!(shown(&s, 0), shown(&inline, 0), "{cmd}");
+    }
+}
+
+/// A turned crop is several edits, one of them the turn that runs as a job by itself: they stay in one inline step.
+#[test]
+fn a_turned_crop_keeps_its_steps_together() {
+    let p = json!({"x": 20, "y": 15, "width": 50, "height": 30, "angle": 5});
+    let (mut inline, mut s) = (session(90, 60), session(90, 60));
+    let expected = inline.execute("image.crop", p.clone()).unwrap();
+    assert_eq!(s.start("image.crop", p).unwrap(), Started::Done(expected));
+    assert_eq!(pixels(&s), pixels(&inline));
+}
+
 #[test]
 fn lens_correction_runs_as_a_job_with_the_inline_result() {
     filter_matches_inline_as_a_job("filter.lensCorrection", "Lens Correction", json!({"distortion": -40, "vignetteAmount": -50}));

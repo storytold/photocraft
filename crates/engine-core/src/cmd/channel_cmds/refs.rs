@@ -300,16 +300,11 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
         .collect())
 }
 
-/// A source spec `{document?, layer?, channel, invert?}`, reduced to planes over the canvas of
-/// the active document (sizes must match, as in Photoshop).
-pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Vec<Vec<f32>>> {
-    resolve_source(s, p, cmd, gray)?.planes(cmd)
-}
-
-/// A source spec checked and resolved against the session, ready to read on any thread: the
-/// cheap part of [`source`]. Reading its pixels ([`ResolvedSource::planes`]) renders composites
-/// and walks whole channels, which on a large document takes seconds, so a background job calls
-/// [`resolve_source`] on the UI thread and [`ResolvedSource::planes`] on its worker.
+/// A source spec `{document?, layer?, channel, invert?}` checked and resolved against the session
+/// (sizes must match), ready to read on any thread. Reading its pixels
+/// ([`ResolvedSource::planes`]) renders composites and walks whole channels, which on a large
+/// document takes seconds, so a background job calls [`resolve_source`] on the UI thread and
+/// [`ResolvedSource::planes`] on its worker.
 pub(super) struct ResolvedSource {
     doc: std::sync::Arc<Document>,
     r: ChanRef,
@@ -446,7 +441,7 @@ impl ResolvedSource {
         Some((band, plane))
     }
 
-    /// The source's planes over its document's canvas (the heavy part of [`source`]).
+    /// The source's planes over its document's canvas (the heavy part of a source spec).
     pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
         let doc = &*self.doc;
         let mut planes = if self.merged_transparency {

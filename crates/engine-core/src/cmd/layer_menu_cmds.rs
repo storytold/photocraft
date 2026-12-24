@@ -939,7 +939,7 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let made = s.edit("Create Layers", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
@@ -1020,8 +1020,8 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         *active = Some(id);
         Ok(n)
-    })?;
-    Ok(json!({"layers": made}))
+    };
+    crate::jobs::edit_job(s, "Create Layers", edit, |made| json!({"layers": made}))
 }
 
 /// Layer › Layer Content Options…: which editor the active layer opens (UIs show it).

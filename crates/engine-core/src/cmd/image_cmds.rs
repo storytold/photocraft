@@ -430,7 +430,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
-    s.edit("Image Size", |doc, _| {
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
         // changes, while keeping the measurement scale and logged rows (#16545).
         doc.measurement.ruler = None;
@@ -439,7 +439,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
             crate::canvas_geom::set_resolution(doc, r as f32);
         }
         let filter = match resample {
-            Method::None => return Ok(()),
+            Method::None => return Ok(doc.size),
             Method::Filter(f) => f,
             Method::Automatic if nw > ow || nh > oh => Resample::PreserveDetails,
             Method::Automatic => Resample::BicubicSharper,
@@ -450,11 +450,11 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         if (nw, nh) != (ow, oh) {
             doc.selection = None;
         }
-        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))
-    })?;
+        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))?;
+        Ok(doc.size)
+    };
     // The size the document has now: without resampling `width`/`height` are ignored (#1815).
-    let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-    Ok(json!({ "width": size.width, "height": size.height }))
+    crate::jobs::edit_job(s, "Image Size", edit, |size| json!({ "width": size.width, "height": size.height }))
 }
 
 /// Refuses to resample `doc` to `nw` x `nh` px when the raster alone would pass the budget, before
@@ -1615,9 +1615,10 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         return Ok(Value::Null);
     }
     // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
-    s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
+    let p = p.clone();
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
-            if mode_change_flatten(p, "image.mode.bits32")? {
+            if mode_change_flatten(&p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
             } else {
                 let mut layers = doc.layers.to_vec();
@@ -1628,8 +1629,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         }
         change_depth_with(doc, depth, &working);
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, &format!("{} Bits/Channel", depth.bits()), edit, |()| Value::Null)
 }
 
 enum DepthTone {

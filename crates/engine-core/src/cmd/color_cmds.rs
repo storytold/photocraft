@@ -1592,6 +1592,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // profile, so no working space is read for it.
     let untagged = s.color().document_profile(doc);
     let label = mode_step_label(mode);
+    let reply = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
             clear_indexed_only_locks(doc, mode);
@@ -1600,10 +1601,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             doc.duotone = None;
             Ok(())
         })?;
+        Ok(reply)
     } else {
         // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
         let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
-        s.edit(label, |doc, active| {
+        let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
             if flatten {
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
@@ -1611,9 +1613,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
-        })?;
+        };
+        crate::jobs::edit_job(s, label, edit, |()| reply)
     }
-    Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference

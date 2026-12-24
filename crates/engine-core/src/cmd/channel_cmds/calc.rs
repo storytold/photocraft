@@ -2,7 +2,7 @@ use photocraft_color::SampleType;
 
 use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
-use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
+use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
 use super::view::{ChannelTarget, keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
@@ -46,12 +46,13 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     // it: its planes are ink, and an average of their tones would leave Black alone light gray.
     let src = resolve_source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
     src.refuse_merged_transparency_on_background(cmd)?;
-    let src = src.planes(cmd)?;
     let mask = mask_plane(s, p, cmd)?;
     let layer = s.active().and_then(|d| d.active_layer);
     // With only some colour channels targeted each one is a plane of its own.
     let color_targets = crate::color_channels::target(s, p)?;
-    s.edit("Apply Image", |doc, _| {
+    let p = p.clone();
+    let edit = move |doc: &mut photocraft_doc::Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
+        let (p, src) = (&p, src.planes(cmd)?);
         let area = doc.bounds();
         let selection = doc.selection.as_ref().map(|m| sel::mask_from_surface(Some(m), area));
         let weight = |i: usize| opacity * mask.as_ref().map_or(1.0, |m| m[i]) * selection.as_ref().map_or(1.0, |m| m[i]);
@@ -188,8 +189,8 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
         surf.write_region(area, &v);
         surf.prune();
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "Apply Image", edit, |()| Value::Null)
 }
 
 pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
@@ -200,12 +201,22 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("unsupported blending `{}`", p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase())));
     }
     let opacity = p.get("opacity").and_then(Value::as_f64).unwrap_or(100.0).clamp(0.0, 100.0) as f32 / 100.0;
-    let s1 = source(s, &source_spec(p, "source1", "source1").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
-    let s2 = source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
+    let s1 = resolve_source(s, &source_spec(p, "source1", "source1").unwrap_or_else(|| json!({})), cmd, true)?;
+    let s2 = resolve_source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?;
     let mask = mask_plane(s, p, cmd)?;
-    // Source 1 is blended onto Source 2.
-    let out: Vec<f32> =
-        s2.iter().zip(&s1).enumerate().map(|(i, (&b, &t))| b + (blending.apply(b, t) - b) * opacity * mask.as_ref().map_or(1.0, |m| m[i])).collect();
+    let p = p.clone();
+    let work = move |_: &crate::jobs::JobCtx| {
+        let (s1, s2) = (s1.planes(cmd)?.remove(0), s2.planes(cmd)?.remove(0));
+        // Source 1 is blended onto Source 2.
+        let blend = |(i, (&b, &t)): (usize, (&f32, &f32))| b + (blending.apply(b, t) - b) * opacity * mask.as_ref().map_or(1.0, |m| m[i]);
+        Ok(s2.iter().zip(&s1).enumerate().map(blend).collect::<Vec<f32>>())
+    };
+    crate::jobs::run(s, "Calculations", true, work, move |s, out| calculations_result(s, &p, &out))
+}
+
+/// Where the blended plane `out` of [`calculations`] goes: a channel, a document or the selection.
+fn calculations_result(s: &mut Session, p: &Value, out: &[f32]) -> Result<Value> {
+    let cmd = "image.calculations";
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     match p.get("result").and_then(Value::as_str).unwrap_or("newChannel") {
         "newChannel" => {
@@ -214,7 +225,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let area = doc.bounds();
                 let fmt = channel_format(doc);
-                doc.channels.push(AlphaChannel::new(name, plane_surface(&out, area, fmt)));
+                doc.channels.push(AlphaChannel::new(name, plane_surface(out, area, fmt)));
                 Ok(doc.channels.len() - 1)
             })?;
             // Undo targets and shows what was before, as after New Channel (#14683).
@@ -233,7 +244,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
             let like = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
             let name =
                 name.unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
-            let d = multichannel_document(&name, &like, &out);
+            let d = multichannel_document(&name, &like, out);
             let i = s.add_document(d, None);
             if let Some(st) = s.active_mut() {
                 st.history.set_current_label("Calculations");
@@ -242,7 +253,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "selection" => {
             let selected = s.edit("Calculations", |doc, _| {
-                doc.selection = sel::combine(None, &out, doc.bounds(), SelectionMode::Replace);
+                doc.selection = sel::combine(None, out, doc.bounds(), SelectionMode::Replace);
                 Ok(doc.selection.is_some())
             })?;
             Ok(json!({ "selected": selected }))

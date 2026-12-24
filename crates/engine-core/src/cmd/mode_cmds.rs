@@ -183,14 +183,14 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
-    let size = s.edit("Rotate Canvas", |doc, _| {
+    let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let old = doc.size;
         let new = rotated_size(old, deg);
         let (sn, cs) = deg.to_radians().sin_cos();
         let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
         let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
-        let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
         super::image_cmds::clear_psd_rects(&mut doc.layers);
         let canvas = doc.bounds();
@@ -280,8 +280,8 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
             doc.guides.horizontal = guides_before.horizontal.iter().map(|y| cs * *y + tyf).collect();
         }
         Ok(new)
-    })?;
-    Ok(json!({"width": size.width, "height": size.height}))
+    };
+    crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))
 }
 
 /// The pixel layers of `l` and its descendants as they are before a turn (tiles are shared, not copied).
@@ -588,7 +588,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
-    let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
@@ -634,9 +634,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
         doc.color_indices = doc.layers.first().and_then(|l| ColorIndices::new(l.id, l.surface()?, bounds, &indices));
-        Ok((pal.len(), transparent))
-    })?;
-    Ok(json!({"colors": pal_len, "transparentIndex": transparent}))
+        Ok(json!({"colors": pal.len(), "transparentIndex": transparent}))
+    };
+    crate::jobs::edit_job(s, "Indexed Color", edit, |reply| reply)
 }
 
 fn hex(c: [u8; 3]) -> String {

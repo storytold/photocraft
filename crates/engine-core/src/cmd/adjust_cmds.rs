@@ -398,25 +398,27 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
 }
 
 /// One history step running `f` on the active pixel layer (or targeted channel or layer mask).
-fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return s.edit(label, |doc, _| {
+        let p = p.clone();
+        let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             let sel = doc.selection.clone();
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, &p)? {
                 process_surface(surf, sel.as_ref(), &mut f)?;
                 surf.prune();
             }
-            Ok(Value::Null)
-        });
+            Ok(())
+        };
+        return crate::jobs::edit_job(s, label, edit, |()| Value::Null);
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-    s.edit(label, |doc, _| {
+    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
         let sel = doc.selection.clone();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
-        Ok(Value::Null)
-    })
+        process_surface(surf, sel.as_ref(), &mut f)
+    };
+    crate::jobs::edit_job(s, label, edit, |()| Value::Null)
 }
 
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -1037,7 +1039,7 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let sh = shadows_highlights_params(p);
-    rgba_edit(s, "Shadows/Highlights", p, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+    rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -1131,7 +1133,7 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return rgba_edit(s, "Replace Color", p, |px, r| {
+        return rgba_edit(s, "Replace Color", p, move |px, r| {
             let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
@@ -1143,7 +1145,7 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    rgba_edit(s, "Replace Color", p, |px, r| match localized {
+    rgba_edit(s, "Replace Color", p, move |px, r| match localized {
         Some(radius) => {
             let samples: Vec<_> = points
                 .iter()
@@ -1242,7 +1244,7 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    rgba_edit(s, "Match Color", p, |px, r| {
+    rgba_edit(s, "Match Color", p, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
@@ -1319,7 +1321,7 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     // Like Photoshop, HDR Toning flattens the image first (one history step).
-    s.edit("HDR Toning", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
         let buf = photocraft_compose::flatten(doc).over_background([1.0, 1.0, 1.0]);
         let (w, hgt) = (buf.rect.width() as usize, buf.rect.height() as usize);
         let mut px = buf.into_px();
@@ -1334,8 +1336,8 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         doc.layers = vec![bg].into();
         doc.selection = None;
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "HDR Toning", edit, |()| Value::Null)
 }
 
 /// The Color Lookup built-ins (id, label) for UIs and agents.
