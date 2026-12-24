@@ -264,15 +264,30 @@ enum NoBox {
 
 /// The document box whose image in source space a commit stored as the warp's box `sb`; `near` is a
 /// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
-/// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides.
+/// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. The corners are those of the
+/// image of `near`. Under a perspective a smaller box can have others: when `near`'s give no box that was stored as
+/// `sb`, the first of all choices, counted up from the top side's corner 0, that does is taken.
 fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]) -> std::result::Result<[f64; 4], NoBox> {
     let image = box_corners(near).map(|p| hom_apply(inv, p));
-    let sides = box_corners(sb).map(|p| hom_apply(place, p));
     // Top, right, bottom, left: the coordinate of the image it bounds, and whether from above.
-    let mut rows = [[0.0f64; 5]; 4];
-    for (k, (axis, most)) in [(1, false), (0, true), (1, true), (0, false)].into_iter().enumerate() {
+    let corners = [(1, false), (0, true), (1, true), (0, false)].map(|(axis, most)| {
         let sign = if most { -1.0 } else { 1.0 };
-        let corner = (0..4).min_by(|&i, &j| (sign * image[i][axis]).total_cmp(&(sign * image[j][axis]))).ok_or(NoBox::Untold)?;
+        (0..4).min_by(|&i, &j| (sign * image[i][axis]).total_cmp(&(sign * image[j][axis]))).unwrap_or(0)
+    });
+    match box_through(corners, sb, place, inv) {
+        Err(NoBox::Unstored) => {
+            let mut choices = (0..256usize).map(|n| [n >> 6, (n >> 4) & 3, (n >> 2) & 3, n & 3]);
+            choices.find_map(|c| box_through(c, sb, place, inv).ok()).ok_or(NoBox::Unstored)
+        }
+        told => told,
+    }
+}
+
+/// [`warped_box`] when the top, right, bottom and left side of `sb` go through these `corners` of the box's image.
+fn box_through(corners: [usize; 4], sb: [f64; 4], place: &Homography, inv: &Homography) -> std::result::Result<[f64; 4], NoBox> {
+    let sides = box_corners(sb).map(|p| hom_apply(place, p));
+    let mut rows = [[0.0f64; 5]; 4];
+    for (k, corner) in corners.into_iter().enumerate() {
         let (p, q) = (sides[k], sides[(k + 1) % 4]);
         let len = (q[0] - p[0]).hypot(q[1] - p[1]);
         let normal = [(q[1] - p[1]) / len, (p[0] - q[0]) / len];

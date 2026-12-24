@@ -883,6 +883,24 @@ fn a_fractional_warp_box_far_from_the_origin_is_read_back() {
     }
 }
 
+/// Under a perspective the box of a picture with transparent corners, or the placed box on whole pixels, can touch the
+/// stored box with other corners than the placed contents' box does; it is read back all the same (#27072).
+#[test]
+fn a_warp_box_that_touches_the_stored_box_with_other_corners_is_read_back() {
+    let contents = [0.0, 0.0, 200.0, 150.0];
+    for (quad, made) in [
+        ([[301.0, 280.0], [182.0, 241.0], [125.0, 168.0], [371.0, 129.0]], [148.0, 148.0, 329.0, 266.0]),
+        ([[335.0, 373.0], [105.0, 254.0], [210.0, 90.0], [335.0, 162.0]], [155.0, 108.0, 335.0, 345.0]),
+        ([[335.0, 373.0], [105.0, 254.0], [210.0, 90.0], [335.0, 162.0]], [104.0, 90.0, 335.0, 373.0]),
+    ] {
+        let place = Homography::rect_to_quad(contents, quad).unwrap();
+        let inv = place.inverse().unwrap();
+        let stored = hull(box_corners(made).map(|p| hom_apply(&inv, p)));
+        let got = warped_box(stored, &place, &inv, hull(quad));
+        assert!(got.as_ref().is_ok_and(|b| b.iter().zip(made).all(|(g, m)| (g - m).abs() < 1e-3)), "{got:?} for {made:?}");
+    }
+}
+
 /// Only a turn by 45 degrees leaves the box open, where Warp mode renders the object to find it; a box no commit
 /// stored, as after a later transform, is told without that (#27072).
 #[test]
