@@ -198,7 +198,9 @@ pub(super) const ROW_CAPTIONS: [&str; 39] = [
 /// The widths of the Brush Settings panel's body in the interface language, density and font size of `cx`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct PanelWidths {
-    /// The least width: a number field and a short slider beside the section list, so no field is pushed out (#27443).
+    /// The least width: a number field and a short slider beside the section list, so the number rows and the Spacing
+    /// field stay inside the panel (#27443). A Control row set to Fade needs more: its row does not wrap, so at this
+    /// width its steps field and curve button can still leave the panel.
     pub least: f32,
     /// The width the panel opens with: the longest caption and its number field on one line beside the section list.
     pub opening: f32,

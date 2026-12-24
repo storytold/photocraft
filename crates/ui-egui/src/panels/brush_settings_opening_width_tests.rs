@@ -225,7 +225,12 @@ fn the_brushes_flyout_keeps_its_column_width() {
     assert!(settings > before, "Brush Settings {settings} opens wider than Brushes {before}");
     assert_eq!(width(&mut h, "brushes"), before);
 
-    // Large text raises the least width of Brush Settings over the column's, which the other panels do not take on.
-    let mut large = app_at((UiDensity::Compact, UiFontSize::Large));
-    assert_eq!(width(&mut large, "brushes"), before, "the Brushes flyout at the large font size");
+    // Large text and the Comfortable density raise the least width of Brush Settings over the column's, which the
+    // other panels do not take on, with Brush Settings closed and after it has been shown.
+    for look in &LOOKS[1..] {
+        let mut h = app_at(*look);
+        assert_eq!(width(&mut h, "brushes"), before, "{look:?}: the Brushes flyout with Brush Settings closed");
+        assert!(width(&mut h, PANEL) > before, "{look:?}: Brush Settings opens wider than its column");
+        assert_eq!(width(&mut h, "brushes"), before, "{look:?}: the Brushes flyout with Brush Settings shown");
+    }
 }
