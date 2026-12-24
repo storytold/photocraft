@@ -1,7 +1,8 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
 use photocraft_algo::transform::{
-    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas, warp_surface_in_canvas_with, warp_surface_with,
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_smart_cache, warp_surface, warp_surface_in_canvas, warp_surface_in_canvas_with,
+    warp_surface_with,
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::text::{Orientation, TextShape};
@@ -1021,7 +1022,7 @@ fn apply_transform(
             let sampling = sm.sampling();
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, sampling)?;
+                *c = warp_smart_cache(c, src, h, sampling)?;
             }
             if let Some(m) = &mut sm.filter_mask {
                 m.surface = warp_gray(&m.surface, h, interp.other)?;
@@ -1237,7 +1238,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     if let Some(l) = doc.layer_mut(id) {
         refresh_transformed_content(&snapshot, l, !h.is_identity())?;
     }
-    crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
+    crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_smart_cache(c, c.content_bounds(), h, sampling))?;
     Ok(())
 }
 
@@ -1708,7 +1709,7 @@ fn transform_doc(
                 refresh_transformed_content(&snapshot, l, true)?;
             }
         }
-        crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
+        crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_smart_cache(c, c.content_bounds(), h, sampling))?;
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
@@ -1756,6 +1757,10 @@ mod transform_interpolation_tests;
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_scale_edges_tests.rs"]
+mod transform_scale_edges_tests;
 
 #[cfg(test)]
 #[path = "transform_point_type_frame_tests.rs"]
