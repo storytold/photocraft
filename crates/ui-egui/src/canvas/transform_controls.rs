@@ -318,10 +318,10 @@ struct MeasuredBands {
 
 /// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
 /// moves the layers the box frames (measured, #28324), though the pixel under it is past their right or bottom edge.
-pub(crate) fn on_edge_line(app: &mut PhotocraftApp, [x, y]: [f64; 2]) -> bool {
-    let Some(view) = super::document_display::active_view(app) else { return false };
+/// `view` is the pressed canvas's: another view of the document has its own zoom and rotation.
+pub(crate) fn on_edge_line(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, [x, y]: [f64; 2]) -> bool {
     let Some(bounds) = framed(app, true) else { return false };
-    let Some(bands) = measured_bands(&view, bounds, app.ctx().pixels_per_point()) else { return false };
+    let Some(bands) = measured_bands(view, bounds, app.ctx().pixels_per_point()) else { return false };
     let (_, state) = pressed_box_start(app, bounds, true);
     let [a, b, c, d] = state.quad;
     let reach = (f64::from(bands.line) / view.zoom).powi(2);
@@ -357,8 +357,8 @@ fn controls_box(
     }
 }
 
-/// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
+/// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside (except
+/// within the handles' reach), outside (past the rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
 /// centre is the reference point: a drag there moves the point in a Free Transform session, not the layer (measured,
 /// #18161). Off, no point is drawn and a drag there moves the layer (measured, #25467). Its first `Begin`, or a still
 /// click on a corner, on an edge or in the rotate band, runs [`begin_controls`]; once a session starts, this pass's box
