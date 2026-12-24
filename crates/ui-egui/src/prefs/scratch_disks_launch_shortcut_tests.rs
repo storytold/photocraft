@@ -100,6 +100,9 @@ fn ok_stores_the_changed_disks_and_the_start_goes_on() {
     click(&mut h, Role::Button, "OK");
     assert!(!open(&h));
     assert_eq!(saved(&h), ["/scratch/bravo", "/scratch/alpha"]);
+    let (store, _) = h.state().services.settings.as_ref().unwrap();
+    let stored: Vec<_> = store.get().prefs.scratch_disks.disks.iter().map(|disk| disk.path.as_str()).collect();
+    assert_eq!(stored, ["/scratch/bravo", "/scratch/alpha"], "the next launch reads them from the store");
     assert!(recovered.load(Ordering::Relaxed));
 }
 
