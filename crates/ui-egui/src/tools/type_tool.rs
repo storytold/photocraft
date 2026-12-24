@@ -268,3 +268,6 @@ mod mask_nested_query_tests;
 
 #[cfg(test)]
 mod mask_overlay_colour_tests;
+
+#[cfg(test)]
+mod traditional_points_tests;
