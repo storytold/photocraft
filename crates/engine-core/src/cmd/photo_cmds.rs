@@ -1818,6 +1818,17 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// The name of the `n`th copy, counted from 1 (#29948): the document's name without a file extension and " copy", from the
+/// second one on with the number.
+fn copy_name(name: &str, n: usize) -> String {
+    let stem = match name.rsplit_once('.') {
+        // `Scan 1.5` has no extension.
+        Some((stem, ext)) if !stem.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()) => stem,
+        _ => name,
+    };
+    if n < 2 { format!("{stem} copy") } else { format!("{stem} copy {n}") }
+}
+
 /// Validate the selected layer, then open cropped scan photos without editing the source document.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
@@ -1872,7 +1883,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
             q[n - 1] = 1.0;
         }
         px.write_region(keep, &data);
-        let mut nd = Document::new(format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
+        let mut nd = Document::new(copy_name(&doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
         nd.icc_profile = doc.icc_profile.clone();
         nd.resolution_dpi = doc.resolution_dpi;
         nd.duotone = doc.duotone.clone();
@@ -1941,6 +1952,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_names_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
