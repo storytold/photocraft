@@ -115,7 +115,8 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
-    let ways: [(&str, fn(&mut Window, u32)); 4] = [
+    type Way = (&'static str, fn(&mut Window, u32));
+    let ways: [Way; 4] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
