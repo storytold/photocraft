@@ -499,6 +499,19 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
+    // One type layer with a pixel selection: Photoshop greys Free Transform and the whole Transform submenu, Again
+    // included (#29669), as the right-click selection menus already do. A targeted mask, channel or path is not the
+    // type and keeps today's rules, and a box already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.selection.is_some()
+        && st.selected_layers().len() <= 1
+        && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+        && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
+            .is_ok_and(|t| t.is_none())
+    {
+        return true;
+    }
     // Only these commands depend on the selection; skip walking the layers for the rest.
     if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
