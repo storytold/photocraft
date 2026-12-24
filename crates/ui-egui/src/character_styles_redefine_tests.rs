@@ -42,18 +42,10 @@ fn run(h: &mut AppHarness, id: &str, params: Value) {
     h.run_steps(6);
 }
 
-/// Puts the caret into `layer` with "Hello" selected, or ends the edit.
-fn edit(h: &mut AppHarness, layer: Option<u64>) {
-    h.state_mut().ui.text_edit = layer.map(|layer| crate::state::TextEdit {
-        layer,
-        document: None,
-        caret: 5,
-        anchor: 0,
-        session: "redefine".into(),
-        created: false,
-        mask: false,
-        mask_start_mode: None,
-    });
+/// Starts editing the active type layer, all its text selected.
+fn edit(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(6);
 }
 
@@ -78,11 +70,13 @@ fn a_character_style_without_overrides_is_redefined_from_the_panel_menu_alone() 
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layer) = harness("characterStyle");
     assert_eq!(offered(&mut h), (false, true), "a type layer without overrides");
-    edit(&mut h, Some(layer));
+    edit(&mut h);
     assert_eq!(offered(&mut h), (false, false), "a text edit without overrides");
     run(&mut h, "type.setStyle", json!({"layer": layer, "size": 30}));
     assert_eq!(offered(&mut h), (true, true), "a text edit with overrides");
-    edit(&mut h, None);
+    assert!(h.state().ui.text_edit.is_some(), "the panel menu keeps the edit open");
+    crate::type_tool::commit(h.state_mut());
+    h.run_steps(6);
     assert_eq!(offered(&mut h), (true, true), "a type layer with overrides");
 
     panel(&h).get_by_role_and_label(Role::Button, REDEFINE).click();
@@ -98,8 +92,9 @@ fn a_character_style_without_overrides_is_redefined_from_the_panel_menu_alone() 
 #[test]
 fn a_paragraph_style_is_redefined_without_overrides_too() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, layer) = harness("paragraphStyle");
+    let (mut h, _) = harness("paragraphStyle");
     assert_eq!(offered(&mut h), (true, true), "a type layer");
-    edit(&mut h, Some(layer));
+    edit(&mut h);
     assert_eq!(offered(&mut h), (true, true), "a text edit");
+    assert!(h.state().ui.text_edit.is_some(), "the panel menu keeps the edit open");
 }
