@@ -163,6 +163,8 @@ mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;
 #[cfg(test)]
+mod solid_fill_lock_pixels_tests;
+#[cfg(test)]
 mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
@@ -228,7 +230,7 @@ use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
 pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
-pub(crate) use enabled::check_all_unlocked;
+pub use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
