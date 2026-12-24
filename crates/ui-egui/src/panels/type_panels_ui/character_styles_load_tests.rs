@@ -112,3 +112,21 @@ fn new_names_load_without_a_question_and_a_bad_file_reports_an_error() {
     assert!(app.ui.status_error, "{}", app.ui.status);
     assert_eq!(sizes(&app).len(), 2);
 }
+
+#[test]
+fn automation_that_may_not_run_the_load_is_told_so_when_it_confirms_the_question() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, files, path) = app(temp.path());
+    app.services.automation_command = Some(Box::new(|id, _| {
+        assert_eq!(id, LOAD_CHARACTER_STYLES);
+        Err(photocraft_engine::EngineError::Other("load denied".into()))
+    }));
+    pick_file(&mut app, &files, &path);
+    let id = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open");
+    let ctx = app.ctx().clone();
+    let (request, _reply) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("an immediate reply") };
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("load denied")), "{reply}");
+    assert!(alerts::prompt_tagged::<HeldLoad>(&app).is_some(), "the question stays for the user");
+    assert_eq!(sizes(&app), list(&[("Big", 20.0)]));
+}

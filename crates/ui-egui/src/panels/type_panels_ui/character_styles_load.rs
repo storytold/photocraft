@@ -1,8 +1,8 @@
 //! Load Character Styles… of the Character Styles panel menu (#27577): asks for a PSD or PSB file and runs
 //! `type.characterStyle.load` on it. When the file has styles whose names the document already uses, a
 //! `StandardPrompt` states both counts first: Replace (the default) takes the file's versions, Skip keeps the
-//! document's, Cancel loads nothing. The held load travels in the prompt's tag, so `ui.dialog.set` with
-//! `"choice"` and `ui.dialog.confirm` answer it.
+//! document's, Cancel loads nothing. The held load travels in the prompt's tag. Automation that answers the
+//! question is judged as the load it runs ([`held_command`]).
 
 use std::sync::Arc;
 
@@ -83,6 +83,16 @@ fn load_or_ask(app: &mut PhotocraftApp, held: HeldLoad) -> Result<Value, String>
     .tag(held);
     alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first, then load the styles again.").to_owned())?;
     Ok(Value::Null)
+}
+
+/// The load that OK of dialog `id` runs, when that is this question: automation confirming it is refused, with the
+/// reason in its reply, where it may not run the command itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn held_command(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> Option<(String, Value)> {
+    if alerts::prompt_tagged::<HeldLoad>(app) != Some(id) {
+        return None;
+    }
+    alerts::prompt_tag::<HeldLoad>(app).map(|held| (LOAD_CHARACTER_STYLES.to_owned(), held.params.clone()))
 }
 
 /// The `PROMPTS` entry. `false` for another family's answer.
