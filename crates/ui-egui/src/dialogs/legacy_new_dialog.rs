@@ -656,6 +656,16 @@ impl StackDialog for LegacyNew {
             "profile" if value.as_str().is_some_and(|profile| !self.setup.lists_profile(self.form.options.color_mode, profile)) => {
                 return Err(refused());
             }
+            // The color mode takes neither, and `fitted` would put another value in its place.
+            "depth" if serde_json::from_value(value.clone()).is_ok_and(|depth| !self.form.options.color_mode.depths().contains(&depth)) => {
+                return Err(refused());
+            }
+            "background"
+                if !self.form.options.color_mode.allows_transparent()
+                    && serde_json::from_value(value.clone()).is_ok_and(|fill: BackgroundContents| fill == BackgroundContents::Transparent) =>
+            {
+                return Err(refused());
+            }
             _ => {
                 let before = self.form.clone();
                 let mut options = self.form.options.clone();
@@ -665,6 +675,11 @@ impl StackDialog for LegacyNew {
                 }
                 self.form.options = options;
                 self.form.relink(&self.setup);
+                // The size fields keep a paper only while a side rounds from it, so the next frame would drop this one.
+                if field == "paper" && self.form.size.paper_size() != self.form.options.paper {
+                    self.form = before;
+                    return Err(refused());
+                }
                 self.form.settle(&before);
             }
         }
@@ -673,10 +688,13 @@ impl StackDialog for LegacyNew {
     }
 
     /// Sets every field or none. The type, the size and the values change one another, so a refusal puts the whole form
-    /// back instead of setting the earlier fields again.
+    /// back instead of setting the earlier fields again. A depth, background or paper is checked against the color
+    /// mode, size and resolution, so it goes in after the other fields.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let before = self.form.clone();
-        for (field, value) in fields {
+        let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
+        ordered.sort_by_key(|(field, _)| matches!(field.as_str(), "depth" | "background" | "paper"));
+        for (field, value) in ordered {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
                 self.form = before;
                 return Err(refusal);

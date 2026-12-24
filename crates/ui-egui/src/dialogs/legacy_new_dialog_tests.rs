@@ -300,6 +300,21 @@ fn a_value_the_rows_cannot_show_is_refused() {
     }
     set(&mut h, id, "pixelAspect", json!("d1DvPal"));
     assert_eq!(fields(&h, id)["pixelAspect"], "d1DvPal");
+
+    // A Bitmap document takes neither 8 bit nor a transparent background. The default metric size has a paper, and
+    // one its pixels do not round from would be dropped.
+    set(&mut h, id, "colorMode", json!("Bitmap"));
+    let before = fields(&h, id);
+    for (field, value) in [("depth", json!("Eight")), ("background", json!("Transparent")), ("paper", json!([1.0, 1.0]))] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value).is_err(), "{field}");
+        h.run_steps(2);
+        assert_eq!(fields(&h, id), before, "{field}");
+    }
+    // A batch in key order names the background before the mode that takes it.
+    let batch = [("background".to_owned(), json!("Transparent")), ("colorMode".to_owned(), json!("Rgb"))];
+    h.state_mut().framework.dialogs.set_json_fields(&ctx, id, &batch).unwrap();
+    h.run_steps(2);
+    assert_eq!(fields(&h, id)["background"], "Transparent");
 }
 
 #[test]
