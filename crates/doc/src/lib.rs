@@ -687,12 +687,13 @@ pub struct SmartObject {
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
     /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
-    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
-    /// reused until a sampler is chosen or the placement is drawn anew.
+    /// General › Image Interpolation. A PSD from another application has no saved sampler, so its original filter cache
+    /// can be reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
     /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
     /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
-    /// the preference leaves the pixels alone. `None` until the first of those.
+    /// the preference leaves the pixels alone. `None` until the first of those. A PSD or TIFF save keeps the method the
+    /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides

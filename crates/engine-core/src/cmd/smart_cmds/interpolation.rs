@@ -60,6 +60,9 @@ pub(super) fn set_interpolation(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         "Smart Object Interpolation",
         move |doc, _, ctx| {
+            let mut l = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
+            crate::transform_cmds::follow_redraw(doc, &mut l, interpolation)?;
+            *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = l;
             smart_mut(doc, id)?.interpolation = Some(interpolation);
             refresh_or_fail_in(doc, id, ctx)
         },
