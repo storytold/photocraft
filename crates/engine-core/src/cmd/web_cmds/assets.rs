@@ -296,7 +296,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     let mut renders = 0usize;
     for (id, spec) in &jobs {
         for v in &variants {
-            let r = (|| -> Result<String> {
+            let r = (|| -> Result<Option<String>> {
                 let rel = relative(spec, v);
                 let key = file_key(&rel)?;
                 if written.contains(&key) {
@@ -319,7 +319,15 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 };
                 // Unreadable tiles build as transparent placeholders, which can leave nothing visible: the
                 // failed read is the reason then, not an empty layer.
-                let mut one = built.map_err(|e| scratch.check().err().unwrap_or(e))?;
+                let mut one = match built {
+                    Ok(one) => one,
+                    Err(e) => {
+                        scratch.check()?;
+                        // A pixel layer without pixels asks for nothing that could fail (#29972).
+                        let nothing = matches!(doc.layer(*id).map(|l| &l.content), Some(LayerContent::Raster(s)) if s.content_bounds().is_empty());
+                        return if nothing && crate::layer_menu_cmds::is_empty_layer(&e) { Ok(None) } else { Err(e) };
+                    }
+                };
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
                 // The layer's own size spec wins; default variants scale on top of it.
@@ -349,7 +357,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     let (out, reported) = asset_output_path(dir, &rel)?;
                     crate::file_cmds::save_doc(&wdoc, &out, None)?;
                     written.insert(key);
-                    return Ok(reported);
+                    return Ok(Some(reported));
                 }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
@@ -357,10 +365,10 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let (out, reported) = asset_output_path(dir, &rel)?;
                 write_file(&out, &o.bytes)?;
                 written.insert(key);
-                Ok(reported)
+                Ok(Some(reported))
             })();
             match r {
-                Ok(f) => files.push(f),
+                Ok(file) => files.extend(file),
                 Err(e) => errors.push(json!({"asset": spec.file, "error": e.to_string()})),
             }
         }
