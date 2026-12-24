@@ -50,6 +50,10 @@ mod image_scroll_bounds_tests;
 mod layer_edges_drawing_tests;
 
 #[cfg(test)]
+#[path = "line_border_color_tests.rs"]
+mod line_border_color_tests;
+
+#[cfg(test)]
 #[path = "zoom_fit_margin_tests.rs"]
 mod zoom_fit_margin_tests;
 
@@ -1134,6 +1138,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
 #[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
 mod perspective_crop_tiled_panes_tests;
 
+/// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
+/// the reference application.
+const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
+
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
 struct Frame<'c> {
@@ -1152,7 +1160,7 @@ impl Frame<'_> {
             Some(checker) => display.checkerboard(*checker),
             None => display,
         };
-        let display = if self.edge { display.outlined() } else { display };
+        let display = if self.edge { display.outlined().outline_color(LINE_BORDER_COLOR) } else { display };
         let display = match self.mapping {
             Some(frame) => display.mapped(frame, 1),
             None => display,
