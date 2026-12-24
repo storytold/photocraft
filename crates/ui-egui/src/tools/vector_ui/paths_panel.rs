@@ -349,7 +349,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     }
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    // Shift adds the path to the selection, with or without Ctrl (#29270); without a selection that
+                    // selects the path. Alt is left to the Make Selection dialog (#29278).
+                    let params = if mods.shift && !mods.alt { with_params(base, json!({"mode": "add"})) } else { base };
+                    run(app, "path.toSelection", params);
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
