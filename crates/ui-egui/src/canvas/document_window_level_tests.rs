@@ -11,13 +11,16 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// How a window was last built: its title, its level and the window that owns it. Two views of one document share a
-/// title.
+/// How a window was last built: its title, its level, the window that owns it and its place. Two views of one document
+/// share a title.
 #[derive(Clone, Debug)]
 struct Built {
     title: String,
     level: Option<WindowLevel>,
     owner: Option<ViewportId>,
+    place: Rect,
+    /// Whether the last frame showed it.
+    open: bool,
 }
 
 impl Built {
@@ -49,8 +52,9 @@ fn note_hidden(hidden: &Hidden, output: &egui::FullOutput) {
 }
 
 /// One pass in the order eframe runs them, with the main window focused, as when the user just clicked it, or with the
-/// focus in another app.
-fn pass(app: &mut PhotocraftApp, ctx: &Context, hidden: &Hidden, focused: bool) {
+/// focus in another app. The main window's input lists every window the frame before showed, as eframe's does: the
+/// framework lifts a dialog only over windows listed there.
+fn pass(app: &mut PhotocraftApp, ctx: &Context, levels: &Levels, hidden: &Hidden, focused: bool) {
     use eframe::App as _;
     let window = Rect::from_min_size(Pos2::new(200.0, 100.0), egui::vec2(1000.0, 720.0));
     let mut viewports = ViewportIdMap::default();
@@ -65,6 +69,11 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, hidden: &Hidden, focused: bool) 
             ..Default::default()
         },
     );
+    for (id, built) in levels.borrow_mut().iter_mut() {
+        if std::mem::take(&mut built.open) {
+            viewports.insert(*id, child_info(built.place));
+        }
+    }
     let local = Rect::from_min_size(Pos2::ZERO, window.size());
     let mut input = egui::RawInput { viewport_id: ViewportId::ROOT, screen_rect: Some(local), viewports, focused, ..Default::default() };
     app.raw_input_hook(ctx, &mut input);
@@ -77,6 +86,11 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, hidden: &Hidden, focused: bool) 
     output.textures_delta.clear();
 }
 
+/// What an unfocused OS window at `place` reports.
+fn child_info(place: Rect) -> ViewportInfo {
+    ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), focused: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() }
+}
+
 /// Runs each OS window's pass as the desktop does, unfocused, and records how every titled one (a document window, or a
 /// window that shows a layer of the main window) was built.
 fn native_windows() -> (Levels, Hidden) {
@@ -86,17 +100,22 @@ fn native_windows() -> (Levels, Hidden) {
     let hid = Rc::clone(&hidden);
     egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let id = viewport.ids.this;
+        let (level, owner) = (viewport.builder.window_level, viewport.builder.owner);
+        // The builder names the place of an open window only when the app moves it.
+        let before = seen.borrow().iter().find(|(known, _)| *known == id).map(|(_, built)| built.place);
+        let place = before.unwrap_or(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        let rect = Rect::from_min_size(viewport.builder.position.unwrap_or(place.min), viewport.builder.inner_size.unwrap_or(place.size()));
         if let Some(title) = viewport.builder.title.clone().filter(|title| !title.is_empty()) {
             let mut seen = seen.borrow_mut();
-            let (level, owner) = (viewport.builder.window_level, viewport.builder.owner);
             match seen.iter_mut().find(|(known, _)| *known == id) {
-                Some((_, built)) => *built = Built { title, level: level.or(built.level), owner: owner.or(built.owner) },
-                None => seen.push((id, Built { title, level, owner })),
+                Some((_, built)) => {
+                    *built = Built { title, level: level.or(built.level), owner: owner.or(built.owner), place: rect, open: true };
+                }
+                None => seen.push((id, Built { title, level, owner, place: rect, open: true })),
             }
         }
-        let rect = Rect::from_min_size(viewport.builder.position.unwrap_or_default(), viewport.builder.inner_size.unwrap_or(egui::vec2(400.0, 300.0)));
         let mut viewports = ViewportIdMap::default();
-        viewports.insert(id, ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(false), ..Default::default() });
+        viewports.insert(id, child_info(rect));
         viewports.insert(ViewportId::ROOT, ctx.input(|input| input.viewport().clone()));
         let input = egui::RawInput {
             viewport_id: id,
@@ -154,7 +173,7 @@ impl Floated {
 
     fn passes(&mut self, count: usize, focused: bool) {
         for _ in 0..count {
-            pass(&mut self.app, &self.ctx, &self.hidden, focused);
+            pass(&mut self.app, &self.ctx, &self.levels, &self.hidden, focused);
         }
     }
 
@@ -183,7 +202,7 @@ fn a_dialog_shows_above_the_floating_document_windows_which_stay_in_front_of_the
         assert!(built.in_front_of_main(), "a dialog previews on the document, which stays above the main window: {built:?}");
     }
     assert!(
-        layers.iter().any(Built::in_front_of_main),
+        layers.iter().any(|layer| layer.open && layer.in_front_of_main()),
         "the dialog has a window of its own in front of the main window (its order against the documents is tested in craft-libs): {layers:?}"
     );
     let ids: Vec<_> = floated.app.framework.dialogs.stack().ids().collect();
