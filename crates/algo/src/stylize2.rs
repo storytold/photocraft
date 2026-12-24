@@ -251,14 +251,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         }
                     }
                 } else {
-                    // Light from the top-left: the left/top sides are lit.
-                    let k = match face {
-                        1 => 0.85, // left side (block shifted right)
-                        2 => 0.55, // right side
-                        3 => 0.95, // top side
-                        _ => 0.45, // bottom side
-                    };
-                    shade(px, &col, k);
+                    shade(px, &col, extrude::face_shade(face));
                 }
             }
         }

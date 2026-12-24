@@ -217,13 +217,15 @@ fn block_face(hi: f32, x_exits_first: bool, ox: f32, oy: f32) -> u8 {
     }
 }
 
-fn face_shade(face: u8) -> f32 {
+/// The share of the cell's average colour that a face shows. The light comes from the top left, and
+/// only the top side is lighter than the front.
+pub(super) fn face_shade(face: u8) -> f32 {
     match face {
         0 => 1.0,
-        1 => 0.85,
-        2 => 0.55,
-        3 => 0.95,
-        _ => 0.45,
+        1 => 0.9375, // left side (block shifted right)
+        2 => 0.875,  // right side
+        3 => 1.125,  // top side
+        _ => 0.8125, // bottom side
     }
 }
 
