@@ -94,6 +94,8 @@ pub mod history_select_cmds;
 pub mod history_source_cmds;
 #[cfg(test)]
 mod hue_saturation_enabled_tests;
+#[cfg(test)]
+mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
