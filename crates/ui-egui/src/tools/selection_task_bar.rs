@@ -79,6 +79,12 @@ pub(crate) fn selected_on_canvas(app: &PhotocraftApp) -> bool {
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
 }
 
+/// Caches the active selection's bounds for [`selected_on_canvas`], which can only read the cache: a bar that asks it
+/// each frame calls this first, or a selection off the canvas is scanned every time.
+pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
+    let _ = anchor(app);
+}
+
 /// The selection's part on the canvas and whether that is the whole canvas, for the active document.
 fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)> {
     let st = app.session.active()?;
