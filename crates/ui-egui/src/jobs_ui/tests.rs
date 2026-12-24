@@ -1320,7 +1320,9 @@ fn a_warp_commit_runs_in_the_background_and_keeps_its_preview() {
     let job = crate::transform_tool::committing(app).expect("the commit runs as a job");
     assert!(app.session.job(job).is_some_and(|j| j.label == "Warp"));
     assert!(app.ui.transform.is_some() && app.transform_preview.is_some());
-    assert_eq!(h.state_mut().run("edit.undo", json!({})).err().as_deref(), Some("Warp is still being applied"));
+    for (id, params) in [("edit.undo", json!({})), ("file.setContentCredentials", json!({"enabled": true}))] {
+        assert_eq!(h.state_mut().run(id, params).err().as_deref(), Some("Warp is still being applied"), "{id}");
+    }
     let t = Instant::now();
     while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
         h.step();

@@ -915,7 +915,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "edit.undo" => Some(t.session.can_undo()),
         "edit.redo" => Some(t.session.can_redo()),
         // No Toggle Last State or history jump under the box, and one box at a time.
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
+        "edit.toggleLastState" | "history.selectState" | "file.setContentCredentials" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
         // Copy CSS and Copy SVG, likewise, would copy the layers' bounds from before the box.
         SAVE_FOR_WEB | COPY_CSS | COPY_SVG | SHARE_MENU | SHARE => Some(false),
@@ -947,6 +947,7 @@ fn box_command(id: &str) -> bool {
         "edit.undo"
             | "edit.redo"
             | "edit.toggleLastState"
+            | "file.setContentCredentials"
             | "edit.contentAwareScale"
             | "edit.puppetWarp"
             | SAVE_FOR_WEB

@@ -532,7 +532,15 @@ fn content_credentials_wait_only_for_a_job_on_the_document_they_name() {
         assert!(s.execute(CMD, params.clone()).is_err(), "{params}");
     }
     assert!(s.set_active(0));
-    assert!(s.execute(CMD, json!({"document": 1, "enabled": true})).is_err(), "the job's document, now inactive");
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let floats = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let steps = s.active().unwrap().history.past_len();
+    // The job's document is now inactive; the others are wrong parameters.
+    for params in [json!({"document": 1, "enabled": true}), json!({"document": 9, "enabled": true}), json!({"enabled": 1}), json!({})] {
+        assert!(s.execute(CMD, params.clone()).is_err(), "{params}");
+        assert!(floats(&s) && s.active().unwrap().history.past_len() == steps, "a refused switch leaves the floating selection: {params}");
+    }
     assert_eq!(flags(&s), [true, false]);
 
     gate.store(true, std::sync::atomic::Ordering::Relaxed);

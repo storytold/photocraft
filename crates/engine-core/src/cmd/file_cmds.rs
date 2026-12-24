@@ -308,27 +308,36 @@ fn remember_fit_image(s: &mut Session, p: &Value) {
     }
 }
 
-/// `file.setContentCredentials` (#27779): turns Content Credentials on or off for one open document. No history step, so
-/// every state and snapshot of the document gets the setting too and Undo or Redo can't bring the other one back. The
-/// setting is saved with a `.pcraft`, so a change leaves the document modified.
-fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "file.setContentCredentials";
-    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+pub(crate) const SET_CONTENT_CREDENTIALS: &str = "file.setContentCredentials";
+
+/// The document index and setting a `file.setContentCredentials` call names, or why it is refused. `Session::admit` asks
+/// too, so a refused call leaves a floating selection floating.
+pub(crate) fn content_credentials_request(s: &Session, p: &Value) -> Result<(usize, bool)> {
+    let bad = |msg: String| EngineError::BadParams { cmd: SET_CONTENT_CREDENTIALS.into(), msg };
     let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
     let index = match p.get("document") {
         None | Some(Value::Null) => s.active_index().ok_or(EngineError::NoDocument)?,
         Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("`document` must be an index".into()))?,
     };
     let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
+    // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
+    // command (`independent_of_document`), since it may name another document than the active one.
+    if st.doc.content_credentials != on && s.job_locks(st.doc.id) {
+        return Err(EngineError::Other("a command is still running on this document; wait for it to finish or cancel it (Esc)".into()));
+    }
+    Ok((index, on))
+}
+
+/// `file.setContentCredentials` (#27779): turns Content Credentials on or off for one open document. No history step, so
+/// every state and snapshot of the document gets the setting too and Undo or Redo can't bring the other one back. The
+/// setting is saved with a `.pcraft`, so a change leaves the document modified.
+fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
+    let (index, on) = content_credentials_request(s, p)?;
+    let st = s.documents().get(index).ok_or(EngineError::NoDocument)?;
     let (id, before) = (st.doc.id, st.doc.clone());
     let reply = json!({"document": index, "contentCredentials": on});
     if before.content_credentials == on {
         return Ok(reply);
-    }
-    // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
-    // command (`independent_of_document`), since it may name another document than the active one.
-    if s.job_locks(id) {
-        return Err(EngineError::Other("a command is still running on this document; wait for it to finish or cancel it (Esc)".into()));
     }
     // States that share a document go on sharing it.
     let mut switched: std::collections::HashMap<*const Document, Arc<Document>> = std::collections::HashMap::new();
@@ -395,7 +404,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         // The document tab's menu (#27779): the flag of the document it names, open but maybe not active.
         spec!(
-            "file.setContentCredentials",
+            SET_CONTENT_CREDENTIALS,
             "Content Credentials",
             &[],
             None,
