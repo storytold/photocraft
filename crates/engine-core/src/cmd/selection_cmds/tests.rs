@@ -23,6 +23,11 @@ fn clear_selection(s: &mut Session) {
     }
 }
 
+fn current_mask(doc: &photocraft_doc::Document) -> (Rect, Vec<f32>) {
+    let area = doc.bounds();
+    (area, super::sel::mask_from_surface(doc.selection.as_ref(), area))
+}
+
 #[test]
 fn color_range_skin_tones_selects_skin_not_cream_and_refuses_detect_faces() {
     let mut s = session();
@@ -702,7 +707,7 @@ fn grow_and_similar_report_a_failed_mask_allocation_and_keep_the_selection() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
         s.execute("select.rect", json!({"x": 6, "y": 6, "width": 4, "height": 4})).unwrap();
-        // The first fallible allocation samples the layer; the second is the canvas-sized result.
+        // The first fallible step samples the layer; the second is the canvas-sized pixel states.
         crate::allocation::fail_after_for_test(1);
         let err = s.execute(cmd, json!({"tolerance": 5})).unwrap_err().to_string();
         assert!(err.contains("not enough memory for growing a selection"), "{cmd}: {err}");
@@ -716,8 +721,8 @@ fn grow_reports_a_failed_frontier_push_mid_traversal_and_keeps_the_selection() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
     s.execute("select.rect", json!({"x": 6, "y": 6, "width": 4, "height": 4})).unwrap();
-    // Two buffer allocations (sample, result), then the 12 ring pixels of the 4x4 selection seed the
-    // frontier; three more clean pushes happen while flood-filling outwards before the next one fails.
+    // The sampling, then the canvas-sized pixel states, then a push for each run of pixels the flood
+    // finds: at least one for each of the 30 rows, so the 16th fails while it is still spreading.
     crate::allocation::fail_after_for_test(2 + 12 + 3);
     let err = s.execute("select.grow", json!({"tolerance": 5})).unwrap_err().to_string();
     assert!(err.contains("not enough memory for growing a selection"), "{err}");
