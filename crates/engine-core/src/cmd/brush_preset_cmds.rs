@@ -186,7 +186,12 @@ pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
 pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
     let mut refs: Vec<(String, usize)> = s.tools.tool_presets.iter().map(|(_, name, nth)| (name.clone(), *nth)).collect();
     let tools: Vec<String> = s.tools.tool_presets.iter().map(|(tool, ..)| tool.clone()).collect();
+    // The edit can forget a followed preset or add one at the end, so each source keeps its place in the list.
+    let places: Vec<usize> = s.tools.followed_presets.iter().enumerate().filter(|(_, f)| f.now.is_some()).map(|(at, _)| at).collect();
     refs.extend(s.tools.followed_presets.iter().filter_map(|f| f.now.clone()));
+    let listed = listed_presets(&s.tools.presets);
+    let tracked: std::collections::HashSet<(String, usize)> =
+        s.tools.followed_presets.iter().filter_map(|f| f.now.as_ref()).map(|(name, nth)| (name.to_ascii_lowercase(), *nth)).collect();
     let sources = shared_sources(s, &refs);
     let result = preserve_current(s, edit);
     let (tool_sources, followed_sources) = sources.split_at(tools.len());
@@ -197,12 +202,44 @@ pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) ->
         (*name, *nth) = now;
         true
     });
-    for (followed, source) in s.tools.followed_presets.iter_mut().filter(|f| f.now.is_some()).zip(followed_sources) {
-        if let Some(source) = source {
-            followed.now = find_source(presets, *source);
+    for (at, source) in places.into_iter().zip(followed_sources) {
+        if let Some((followed, source)) = s.tools.followed_presets.get_mut(at).zip(*source) {
+            followed.now = find_source(presets, source);
         }
     }
+    forget_unfollowed_removals(s, listed, &tracked);
     result
+}
+
+/// Every preset of the library by its name and which of that name it is, in library order.
+fn listed_presets(presets: &[BrushPreset]) -> Vec<(String, usize)> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    presets
+        .iter()
+        .map(|p| {
+            let count = seen.entry(p.name.to_ascii_lowercase()).or_default();
+            *count += 1;
+            (p.name.clone(), *count - 1)
+        })
+        .collect()
+}
+
+/// After an edit: a preset whose name no preset has any more, and that the shell did not follow, is reported gone, so
+/// that a view's selection of it ends. A preset created later under the same name is another preset, which the
+/// selection must not pass to. `listed` is the library before the edit ([`listed_presets`]); `tracked` the presets the
+/// shell followed then, by lower-case name and occurrence.
+fn forget_unfollowed_removals(s: &mut Session, listed: Vec<(String, usize)>, tracked: &std::collections::HashSet<(String, usize)>) {
+    let still: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+    for (name, nth) in listed {
+        if still.contains(&name.to_ascii_lowercase()) || tracked.contains(&(name.to_ascii_lowercase(), nth)) {
+            continue;
+        }
+        // A rename gave the preset an entry of its own.
+        if s.tools.followed_presets.iter().any(|f| f.noted.1 == nth && f.noted.0.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        s.tools.followed_presets.push(crate::FollowedPreset { noted: (name, nth), now: None });
+    }
 }
 
 fn preserve_current<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
@@ -269,10 +306,16 @@ pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Resu
     if !same_name && index_of(&s.tools.presets, new).is_some() {
         return Err(bad(cmd, format!("a brush preset named `{new}` already exists")));
     }
-    let pr = std::sync::Arc::make_mut(&mut *s.tools.presets).get_mut(i).ok_or_else(|| bad(cmd, "no such preset"))?;
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let pr = lib.get(i).ok_or_else(|| bad(cmd, "no such preset"))?;
     if pr.name != new {
+        let unique = nth_index(lib, &pr.name, 1).is_none();
+        let pr = &mut lib[i];
         let old = std::mem::replace(&mut pr.name, new.to_string());
         pr.builtin = false;
+        if unique {
+            s.tools.follow_rename(&old, new);
+        }
         s.tools.rename_preset_refs(&old, new);
         s.brush_presets_changed();
     }
