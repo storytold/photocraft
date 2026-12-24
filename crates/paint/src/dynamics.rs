@@ -1015,7 +1015,7 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
     sat = if pu >= 0.0 { sat + (1.0 - sat) * pu } else { sat * (1.0 + pu) };
     v = (v + rand_signed(seed, index, stream::BRIGHT) * cd.brightness_jitter.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let o = hsv_to_rgb(h, sat, v);
-    [o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t]
+    b.on_target([o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t])
 }
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
