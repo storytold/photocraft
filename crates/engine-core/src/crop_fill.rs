@@ -6,8 +6,9 @@
 //! Which layer: the active pixel layer alone, sampled from its own pixels; the Background keeps the
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
 //! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
-//! nonpixel or empty active layer), which retain the Background-else-active target. Other layers
-//! keep their transparency, as after a plain crop.
+//! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
+//! active layer that is translucent, blended or masked is unmeasured too: the Background is filled
+//! as well as that layer. Other layers keep their transparency, as after a plain crop.
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -126,6 +127,13 @@ enum Outcome {
 /// caller's history step. Returns whether any uncovered pixels were filled, for the history name.
 pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool) -> Result<bool> {
     if delete && let Some(id) = active_target(doc, active) {
+        if !measured_look(doc, id) {
+            // Translucent, blended or masked: unmeasured, so as before the Background is filled
+            // and the active layer too, and the Background's continued image shows through.
+            let background = fill_layer(doc, target_layer(doc, active), cov, false)? == Outcome::Filled;
+            let own = fill_layer(doc, Ok(id), cov, true)? == Outcome::Filled;
+            return Ok(background || own);
+        }
         match fill_layer(doc, Ok(id), cov, true)? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
@@ -279,11 +287,12 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
         [false, false, false, true] => Rect::new(r.x0, canvas.y1.max(r.y0), r.x1, r.y1),
         _ => return false,
     };
-    // The layer `fill_uncovered` fills: the active layer when it has pixels to sample, else the
-    // Background. In that unmeasured fallback the active layer's own hidden pixels still don't count
-    // as another layer's, as before.
+    // The layers `fill_uncovered` fills: the active layer when it has pixels to sample, else the
+    // Background; both when the active layer's look wasn't measured. In that unmeasured fallback the
+    // active layer's own hidden pixels still don't count as another layer's, as before.
     let own = if delete { active_target(doc, active) } else { None };
-    let samples_own = own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
+    let samples_own = own.is_some_and(|id| measured_look(doc, id))
+        && own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
     let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
     let sample = doc.pixel_format().sample;
     let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
@@ -305,8 +314,8 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
     contains_donor(surf.content_bounds().intersect(&area), |x, y| surf.sample_channel(x, y, a) > 0.0)
 }
 
-/// The active pixel layer the fill goes to instead of the Background below it: only the measured,
-/// editable case. Ancestor visibility and locks count too; all unmeasured cases (and a document
+/// The active pixel layer the fill may go to instead of the Background below it: only an editable
+/// one (the plain look is [`measured_look`]'s; any other also fills the Background). Ancestor visibility and locks count too; all unmeasured cases (and a document
 /// without a Background) are [`target_layer`]'s. A generative layer is left out, as a smart object is:
 /// its variations would not keep the fill (#17243).
 fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
@@ -316,6 +325,20 @@ fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
     let layer = doc.layer_at(&path)?;
     (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.generative.is_none() && doc.shown_at(&path) && !doc.locks_at(&path).any())
         .then_some(id)
+}
+
+/// Whether the active layer `id` shows its pixels plainly, the look measured for the active-only
+/// fill: opacity and fill opacity 1, blend mode Normal, no layer mask and no vector mask. The groups
+/// around it count too (a group's own blend may be pass-through). Any other look keeps the fill on
+/// the Background as well.
+fn measured_look(doc: &Document, id: LayerId) -> bool {
+    let Some(path) = doc.path_of(id) else { return false };
+    (1..=path.len()).all(|n| {
+        path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| {
+            let blend_ok = l.blend == photocraft_doc::BlendMode::Normal || (n < path.len() && l.blend == photocraft_doc::BlendMode::PassThrough);
+            blend_ok && l.opacity >= 1.0 && l.fill_opacity >= 1.0 && l.mask.is_none() && l.vector_mask.is_none()
+        })
+    })
 }
 
 /// The Background, else the active pixel layer. A generative target (the active layer, or a

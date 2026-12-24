@@ -153,6 +153,52 @@ fn unmeasured_active_layers_leave_the_fill_to_the_background() {
     }
 }
 
+/// An active layer that is translucent, blended or masked wasn't measured either: the Background's
+/// new strip is synthesised and the active layer is filled too, as before.
+#[test]
+fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
+    type Edit = fn(&mut Document, LayerId);
+    let cases: [(&str, Edit); 5] = [
+        ("opacity", |doc, id| doc.layer_mut(id).unwrap().opacity = 0.5),
+        ("fill opacity", |doc, id| doc.layer_mut(id).unwrap().fill_opacity = 0.5),
+        ("multiply", |doc, id| doc.layer_mut(id).unwrap().blend = photocraft_doc::BlendMode::Multiply),
+        ("mask", |doc, id| doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::hide_all())),
+        ("translucent group", |doc, id| {
+            let layer = doc.layers.pop().unwrap();
+            assert_eq!(layer.id, id);
+            let mut group = Layer::group("Group", vec![layer]);
+            group.opacity = 0.5;
+            doc.layers.push(group);
+        }),
+    ];
+    for (case, edit) in cases {
+        for frame in [grown(), turned()] {
+            let (mut s, bg, active) = blocks(edit);
+            crop(&mut s, frame.clone(), true);
+            let what = format!("{case}, {frame}");
+            let area = if frame == grown() { STRIP } else { Rect::new(0, 0, 4, 4) };
+            assert_eq!(magenta(&s, bg, area), 0, "{what}: the Background is synthesised");
+            let surf = doc(&s).layer(active).unwrap().surface().unwrap();
+            assert!(surf.rgba(area.x0 + 1, area.y0 + 1)[3] > 0.9, "{what}: the active layer is filled too");
+            assert_eq!(step(&s), Some("Content-aware Crop"), "{what}");
+        }
+    }
+}
+
+/// The unmeasured look fills the Background too, so its own pixels hidden in the added area are the
+/// fill's, not another layer's: the crop stays a synthesising one.
+#[test]
+fn hidden_background_pixels_do_not_stop_the_fill_of_a_translucent_active_layer() {
+    let (mut s, bg, _) = blocks(|doc, id| {
+        let fmt = doc.pixel_format();
+        doc.background_mut().unwrap().surface_mut().unwrap().fill_rect(Rect::new(80, 0, 90, 60), &from_rgba(&fmt, TEAL));
+        doc.layer_mut(id).unwrap().opacity = 0.5;
+    });
+    crop(&mut s, grown(), true);
+    assert_eq!(step(&s), Some("Content-aware Crop"));
+    assert_eq!(magenta(&s, bg, STRIP), 0);
+}
+
 /// The Background is a layer the fill doesn't go to, so its own pixels hidden in the added area make
 /// a plain crop as any other layer's do (#17689); alone it is the target and is filled over them.
 #[test]
