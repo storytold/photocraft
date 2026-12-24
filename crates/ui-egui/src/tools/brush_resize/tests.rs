@@ -256,3 +256,36 @@ fn the_resize_preview_is_painted_in_solid_red_at_the_press() {
     });
     assert!(red_at_press, "the preview is painted in solid red centred on the press");
 }
+
+/// #27092: the readout stays beside the press point for the whole drag, for every tool with this drag and in a zoomed
+/// and a rotated view, while its values follow the pointer.
+#[test]
+fn the_readout_stays_beside_the_press_while_the_pointer_moves() {
+    use testing::ToolEvent::{Down, Move, Up};
+    let tools = [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::MixerBrush, Tool::ArtHistoryBrush, Tool::BackgroundEraser, Tool::ColorReplacement];
+    let views = [(1.0, 0.0), (3.0, 0.0), (0.5, 30.0)];
+    for tool in tools {
+        for (zoom, rotation) in views {
+            let why = format!("{tool:?} at {zoom}x, {rotation} degrees");
+            let mut app = app(tool);
+            app.ui.views[0].zoom = zoom;
+            app.ui.views[0].rotation = rotation;
+            testing::shown(&mut app);
+            let press = testing::to_screen(&app, [100.0, 50.0]);
+            testing::tool_event(&mut app, Down { x: 100.0, y: 50.0, pressure: 1.0 }, ctrl_alt());
+            let mut diameters = Vec::new();
+            // Sideways on screen in every view: the Brush takes no value from a diagonal movement.
+            let view = testing::view(&app).expect("the canvas shows");
+            let mut at = view.to_doc(press);
+            for travel in [15.0, 40.0, 90.0] {
+                at = view.to_doc(press + egui::vec2(travel, 0.0));
+                let response = testing::tool_event_response(&mut app, Move { x: at.x, y: at.y, pressure: 1.0 }, ctrl_alt());
+                let readout = response.readout.unwrap_or_else(|| panic!("{why}: the readout shows"));
+                assert!(readout.at.distance(press) < 0.5, "{why}: the readout left the press point {press} for {}", readout.at);
+                diameters.push(readout.rows[0].1.clone());
+            }
+            testing::tool_event(&mut app, Up { x: at.x, y: at.y }, ctrl_alt());
+            assert!(diameters.windows(2).all(|w| w[0] != w[1]), "{why}: the diameter follows the pointer, {diameters:?}");
+        }
+    }
+}
