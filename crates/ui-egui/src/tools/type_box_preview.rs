@@ -502,12 +502,14 @@ pub(crate) fn flush(app: &mut PhotocraftApp) {
     };
     // The drag's document may no longer be the active one (a tab switched mid-drag).
     let current = app.session.active_index();
+    let used = app.session.use_order();
     if current != Some(i) {
         app.session.set_active(i);
     }
     let _ = app.run("type.edit", json!({"layer": p.layer.0, "box": boxed, "coalesce": p.session}));
     if let Some(c) = current.filter(|c| *c != i) {
         app.session.set_active(c);
+        app.session.restore_use_order(used);
     }
 }
 

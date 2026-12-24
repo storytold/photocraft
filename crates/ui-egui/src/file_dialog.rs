@@ -795,10 +795,13 @@ impl PhotocraftApp {
     /// tab. Restore by ID as script events can close or reorder documents during a save.
     pub(crate) fn with_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let active = self.session.active().map(|d| d.doc.id);
+        let used = self.session.use_order();
         self.refocus(id)?;
         let result = run(self);
-        if let Some(active) = active {
-            let _ = self.refocus(active);
+        if let Some(active) = active
+            && self.refocus(active).is_ok()
+        {
+            self.session.restore_use_order(used);
         }
         result
     }

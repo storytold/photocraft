@@ -821,12 +821,14 @@ pub(super) fn take_back_made(app: &mut PhotocraftApp, document: DocId, layer: La
         return;
     };
     let active = app.session.active_index();
+    let used = app.session.use_order();
     app.session.set_active(index);
     // Exactly, also in non-linear history (where an undo would land on a later state).
     app.session.rollback();
     if let Some(active) = active {
         app.session.set_active(active);
     }
+    app.session.restore_use_order(used);
     app.sync_views();
 }
 
@@ -837,6 +839,7 @@ pub(super) fn fold_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId
     // A background commit lands in its own document, which need not be the active one by then.
     let Some(index) = app.session.documents().iter().position(|st| st.doc.id == document) else { return };
     let active = app.session.active_index();
+    let used = app.session.use_order();
     app.session.set_active(index);
     // Only when the step before the transform made the layer: a step taken while the box was
     // open (New Layer, which also ends the box, #5667) stays its own, as does the made layer's.
@@ -858,6 +861,7 @@ pub(super) fn fold_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId
     if let Some(active) = active {
         app.session.set_active(active);
     }
+    app.session.restore_use_order(used);
 }
 
 /// Free Transform of a targeted layer mask, alpha channel or Quick Mask by itself: the box frames its

@@ -27,6 +27,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let color = color_value(cmd, p, "color")?;
     let opacity = opacity_param(p);
     let prev = s.active_index();
+    let used = s.use_order();
     s.set_active(di);
     let r = s.edit("Save Selection", |doc, _| {
         let fmt = channel_format(doc);
@@ -84,6 +85,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(i) = prev {
         s.set_active(i);
     }
+    s.restore_use_order(used);
     let i = r?;
     let name = s.documents()[di].doc.channels[i].name.clone();
     Ok(json!({ "channel": i, "name": name, "document": di }))

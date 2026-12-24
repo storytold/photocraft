@@ -766,6 +766,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
     let prev = s.active;
+    let used = s.use_order();
     s.active = Some(parent);
     s.note_active_change();
     let r = s.edit("Update Smart Objects", |doc, _| {
@@ -809,6 +810,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     });
     s.active = prev;
     s.note_active_change();
+    s.restore_use_order(used);
     let warnings = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
