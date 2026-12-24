@@ -38,7 +38,8 @@ mod vibrance_use_legacy_ui_tests;
 mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes) at
-/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit.
+/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit and
+/// Posterize in every 32-bit document (#25886).
 fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
@@ -47,7 +48,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
             | ("cmyk" | "lab", "exposure")
             | ("gray" | "cmyk" | "lab", "vibrance")
     ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
-        || (kind == "vibrance" && depth == 32)
+        || (matches!(kind, "vibrance" | "posterize") && depth == 32)
 }
 
 const ALL_KINDS: [&str; 18] = [
@@ -199,9 +200,10 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
 }
 
 /// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
-/// CMYK and Lab, creates its adjustment layer. Each kind with editable fields (all but Invert)
-/// then takes a non-default `layer.setAdjustment`: the layer changes, with one history step that
-/// Undo takes back. An unregistered kind's command and an edit of a missing layer are refused.
+/// CMYK and Lab, creates its adjustment layer, except Posterize, which a 32-bit document refuses
+/// (#25886). Each kind with editable fields (all but Invert) then takes a non-default
+/// `layer.setAdjustment`: the layer changes, with one history step that Undo takes back. An
+/// unregistered kind's command and an edit of a missing layer are refused.
 #[test]
 fn every_adjustment_layer_edits_through_engine_commands() {
     use photocraft_engine::adjust_params;
@@ -269,7 +271,7 @@ fn every_adjustment_layer_edits_through_engine_commands() {
 /// adjustment is read into the editor's value and written back as a Properties commit writes it,
 /// that commit changes the layer in one history step, and the document composites. Invert, Color
 /// Lookup and the CMYK Channel Mixer (refused by the conversion) have no such value; they composite
-/// as created or as edited by the command.
+/// as created or as edited by the command. A 32-bit document refuses the Posterize layer (#25886).
 #[test]
 fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
     use crate::adjust_editors::values::{self, CMYK_MIXER_UNAVAILABLE, ValueCx};

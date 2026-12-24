@@ -1,4 +1,4 @@
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
@@ -179,6 +179,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Posterize is greyed in 32-bit, Bitmap, Indexed Color and Multichannel documents (#25886).
+                "posterize" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ if s.active().is_some_and(|d| d.doc.depth == SampleType::F32) => Err("not available in 32-bit mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -457,6 +468,10 @@ mod channel_mixer_layer_modes_tests;
 #[cfg(test)]
 #[path = "../../exposure_layer_mode_refusal_tests.rs"]
 mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../posterize_layer_mode_refusal_tests.rs"]
+mod posterize_layer_mode_refusal_tests;
 
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]

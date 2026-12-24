@@ -38,5 +38,5 @@ fn invert_layer_keeps_supported_modes_and_other_adjustments() {
         }
     }
     let s = session(Rgb, SampleType::F32);
-    assert!(s.is_enabled("layer.newAdjustmentLayer.posterize"));
+    assert!(s.is_enabled("layer.newAdjustmentLayer.levels"));
 }

@@ -118,8 +118,8 @@ fn soft_mask_edits_match_after_native_and_psd_reopen() {
 #[test]
 fn mask_creation_preserves_selection_coverage_and_existing_masks() {
     for depth in [8, 16, 32] {
-        // Invert is refused in RGB 32-bit, so there the adjustment layer is a Posterize.
-        let adjustment = if depth == 32 { "layer.newAdjustmentLayer.posterize" } else { "layer.newAdjustmentLayer.invert" };
+        // Invert is refused in RGB 32-bit, so there the adjustment layer is a Levels.
+        let adjustment = if depth == 32 { "layer.newAdjustmentLayer.levels" } else { "layer.newAdjustmentLayer.invert" };
         for command in [adjustment, "layer.layerMask.revealSelection", "gradient.fill.create"] {
             let mut s = session(depth, "rgb");
             s.execute("layer.new.layer", json!({})).unwrap();
