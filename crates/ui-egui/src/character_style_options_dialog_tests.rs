@@ -170,9 +170,11 @@ fn the_dialog_has_three_pages_and_always_opens_on_the_first() {
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the pages in their order: {tops:?}");
     let shown = |h: &Window| [has(h, "Include Font size"), has(h, "Include Baseline shift"), has(h, "There are no OpenType settings here yet.")];
+    let ok = h.get_by_label("OK").rect();
     for (at, page) in ["basic", "advanced", "openType"].into_iter().enumerate() {
         set(&mut h, "page", json!(page)).unwrap();
         assert_eq!(shown(&h), [at == 0, at == 1, at == 2], "{page} shows its own rows only");
+        assert_eq!(h.get_by_label("OK").rect(), ok, "{page}: the dialog keeps its size");
         assert!(h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().value().as_deref() == Some("Strong")), "{page} shows the name");
     }
     let id = h.state().framework.dialogs.stack().top().unwrap();
