@@ -247,7 +247,7 @@ fn before_shares_the_unchanged_tiles() {
     let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
     let tiles = |d: &Document| d.layers[0].surface().unwrap().tiles().map(|(c, t)| (*c, t.clone())).collect::<std::collections::HashMap<_, _>>();
     let (now, was) = (tiles(&now), tiles(&was));
-    assert_eq!(now.iter().filter(|(c, t)| !Arc::ptr_eq(t, &was[c])).count(), 1, "only the painted tile is held twice");
+    assert_eq!(now.iter().filter(|(c, t)| !Arc::ptr_eq(*t, &was[*c])).count(), 1, "only the painted tile is held twice");
     assert!(s.active().unwrap().memory_bytes() > bytes, "and counted");
 }
 
