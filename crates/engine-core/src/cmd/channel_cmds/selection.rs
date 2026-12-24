@@ -44,10 +44,11 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
                 let ch = &doc.channels[i];
                 let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
+                // The channel arithmetic of Load Selection (#31815).
                 let vals: Vec<f32> = match op {
-                    "add" => old.iter().zip(&selection).map(|(a, b)| a.max(*b)).collect(),
-                    "subtract" => old.iter().zip(&selection).map(|(a, b)| (a - b).max(0.0)).collect(),
-                    "intersect" => old.iter().zip(&selection).map(|(a, b)| a.min(*b)).collect(),
+                    "add" => old.iter().zip(&selection).map(|(a, b)| a + b - a * b).collect(),
+                    "subtract" => old.iter().zip(&selection).map(|(a, b)| a * (1.0 - b)).collect(),
+                    "intersect" => old.iter().zip(&selection).map(|(a, b)| a * b).collect(),
                     _ => selection.clone(),
                 };
                 let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
