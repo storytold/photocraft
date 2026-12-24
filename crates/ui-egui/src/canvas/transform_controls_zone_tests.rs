@@ -166,7 +166,7 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
 fn a_thin_box_keeps_the_legacy_zones() {
     let mut app = app([120, 6], 1.0);
     let frame = frame(&app).unwrap();
-    assert!(measured_bands(&testing::view(&app).unwrap(), frame, app.ctx().pixels_per_point()).is_none());
+    assert!(measured_bands(&testing::view(&app).unwrap(), &BoxState::from_rect(frame), app.ctx().pixels_per_point()).is_none());
     // #15351's legacy corner-band press remains a rotation, even on the thin box.
     let at = [90.0, 90.0];
     assert!(matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
@@ -181,7 +181,8 @@ fn measured_pixel_distances_scale_with_display_density() {
     let frame = frame(&app).unwrap();
     let mut view = testing::view(&app).unwrap();
     view.zoom = 0.5;
-    let bands = measured_bands(&view, frame, 2.0).unwrap();
+    let state = BoxState::from_rect(frame);
+    let bands = measured_bands(&view, &state, 2.0).unwrap();
     assert_eq!(bands, MeasuredBands { line: 0.25, edge: 5.25, corner: 3.75, rotate: 11.75, handle: 5.5 });
-    assert!(measured_bands(&view, frame, 0.0).is_none());
+    assert!(measured_bands(&view, &state, 0.0).is_none());
 }

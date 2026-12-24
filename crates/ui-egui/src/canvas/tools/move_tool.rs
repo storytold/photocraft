@@ -318,8 +318,9 @@ fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64
     // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
     // through the lock route below, as with Auto-Select off (#24802).
     let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
-    // A press on the line of the transform controls' box is on what the box frames, whatever pixel lies under it (#28324).
-    let on_controls = !standing_in && mods == Mods::NONE && crate::canvas::on_transform_controls_line(app, view, p);
+    // A press on the line of the transform controls' box is on what the box frames, whatever pixel lies under it
+    // (#28324) and whatever modifiers are held: ⌘ with Auto-Select off, Shift and ⌥ act on the framed layers too.
+    let on_controls = !standing_in && crate::canvas::on_transform_controls_line(app, view, p);
     if !pixels_now && !converts && !on_controls && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
