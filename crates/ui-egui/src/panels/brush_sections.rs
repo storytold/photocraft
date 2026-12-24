@@ -71,6 +71,13 @@ const LIBRARY_TILE_SIDE: u32 = 256;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
+/// Accessible name of the same icon while the control waits for a pen that is not there.
+const NO_PEN_LABEL: &str = "Pen Pressure needs a pen; none has been used yet";
+
+/// The warning icon left of a Control row, named `label`.
+fn control_warning(ui: &mut Ui, label: &str) {
+    Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(label.to_owned()).show(ui);
+}
 
 /// What a pane reports for its pass.
 #[derive(Debug, Default)]
@@ -315,6 +322,8 @@ impl Pane<'_> {
                 }
             })
             .collect();
+        // Without a pen Size Jitter's Pen Pressure has no effect (#27466). The other rows were not measured.
+        let needs_pen = id == "brush-size-ctl" && d.control == Control::PenPressure && !self.app.stylus.pen_seen();
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
@@ -323,7 +332,7 @@ impl Pane<'_> {
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
-                Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_OVERRIDE_LABEL).to_owned()).show(ui);
+                control_warning(ui, tl!(PRESSURE_OVERRIDE_LABEL));
                 Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
@@ -336,7 +345,16 @@ impl Pane<'_> {
             if preserve_rotation_curve {
                 row = row.curve_for_unoffered(Control::Rotation);
             }
-            let result = row.show(ui);
+            let result = if needs_pen {
+                Row::new()
+                    .show(ui, |ui, _| {
+                        control_warning(ui, tl!(NO_PEN_LABEL));
+                        row.show(ui)
+                    })
+                    .output
+            } else {
+                row.show(ui)
+            };
             if self.out.note_events(&result.steps) {
                 d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
             }
@@ -660,6 +678,10 @@ mod brush_pose_pressure_range_tests;
 #[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_pen_warning_tests.rs"]
+mod brush_settings_pen_warning_tests;
 
 #[cfg(test)]
 #[path = "brush_pressure_toggles_brush_tests.rs"]
