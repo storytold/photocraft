@@ -498,7 +498,7 @@ pub struct RecoveryStore {
     dir: PathBuf,
     session: String,
     savers: HashMap<u64, Autosaver>,
-    adopted: HashMap<u64, String>,
+    adopted: HashMap<u64, Vec<String>>,
     /// The locked `<key>.lock` of each entry this store owns.
     held: HashMap<String, std::fs::File>,
     /// Entries of saved or closed documents that could not be removed yet (a virus scanner has a
@@ -731,7 +731,7 @@ impl RecoveryStore {
     /// or it failed to load), so another PhotoCraft can recover it. It stays on disk and is not
     /// offered here again. An entry a document autosaves to stays this store's.
     pub fn unclaim(&mut self, key: &str) {
-        if !self.adopted.values().any(|k| k == key) && !self.savers.values().any(|s| s.key == key) {
+        if !self.adopted.values().flatten().any(|k| k == key) && !self.savers.values().any(|s| s.key == key) {
             self.held.remove(key);
         }
     }
@@ -753,14 +753,29 @@ impl RecoveryStore {
     /// Document `doc_id` was opened from the recovery entry `key`: its autosaves now replace that
     /// entry, and [`discard`](Self::discard) removes it. An entry another running PhotoCraft owns
     /// stays that one's: the document then autosaves under a key of its own, and this is false,
-    /// since nothing here holds a copy of it yet.
+    /// since nothing here holds a copy of it yet. It is false too where the entry can't be read to
+    /// tell, but the entry stays the document's then, and is looked at again before it is used.
     pub fn adopt(&mut self, doc_id: u64, key: &str) -> bool {
         let key = sanitize(key);
-        let held = self.hold(&key).unwrap_or(false);
-        if held {
-            self.adopted.insert(doc_id, key);
+        match self.hold(&key) {
+            Ok(true) => {
+                self.adopted.insert(doc_id, vec![key]);
+                true
+            }
+            Ok(false) => false,
+            Err(_) => {
+                self.keep(doc_id, key);
+                false
+            }
         }
-        held
+    }
+
+    /// `key`'s entry holds a copy of document `doc_id`: [`discard`](Self::discard) removes it, and
+    /// after a [`flush`](Self::flush) the last one kept is autosaved to.
+    fn keep(&mut self, doc_id: u64, key: String) {
+        let keys = self.adopted.entry(doc_id).or_default();
+        keys.retain(|k| *k != key);
+        keys.push(key);
     }
 
     /// Queue an autosave of `doc` (returns immediately; see [`Autosaver::request`]).
@@ -783,16 +798,21 @@ impl RecoveryStore {
     ) -> std::result::Result<(), String> {
         let id = doc.id.0;
         let own = format!("doc-{}-{id}", self.session);
-        let mut key = self.savers.get(&id).map(|s| &s.key).or_else(|| self.adopted.get(&id)).cloned().unwrap_or_else(|| own.clone());
+        let mut key = self.savers.get(&id).map(|s| &s.key).or_else(|| self.adopted.get(&id)?.last()).cloned().unwrap_or_else(|| own.clone());
         // Owned before the first write, so no other launch ever sees the entry without its owner.
         // The last key is used even so: where every lock counts as taken, no key would do better.
         for other in [own.clone(), format!("{own}-1"), format!("{own}-2")] {
-            if self.hold(&key).unwrap_or(false) {
+            let held = self.hold(&key);
+            if let Ok(true) = held {
                 break;
             }
-            // Its lock didn't work before, and another PhotoCraft owns it or has written to it since.
             self.savers.remove(&id);
-            self.adopted.retain(|_, k| *k != key);
+            match held {
+                // Its lock didn't work before, and another PhotoCraft owns it or has written to it since.
+                Ok(_) => self.adopted.values_mut().for_each(|keys| keys.retain(|k| *k != key)),
+                // It can't be read to tell: still the document's, for `discard` to look again.
+                Err(_) => self.keep(id, key),
+            }
             key = other;
         }
         self.unremoved.remove(&key);
@@ -819,25 +839,26 @@ impl RecoveryStore {
         let done = self.take_completed();
         // Keep each entry's key, so a later autosave writes the same entry and a discard (the
         // document was saved or closed meanwhile) still removes it.
-        for (id, saver) in self.savers.drain() {
-            self.adopted.entry(id).or_insert(saver.key.clone());
+        for (id, saver) in std::mem::take(&mut self.savers) {
+            self.keep(id, saver.key.clone());
         }
         done
     }
 
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
-    /// and the entry it adopted. What can't be removed now stays the document's, for its next
+    /// and the entries it adopted. What can't be removed now stays the document's, for its next
     /// autosave or discard, and is tried again when another document is discarded and at the end.
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
         self.retry_removals();
         // Dropping the saver waits for a write in progress.
-        let own = self.savers.remove(&doc_id).map(|saver| saver.key.clone());
-        let adopted = self.adopted.remove(&doc_id).filter(|key| own.as_ref() != Some(key));
+        if let Some(saver) = self.savers.remove(&doc_id) {
+            self.keep(doc_id, saver.key.clone());
+        }
         let mut result = Ok(());
-        for key in [own, adopted].into_iter().flatten() {
+        for key in self.adopted.remove(&doc_id).unwrap_or_default() {
             if let Err(e) = self.remove(&key) {
                 self.unremoved.insert(key.clone());
-                self.adopted.insert(doc_id, key);
+                self.keep(doc_id, key);
                 result = result.and(Err(e));
             }
         }
