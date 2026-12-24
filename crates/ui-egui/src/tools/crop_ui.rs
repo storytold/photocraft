@@ -390,7 +390,7 @@ pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) ->
     fills.then_some(app.session.tools.background)
 }
 
-/// The layer selection can't take Fill: Content-Aware Fill ([`content_aware_unavailable`] has a reason).
+/// The active layer can't take Fill: Content-Aware Fill ([`content_aware_unavailable`] has a reason).
 pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
     content_aware_unavailable(app).is_some()
 }
