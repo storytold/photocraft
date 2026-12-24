@@ -176,3 +176,39 @@ fn an_injected_eraser_drag_writes_the_level_a_clients_command_writes() {
     assert_eq!(level(&h, 56), client, "a click held across an edit");
     assert!(h.state().session.authorize.is_none(), "the gate does not stay on the session");
 }
+
+/// A press of the person's that shares its frame with an injected step is still theirs: the preview, and so the
+/// release, reads the profile file.
+#[test]
+fn a_persons_press_sharing_its_frame_with_injected_input_writes_the_persons_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let gray = dir.path().join("gray.icc");
+    std::fs::write(&gray, craft::cms::Builtin::GrayGamma22.profile().to_bytes().as_slice()).unwrap();
+    let (mut h, transport) = erasing_a_mask(&gray);
+    execute(&mut h, &transport, "paint.stroke", json!({"points": [[8, 8]], "erase": true, "target": "mask"}));
+    let client = level(&h, 8);
+    h.run_steps(2);
+
+    let click = |h: &mut H, doc: f64, injected_step: bool| {
+        let at = crate::canvas::testing::to_screen(h.state(), [doc, doc]);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        if injected_step {
+            // F19 has no binding: the step only has to be there.
+            let (req, _reply) = crate::ControlRequest::new("ui.key", json!({"key": "F19"}));
+            let ctx = h.ctx.clone();
+            let _ = crate::control::handle(h.state_mut(), &ctx, &req);
+            assert!(!craft::ui::runtime::windows::WindowHost::of(&ctx).injected_idle(), "the step waits for the press's frame");
+        }
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(4);
+        }
+    };
+    click(&mut h, 24.0, false);
+    assert_ne!(level(&h, 24), client, "the person's own click reads the profile file, so the two levels tell apart");
+    click(&mut h, 40.0, true);
+    // Within a level or two of rounding: the old level is far off.
+    let (shared, alone) = (level(&h, 40), level(&h, 24));
+    assert!((shared - alone).abs() < 0.01, "alone {alone}, sharing its frame {shared}");
+}

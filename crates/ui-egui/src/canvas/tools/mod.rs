@@ -199,10 +199,7 @@ impl CanvasTools {
         if self.stroke_origin.is_some_and(|(at, _)| at == start) {
             return;
         }
-        // The runtime holds an injected step's events back from a frame with a real press, but still counts the step as
-        // that pass's: the press there is the person's.
-        let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
-        let injected = !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+        let injected = !person_press(ctx) && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
         self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
     }
 }
@@ -213,6 +210,12 @@ pub(crate) struct PersonPress;
 
 fn person_press_key(viewport: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("person press", viewport))
+}
+
+/// Whether the platform's own input carries a press in this pass. The runtime holds an injected step's events back
+/// from such a frame, but still counts the step as that pass's: the press there is the person's.
+pub(super) fn person_press(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false)
 }
 
 impl egui::Plugin for PersonPress {
