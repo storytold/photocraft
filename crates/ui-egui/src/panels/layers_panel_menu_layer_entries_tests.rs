@@ -4,7 +4,7 @@
 use craft::ui::menu::PanelRow;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton};
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use serde_json::json;
 
