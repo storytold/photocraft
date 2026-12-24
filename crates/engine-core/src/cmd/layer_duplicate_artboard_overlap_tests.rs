@@ -414,6 +414,31 @@ fn a_copy_centred_by_the_caller_stays_out_of_the_artboards() {
     }
 }
 
+/// With no layer active in the destination (all deselected) the copy is placed as with a layer outside every board.
+#[test]
+fn with_no_active_layer_the_copy_goes_where_it_was_measured() {
+    for ([x, y, w, h], goes) in [([350, 150, 20, 20], Goes::Two), ([220, 10, 20, 20], Goes::TopLevel), ([700, 500, 40, 20], Goes::TopLevel)] {
+        let mut scene = scene();
+        scene.s.set_active(1);
+        scene
+            .s
+            .edit("deselect", |_, active| {
+                *active = None;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(scene.s.documents()[1].active_layer, None);
+        scene.s.set_active(0);
+        let rect = Rect::from_xywh(x, y, w as u32, h as u32);
+        let layer = add(&mut scene.s, "Copy", rect);
+        let p = json!({"document": 1, "layers": [layer.0], "centerOutside": true, "activate": false});
+        let id = LayerId(scene.s.execute("layer.copyToDocument", p).unwrap()["layers"][0].as_u64().unwrap());
+        assert_eq!(bounds(&scene.s, id), rect, "{rect:?} keeps its canvas place");
+        let want = (goes == Goes::Two).then_some(scene.two);
+        assert_eq!(siblings(&scene.s, id).0, want, "{rect:?}");
+    }
+}
+
 #[test]
 fn undo_takes_the_copy_back_in_one_step() {
     let mut scene = scene();

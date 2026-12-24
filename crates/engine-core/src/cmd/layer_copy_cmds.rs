@@ -739,7 +739,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let board = match picked {
         // Duplicate Layer's Artboard = Canvas (`centerOutside`, no `artboard`) with the destination's active layer inside
         // an artboard: the same as picking that artboard (#14613). An artboard itself active, or a layer outside every
-        // artboard, is `by_place` below; a copied artboard and a plain copy (a drag) keep today's placement.
+        // artboard, or none active, is `by_place` below; a copied artboard and a plain copy (a drag) keep today's placement.
         None if p.get("artboard").is_none() && flag("centerOutside") && !ids.iter().any(|id| sdoc.layer(*id).is_some_and(|l| l.artboard().is_some())) => {
             dest_active
                 .filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_none()))
@@ -820,7 +820,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     // Duplicate Layer's Artboard = Canvas with the destination's active layer outside every artboard, or an artboard
-    // itself active: one layer is never centred, and its place picks its artboard (#27138). Several layers or a group,
+    // itself active, or none active: one layer is never centred, and its place picks its artboard (#27138). Several layers or a group,
     // and a layer without pixel bounds (a shape wholly off its canvas too), were not measured.
     // `destination_artboard` takes null as no artboard, too. A copy centred by the caller, on the canvas or a point, was
     // given its place and stays out of the artboards.
@@ -830,7 +830,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         && !flag("center")
         && p.get("at").is_none()
         && ddoc.has_artboards()
-        && dest_active.is_some_and(|a| ddoc.layer(a).is_some_and(|l| l.artboard().is_some()) || ddoc.artboard_of(a).is_none())
+        && dest_active.is_none_or(|a| ddoc.layer(a).is_some_and(|l| l.artboard().is_some()) || ddoc.artboard_of(a).is_none())
         && matches!(copies.layers.as_slice(), [l] if !matches!(l.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_)))
         && copies.layers.iter().all(|l| crate::layer_multi_cmds::layer_bounds(l).is_some());
     // Copies out of one artboard keep their place inside it (#28104): their coordinates count from its origin, also for
