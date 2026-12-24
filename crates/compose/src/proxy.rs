@@ -50,17 +50,7 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
             x = x_end;
         }
     };
-    // Every result tile is made here, filled with the default pixel, and owned by its coordinate
-    // alone. `take_tiles` would hand the missing ones a single shared blank, and writing a tile
-    // that shares it reads the blank back (it may be on the scratch disk) or copies it; when that
-    // read fails the copy shares the blank's storage, or the pixels go into a discarded placeholder.
-    for c in area.tiles() {
-        out.tile_mut(c);
-    }
-    let mut tiles = out.take_tiles(area);
-    let fill = |(tc, tile): &mut (TileCoord, Arc<Tile>)| {
-        let a = tc.rect().intersect(&area);
-        let mut dst = Arc::make_mut(tile).bytes_mut();
+    let fill = |dst: &mut [u8], a: Rect| {
         let mut rest = &mut dst[i64::from(a.y0).rem_euclid(side) as usize * row_bytes..];
         let mut bands = Vec::new();
         let mut y = a.y0;
@@ -78,13 +68,14 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         #[cfg(target_arch = "wasm32")]
         bands.into_iter().for_each(fill_band);
     };
+    let tile = |c: TileCoord| (c, out.filled_tile(|dst| fill(dst, c.rect().intersect(&area))));
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = {
         use rayon::prelude::*;
-        tiles.par_iter_mut().for_each(fill);
-    }
+        area.tiles().collect::<Vec<_>>().into_par_iter().map(tile).collect()
+    };
     #[cfg(target_arch = "wasm32")]
-    tiles.iter_mut().for_each(fill);
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = area.tiles().map(tile).collect();
     out.put_tiles(tiles);
     out
 }
