@@ -36,6 +36,8 @@ mod rename_history_name_tests;
 mod tests;
 
 #[cfg(test)]
+mod alpha_target_quick_mask_eye_tests;
+#[cfg(test)]
 mod bitmap_name_tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
