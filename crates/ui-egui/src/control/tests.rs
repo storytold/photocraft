@@ -2452,15 +2452,18 @@ fn an_injected_eraser_stroke_does_not_read_a_working_gray_file() {
             .unwrap();
         app.run("edit.colorSettings", json!({"workingGray": path.to_str().unwrap()})).unwrap();
         app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
-        h.run_steps(4);
+        crate::tool_memory::select(h.state_mut(), crate::state::Tool::Eraser);
+        crate::paint_mouse::sync_tool_brush(h.state_mut());
+        // The window lays itself out for the document and the tool's options bar before the point is taken.
+        h.run_steps(8);
         let at = crate::canvas::testing::to_screen(h.state(), [32.0, 32.0]);
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         if person {
-            h.state_mut().ui.tool = crate::state::Tool::Eraser;
             h.event(egui::Event::PointerMoved(at));
             h.run_steps(2);
-            // An injected step that waits for the frame of the person's press.
-            let (typed, _reply) = ControlRequest::new("ui.type", json!({"text": "q"}));
+            // An injected step that waits for the frame of the person's press. Its character is no shortcut: a "q" would
+            // turn Quick Mask on under the held stroke.
+            let (typed, _reply) = ControlRequest::new("ui.type", json!({"text": "\u{df}"}));
             transport.send(typed).unwrap();
             let ctx = h.ctx.clone();
             h.state_mut().drain_control(&ctx);
@@ -2472,6 +2475,8 @@ fn an_injected_eraser_stroke_does_not_read_a_working_gray_file() {
         }
         h.run_steps(4);
         assert!(h.state().live_stroke.is_some(), "{case}: the held stroke is previewed");
+        let start = crate::canvas::paint_tool::stroking(h.state()).expect("a held stroke").start;
+        assert!(start.iter().all(|at| (at - 32.0).abs() <= 1.0), "{case}: the stroke begins at {start:?}");
         if restart {
             h.state_mut().session.edit("Outside edit", |_, _| Ok(())).unwrap();
             h.run_steps(2);
