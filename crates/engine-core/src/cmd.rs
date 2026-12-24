@@ -97,7 +97,11 @@ mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
+mod layer_duplicate_artboard_canvas_tests;
+#[cfg(test)]
 mod layer_duplicate_artboard_tests;
+#[cfg(test)]
+mod layer_duplicate_centre_rounding_tests;
 #[cfg(test)]
 mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
@@ -191,6 +195,7 @@ mod transform_preset_refusal_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_dynamic_cmds;
 pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]

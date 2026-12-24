@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
@@ -159,6 +160,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
@@ -170,7 +172,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, Opening, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -259,6 +261,15 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
+    /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
+    /// (#28115). On a type layer that covers its `move` too, also in a box opened on a layer
+    /// already hidden, as Free Transform moves one. No command, action, script or automation
+    /// request sets it.
+    pub committing_warp_box: bool,
+    /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
+    /// UI sets it before each command it runs.
+    pub type_mask_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -295,9 +306,9 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
-    /// Type › Save Default Type Styles: the character and paragraph style Type › Load Default Type Styles
-    /// applies. New type layers don't read it.
-    pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
+    /// to a document (#27923). New type does not start from them.
+    pub default_type_styles: photocraft_doc::TextStyles,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
@@ -433,6 +444,8 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
+mod extrude_script_values_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
@@ -448,5 +461,7 @@ mod menu_sets_tests;
 
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
+#[cfg(test)]
+mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;

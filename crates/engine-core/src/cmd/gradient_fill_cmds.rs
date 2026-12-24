@@ -477,12 +477,17 @@ pub(crate) fn admit_create(s: &Session, id: &str, p: &Value) -> Result<()> {
         return Ok(());
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let selected = d.selected_layers();
-    // Artboard targets were not part of the Gradient tool's measured refusal.
-    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+    if lock_all_refuses(d) {
         return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
     }
     Ok(())
+}
+
+/// Whether Lock All, on a selected layer or a group around it, makes a live Gradient drag refuse to add its layer.
+pub fn lock_all_refuses(state: &DocState) -> bool {
+    let selected = state.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    selected.iter().all(|&id| state.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| state.doc.effective_locks(id).all)
 }
 
 /// The shared insertion rule for a newly drawn gradient and its live canvas preview.

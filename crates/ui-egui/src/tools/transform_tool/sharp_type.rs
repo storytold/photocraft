@@ -219,7 +219,7 @@ fn render(want: &Want, max_side: usize, canceled: &dyn Fn() -> bool) -> Result<T
     let k = want.scale as i32;
     let a = want.area;
     let at = photocraft_geom::Rect::new(a.x0 * k, a.y0 * k, a.x1 * k, a.y1 * k);
-    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, super::preview::Flat::box_phase(false, false), false);
+    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, super::preview::Flat::box_phase(false, false), &[]);
     Ok((image, uv))
 }
 

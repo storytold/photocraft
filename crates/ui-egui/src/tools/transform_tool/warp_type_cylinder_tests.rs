@@ -107,3 +107,20 @@ fn a_cylinder_commits_as_live_type_and_opens_again() {
     warp_again(&mut app);
     assert!((cylinder_of(&app)[4] - deeper[4]).abs() < 1e-6);
 }
+
+/// The arrow keys move a cylinder over type, and Enter stores it where the canvas showed it.
+#[test]
+fn a_nudged_cylinder_commits_where_it_was_shown() {
+    let mut app = warping_type();
+    let steps = app.session.active().unwrap().history.past_len();
+    super::super::options_bar::warp_edit(&mut app, craft::imaging::ui::warp::WarpFieldsEdit::Style("cylinder".into()));
+    super::super::warp::nudge_warp(&mut app, Vec2::new(12.0, -7.0), 0.0);
+    let shown = session_warp(&app).cylinder().unwrap().to_array();
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    warp_again(&mut app);
+    for (a, b) in cylinder_of(&app).iter().zip(shown) {
+        assert!((a - b).abs() < 1e-6, "{:?} vs {shown:?}", cylinder_of(&app));
+    }
+}

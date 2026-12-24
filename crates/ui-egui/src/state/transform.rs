@@ -3,11 +3,12 @@ use super::{Deserialize, Serialize};
 use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
-use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSettings, TransformWarp};
-use craft::imaging::ui::warp::WarpMesh;
+use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
+use photocraft_geom::warp::BezierMesh;
 use serde_json::{Value, json};
 
 /// The source frame as `[x0, y0, x1, y1]`, the form the engine commands and the record take.
@@ -36,9 +37,10 @@ fn mode_name(mode: TransformMode) -> &'static str {
 /// with the control mesh the imaging warp grid edits, copied once when the warp is made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionWarp {
-    /// The warp the engine commands take.
+    /// The warp before [`moved`](Self::moved); [`applied`](Self::applied) is the one the engine commands take.
     pub warp: photocraft_geom::warp::Warp,
-    /// The same warp's control mesh in the imaging library's form.
+    /// The warp's control mesh in the imaging library's form, where the canvas shows it: moved by
+    /// [`moved`](Self::moved).
     pub mesh: WarpMesh,
     /// The warp is Warp Text on an editable type layer: committing it changes the style even when it is the
     /// identity warp (a Warp Text set back to None).
@@ -47,9 +49,25 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// The session edits a smart object's stored warp over its unwarped source, so a flat warp removes the stored one:
+    /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
+    pub replaces_stored: bool,
+    /// The warp the session opened with, when that is flat in the document but the stored one is not flat over the
+    /// source (an upright grid on a flipped object). As opened it is untouched, and any other warp replaces it. Reset
+    /// replaces it for good and clears this: a later warp that equals the opening one is then an edit too.
+    pub flat_over_stored: Option<photocraft_geom::warp::Warp>,
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
+    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
+    /// the warp, since a preset style is defined over its box and has no place of its own.
+    pub moved: Vec2,
+    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// not each step, so in a turned view the warp keeps to the arrow's direction.
+    pub nudged: Vec2,
+    /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
+    /// the warp, and like the warp it is without [`moved`](Self::moved) ([`flat_grid`](Self::flat_grid) has both).
+    pub flat: BezierMesh,
 }
 
 impl SessionWarp {
@@ -58,15 +76,66 @@ impl SessionWarp {
         let source = warp.to_mesh(1, 1);
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
+        let flat = BezierMesh::identity(warp.bounds, 1, 1);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None }
+        Self {
+            warp,
+            mesh,
+            on_type,
+            stored: false,
+            replaces_stored: false,
+            flat_over_stored: None,
+            entered_from: None,
+            moved: Vec2::ZERO,
+            nudged: Vec2::ZERO,
+            flat,
+        }
     }
 }
 
 impl SessionWarp {
+    /// Whether Warp draws its grid over this warp: not for a cylinder (its own editor) and not over type (#12499).
+    pub fn draws_grid(&self) -> bool {
+        self.warp.style != photocraft_geom::warp::WarpStyle::Cylinder && !self.on_type
+    }
+
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
+        self
+    }
+
+    /// This warp moved by `by` in all ([`nudged`](Self::nudged)). Steps in a turned view are not whole numbers, so
+    /// arrows that cancel out end a rounding error away from no move: that is no move.
+    pub fn moved_by(mut self, by: Vec2) -> Self {
+        let moved = if self.on_type || by.hypot() < 1e-9 { by.round() } else { by };
+        self.mesh = Self::new(self.warp.clone(), self.on_type).mesh;
+        self.mesh.points.iter_mut().for_each(|p| *p += moved);
+        self.moved = moved;
+        self.nudged = by;
+        self
+    }
+
+    /// The warp with its move in it: a cylinder stays one, a moved preset is the custom warp of its shape.
+    pub fn applied(&self) -> photocraft_geom::warp::Warp {
+        use photocraft_geom::warp::Warp;
+        let by = self.moved;
+        if by == Vec2::ZERO {
+            return self.warp.clone();
+        }
+        self.cylinder()
+            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
+            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+    }
+
+    /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
+    pub fn cylinder(&self) -> Option<CylinderValues> {
+        crate::transform_tool::cylinder_values(&self.warp).map(|v| cylinder_moved(v, self.moved))
+    }
+
+    /// This warp as an edit of the layer's stored warp ([`replaces_stored`](Self::replaces_stored)).
+    pub fn replacing_stored(mut self) -> Self {
+        self.replaces_stored = true;
         self
     }
 
@@ -76,6 +145,27 @@ impl SessionWarp {
         self.entered_from = quad;
         self
     }
+
+    /// This warp with `flat` as its grid with no edits ([`flat`](Self::flat)).
+    pub fn flat_at(mut self, flat: BezierMesh) -> Self {
+        self.flat = flat;
+        self
+    }
+
+    /// The grid with no edits in this warp's own patches, moved as the arrow keys moved the warp: that is no edit of the
+    /// grid.
+    pub fn flat_grid(&self) -> BezierMesh {
+        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone()).map_points(|p| [p[0] + self.moved.x, p[1] + self.moved.y])
+    }
+}
+
+/// The cylinder `v` moved by `by`.
+pub fn cylinder_moved(mut v: CylinderValues, by: Vec2) -> CylinderValues {
+    v.left += by.x;
+    v.right += by.x;
+    v.top += by.y;
+    v.bottom += by.y;
+    v
 }
 
 impl TransformWarp for SessionWarp {
@@ -84,7 +174,7 @@ impl TransformWarp for SessionWarp {
     }
 
     fn is_identity(&self) -> bool {
-        !self.on_type && self.warp.is_identity()
+        !self.on_type && !self.replaces_stored && self.moved == Vec2::ZERO && self.warp.is_identity()
     }
 }
 
@@ -246,6 +336,7 @@ impl FreeTransform {
             warp.warp != opening.warp.warp
                 || warp.mesh != opening.warp.mesh
                 || warp.on_type != opening.warp.on_type
+                || (opening.warp.flat_over_stored.is_some() && warp.replaces_stored)
                 || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
                 || {
                     let r = self.session.rect();
@@ -289,6 +380,21 @@ impl FreeTransform {
         h.0.iter().all(|v| v.is_finite()).then_some(DocMap { h, frame: [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1] })
     }
 
+    /// The flat grid over the document rect `bounds` where the box, not in Warp mode, holds it: over the rect itself
+    /// while the box is as it opened, or for a degenerate one.
+    pub fn carried_grid(&self, bounds: [f64; 4]) -> BezierMesh {
+        let grid = BezierMesh::identity(bounds, 1, 1);
+        let xy = |p: Point| [p.x, p.y];
+        let moved = if self.untouched() {
+            None
+        } else if self.placed.is_some() {
+            self.doc_map().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        } else {
+            self.session.homography().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        };
+        moved.unwrap_or(grid)
+    }
+
     /// The source frame as `[x0, y0, x1, y1]`.
     pub fn rect_array(&self) -> [f64; 4] {
         rect_array(self.session.rect())
@@ -311,6 +417,7 @@ impl FreeTransform {
             "pivot": [pivot.x, pivot.y],
             "interpolation": s.interpolation().id(),
             "warp": s.warp().map(|w| &w.warp),
+            "warpMoved": s.warp().map(|w| [w.moved.x, w.moved.y]),
             "selection": self.selection,
             "target": self.target,
             "path": self.path,

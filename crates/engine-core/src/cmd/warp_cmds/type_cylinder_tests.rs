@@ -160,3 +160,24 @@ fn warp_text_keeps_a_cylinder_and_makes_none() {
     s.execute("type.warpText", json!({"style": "arc", "bend": 10})).unwrap();
     assert!(text(&s).warp.as_ref().is_some_and(|w| w.style == "warpArc" && w.values.is_empty()));
 }
+
+/// The arrow keys' `move` comes with the cylinder in one step: the values are read before the move, so both the
+/// type and its cylinder land `move` further on. A move alone keeps the stored cylinder and moves it too.
+#[test]
+fn a_cylinder_moves_with_its_type_in_one_step() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let values = over(doc_box(&s), 0.5);
+    let shown = |s: &Session| type_cylinder_doc_space(&s.active().unwrap().doc, text(s)).unwrap().values;
+    let by = |v: &[f64], x: f64, y: f64| [v[0] + x, v[1] + y, v[2] + x, v[3] + y, v[4], v[5], v[6]];
+    for (n, at) in [(1, [30.0, -20.0]), (2, [60.0, -40.0])] {
+        let (steps, now) = (s.active().unwrap().history.past_len(), by(&values, at[0] - 30.0, at[1] + 20.0));
+        let ink = text(&s).cache.clone().unwrap().content_bounds();
+        s.execute("edit.transform.warp", json!({"style": "cylinder", "values": now, "move": [30, -20]})).unwrap();
+        near(&shown(&s), &by(&values, at[0], at[1]), 1e-6);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "move {n} is one step");
+        if n == 2 {
+            let moved = text(&s).cache.clone().unwrap().content_bounds();
+            assert_eq!((moved.x0 - ink.x0, moved.y0 - ink.y0), (30, -20), "the drawn type moved whole");
+        }
+    }
+}
