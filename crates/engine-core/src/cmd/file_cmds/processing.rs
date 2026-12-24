@@ -689,6 +689,22 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
     Ok(json!({"flattened": n}))
 }
 
+/// Whether Flatten All Masks turns this masked layer into pixels: a pixel layer always, and a type layer, a
+/// smart object and a solid colour fill in the cases that were measured (#30012). Masks on groups and
+/// adjustment layers have no pixels to fold into.
+fn folds_mask(doc: &Document, l: &Layer) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let kind = match &l.content {
+        LayerContent::Raster(_) => return true,
+        LayerContent::Text(_) => true,
+        LayerContent::Smart(smart) => smart.smart_filters.is_empty(),
+        LayerContent::Fill(fill) => matches!(fill, photocraft_doc::Fill::Solid(_)),
+        _ => false,
+    };
+    let only_a_layer_mask = l.mask.as_ref().is_some_and(|m| m.enabled) && l.vector_mask.is_none() && l.effects.items.is_empty();
+    kind && only_a_layer_mask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8
+}
+
 pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
     let (mut n, mut skipped) = (0, 0);
     s.edit("Flatten All Masks", |doc, _| {
@@ -698,9 +714,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             if !masked {
                 continue;
             }
-            if !matches!(l.content, LayerContent::Raster(_)) {
-                // Masks on groups, adjustment, type, shape and smart layers have no pixels to
-                // fold into; Photoshop's script leaves them too.
+            if !folds_mask(doc, l) {
                 skipped += 1;
                 continue;
             }
@@ -709,7 +723,8 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             l.content = LayerContent::Raster(px);
             l.mask = None;
             l.vector_mask = None;
-            l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));
+            l.fill_cache = None;
+            l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms"));
             n += 1;
         }
         Ok(())
