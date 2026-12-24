@@ -676,10 +676,12 @@ fn invalid_grayscale_sample_and_cancel_preserve_the_document() {
     h.run_steps(2);
     let before = params(&h);
     let original = h.state().session.active().unwrap().doc.clone();
+    let status = h.state().ui.status.clone();
     // JSON carries no NaN, so the points are the ones outside the plane.
     for (x, y) in [(-1.0, 8.0), (99.0, 8.0), (8.0, -1.0)] {
         sample_at(&mut h, x, y);
         assert_eq!(params(&h), before, "({x}, {y})");
+        assert_eq!(h.state().ui.status, status, "({x}, {y}): a click off the image reports nothing");
         assert!(picker_armed(&h), "an invalid sample does not disarm the picker");
     }
     let id = top(&h);

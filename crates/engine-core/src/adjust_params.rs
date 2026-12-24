@@ -1334,18 +1334,27 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
 /// The params of a Levels pick on the Lab colour set `colors` (#25748): `p` without its
 /// `eyedropper`, with the Lightness row of the pick `adj` named, so the set keeps it beside `p`'s
 /// combined record. The pick moves Lightness alone, so a set without Lightness is refused instead
-/// of reported as applied. In a set of several components the top-level record is the combined
-/// one, not Lightness: without a `lightness` record the pick is taken on a Lightness row of its
-/// own, as [`crate::color_channels::tone_adjustment`] reads that row.
+/// of reported as applied. Without a `lightness` record the pick is taken on the Lightness row as
+/// [`crate::color_channels::tone_adjustment`] reads it: for Lightness alone the top-level record
+/// with `gray` over it; in a set of several components, where those are the combined record, a
+/// row of its own.
 pub(crate) fn lab_set_pick_params(s: &crate::Session, kind: &str, p: &Value, adj: &Adjustment, colors: crate::state::ColorChannels) -> Result<Value> {
     if !colors.indices().any(|k| k == 0) {
         return Err(bad(EYEDROPPER, "the Lab black and white points set Lightness, which the target leaves out"));
     }
     let own;
-    let adj = if colors.len() > 1 && p.get("lightness").is_none_or(Value::is_null) {
+    let adj = if p.get("lightness").is_none_or(Value::is_null) {
         let mut q = p.clone();
         if let Some(o) = q.as_object_mut() {
+            o.remove("eyedropper");
+        }
+        let unpicked = from_command_params(kind, &q, None, ColorMode::Lab)?;
+        let unpicked = crate::color_channels::tone_adjustment(kind, &q, unpicked, ColorMode::Lab, colors)?;
+        let row = to_params(&unpicked).get("lightness").cloned();
+        if let (Some(o), Some(row), Some(eyedropper)) = (q.as_object_mut(), row, p.get("eyedropper")) {
             o.retain(|k, _| !matches!(k.as_str(), "inBlack" | "gamma" | "inWhite" | "outBlack" | "outWhite" | "gray"));
+            o.insert("lightness".to_owned(), row);
+            o.insert("eyedropper".to_owned(), eyedropper.clone());
         }
         own = destructive_eyedropper(s, kind, &q)?.ok_or_else(|| bad(EYEDROPPER, "missing eyedropper"))?;
         &own

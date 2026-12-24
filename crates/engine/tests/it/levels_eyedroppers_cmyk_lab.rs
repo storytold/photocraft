@@ -151,12 +151,19 @@ fn a_given_colour_sets_the_rows_in_cmyk_and_lab() {
 #[test]
 fn lab_pick_on_a_colour_component_target_moves_lightness_or_is_refused() {
     let out_black = 64.0 / 255.0;
-    // Lightness alone: the top-level record is its row. With b: the top-level record is the set's
-    // combined one, applied once, and Lightness takes the pick on a row of its own.
-    for target in [json!({"color": 0}), json!({"colors": [0, 2]})] {
+    // Lightness alone: the top-level record is its row, with `gray` over it. With b: the top-level
+    // record is the set's combined one, applied once, and Lightness takes the pick on a row of its own.
+    for settings in [
+        json!({"target": {"color": 0}, "outBlack": 64}),
+        json!({"target": {"color": 0}, "gray": {"outBlack": 64}}),
+        json!({"target": {"colors": [0, 2]}, "outBlack": 64}),
+    ] {
         let mut s = session(ColorMode::Lab, SampleType::U8, &LAB);
         let before = stored(&s);
-        s.execute("image.adjustments.levels", json!({"target": target, "outBlack": 64, "eyedropper": {"point": "black", "at": [8, 8]}})).unwrap();
+        let target = settings["target"].clone();
+        let mut p = settings;
+        p["eyedropper"] = json!({"point": "black", "at": [8, 8]});
+        s.execute("image.adjustments.levels", p).unwrap();
         let after = stored(&s);
         assert!((after[0] - out_black).abs() <= 2.0 * LEVEL, "{target}: the sampled Lightness {} lands on the output black, got {}", before[0], after[0]);
         assert!((after[1] - before[1]).abs() <= LEVEL, "{target}: a is outside the target: {before:?} -> {after:?}");

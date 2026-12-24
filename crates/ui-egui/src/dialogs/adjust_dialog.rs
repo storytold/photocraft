@@ -474,6 +474,11 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     let adjustment = if gray {
+        // Off the image nothing changes, as for the colour composite; a gray plane has no transparency to miss.
+        let inside = |v: f64, end: u32| v >= 0.0 && v < f64::from(end);
+        if !app.session.active().is_some_and(|s| inside(at[0], s.doc.size.width) && inside(at[1], s.doc.size.height)) {
+            return true;
+        }
         let mut params = app.with_mask_target(&format!("{PREFIX}{kind}"), base.clone());
         let Some(object) = params.as_object_mut() else {
             app.ui.status = "Invalid eyedropper parameters".into();
