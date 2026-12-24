@@ -61,9 +61,16 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Whether `doc` has a single layer (a Background or a normal one; a group counts as a layer,
 /// so a lone group is refused too). As in the reference application only such an image can be
-/// split: the split closes the original, so a layered one would lose its layers.
+/// split: the split closes the original, so a layered one would lose its layers. A Multichannel
+/// document has channels only, whether a layer shows them or not.
 pub(super) fn is_flat(doc: &Document) -> bool {
-    matches!(doc.layers.as_slice(), [l] if l.children().is_none())
+    doc.mode == ColorMode::Multichannel || matches!(doc.layers.as_slice(), [l] if l.children().is_none())
+}
+
+/// The names of the colour channels Split Channels makes documents of: none in a Multichannel document, where the RGB
+/// pixels only show its inks (#32103).
+pub(super) fn split_colors(doc: &Document) -> &'static [&'static str] {
+    if doc.mode == ColorMode::Multichannel { &[] } else { color_names(edit_mode(doc)) }
 }
 
 pub(super) const NOT_FLAT: &str = "only a single-layer image can be split: flatten the image first";
@@ -80,7 +87,9 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     // A CMYK composite's channels are its inks: mixed on ink values where the stack allows, since
     // a trip through RGB moves them by a few levels (#9236).
     let inks = if mode == ColorMode::Cmyk { photocraft_compose::cmyk::render_cmyk(&doc, doc.bounds()) } else { None };
+    let names = split_colors(&doc);
     let (px, n) = match inks {
+        _ if names.is_empty() => (Vec::new(), 1),
         Some(buf) => {
             let n = doc.pixel_format().channels();
             let px: Vec<f32> = buf.px.iter().flat_map(|p| p.iter().copied().take(n)).collect();
@@ -91,7 +100,6 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => native_pixels(&doc, None)?,
     };
-    let names = color_names(mode);
     let short = |name: &str| name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
     let mut docs: Vec<Document> = Vec::new();
     for (c, name) in names.iter().enumerate() {

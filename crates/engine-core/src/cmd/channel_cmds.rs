@@ -37,6 +37,8 @@ mod tests;
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;
+#[cfg(test)]
+mod split_multichannel_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -64,7 +66,7 @@ fn can_split(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if !is_flat(&d.doc) {
         Err(spot::NOT_FLAT.into())
-    } else if color_count(&d.doc) + d.doc.channels.len() < 2 {
+    } else if spot::split_colors(&d.doc).len() + d.doc.channels.len() < 2 {
         Err("only one channel to split".into())
     } else {
         Ok(())
