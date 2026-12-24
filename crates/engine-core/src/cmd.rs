@@ -149,6 +149,7 @@ pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
+pub mod raw_editor_cmds;
 #[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
