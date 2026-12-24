@@ -1799,3 +1799,48 @@ fn the_shared_placeholder_covers_a_tile_of_every_format() {
         }
     }
 }
+
+/// A change of depth in one pass gives the bytes of mapping the tones and converting separately,
+/// for tiles shared, unique and missing.
+#[test]
+fn a_depth_change_with_a_tone_is_the_two_steps_in_one() {
+    let curve = |v: f32| v.max(0.0).powf(0.45) * 1.02 - 0.003;
+    for mode in [ColorMode::Bitmap, ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Duotone] {
+        for depth in SampleType::ALL {
+            for alpha in [false, true] {
+                let from = PixelFormat::new(mode, depth, alpha);
+                let n = from.channels();
+                let mut s = Surface::with_default(from, &[0.2, 0.4, 0.6, 0.3, 0.7]);
+                // Every 16-bit level is among the samples of the first tile.
+                let r = Rect::new(-TILE_SIZE, 0, 0, TILE_SIZE);
+                let len = (r.width() * r.height()) as usize * n;
+                s.write_region(r, &(0..len).map(|i| ((i / n + i % n) % 65_536) as f32 / 65_535.0).collect::<Vec<_>>());
+                if depth == SampleType::F32 {
+                    s.write_pixel(-2, 0, &[f32::from_bits(0x7fc1_2345), -0.0, f32::INFINITY, f32::NEG_INFINITY, 1.5]);
+                    s.write_pixel(-3, 0, &[-0.25, 1.75, f32::MIN_POSITIVE / 2.0, f32::MAX, -1.0]);
+                }
+                let shared = s.tile(TileCoord::new(-1, 0)).unwrap().clone();
+                s.put_tiles([(TileCoord::new(3, -2), shared)]);
+                s.write_pixel(300, 300, &[0.9, 0.1, 0.5, 0.8, 0.4]);
+                let before = s.clone();
+                for to in SampleType::ALL {
+                    let mut first = s.clone();
+                    first.map_color(curve);
+                    let mut last = s.convert(from.with_sample(to));
+                    last.map_color(curve);
+                    for (tone, want) in [
+                        (DepthTone::None, s.convert(from.with_sample(to))),
+                        (DepthTone::Before(&curve), first.convert(from.with_sample(to))),
+                        (DepthTone::After(&curve), last),
+                    ] {
+                        let got = s.try_with_depth(to, tone).unwrap();
+                        assert!(got == want, "{from:?} to {to:?}");
+                        assert_eq!(got.default_bytes(), want.default_bytes(), "{from:?} to {to:?}");
+                        assert_eq!((got.tile_count(), distinct_tiles(&got)), (3, 2), "a shared tile stays shared");
+                    }
+                }
+                assert!(s == before, "the source is untouched");
+            }
+        }
+    }
+}
