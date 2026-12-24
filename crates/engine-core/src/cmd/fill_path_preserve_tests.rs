@@ -118,3 +118,29 @@ fn a_value_that_is_not_a_boolean_is_refused() {
     assert!(error.contains("preserveTransparency"), "{error}");
     assert_eq!(areas(&s), BEFORE);
 }
+
+/// Lock Transparent Pixels keeps the alpha by itself: the colour of a half-strength fill there stays as it was.
+#[test]
+fn a_locked_layer_fills_as_without_it() {
+    let filled = |preserve: bool| {
+        let mut s = session();
+        s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+        fill(&mut s, json!({"preserveTransparency": preserve, "opacity": 50}));
+        areas(&s)
+    };
+    assert_eq!(filled(true), filled(false));
+    assert_eq!(filled(true).map(|p| p[3]), BEFORE.map(|p| p[3]));
+}
+
+/// The moved piece drops before the fill runs, so a refused fill takes the drop back.
+#[test]
+fn a_refused_fill_leaves_a_floating_piece_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("path.fill", json!({"preserveTransparency": "yes"})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no history state");
+}

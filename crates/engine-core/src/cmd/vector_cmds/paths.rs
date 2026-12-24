@@ -1,8 +1,8 @@
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
-    bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session,
+    Subpath, Value, bad, json, parse_blend, sel, vector,
 };
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, table_color};
 use photocraft_color::ColorMode;
@@ -683,7 +683,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency.
     let percent = if keep_alpha && mode == BlendMode::Dissolve { percent.round() } else { percent };
     let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
-    let source = edit_fill_source(s, src);
+    let kept_alpha_source = keep_alpha.then(|| edit_fill_source(s, src));
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -714,10 +714,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
-        if keep_alpha {
-            return photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-                fill_keeping_alpha(surf, area, &cov, &source, (mode, opacity), table.as_ref())
-            });
+        if let Some(source) = &kept_alpha_source {
+            return photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), table.as_ref()));
         }
         paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         Ok(())
@@ -725,14 +723,16 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Whether `path.fill` keeps the alpha of layer `id` (Preserve Transparency, #29234). The Background has none to
-/// keep, so it fills as without the option. Otherwise the modes Edit › Fill refuses are refused here too.
+/// Whether `path.fill` blends as Edit › Fill's Preserve Transparency on layer `id` (#29234). The Background has no
+/// alpha to keep and Lock Transparent Pixels keeps it already, so both fill as without the option. Otherwise the
+/// modes Edit › Fill refuses are refused here too.
 fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<bool> {
     let asked = match p.get("preserveTransparency") {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("path.fill", "`preserveTransparency` must be true or false"))?,
     };
-    let Some(st) = s.active().filter(|st| asked && !st.doc.is_background(id)) else { return Ok(false) };
+    let applies = |doc: &Document| !doc.is_background(id) && !doc.effective_locks(id).transparency;
+    let Some(st) = s.active().filter(|st| asked && applies(&st.doc)) else { return Ok(false) };
     crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
     Ok(true)
 }
@@ -887,6 +887,12 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
 
+/// Whether `sub` is open and every segment is straight (both handles retracted): the only paths whose Pencil edge was
+/// measured (#27179).
+fn is_open_straight(sub: &Subpath) -> bool {
+    !sub.closed && sub.segments().iter().all(|[a, c1, c2, b]| c1 == a && c2 == b)
+}
+
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
@@ -914,8 +920,15 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     // The path is the exact geometry: stroke smoothing (a hand-drawing aid) would cut its corners.
     brush.smoothing.enabled = false;
     brush.smoothing.amount = 0.0;
+    let mut hard_tip = false;
     match tool {
-        "pencil" => brush.hardness = 1.0,
+        "pencil" => {
+            brush.hardness = 1.0;
+            // The Pencil tool's tip (no partly covered pixel, at full flow, #27179) is made per subpath below, only
+            // for the open straight ones that were measured; simulated pressure, curved and closed subpaths keep
+            // their earlier edge.
+            hard_tip = !simulate;
+        }
         "brush" | "eraser" => {}
         o => {
             let tools: Vec<&str> = ["brush", "pencil", "eraser"].into_iter().chain(STROKE_PATH_TOOLS.iter().map(|(t, _)| *t)).collect();
@@ -944,12 +957,19 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
             brush.color = bg;
         }
         let mut dmg = Rect::EMPTY;
-        for pl in &lines {
+        // `lines` hold the flattened subpaths of `path`, one each and in its order.
+        for (i, pl) in lines.iter().enumerate() {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
                 continue;
             }
-            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush: brush.clone(), points: pts }, sel.as_ref(), lock);
+            let mut brush = brush.clone();
+            if hard_tip && path.subpaths.get(i).is_some_and(is_open_straight) {
+                brush.aliased = true;
+                brush.flow = 1.0;
+                brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
+            }
+            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush, points: pts }, sel.as_ref(), lock);
             dmg = if dmg.is_empty() { r } else { dmg.union(&r) };
         }
         Ok(dmg)
