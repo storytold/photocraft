@@ -542,7 +542,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
-    let id = s.edit("New Video Layer from File", |doc, active| {
+    let id = s.edit("Add Video Layer", |doc, active| {
         store(doc);
         if doc.timeline.is_none() {
             doc.timeline = Some(Timeline::new(n, fps));
