@@ -10,6 +10,7 @@
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Vec2};
+use craft::draw::ui::transform::Interpolation;
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
 use serde_json::json;
@@ -506,4 +507,25 @@ fn dragging_a_straight_paths_box_keeps_the_line_on_a_whole_pixel() {
             }
         }
     }
+}
+
+/// A path's box opens with what every box opens with, though it starts on its own reference point:
+/// a 32-bit RGB document shows Bilinear for a stored Bicubic (#17881), and Show Reference Point
+/// follows the preference.
+#[test]
+fn a_straight_paths_box_keeps_the_settings_every_box_opens_with() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 100, "depth": 32})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::DirectSelection;
+    app.ui.tool_options.transform.interpolation = Some(Interpolation::Bicubic);
+    app.session.prefs.edit(|p| p.tools.show_reference_point = true);
+    app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": [[30, 50], [50, 50]]}]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    open_box(&mut app);
+    let session = &app.ui.transform.as_ref().unwrap().session;
+    assert_eq!(session.interpolation(), Interpolation::Bilinear);
+    assert!(session.reference_point());
+    assert!(session.allows().warp, "a path's box can warp");
+    assert_eq!(session.pivot(), Point::new(40.0, 50.0), "the reference point is on the line");
 }

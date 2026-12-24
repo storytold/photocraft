@@ -961,7 +961,7 @@ fn open_path_box(
     });
     app.ui.transform = Some(FreeTransform {
         warp_opening: None,
-        session: configured(app, TransformSession::with_state(frame_of(rect), start), BoxAllow::default(), warp_ok),
+        session: started_on(app, &open_session(app, rect, BoxAllow::default(), warp_ok), start),
         id: session,
         layer: layer.0,
         layers: Vec::new(),
@@ -976,6 +976,18 @@ fn open_path_box(
         canvas_focus_pending: false,
     });
     Ok(())
+}
+
+/// `session` starting on the box `start` instead of its frame's corners, with the same content rules and settings.
+fn started_on(app: &PhotocraftApp, session: &TransformSession<SessionWarp>, start: BoxState) -> TransformSession<SessionWarp> {
+    let mut stored = settings(app);
+    // What the session opened with, which is not always the stored choice (#17881).
+    stored.interpolation = Some(session.interpolation());
+    TransformSession::with_state(session.rect(), start)
+        .allow(session.allows())
+        .settings(&stored, session.interpolation())
+        .nudge_pause(crate::nudge_bundle::pause(app))
+        .paired_quarter_turn_readout()
 }
 
 /// The affine map taking `rect`'s corners to `quad`'s; `None` when the box was distorted out of a
