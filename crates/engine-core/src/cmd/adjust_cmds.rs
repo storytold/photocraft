@@ -1179,8 +1179,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
     }
-    // Localized Color Clusters, as in Select › Color Range: the colour only matches within Range
-    // (a percentage of the canvas's longer side) of where it was picked.
+    // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
+    // clicked points, and a `range` from an old recording is accepted and ignored.
     let points = sample_points(p).map_err(|m| bad(CMD, m))?;
     // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
     // Select › Color Range's do for the same clicks, through its own matcher.
@@ -1198,7 +1198,9 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
         if points.is_empty() {
             q["color"] = json!([c[0], c[1], c[2]]);
         }
-        for key in ["subtractPoints", "order", "localized", "range"] {
+        // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
+        // Color Range's distance fade, so `localized` and `range` stay behind.
+        for key in ["subtractPoints", "order"] {
             if let Some(v) = p.get(key) {
                 q[key] = v.clone();
             }
@@ -1209,23 +1211,13 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
-    // Without clicked points, Localized Color Clusters still apply with `color` (default: foreground, #26047).
-    let localized = if localized_requested && !points.is_empty() {
-        let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-        Some(num(p, "range", 100.0).clamp(0.0, 100.0) / 100.0 * canvas.width().max(canvas.height()) as f32)
-    } else {
-        None
-    };
-    rgba_edit(s, "Replace Color", p, |px, r| match localized {
-        Some(radius) => {
-            let samples: Vec<_> = points
-                .iter()
-                .map(|&(x, y)| photocraft_algo::selection::RangeSample { color: [c[0], c[1], c[2]], at: Some((x - r.x0 as f32, y - r.y0 as f32)) })
-                .collect();
-            let mask = photocraft_algo::selection::color_range_samples(px, r.width() as usize, &samples, fuzz, Some(radius));
+    // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
+    // own colour rule, the same everywhere in the image (#26049).
+    rgba_edit(s, "Replace Color", p, |px, _| {
+        if localized_requested {
+            let mask = tone::replace_color_localized_mask(px, [c[0], c[1], c[2]], fuzz);
             tone::replace_color_masked(px, &mask, h, sat, l);
-        }
-        None => {
+        } else {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         }
     })
@@ -1436,7 +1428,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.replaceColor",
             "Replace Color…",
             ["Image", "Adjustments"],
-            r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized points use range % of the longer side; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
+            r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized matches by its own colour rule wherever the colour is, and range is accepted from old recordings and ignored; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
             has_adjustable,
             replace_color
         ),
@@ -1637,6 +1629,9 @@ mod hdr_toning_curve_validation_tests;
 
 #[cfg(test)]
 mod replace_color_localized_no_points_tests;
+
+#[cfg(test)]
+mod replace_color_localized_tests;
 
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
