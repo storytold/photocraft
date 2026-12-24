@@ -47,6 +47,28 @@ fn the_other_view_fills_with_the_same_share_of_its_document() {
 }
 
 #[test]
+fn a_turned_view_shows_the_same_part_of_its_document() {
+    // The turns of the pressed and of the other view, and the part's extent on the other view's screen for a rectangle
+    // of 100 × 50 on the pressed one: the widths of the documents are 3 to 2, the heights 4 to 3.
+    let turns = [(0.0, 90.0, [37.5, 200.0 / 3.0]), (90.0, 0.0, [100.0 / 3.0, 75.0]), (90.0, 90.0, [75.0, 100.0 / 3.0])];
+    for (pressed, turned, part) in turns {
+        // At 5 % the drag starts off the document, so the rectangle fits instead of filling.
+        for (zoom, fills) in [(1.0, true), (0.05, false)] {
+            let mut window = window(Tool::Zoom, true, |options| (options.zoom_all_windows, options.zoom_scrubby) = (true, false));
+            let views = &mut window.state_mut().ui.views;
+            (views[0].rotation, views[0].zoom, views[1].rotation) = (pressed, zoom, turned);
+            window.run_steps(4);
+            drag(&mut window, Modifiers::NONE, BY);
+            let room = shown(&window, 1).rect.size();
+            let (across, down) = (room.x / part[0] * zoom, room.y / part[1] * zoom);
+            let want = if fills { across.max(down) } else { across.min(down) };
+            let got = window.state().ui.views[1].zoom;
+            assert!((got / want - 1.0).abs() < 1e-3, "turned by {pressed} and {turned}, fills {fills}: {got} is not {want}");
+        }
+    }
+}
+
+#[test]
 fn a_rectangle_drag_that_zooms_out_steps_every_view_out() {
     for tool in [Tool::Zoom, Tool::Hand] {
         let window = framed(tool, Modifiers::ALT, true, true);

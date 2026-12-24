@@ -14,11 +14,12 @@
 //! Zoom held by its own keys, the wheel and the view commands, so those zoom only their own view. This module only
 //! zooms the other views.
 
+use craft::behavior::CanvasView;
 use craft::behavior::GesturePhase;
 use craft::behavior::canvas::ZoomScheme;
-use craft::behavior::kurbo::{Point, Size};
+use craft::behavior::kurbo::{Point, Size, Vec2};
 use craft::ui::canvas::{ToolHost, ToolHostResponse, ViewZoom};
-use egui::Rect;
+use egui::{Rect, vec2};
 
 use super::document_windows::{full_screen_shows_active, host_of, view_mut, view_of};
 use super::scroll_all_windows::{Source, main_canvas_hidden, other_shown_views, source_key};
@@ -128,17 +129,17 @@ fn scale(app: &mut PhotocraftApp, before: &Before, next: f64, animated: bool) {
     }
 }
 
-/// Shows in every other view the part of its document that the zoom rectangle, `size` around `center` in the document
-/// of `source`, framed there: it `fill`s the view or fits in it.
+/// Shows in every other view the part of its document that the zoom rectangle, `size` along the screen's axes around
+/// `center` in the document of `source`, framed there: it `fill`s the view or fits in it.
 fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fill: bool) {
-    let Some(from) = source_key(app, source).and_then(|key| document_size(app, key)) else { return };
+    let Some(source_view) = source_key(app, source) else { return };
+    let (Some(from), Some(pressed)) = (document_size(app, source_view), unit_view(app, source_view)) else { return };
+    let sides = [pressed.unmap_vec(vec2(size.width as f32, 0.0)), pressed.unmap_vec(vec2(0.0, size.height as f32))];
     let ppp = f64::from(app.ctx().pixels_per_point());
     for key in other_views(app, source) {
-        let Some(document) = document_size(app, key) else { continue };
+        let (Some(document), Some(view)) = (document_size(app, key), unit_view(app, key)) else { continue };
         let (wide, high) = (document.width / from.width, document.height / from.height);
-        let view = canvas_rect(app, key).size();
-        let (across, down) = (f64::from(view.x) / (size.width * wide), f64::from(view.y) / (size.height * high));
-        let zoom = if fill { across.max(down) } else { across.min(down) } * ppp;
+        let zoom = framing(&view, sides.map(|side| Vec2::new(side.x * wide, side.y * high)), fill) * ppp;
         let center = [(center.x * wide) as f32, (center.y * high) as f32];
         if !(zoom.is_finite() && center[0].is_finite() && center[1].is_finite()) {
             continue;
@@ -147,6 +148,28 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
         if let Some(view) = view_mut(app, key) {
             view.center = center;
         }
+    }
+}
+
+/// The view `key` at one point per document unit, turned, mirrored and stretched as it is shown.
+fn unit_view(app: &PhotocraftApp, key: ViewKey) -> Option<CanvasView> {
+    let options = &app.ui.view;
+    let mut view = view_of(app, key)?.canvas_view(canvas_rect(app, key), 1.0, options.flip_horizontal, options.display_aspect());
+    view.zoom = 1.0;
+    Some(view)
+}
+
+/// How far `view`, at one point per document unit, zooms to show the part of its document with these `sides` about its
+/// centre: all of it, or as much as `fill`s the view. The views can be turned differently, so the part may be tilted.
+fn framing(view: &CanvasView, sides: [Vec2; 2], fill: bool) -> f64 {
+    let (width, height) = (f64::from(view.rect.width()), f64::from(view.rect.height()));
+    let [a, b] = sides.map(|side| view.map_vec(side)).map(|side| Vec2::new(f64::from(side.x), f64::from(side.y)));
+    if fill {
+        // Every corner of the view lies between the part's opposite sides.
+        let area = a.cross(b).abs();
+        ((width * b.y).abs() + (height * b.x).abs()).max((width * a.y).abs() + (height * a.x).abs()) / area
+    } else {
+        (width / (a.x.abs() + b.x.abs())).min(height / (a.y.abs() + b.y.abs()))
     }
 }
 
