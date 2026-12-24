@@ -347,6 +347,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
         ChanRef::Alpha(i) if i < n => {
             let on = only_channel || visible(v.alpha_shown(i));
             v.set_alpha_visible(i, on);
+            v.mark_alpha_eye_set(i);
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
         _ => return Err(bad(cmd, "that channel has no visibility")),

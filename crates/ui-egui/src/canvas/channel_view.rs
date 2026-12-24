@@ -15,7 +15,7 @@
 use egui::Color32;
 use photocraft_color::PixelFormat;
 use photocraft_doc::{AlphaChannel, ColorMode, Document};
-use photocraft_engine::channel_cmds::{ChannelView, color_count};
+use photocraft_engine::channel_cmds::{ChannelTarget, ChannelView, color_count};
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::mask_view_cmds::MaskViewMode;
 use photocraft_geom::Rect;
@@ -329,6 +329,11 @@ fn render_with_source(
         }
         _ => {}
     }
+    if shown_mask.is_none()
+        && let Some(picture) = LoneAlpha::of(doc, v)
+    {
+        return Some(picture.px(r, factor));
+    }
     let colors = color_count(doc);
     let vis = v.visible_colors(colors);
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
@@ -479,6 +484,59 @@ fn render_with_source(
     Some(out.into_iter().map(|p| Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect())
 }
 
+/// What the view of a Multichannel document draws whose only channel is an alpha channel (#28416).
+/// The composite prints that channel as black ink, so this picture is opaque and covers it.
+enum LoneAlpha<'a> {
+    /// The alpha channel alone: its grayscale picture.
+    Gray(&'a AlphaChannel),
+    /// In Quick Mask: the alpha channel's own overlay on white, and the Quick Mask's over that.
+    Overlays { alpha: &'a AlphaChannel, quick: &'a AlphaChannel },
+}
+
+impl<'a> LoneAlpha<'a> {
+    /// `None` for every other document, where the alpha channel's eye was switched off (that shows
+    /// the Quick Mask alone or the plain composite), and in Quick Mask while the alpha channel
+    /// itself is edited: that stays its grayscale picture under the Quick Mask's overlay. In Quick
+    /// Mask an eye that is off only because the document was opened still shows the overlay.
+    fn of(doc: &'a Document, v: &ChannelView) -> Option<Self> {
+        let [alpha] = doc.channels.as_slice() else { return None };
+        if doc.mode != ColorMode::Multichannel || alpha.spot.is_some() {
+            return None;
+        }
+        let shown = v.alpha_shown(0);
+        let edited = v.target == ChannelTarget::Alpha(0);
+        match doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
+            Some(_) if edited => None,
+            // An opened document's alpha eye starts off while the composite shows the channel. An
+            // eye off after a click, or with the colour channels hidden (targeting the channel
+            // hides them), was switched off.
+            Some(quick) if shown || (!v.alpha_eye_was_set(0) && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick }),
+            None if shown => Some(Self::Gray(alpha)),
+            _ => None,
+        }
+    }
+
+    fn px(&self, r: Rect, factor: u32) -> Vec<Color32> {
+        match self {
+            Self::Gray(alpha) => mask_px(&alpha.surface, r, factor, |x| Color32::from_gray(q(x))),
+            Self::Overlays { alpha, quick } => {
+                let (alpha_rgb, quick_rgb) = (alpha.color.to_rgb(), quick.color.to_rgb());
+                let over = |under: [f32; 3], rgb: [f32; 3], a: f32| std::array::from_fn(|j| rgb[j] * a + under[j] * (1.0 - a));
+                sample(&alpha.surface, r, factor)
+                    .into_iter()
+                    .zip(sample(&quick.surface, r, factor))
+                    .map(|(x, m)| {
+                        let a = (alpha.saved_overlay_coverage(x.clamp(0.0, 1.0)) * alpha.opacity).clamp(0.0, 1.0);
+                        let b = (quick.overlay_coverage(m.clamp(0.0, 1.0)) * quick.opacity).clamp(0.0, 1.0);
+                        let [red, green, blue] = over(over([1.0; 3], alpha_rgb, a), quick_rgb, b);
+                        Color32::from_rgb(q(red), q(green), q(blue))
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
 /// `r` of a one-channel surface sampled every `factor` px, mapped to colours row by row (in
 /// parallel off the web).
 pub(crate) fn mask_px(s: &Surface, r: Rect, factor: u32, color: impl Fn(f32) -> Color32 + Sync) -> Vec<Color32> {
@@ -550,6 +608,10 @@ impl Overlay {
         render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen })
     }
 }
+
+#[cfg(test)]
+#[path = "channel_view_alpha_only_tests.rs"]
+mod alpha_only_tests;
 
 #[cfg(test)]
 mod tests;
