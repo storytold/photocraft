@@ -500,7 +500,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // A flipped or pixel-aspect-corrected view draws through the CPU path (the GPU canvas shader has no mirroring or
     // non-square pixels). Rotation stays on the GPU: it is a view uniform.
     let gpu_ok = crate::gpu_canvas::gpu_view_ok(pass.flip, view.rotation, pass.aspect);
-    if app.gpu.is_some() {
+    // The render path and the Navigator's picture are kept per document: its own canvas reports them. Another view of
+    // it may be mirrored when this one is not, and would turn them over and back on every repaint.
+    if app.gpu.is_some() && host.is_primary(app) {
         if gpu_ok {
             crate::render_path::view_ok(app, doc.id.0);
         } else {
@@ -681,6 +683,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             })
             .flatten();
         match &picture {
+            _ if !primary => {}
             Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
                 app.navigator_gpu.insert(doc.id, picture.params(&given));
             }

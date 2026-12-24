@@ -466,6 +466,10 @@ mod status_bar_in_document_area_tests;
 mod arrange_new_window_tab_tests;
 
 #[cfg(test)]
+#[path = "flip_active_view_tests.rs"]
+mod flip_active_view_tests;
+
+#[cfg(test)]
 #[path = "close_command_one_view_tests.rs"]
 mod close_command_one_view_tests;
 
