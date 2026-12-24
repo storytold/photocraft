@@ -45,10 +45,24 @@ fn row(h: &App, name: &str) -> Rect {
     h.query_all(egui_kittest::kittest::by().label_contains(name)).next().unwrap_or_else(|| panic!("the Brushes panel lists {name}")).rect()
 }
 
-/// A point of the panel's list well below its last row and above its footer.
+/// The list or grid that holds the rows.
+fn list(h: &App) -> Rect {
+    let row = h.query_all(egui_kittest::kittest::by().label_contains("Beta")).next().expect("the Brushes panel lists Beta");
+    let mut node = row.parent();
+    while let Some(at) = node {
+        if matches!(at.accesskit_node().role(), Role::ListBox | Role::List | Role::Tree) {
+            return at.rect();
+        }
+        node = at.parent();
+    }
+    panic!("the rows sit in a list");
+}
+
+/// A point of the panel's list well below its last row.
 fn empty_area(h: &App) -> Pos2 {
     let at = pos2(WINDOW.x / 2.0, WINDOW.y * 0.7);
     assert!(row(h, "Beta").bottom() + 20.0 < at.y, "the point is below the last row");
+    assert!(list(h).contains(at), "the point is inside the list {:?}", list(h));
     at
 }
 
