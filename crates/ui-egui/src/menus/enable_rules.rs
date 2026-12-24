@@ -231,7 +231,7 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return true;
     }
     let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
-        return disabled_for(doc, active, id) || (selected.len() < 2 && active.is_some_and(|l| would_replace_mask(id, l)));
+        return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());

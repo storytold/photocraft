@@ -77,6 +77,24 @@ fn every_layer_kind_follows_the_rule() {
     }
 }
 
+/// From Transparency works on the active layer alone, whatever else is selected.
+#[test]
+fn from_transparency_follows_the_active_layer_of_a_selection() {
+    let mut app = app();
+    let plain = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    app.run("layer.layerMask.hideAll", json!({})).unwrap();
+    let masked = app.session.active().unwrap().active_layer.unwrap();
+    for (other, active, allowed) in [(plain, masked, false), (masked, plain, true)] {
+        app.run("layer.select", json!({"layer": other.0})).unwrap();
+        app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!((st.active_layer, st.selected_layers().len()), (Some(active), 2));
+        assert_eq!(enabled(&app).contains(&"layer.layerMask.fromTransparency"), allowed);
+    }
+}
+
 #[test]
 fn commands_and_a_mixed_selection_keep_working() {
     let mut app = app();
