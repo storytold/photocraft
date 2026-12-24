@@ -1046,3 +1046,85 @@ fn going_back_to_a_kept_state_does_not_wait_for_the_first_picture() {
     assert_eq!(g.harness.state().perf.last_refresh, KEPT);
     assert_matches_synchronous(&mut g, doc);
 }
+
+/// [`zoomed_out_document`] at `zoom` with a 400 × 400 selection around a green square, drawn,
+/// and the Patch tool in Destination mode: each previewed offset changes 160 k px.
+fn patch_document(g: &mut Gpu, zoom: f32) -> DocId {
+    let doc = zoomed_out_document(g, zoom);
+    settle(g);
+    let app = g.harness.state_mut();
+    app.run("select.rect", json!({"x": 150, "y": 150, "width": 80, "height": 80})).expect("select");
+    app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 400, "height": 400})).expect("select patch");
+    app.ui.tool = crate::state::Tool::Patch;
+    app.ui.tool_options.patch_mode = "destination".into();
+    settle(g);
+    doc
+}
+
+/// Where the document point `at` is on screen.
+fn screen(g: &Gpu, at: [f64; 2]) -> egui::Pos2 {
+    crate::canvas::testing::to_screen(g.harness.state(), at)
+}
+
+/// The view shows less than the defer threshold of a Patch drag's much larger change. The preview
+/// is drawn whole, not cut to the view, so it waits for the first picture all the same.
+#[test]
+fn a_small_view_of_a_large_unclipped_preview_waits_for_the_first_picture() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = patch_document(&mut g, 0.5);
+    // Pan so the view ends 300 px into the document.
+    let app = g.harness.state_mut();
+    let size = crate::canvas::testing::view(app).expect("view").rect.size();
+    let idx = app.session.active_index().expect("document");
+    app.ui.views[idx].center = [300.0 - size.x, 300.0 - size.y];
+    settle(&mut g);
+    let view = crate::canvas::testing::view(g.harness.state()).expect("view");
+    let seen = crate::canvas::visible_doc_rect(&view).intersect(&Rect::new(0, 0, SMALL_W as i32, SMALL_H as i32));
+    assert!(!seen.is_empty() && u64::from(seen.width()) * u64::from(seen.height()) < SMALL_DEFER_PX, "a small view: {seen:?}");
+    g.harness.drag_at(screen(&g, [150.0, 150.0]));
+    g.harness.step();
+    g.harness.hover_at(screen(&g, [170.0, 150.0]));
+    let (_tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    g.harness.hover_at(screen(&g, [150.0, 170.0]));
+    g.harness.step();
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    assert_eq!(r.worker_generation, generation, "a step replaced the redraw before its first picture landed");
+}
+
+/// A Patch drag released while its last preview waits for the first picture: the canvas still
+/// shows an earlier offset, whose heal the commit's damage doesn't cover.
+#[test]
+fn releasing_a_patch_drag_that_waited_leaves_no_earlier_heal_behind() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = patch_document(&mut g, 0.2);
+    let [press, first, last] = [[260.0, 260.0], [760.0, 260.0], [260.0, 540.0]].map(|at| screen(&g, at));
+    g.harness.drag_at(press);
+    g.harness.step();
+    g.harness.hover_at(first);
+    let (tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    g.harness.hover_at(last);
+    g.harness.step();
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    assert_eq!(r.worker_generation, generation, "the last offset waits");
+    let (format, blocks, healed) = (r.format, r.blocks.clone(), r.doc.clone());
+    let revision = g.harness.state().session.active().expect("document").revision;
+    g.harness.event(egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    g.harness.step();
+    let app = g.harness.state_mut();
+    assert_ne!(app.session.active().expect("document").revision, revision, "release commits the patch: {}", app.ui.status);
+    // The first offset's worker had its picture and blocks on the way.
+    let (display, _) = crate::canvas::canvas_display(app, &healed, None);
+    let texels = |d: &Document, rect| crate::gpu_canvas::display_texels(format, display.as_deref(), &photocraft_compose::render(d, rect));
+    let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+    tx.send(Piece::Preview { level, rect, texels: texels(&preview_document(&healed, 1 << level), rect) }).expect("the redraw takes the picture");
+    for (block, b) in blocks.iter().enumerate() {
+        tx.send(Piece::Block { block, texels: texels(&healed, *b) }).expect("the redraw takes blocks");
+    }
+    g.harness.step();
+    drop(tx);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}

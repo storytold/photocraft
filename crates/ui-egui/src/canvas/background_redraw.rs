@@ -8,8 +8,10 @@
 //!
 //! An edit while it runs restarts the worker on the new document with the blocks still to draw;
 //! the edit's own damage is drawn by the canvas as usual. A full change (a new preview, a new
-//! display transform) starts over. Without background jobs (web, tests) the canvas keeps the
-//! synchronous [`GpuCanvas::upload_composite`].
+//! display transform) starts over. While the reduced first picture (below) is still to land, a
+//! change large enough to be redrawn in the background waits for it instead, and the frame it
+//! lands in draws the newest state ([`waits_for_first_picture`]). Without background jobs (web,
+//! tests) the canvas keeps the synchronous [`GpuCanvas::upload_composite`].
 //!
 //! The last finished redraws are kept ([`Kept`]), keyed by the whole document they drew (#6528):
 //! going back to a state drawn a moment ago (⌥-click on an eye and again, an undo and its redo)

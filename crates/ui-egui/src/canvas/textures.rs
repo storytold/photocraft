@@ -301,6 +301,32 @@ fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
         .unwrap_or(0)
 }
 
+/// The view that [`ensure_gpu`] cuts a change from `seen` to `now` (revision and preview key, as
+/// in [`damage_since`]) to before drawing it: only a hovered blend mode's, an adjustment dialog's
+/// and a Properties-panel drag's previews are. `None` for a change drawn whole. Records nothing.
+fn preview_clip(
+    app: &PhotocraftApp,
+    id: photocraft_doc::DocId,
+    seen: (u64, u64),
+    (revision, key): (u64, u64),
+    display_key: u64,
+    visible: DRect,
+    blend_visible: DRect,
+) -> Option<DRect> {
+    // Back to the document (key 0): the whole area.
+    if key == 0 {
+        return None;
+    }
+    let from = seen.1 ^ display_key;
+    if seen.0 == revision
+        && (crate::adjust_preview::switch_region(app, id, revision, from, key).is_some()
+            || crate::adjust_preview::live_switch_region(app, id, revision, from, key).is_some())
+    {
+        return Some(visible);
+    }
+    crate::blend_preview::clips(app, id, revision, key).then_some(blend_visible)
+}
+
 /// GPU path: make sure document `idx` is current in the GPU canvas. Edits draw their damage;
 /// unchanged lower-stack composites can be reused by the compositor inside that region.
 /// Returns false if there is no GPU canvas. `live` is the gradient a tool proposes this pass.
@@ -330,9 +356,13 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         && app.canvases.get(&(id, GPU_OUTPUT)).is_some_and(|c| c.on_gpu)
         && gpu.has(id.0, [doc.size.width, doc.size.height])
     {
-        let region = damage.unwrap_or(doc.bounds());
-        // Previews draw only what the view shows.
-        let region = if raw_key == 0 { region } else { region.intersect(&blend_visible) };
+        // What would be redrawn: all of it, except for the previews cut to the view below.
+        let mut region = damage.unwrap_or(doc.bounds());
+        if damage.is_some()
+            && let Some(view) = seen.and_then(|seen| preview_clip(app, id, seen, (revision, raw_key), display_key, visible, blend_visible))
+        {
+            region = region.intersect(&view);
+        }
         if crate::background_redraw::waits_for_first_picture(app, &gpu, &doc, display_key, region, scale) && gpu.fits_canvas(&doc) {
             return true;
         }
