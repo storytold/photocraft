@@ -637,7 +637,8 @@ fn run_filter(
                 crate::smart_cmds::add_smart_filter_in(doc, id, sf, selection.as_ref(), ctx)?;
                 return Ok(t0.ms());
             }
-            // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
+            // Lens Correction, with every edge (#30704), and Adaptive Wide Angle turn the Background into a normal
+            // layer, as Photoshop does.
             if float_bg && background && !colors {
                 l.locks.position = false;
                 l.locks.transparency = false;
@@ -670,14 +671,14 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
     let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
-    let (profile, angle, scale, float_bg) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale, matches!(lc.edge, EdgeMode::Transparency));
+    let (profile, angle, scale) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale);
     run_filter(
         s,
         LENS,
         "Lens Correction",
         p,
         stored.clone(),
-        float_bg,
+        true,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -899,6 +900,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+#[path = "lens_background_tests.rs"]
+mod lens_background_tests;
 #[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
