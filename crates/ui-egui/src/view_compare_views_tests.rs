@@ -241,6 +241,18 @@ fn enter_opens_the_focused_dropdown_and_keeps_comparing() {
     press(&mut h, Key::Enter);
     assert!(on(h.state()), "the dropdown takes Enter");
     assert!(h.query_by_role_and_label(Role::ListBoxOption, "Original Only").is_some(), "its list is open");
+    press(&mut h, Key::Escape);
+
+    // After a press on the canvas it leaves, also in the view without a line.
+    for view in ["topBottom", "single"] {
+        compare(&mut h, json!({"view": view})).unwrap();
+        let at = Pos2::new(canvas(&h).left() + 60.0, canvas(&h).bottom() - 60.0);
+        pointer(&mut h, at);
+        button(&mut h, at, true);
+        button(&mut h, at, false);
+        press(&mut h, Key::Enter);
+        assert!(!on(h.state()), "{view}");
+    }
 }
 
 #[test]
