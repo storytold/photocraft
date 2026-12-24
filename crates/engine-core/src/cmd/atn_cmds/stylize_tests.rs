@@ -315,9 +315,6 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
     for fixture in fixtures() {
         let item = export_item(fixture.id, &json!({}), "Group D").unwrap();
         let mut expected = fixture.default.clone();
-        if fixture.code == "Msc " {
-            expected = desc("null").with("ClSz", px(10.0));
-        }
         if fixture.code == "TrcC" {
             expected = desc("null").with("Lvl ", D::Integer(128)).with("Edg ", enm("CntE", "Lwr "));
         }
@@ -354,8 +351,8 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
         ("filter.stylize.tiles", json!({"fill":"unknown"})),
         ("filter.stylize.traceContour", json!({"edge":"unknown"})),
         ("filter.pixelate.colorHalftone", json!({"channel1":10001})),
-        ("filter.pixelate.pointillize", json!({"cellSize":5.5})),
-        ("filter.pixelate.mosaic", json!({"cellSize":201})),
+        ("filter.pixelate.pointillize", json!({"cellSize":"wide"})),
+        ("filter.pixelate.mosaic", json!({"cellSize":"wide"})),
         ("filter.pixelate.mezzotint", json!({"type":"unknown"})),
     ] {
         assert!(export_item(id, &params, "Group D").is_none(), "{id}/{params}");
@@ -434,7 +431,7 @@ fn native_and_measured_defaults_stay_distinct_through_playback() {
     use photocraft_algo::FilterParams;
     let mosaic = load_items(vec![code_item("Msc ", desc("null"))]);
     let measured = &mosaic.actions().list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==10.0));
+    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
     let measured = &trace.actions().list.actions()[0].steps[0].params;
@@ -471,16 +468,31 @@ fn tiles_and_pointillize_exports_drop_dialog_colours() {
 }
 
 /// The native Tiles command rounds its count, so a fractional dialog value exports as the whole count it plays.
+/// A value out of range exports as the closest allowed one, which it plays as well (#32175).
 #[test]
 fn tiles_count_rounds_like_the_native_command() {
-    for (count, expected) in [(17.4, 17), (17.5, 18), (1.2, 1), (98.6, 99)] {
+    for (count, expected) in [(17.4, 17), (17.5, 18), (1.2, 1), (98.6, 99), (0.4, 1), (-5.0, 1), (99.5, 99), (100.0, 99)] {
         let d = export_item("filter.stylize.tiles", &json!({"count":count}), "Group D").unwrap().descriptor.unwrap();
         assert_eq!(d.get("TlNm"), Some(&D::Integer(expected)), "{count}");
     }
-    for count in [0.4, 99.5] {
-        assert!(export_item("filter.stylize.tiles", &json!({"count":count}), "Group D").is_none(), "{count}");
+    for (offset, expected) in [(0, 1), (100, 99), (1000, 99)] {
+        let d = export_item("filter.stylize.tiles", &json!({"maxOffset":offset}), "Group D").unwrap().descriptor.unwrap();
+        assert_eq!(d.get("TlOf"), Some(&D::Integer(expected)), "{offset}");
     }
     assert!(export_item("filter.stylize.tiles", &json!({"maxOffset":10.5}), "Group D").is_none());
+}
+
+/// Mosaic and Pointillize export the size they play with (#31135, #31136, #31660). Mosaic's unit takes a fraction, which
+/// the command cuts off when the step plays.
+#[test]
+fn cell_sizes_export_as_they_play() {
+    let size = |id: &str, params: Value| export_item(id, &params, "Group D").unwrap().descriptor.unwrap().get("ClSz").cloned();
+    for (given, played) in [(json!(10.6), 11), (json!(301), 300), (json!(0), 3), (json!(7), 7)] {
+        assert_eq!(size("filter.pixelate.pointillize", json!({"cellSize": given})), Some(D::Integer(played)), "{given}");
+    }
+    for (given, played) in [(json!(201), 200.0), (json!(-5), 2.0), (json!(2.6), 2.6), (Value::Null, 2.0)] {
+        assert_eq!(size("filter.pixelate.mosaic", json!({"cellSize": given})), Some(px(played)), "{given}");
+    }
 }
 
 /// Null params mean the native defaults, as for the other mapped events.

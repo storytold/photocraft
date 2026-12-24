@@ -147,7 +147,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.minimum" => FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
-        "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
+        "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 2.0).trunc().clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
             angle: f(p, "angle", 135.0).clamp(-180.0, 180.0),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
@@ -479,6 +479,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    validation::use_closest_allowed(id, &mut prepared);
+    // A Shape Blur without a radius runs with the smallest one (#31921). Here, not where the filter reads its
+    // parameters: a smart filter saved without one keeps its look.
+    if id == "filter.blur.shapeBlur"
+        && let Value::Object(params) = &mut prepared
+    {
+        params.entry("radius").or_insert_with(|| json!(5));
+    }
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
     crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
@@ -742,7 +750,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         filter_cmd!("filter.noise.median", "Median…", ["Filter", "Noise"], r##"{"radius":1..500=1}"##),
         filter_cmd!("filter.noise.dustAndScratches", "Dust & Scratches…", ["Filter", "Noise"], r##"{"radius":1..500=1,"threshold":0..255=0}"##),
-        filter_cmd!("filter.pixelate.mosaic", "Mosaic…", ["Filter", "Pixelate"], r##"{"cellSize":2..200=10}"##),
+        filter_cmd!("filter.pixelate.mosaic", "Mosaic…", ["Filter", "Pixelate"], r##"{"cellSize":2..200=2}"##),
         filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-180..180=135,"height":1..100=3,"amount":1..500=100}"##),
         filter_cmd!("filter.stylize.findEdges", "Find Edges", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.stylize.solarize", "Solarize", ["Filter", "Stylize"], "{}"),

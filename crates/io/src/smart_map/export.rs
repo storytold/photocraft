@@ -161,7 +161,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("BlrM", enum_param(p, "method", "spin", "BlrM", &RADIAL_METHOD)?)
                 .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?)
         }
-        "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
+        "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 2.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
         "Mztn" => {
             let t = p.get("type").and_then(J::as_str).unwrap_or("fineDots");
