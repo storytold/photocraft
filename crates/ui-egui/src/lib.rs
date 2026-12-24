@@ -940,6 +940,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
+mod displace_scale_unit_tests;
+#[cfg(test)]
 mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
