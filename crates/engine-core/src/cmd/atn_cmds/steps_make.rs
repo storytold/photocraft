@@ -96,7 +96,8 @@ const GRADIENT_DESCRIPTOR: &str = "__atnDescriptor";
 /// classic at `smoothness` 100, Classic's eased ramp (#19911). Other shapes, and a step without
 /// `Type` (a Set of one keeps the layer's shape), were not measured: `Intr` 4096 plays their stops
 /// as they are. None for what the fill does not play:
-/// a Noise gradient, any other smoothness (not measured), a non-classic interpolation, a
+/// a Noise gradient, any other smoothness (not measured), an interpolation other than Classic and
+/// Smooth, Smooth with `Intr` (not measured, and not what [`gradient_desc`] writes, #27124), a
 /// transparency midpoint, stops out of order or values out of range.
 fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     if t.items.iter().any(|(k, _)| !GRADIENT_LAYER_KEYS.iter().any(|g| k.is(g))) {
@@ -121,9 +122,12 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
         let D::Descriptor(o) = o else { return None };
         p.insert("offset".into(), json!([get_num(o, "Hrzn")?, get_num(o, "Vrtc")?]));
     }
-    if t.get("gradientsInterpolationMethod").is_some_and(|m| enumerated(m).as_deref() != Some("Gcls")) {
-        return None;
-    }
+    let smooth = match t.get("gradientsInterpolationMethod").map(enumerated) {
+        None => false,
+        Some(Some(m)) if m == "Gcls" => false,
+        Some(Some(m)) if m == "Smoo" => true,
+        Some(_) => return None,
+    };
     let g = get_obj(t, "Grad")?;
     if get_enum(g, "GrdF").as_deref() != Some("CstS") {
         return None;
@@ -131,8 +135,11 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     // Smoothness 100 % (`Intr` 4096) on a Linear gradient, with the method: a Set replaces the
     // layer's own interpolation.
     match g.get("Intr").map(num) {
+        None if smooth => {
+            p.insert("method".into(), "smooth".into());
+        }
         None => {}
-        Some(Some(4096.0)) => {
+        Some(Some(4096.0)) if !smooth => {
             if p.get("style").is_some_and(|s| s == "linear") {
                 p.insert("method".into(), "classic".into());
                 p.insert("smoothness".into(), json!(100));
@@ -211,6 +218,19 @@ fn opaque_stop_colour(color: &Value) -> Option<[f32; 3]> {
     (c[3] == 1.0).then_some([c[0], c[1], c[2]])
 }
 
+/// The event's code for a Gradient Fill step's method, `Some(None)` without one, None for a method the event is not
+/// written with: Classic goes with a Smoothness, and Smooth without one on a new layer only (#27124); a Set of Smooth
+/// is not measured.
+fn gradient_method_code(p: &Value, set: bool) -> Option<Option<&'static str>> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    match (given("method").map(Value::as_str), given("smoothness").is_some()) {
+        (None, _) => Some(None),
+        (Some(Some("classic")), true) => Some(Some("Gcls")),
+        (Some(Some("smooth")), false) if !set => Some(Some("Smoo")),
+        _ => None,
+    }
+}
+
 /// The `gradientLayer` descriptor for a Gradient Fill step: the recorded one while the params are
 /// still what it imports as, else one written from the params. That needs every stop as
 /// `#rrggbb` on a 1/4096 location, whole-percent midpoints and, for a Set (`set`), the
@@ -248,13 +268,9 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     // keeps the layer's. A Set at 100 also needs its midpoints, as the command keeps the layer's
     // own where it has none and the event would write the default.
     let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
-    let method = p.get("method").filter(|m| !m.is_null());
-    if method.is_some_and(|m| m != "classic") {
-        return None;
-    }
+    let method = gradient_method_code(p, set)?;
     let intr = match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
-        None if method.is_some() => return None,
-        None if linear => None,
+        None if linear || method.is_some() => None,
         None => Some(4096.0),
         Some(Some(s)) if linear && s == 100.0 && (method.is_some() || !set) => Some(4096.0),
         _ => return None,
@@ -319,8 +335,8 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         None if smoothed => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, "linear")?)),
         None => {}
     }
-    if p.get("method").is_some_and(|m| m == "classic") {
-        t = t.with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", "Gcls"));
+    if let Some(m) = method {
+        t = t.with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", m));
     }
     for (param, key) in [("reverse", "Rvrs"), ("dither", "Dthr"), ("align", "Algn")] {
         if let Some(v) = p.get(param).filter(|v| !v.is_null()) {
@@ -1314,8 +1330,9 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
                 _ => unsupported,
             },
             // Photoshop's Set replaces the whole gradient; one without transparency stops would
-            // keep the layer's own on play, and could not be written back once edited.
-            Some(t) if t.class_id.is("gradientLayer") => match gradient_step(t).filter(|p| p.get("transparency").is_some()) {
+            // keep the layer's own on play, and could not be written back once edited, as one with
+            // the Smooth method could not.
+            Some(t) if t.class_id.is("gradientLayer") => match gradient_step(t).filter(|p| p.get("transparency").is_some() && p["method"] != "smooth") {
                 Some(p) => step("gradient.fill.set", p),
                 None => unsupported,
             },

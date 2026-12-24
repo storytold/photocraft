@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Gradient…",
         ["Layer", "New Fill Layer"],
         None,
-        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none, with no `stops` or `transparency` either: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"?,"method"?,"smoothness"? (as gradient.fill.set; stops replace from/to)}"##,
+        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none, with no `stops` or `transparency` either: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"?,"method"?,"smoothness"? (as gradient.fill.set; stops replace from/to; with neither a method nor a smoothness the method is smooth, or classic when colours differ in alpha, lie outside 0..1 or change over less than 1/96 of the ramp)}"##,
         gradient_fill_enabled,
         |s, p| {
             gradient_fill_enabled(s).map_err(|why| EngineError::Disabled("layer.newFillLayer.gradient".into(), why))?;
@@ -48,8 +48,15 @@ pub fn specs() -> Vec<CommandSpec> {
                     let l = Layer::new(String::new(), LayerContent::Fill(fill.clone()));
                     fill = crate::gradient_fill_cmds::apply_set(&l, &fill, doc.bounds(), &Value::Object(rest.clone()), fg, bg)?;
                 }
-                // A gradient with Smoothness or a method keeps its own stops, converted and baked again.
-                let fill = crate::gradient_fill_cmds::fill_in_mode(fill, None, doc);
+                // A gradient with Smoothness or a method keeps its own stops, converted and baked again; without
+                // either it gets the Smooth method, as one drawn with the Gradient tool does (#27124), unless
+                // Smooth can't hold its colours.
+                let chosen = rest.contains_key("method") || rest.contains_key("smoothness");
+                let fill = if chosen || !crate::gradient_fill_cmds::smooth_keeps_colours(&fill) {
+                    crate::gradient_fill_cmds::fill_in_mode(fill, None, doc)
+                } else {
+                    crate::gradient_fill_cmds::default_method_in_mode(fill, doc)
+                };
                 let mut l = Layer::new(doc.next_numbered_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.gradient", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
