@@ -467,7 +467,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
         F::NotePaper => gs(1.0) + gs(1.2) + 2,
-        F::Photocopy => gs(1.0 + g("detail") * 0.5),
+        F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
@@ -1017,6 +1017,15 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// How far Photocopy looks around a pixel: Detail sets the width of its bands.
+fn photocopy_sigma(detail: f32) -> f32 {
+    detail * 0.6
+}
+/// Photocopy's gray: the plain average, so colors of equal average make no edge.
+fn photocopy_tone(p: &Px) -> f32 {
+    (p[0] + p[1] + p[2]) / 3.0
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1166,14 +1175,17 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Photocopy => {
-            let (det, dk) = (g("detail"), g("darkness") / 50.0);
-            let l = win.lum();
-            let mut b = l.clone();
-            blur1(&mut b, w, h, 1.0 + det * 0.5);
+            // Ink only along edges, on their darker side: how far a pixel lies below its blurred
+            // surroundings. Flat areas stay paper whatever their tone.
+            let dk = g("darkness");
+            let (gain, most) = (1.0 + dk * 0.4, (0.66 + dk * 0.05).min(1.0));
+            let tone: Vec<f32> = win.c.iter().map(photocopy_tone).collect();
+            let mut blurred = tone.clone();
+            blur1(&mut blurred, w, h, photocopy_sigma(g("detail")));
             for i in 0..win.c.len() {
-                let hp = l[i] - b[i];
-                let ink = smoothstep(0.0, 0.06, -hp * (1.0 + dk * 8.0)) + smoothstep(0.35, 0.05, l[i]) * dk * 1.5;
-                win.c[i] = mix(bg, fg, clamp01(ink));
+                // The small floor drops the blur's rounding noise.
+                let edge = (blurred[i] - tone[i] - 0.002).max(0.0);
+                win.c[i] = mix(bg, fg, (edge * gain).min(most));
             }
         }
         F::Plaster => {
