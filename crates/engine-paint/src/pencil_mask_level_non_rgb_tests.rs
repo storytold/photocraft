@@ -52,7 +52,11 @@ fn sample(s: &Session, doc: &photocraft_doc::Document, param: &Value) -> f32 {
 
 /// One Pencil click; the live stroke must show what the command commits.
 fn click(s: &mut Session, param: &Value, auto_erase: bool) -> f32 {
-    let p = json!({"points": [[12, 12]], "size": 9, "target": param, "autoErase": auto_erase});
+    click_with(s, param, json!({"points": [[12, 12]], "size": 9, "target": param, "autoErase": auto_erase}))
+}
+
+/// [`click`] with the command's own params `p`.
+fn click_with(s: &mut Session, param: &Value, p: Value) -> f32 {
     let live = LiveStroke::begin_with(s, "paint.pencil", &p).unwrap();
     let preview = sample(s, &live.doc, param);
     s.execute("paint.pencil", p).unwrap();
@@ -130,6 +134,33 @@ fn auto_erase_switches_between_the_levels_of_both_colours() {
             click(&mut s, &param, true);
             (s.tools.foreground, s.tools.background) = (s.tools.background, s.tools.foreground);
             assert_eq!(click(&mut s, &param, true), blue, "{what}: swapped");
+        }
+    }
+}
+
+/// Color Dynamics works on the colours as picked, and each result takes the target's grey (RGB documents too).
+#[test]
+fn color_dynamics_runs_on_the_picked_colours_before_they_take_the_grey() {
+    let dynamics = |purity: f32, auto_erase: bool, param: &Value| {
+        json!({"points": [[12, 12]], "size": 9, "target": param, "autoErase": auto_erase,
+            "brush": {"colorDynamics": {"enabled": true, "purity": purity}}})
+    };
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8), ("lab", 16), ("grayscale", 32)] {
+        for target in TARGETS {
+            let (mut s, param) = session(mode, depth, Builtin::DotGain20Compat, target);
+            let what = format!("{mode}/{depth}, {target}");
+            (s.tools.foreground, s.tools.background) = (rgb([0, 200, 0]), rgb([0, 200, 0]));
+            let green = click(&mut s, &param, false);
+            s.tools.foreground = rgb([0, 0, 255]);
+            let blue = click(&mut s, &param, false);
+            // Purity -100 % leaves the picked blue white; its grey would have stayed as it is.
+            let got = click_with(&mut s, &param, dynamics(-1.0, false, &param));
+            assert!((got - 1.0).abs() <= 0.005, "{what}: desaturated blue is {got}");
+            // Nothing to vary: the plain levels, and Auto Erase still switches between them.
+            for (auto_erase, want) in [(false, blue), (true, green), (true, blue)] {
+                let got = click_with(&mut s, &param, dynamics(0.0, auto_erase, &param));
+                assert!((got - want).abs() <= 0.0002, "{what}, auto erase {auto_erase}: want {want}, got {got}");
+            }
         }
     }
 }
