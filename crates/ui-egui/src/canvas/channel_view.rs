@@ -10,8 +10,8 @@
 //! display colour blended by the Multichannel overprint formula (multiply at solidity 0, cover at
 //! solidity 1) over the sampled composite. A solo spot (all colour channels hidden) shows as its
 //! grayscale values instead. The only ink of a Multichannel document, visible alone, is a grayscale
-//! picture too, dark where the ink is solid ([`lone_ink_px`]). The canvas draws it as a raster source (`raster_source::ChannelOverlay`),
-//! which redraws only the damage of each change.
+//! picture too, dark where the ink is solid (`lone_ink_px`). The canvas draws the view as a raster
+//! source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
 use photocraft_color::PixelFormat;
@@ -328,7 +328,7 @@ fn render_with_source(
     if v.is_plain(doc) || r.is_empty() {
         return None;
     }
-    if let Some(ink) = lone_ink(doc) {
+    if let Some(ink) = lone_ink(doc).filter(|_| v.shown_layer_mask(doc).is_none()) {
         return Some(lone_ink_px(doc, ink, v, r, factor));
     }
     let in_color = look.in_color;
