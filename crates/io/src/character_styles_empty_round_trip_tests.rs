@@ -177,42 +177,39 @@ fn named_sheet(data: E, parent: Option<i64>) -> E {
     s
 }
 
-/// Earlier versions wrote every attribute of a style, so a complete sheet does not say what the
-/// style sets, and it is not measured what a sheet of another application means by an attribute it
-/// has in common with the normal sheet. Both are still read as what differs from the normal sheet.
+/// Only our own entry says what a style sets. A sheet without it, whole or in part, is one of an
+/// earlier version or of another application and is still read as what differs from the normal sheet.
 #[test]
-fn complete_sheets_and_sheets_of_other_files_are_read_as_before() {
+fn sheets_that_do_not_name_the_set_attributes_are_read_as_before() {
     let complete = attrs_read_from(None, |normal| {
         let mut data = normal.clone();
         data.set("FontSize", E::Real(12.0));
         named_sheet(data, Some(0))
     });
     assert_eq!(complete, json!({"size_pt": 12.0}));
-    let other = attrs_read_from(None, |_| {
-        let mut data = E::dict();
-        data.set("FontSize", E::Real(48.0));
-        data.set("Underline", E::Bool(true));
-        named_sheet(data, None)
-    });
-    assert_eq!(other, json!({"underline": true}));
-}
-
-/// A leading counts only with automatic leading off, and a sheet can leave that to the normal sheet.
-#[test]
-fn a_leading_without_its_mode_takes_the_mode_of_the_normal_sheet() {
-    let read = |normal: Option<f32>| {
-        attrs_read_from(normal, |_| {
+    for parent in [None, Some(0)] {
+        let other = attrs_read_from(Some(60.0), |_| {
             let mut data = E::dict();
+            data.set("FontSize", E::Real(48.0));
             data.set("Leading", E::Real(30.0));
-            named_sheet(data, Some(0))
-        })
-    };
-    assert_eq!(read(Some(60.0)), json!({"leading_pt": 30.0}));
-    assert_eq!(read(None), json!({"leading_pt": null}), "automatic, as in the normal sheet");
+            data.set("Underline", E::Bool(true));
+            named_sheet(data, parent)
+        });
+        assert_eq!(other, json!({"leading_pt": 30.0, "underline": true}), "parent {parent:?}");
+    }
 }
 
-/// Only the leading's mode comes from the normal sheet: a feature the normal sheet turns on is not
-/// one the style sets.
+/// A sheet holds kerning as on or off. Optical must not come back as a style that sets Metrics.
+#[test]
+fn optical_kerning_does_not_come_back_as_another_mode() {
+    let styles = [("Optical", json!({"kerning": "Optical", "size_pt": 30.0})), ("Off", json!({"kerning": "Off"})), ("Metrics", json!({"kerning": "Metrics"}))];
+    let back = reopened(&styled_document(blue_48_pt(), &styles));
+    assert_eq!(attrs(&back, "Optical"), json!({"size_pt": 30.0}));
+    assert_eq!(attrs(&back, "Off"), styles[1].1);
+    assert_eq!(attrs(&back, "Metrics"), styles[2].1);
+}
+
+/// A feature the normal sheet turns on is not one the style sets.
 #[test]
 fn a_style_does_not_take_the_features_of_the_normal_sheet() {
     let swash = CharStyle {
@@ -224,7 +221,9 @@ fn a_style_does_not_take_the_features_of_the_normal_sheet() {
     let read = attrs_read_next_to(swash, |_| {
         let mut data = E::dict();
         data.set("StylisticAlternates", E::Bool(true));
-        named_sheet(data, Some(0))
+        let mut sheet = named_sheet(data, Some(0));
+        sheet.set("PhotoCraftSetAttributes", E::Array(vec![E::String("features".into())]));
+        sheet
     });
     assert_eq!(read, json!({"features": [{"tag": "salt", "value": 1}]}));
 }

@@ -10,8 +10,8 @@
 //! a `Parent` index and a `Name` on the run's sheet, and write `Parent` (plus the run's fully
 //! resolved attributes, so the text looks the same whatever a reader makes of the reference).
 //! Named paragraph sheets are written with fully resolved attributes too; named character sheets
-//! hold only what the style sets, and name the attributes ([`SET_ATTRS`]) where that alone does not
-//! tell. How the reference application writes them was not measured.
+//! hold only what the style sets, and name the attributes in an entry of our own ([`SET_ATTRS`]).
+//! How the reference application writes them was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs, char_attrs};
@@ -107,73 +107,17 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
     }
 }
 
-/// The entries every version before #27571 wrote for a character style, whatever the style set.
-const COMPLETE_SHEET: [&str; 16] = [
-    "Font",
-    "FontSize",
-    "FauxBold",
-    "FauxItalic",
-    "AutoLeading",
-    "Leading",
-    "HorizontalScale",
-    "VerticalScale",
-    "Tracking",
-    "AutoKerning",
-    "Kerning",
-    "BaselineShift",
-    "FontCaps",
-    "Underline",
-    "Strikethrough",
-    "FillColor",
-];
-
-/// Our own entry of a named character sheet: the names of the attributes the style sets. Written
-/// only where the data does not tell them, such as a font name (family, weight and slant in one)
-/// of a style that sets the weight alone.
+/// Our own entry of a named character sheet: the names of the attributes the style sets. The data
+/// alone does not tell them: one font name holds family, weight and slant, whichever are set.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
-/// The attributes the character style of the named `sheet` sets: those it names in [`SET_ATTRS`],
-/// else those its data holds. `None` for a sheet that does not say: a complete one of an earlier
-/// version, and one without the `Parent`
-/// PhotoCraft writes (what a foreign sheet means by an entry equal to the normal sheet's isn't known).
-/// The mode of a leading comes from the normal sheet's data, `base`, where the sheet leaves it out;
-/// no other entry is taken from `base`.
-fn set_attrs(sheet: &E, base: Option<&E>, fonts: &[String], k: f32) -> Option<StyleAttrs> {
-    let data = sheet.get("StyleSheetData").filter(|_| sheet.get("Parent").is_some())?;
-    let E::Dict(entries) = data else { return None };
-    let named = sheet.get(SET_ATTRS).and_then(E::as_array);
-    if named.is_none() && COMPLETE_SHEET.iter().all(|key| data.get(key).is_some()) {
-        return None;
-    }
-    // Only the leading's mode comes from the normal sheet: any other entry the named sheet lacks
-    // is not set by the style, and must not reach an attribute it shares (the features list).
-    let mut own = data.clone();
-    if own.get("AutoLeading").is_none()
-        && let Some(mode) = base.and_then(|b| b.get("AutoLeading"))
-    {
-        own.set("AutoLeading", mode.clone());
-    }
-    let read = char_attrs(&char_style(&[], &own, fonts, k));
-    if let Some(named) = named {
-        return Some(named.iter().filter_map(E::as_str).filter_map(|a| read.get_key_value(a)).map(|(a, v)| (a.clone(), v.clone())).collect());
-    }
-    let defaults = char_attrs(&CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() });
-    let mut set = StyleAttrs::new();
-    let mut take = |attr: &str| {
-        if let Some(v) = read.get(attr) {
-            set.insert(attr.to_string(), v.clone());
-        }
-    };
-    for (key, _) in entries {
-        if key == "Font" {
-            // One font name holds family, weight and slant, the unset ones at their defaults.
-            let changed: Vec<&str> = ["font_family", "weight", "italic"].into_iter().filter(|a| read.get(*a) != defaults.get(*a)).collect();
-            if changed.is_empty() { take("font_family") } else { changed.into_iter().for_each(&mut take) }
-        } else {
-            attrs_of(key).iter().for_each(|a| take(a));
-        }
-    }
-    Some(set)
+/// The attributes the character style of the named `sheet` sets, as [`SET_ATTRS`] names them.
+/// `None` for a sheet without that entry: one of another application (what it means by a value
+/// equal to the normal sheet's isn't known) or of a version before #27571, which wrote every value.
+fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
+    let named = sheet.get(SET_ATTRS).and_then(E::as_array)?;
+    let read = char_attrs(&char_style(&[], sheet.get("StyleSheetData")?, fonts, k));
+    Some(named.iter().filter_map(E::as_str).filter_map(|a| read.get_key_value(a)).map(|(a, v)| (a.clone(), v.clone())).collect())
 }
 
 /// The named sheet of the character style `def`, whose resolved attributes are `style`; its font is
@@ -200,14 +144,20 @@ fn named_char_sheet(def: &CharacterStyleDef, mut style: CharStyle, fonts: &mut V
     let held = |attr: &str| matches!(&data, E::Dict(entries) if entries.iter().any(|(key, _)| attrs_of(key).contains(&attr)));
     let read = char_attrs(&char_style(&[], &data, fonts, k));
     // An attribute without an entry can be named too when it reads as the value the style sets.
+    // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
     // The face name is left to the reader, which derives the font from it.
-    let set: Vec<&String> = def.attrs.iter().filter(|(a, v)| *a != "postscript_name" && (held(a) || read.get(*a) == Some(*v))).map(|(a, _)| a).collect();
-    let mut sheet = E::Dict(vec![("Name".into(), E::String(def.name.clone())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data)]);
-    let told = set_attrs(&sheet, None, fonts, k).is_some_and(|read| read.len() == set.len() && set.iter().all(|a| read.contains_key(*a)));
-    if !told {
-        sheet.set(SET_ATTRS, E::Array(set.into_iter().map(|a| E::String(a.clone())).collect()));
-    }
-    sheet
+    let set = def.attrs.iter().filter(|(attr, v)| match attr.as_str() {
+        "postscript_name" => false,
+        "kerning" => read.get(*attr) == Some(*v),
+        _ => held(attr) || read.get(*attr) == Some(*v),
+    });
+    let set = set.map(|(attr, _)| E::String(attr.clone())).collect();
+    E::Dict(vec![
+        ("Name".into(), E::String(def.name.clone())),
+        ("Parent".into(), E::Int(0)),
+        ("StyleSheetData".into(), data),
+        (SET_ATTRS.into(), E::Array(set)),
+    ])
 }
 
 /// Reads the style sheets of a `TySh` block. None when it has no engine data.
@@ -234,7 +184,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let name = s.get("Name").and_then(E::as_str).unwrap_or("").to_string();
         let data = s.get("StyleSheetData").unwrap_or(&empty);
         out.char_sheets.push((i, name, char_style(&[base_data], data, &fonts, k)));
-        out.char_attrs.push(set_attrs(s, base_data, &fonts, k));
+        out.char_attrs.push(set_attrs(s, &fonts, k));
     }
     for (i, s) in pset.iter().enumerate() {
         if i == normal_p {
