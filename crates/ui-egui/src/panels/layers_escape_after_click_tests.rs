@@ -23,12 +23,16 @@ fn window() -> H {
     h
 }
 
-fn press(h: &mut H, key: Key) {
+fn press_with(h: &mut H, key: Key, modifiers: Modifiers) {
     for pressed in [true, false] {
-        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
         h.step();
     }
     h.run_steps(3);
+}
+
+fn press(h: &mut H, key: Key) {
+    press_with(h, key, Modifiers::NONE);
 }
 
 fn selected(h: &H) -> Vec<LayerId> {
@@ -167,23 +171,37 @@ fn a_click_below_the_rows_still_deselects_all_layers() {
     assert_eq!((names(&h), steps(&h)), (Vec::new(), n), "Escape after that changes nothing");
 }
 
-/// Not measured, so unchanged: rows reached with the keyboard keep their Escape, also after a click on the panel.
+/// Not measured, so unchanged: rows reached with Tab, here out of a name edit, keep their Escape.
 #[test]
-fn escape_on_rows_reached_with_the_keyboard_still_clears_the_selection() {
-    for (key, name_edit) in [(Key::F6, false), (Key::Tab, true)] {
+fn escape_on_rows_reached_with_tab_still_clears_the_selection() {
+    let mut h = window();
+    let at = name_point(&h, "A");
+    click(&mut h, at, Modifiers::NONE);
+    let rows = h.ctx.memory(|m| m.focused());
+    h.state_mut().layers_rename = Some(selected(&h)[0]);
+    h.run_steps(4);
+    assert!(h.ctx.text_edit_focused(), "the name edit is open");
+    press(&mut h, Key::Tab);
+    assert_eq!(h.ctx.memory(|m| m.focused()), rows, "Tab ends the edit on the rows");
+    assert_eq!(names(&h), ["A"], "Tab keeps the selection");
+    press(&mut h, Key::Escape);
+    assert_eq!(names(&h), Vec::<String>::new());
+}
+
+/// F6 (Window > Color) and Ctrl+Tab (Next Document) move no focus: the clicked rows' keys still go to the tool.
+#[test]
+fn shortcuts_that_move_no_focus_leave_the_clicked_rows_keys_with_the_tool() {
+    for (key, modifiers) in [(Key::F6, Modifiers::NONE), (Key::Tab, Modifiers::CTRL)] {
         let mut h = window();
         let at = name_point(&h, "A");
         click(&mut h, at, Modifiers::NONE);
-        let rows = h.ctx.memory(|m| m.focused());
-        if name_edit {
-            h.state_mut().layers_rename = Some(selected(&h)[0]);
-            h.run_steps(4);
-            assert!(h.ctx.text_edit_focused(), "the name edit is open");
-        }
-        press(&mut h, key);
-        assert_eq!(h.ctx.memory(|m| m.focused()), rows, "{key:?} leaves the key focus on the rows");
-        assert_eq!(names(&h), ["A"], "{key:?} keeps the selection");
-        press(&mut h, Key::Escape);
-        assert_eq!(names(&h), Vec::<String>::new(), "Escape after {key:?}");
+        h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+        h.run_steps(3);
+        press_with(&mut h, key, modifiers);
+        let n = steps(&h);
+        press(&mut h, Key::ArrowUp);
+        assert_eq!(names(&h), ["A"], "{key:?}: the arrow does not walk the rows");
+        assert!(steps(&h) > n, "{key:?}: the arrow nudges the layer");
+        escapes_keep(&mut h, &["A"], &format!("after {key:?}"));
     }
 }

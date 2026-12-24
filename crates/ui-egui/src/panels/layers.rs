@@ -268,8 +268,9 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 /// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
 /// Escape waits with them.
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
-    // Rows reached with the keyboard keep their keys, also from a field of the panel that a click focused.
-    let leaves = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab | egui::Key::F6, pressed: true, .. });
+    // Rows reached with Tab keep their keys, also from a field of the panel that a click focused. Ctrl+Tab (Next
+    // Document) and F6 (Window > Color) are no focus moves here.
+    let leaves = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt);
     if raw.events.iter().any(leaves) {
         app.layers_rows_clicked = false;
     }
