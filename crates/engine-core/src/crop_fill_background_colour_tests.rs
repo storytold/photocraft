@@ -285,3 +285,17 @@ fn hidden_background_pixels_in_the_added_area_make_a_plain_crop() {
     assert_eq!(step(&s), Some("Content-aware Crop"));
     assert_eq!(magenta(&s, bg, STRIP), 0);
 }
+
+/// A layer whose default pixel is opaque shows it everywhere no tile differs, so it has pixels to
+/// sample inside the frame even with no tile of its own: it takes the fill alone and the Background
+/// keeps the background colour.
+#[test]
+fn an_active_layer_with_an_opaque_default_pixel_takes_the_fill_alone() {
+    let (mut s, bg, _) = blocks(|doc, id| {
+        let fmt = doc.pixel_format();
+        *doc.layer_mut(id).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &from_rgba(&fmt, TEAL));
+    });
+    crop(&mut s, grown(), true);
+    assert_eq!(step(&s), Some("Content-aware Crop"));
+    assert_eq!(magenta(&s, bg, STRIP), (STRIP.width() * STRIP.height()) as usize);
+}

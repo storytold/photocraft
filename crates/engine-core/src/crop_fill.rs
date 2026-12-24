@@ -184,7 +184,8 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
     let n = surf.format().channels().max(1);
     let has_alpha = surf.format().alpha;
     let has_pixel = |x, y| !has_alpha || surf.sample_channel(x, y, n - 1) > 0.0;
-    let donor_bounds = own_pixels.then(|| if has_alpha { surf.content_bounds().intersect(&canvas) } else { canvas });
+    // A default pixel that isn't clear shows everywhere no tile differs from it, so every pixel can donate.
+    let donor_bounds = own_pixels.then(|| if has_alpha && surf.default_is_clear() { surf.content_bounds().intersect(&canvas) } else { canvas });
     // An active layer without covered pixels of its own to sample leaves the fill to the Background.
     // This check does not absorb errors from synthesis or allocation.
     if donor_bounds.is_some_and(|bounds| {
@@ -312,12 +313,13 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
         return !area.is_empty();
     }
     let a = surf.channels().saturating_sub(1);
-    let bounds = surf.content_bounds().intersect(&area);
     let shows = |x, y| surf.sample_channel(x, y, a) > 0.0;
     if !surf.default_is_clear() {
-        // A pixel between the tiles shows too, so the scan ends at the first one.
-        return contains_donor(bounds, shows);
+        // The default pixel shows too, also where no tile differs from it (content_bounds is then
+        // empty), so the whole area is scanned and the scan ends at the first pixel that shows.
+        return contains_donor(area, shows);
     }
+    let bounds = surf.content_bounds().intersect(&area);
     // Only the stored tiles: the gap between far-apart pixels can be the whole canvas, and this
     // runs before the fill's size limit.
     surf.tiles().any(|(c, _)| contains_donor(c.rect().intersect(&bounds), shows))
