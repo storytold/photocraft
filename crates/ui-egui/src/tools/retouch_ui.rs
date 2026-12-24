@@ -295,14 +295,20 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree. A Color Replacement stroke
-/// carries the pen's tilt, which its preview and its command both read (#16714).
+/// carries the pen's tilt, and that a mouse has no pen data (Brush Pose fills it in), which its
+/// preview and its command both read (#16714).
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
     if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
     } else if tool == Tool::ColorReplacement {
         let tilted = |(i, p): (usize, &[f64; 3])| {
             let sp = app.stylus.stroke_point(i, p);
-            if sp.tilt_x == 0.0 && sp.tilt_y == 0.0 { json!(p) } else { json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y]) }
+            match (sp.pressure_present, sp.tilt_x == 0.0 && sp.tilt_y == 0.0) {
+                (true, true) => json!(p),
+                (true, false) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y]),
+                // No rotation or time, a full wheel, and the marker for missing pen data.
+                (false, _) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y, 0.0, 0.0, 1.0, 0.0]),
+            }
         };
         points.iter().enumerate().map(tilted).collect()
     } else {

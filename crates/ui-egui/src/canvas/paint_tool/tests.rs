@@ -408,33 +408,37 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     assert!((0..90).all(|y| (0..700).all(|x| a.rgba(x, y) == b.rgba(x, y))), "commit matches the preview");
 }
 
-/// Color Replacement's release renders the stroke again: with a leaning pen it must recolour the
-/// stretched dabs the drag showed (#16714).
+/// Color Replacement's release renders the stroke again: with a leaning pen, or a mouse whose tilt
+/// Brush Pose supplies, it must recolour the stretched dabs the drag showed (#16714).
 #[test]
-fn color_replacement_commits_the_pen_tilt_its_preview_shows() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 160, "height": 90, "background": "#dc1e1e"})).unwrap();
-    app.ui.tool = Tool::ColorReplacement;
-    // The tool loads its own brush first, so the tip below is not replaced at the press.
-    crate::paint_mouse::sync_tool_brush(&mut app);
-    let tip = json!({"size": 20, "hardness": 1.0, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}});
-    app.run("tools.setBrush", json!({ "brush": tip })).unwrap();
-    app.session.tools.foreground = [0.0, 0.0, 1.0, 1.0];
-    let red = app.session.documents()[0].doc.clone();
-    app.stylus.feed.set(Some(crate::stylus::PenSample { rotation_available: None, pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false }));
-    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 45.0, pressure: 1.0 }, M);
-    for x in [60.0, 90.0, 120.0] {
-        tool_event(&mut app, ToolEvent::Move { x, y: 45.0, pressure: 1.0 }, M);
+fn color_replacement_commits_the_tilt_its_preview_shows() {
+    for pen in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 160, "height": 90, "background": "#dc1e1e"})).unwrap();
+        app.ui.tool = Tool::ColorReplacement;
+        // The tool loads its own brush first, so the tip below is not replaced at the press.
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        let tip = json!({"size": 20, "hardness": 1.0, "smoothing": {"amount": 0.0}, "pose": {"enabled": !pen, "tiltX": 60.0},
+            "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}});
+        app.run("tools.setBrush", json!({ "brush": tip })).unwrap();
+        app.session.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+        let red = app.session.documents()[0].doc.clone();
+        let leaning = crate::stylus::PenSample { rotation_available: None, pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false };
+        app.stylus.feed.set(pen.then_some(leaning));
+        tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 45.0, pressure: 1.0 }, M);
+        for x in [60.0, 90.0, 120.0] {
+            tool_event(&mut app, ToolEvent::Move { x, y: 45.0, pressure: 1.0 }, M);
+        }
+        let shown = display_doc(&mut app, 0).0;
+        tool_event(&mut app, ToolEvent::Up { x: 120.0, y: 45.0 }, M);
+        let done = app.session.documents()[0].doc.clone();
+        let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
+        // Outside the 20 px tip, inside the stretched one, at the press and along the drag.
+        for x in [40, 80] {
+            assert_ne!(px(&done, x, 45 + 18), px(&red, x, 45 + 18), "pen {pen}: stretched at {x}");
+        }
+        assert!((0..90).all(|y| (0..160).all(|x| px(&done, x, y) == px(&shown, x, y))), "pen {pen}: commit matches the preview");
     }
-    let shown = display_doc(&mut app, 0).0;
-    tool_event(&mut app, ToolEvent::Up { x: 120.0, y: 45.0 }, M);
-    let done = app.session.documents()[0].doc.clone();
-    let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
-    // Outside the 20 px tip, inside the stretched one, at the press and along the drag.
-    for x in [40, 80] {
-        assert_ne!(px(&done, x, 45 + 18), px(&red, x, 45 + 18), "stretched at {x}");
-    }
-    assert!((0..90).all(|y| (0..160).all(|x| px(&done, x, y) == px(&shown, x, y))), "commit matches the preview");
 }
 
 /// Brush drag along y = 40 with one canvas frame per pointer move; returns the document the

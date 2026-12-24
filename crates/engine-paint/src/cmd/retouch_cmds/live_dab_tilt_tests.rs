@@ -45,8 +45,9 @@ fn a_stroke_too_large_once_stretched_is_refused_live_as_at_the_commit() {
             let p = |points: Value| json!({"points": points, "color": [0.0, 0.0, 1.0, 1.0]});
             let mut live = live(&s, cmd, &p(json!([[1000, 1000, 1.0, tilt, 0]])));
             let next = StrokePoint { tilt_x: tilt, ..StrokePoint::new(end, end, 1.0) };
-            assert_eq!(live.push(&[next]).is_ok(), fits, "{cmd} to {end}, tilt {tilt}");
-            // A fitting commit this large needs a dense working copy, so only the refusal runs here.
+            // Painting a fitting stroke this large needs a dense working copy, so only its size is checked.
+            let admitted = if fits { live.admit_extent(&[next]).is_ok() } else { live.push(&[next]).is_ok() };
+            assert_eq!(admitted, fits, "{cmd} to {end}, tilt {tilt}");
             if !fits {
                 let whole = p(json!([[1000, 1000, 1.0, tilt, 0], [end, end, 1.0, tilt, 0]]));
                 let err = s.execute(cmd, whole).unwrap_err().to_string();

@@ -1563,8 +1563,10 @@ impl BackgroundEraserSpacing {
 
     fn constant_pitch(brush: &BrushSettings, from: &StrokePoint, to: &StrokePoint, step: u64) -> bool {
         let shape = &brush.shape_dynamics;
-        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size.
-        if shape.enabled && shape.size.control == Control::PenTilt && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
+        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size. Not
+        // at Tilt Scale 0, nor on a round tip, whose short axis is its width.
+        let stretches = shape.enabled && shape.size.control == Control::PenTilt && shape.tilt_scale > 0.0 && brush.roundness < 1.0;
+        if stretches && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
             return false;
         }
         if brush.size <= 1.0 {
