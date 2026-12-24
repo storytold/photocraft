@@ -1077,6 +1077,19 @@ impl Surface {
         self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
     }
 
+    /// Drop the tiles that intersect `r` and are entirely the default pixel, like [`Surface::prune`]
+    /// but without reading the tiles outside `r` (a spilled tile is reloaded when it is read).
+    pub fn prune_in(&mut self, r: Rect) {
+        self.note_mutation();
+        let dp = self.default_pixel.as_ref();
+        let bpp = dp.len();
+        for c in r.tiles() {
+            if self.tiles.get(&c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
+                self.tiles.remove(&c);
+            }
+        }
+    }
+
     /// A [`PruneCursor`] for [`Surface::prune_batch`], which drops the same tiles as [`Surface::prune`]
     /// a batch at a time (for a caller that must not block: the web build has no threads).
     pub fn prune_cursor(&self) -> PruneCursor {
