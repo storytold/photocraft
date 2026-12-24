@@ -419,6 +419,8 @@ mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
 #[cfg(test)]
+mod deinterlace_empty_layer_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;

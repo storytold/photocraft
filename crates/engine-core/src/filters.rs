@@ -78,6 +78,9 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     })
 }
 
+/// What De-Interlace says on a pixel layer with nothing on it, with or without a selection (#28016).
+pub const FILTER_EMPTY_AREA: &str = "Could not complete the command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -431,6 +434,22 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+/// De-Interlace refuses a call whose target is a pixel layer with nothing on it (#28016). `Session::admit` asks too,
+/// so a refused call leaves a floating selection floating.
+pub(crate) fn deinterlace_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    if let Some(LayerContent::Raster(surface)) = s.active().and_then(|d| d.doc.layer(layer)).map(|l| &l.content)
+        && surface.default_is_clear()
+        && surface.covered_bounds().is_empty()
+    {
+        return Err(EngineError::Other(FILTER_EMPTY_AREA.into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -456,6 +475,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    if id == "filter.video.deInterlace" {
+        deinterlace_refusal(s, p)?;
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();

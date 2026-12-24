@@ -2075,7 +2075,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             app.ui.status_error = false;
             crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
-            crate::notices::error(app, error);
+            // The status and the notice say it in the interface language; the command's own error stays English.
+            crate::notices::error(app, crate::app::refusal_status(&error));
         }
     }
 }
