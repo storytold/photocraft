@@ -605,10 +605,7 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
     let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
-    let params = vec![
-        Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(),
-        Param::new("ratio", tl!("Factor:"), factor),
-    ];
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
