@@ -133,7 +133,7 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let (action, reveal) = if show { (Action::open(owned.clone(), None), Some(owned)) } else { (Action::close(owned), None) };
-    apply_during(app, vec![action], false, reveal)?;
+    apply_during(app, vec![action], false, reveal, true)?;
     Ok(show)
 }
 
@@ -142,14 +142,17 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
 /// playing, and the layout is remembered. Returns the panels the actions closed.
 ///
 /// While the dock pass runs on the app's context, the workspace is on screen: actions that pass the checks go to the
-/// pass, which hands them back to [`show`] to apply here when it ends, in the same frame.
+/// pass, which hands them back to [`show`] to apply here when it ends, in the same frame. Actions made outside a dock
+/// pass (a key, a menu, a command) that hide the Layers panel while a text field of it is edited wait for the next
+/// pass, as the dock's own changes do ([`hold_for_layers_name`]); the answer is the planned result.
 pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Result<Vec<String>, String> {
-    apply_during(app, actions, false, None)
+    apply_during(app, actions, false, None, true)
 }
 
 /// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
-/// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
-fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool, reveal: Option<String>) -> Result<Vec<String>, String> {
+/// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]). `hold` is false for
+/// the changes [`show`] applies after it has held them for the Layers panel's name itself.
+fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool, reveal: Option<String>, hold: bool) -> Result<Vec<String>, String> {
     if let Some(width) = named_collapse(app, &actions).or_else(|| icon_rail_expand(app, &actions)) {
         actions.push(width);
     }
@@ -166,7 +169,12 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
         app.ui.flyout = Some(panel);
         app.dock_model.flyout_requested = true;
     }
-    if request_actions(app.ctx(), actions).is_ok() {
+    let actions = match request_actions(app.ctx(), actions) {
+        Ok(()) => return Ok(closed),
+        Err(actions) => actions,
+    };
+    // No dock pass is running, so the layout would apply at once and the Layers panel could not end a rename first.
+    if hold && !dragging && hold_outside_pass(app, actions, &next)? {
         return Ok(closed);
     }
     app.ui.docking = Arc::new(next);
@@ -325,7 +333,8 @@ pub(crate) struct DockModel {
     pub(super) layers_name: LayersName,
 }
 
-/// An open name field of the Layers panel, and the dock changes that wait for it to commit ([`hold_for_layers_name`]).
+/// An open name field of the Layers panel, and the layout changes (the dock's and those made outside its pass) that
+/// wait for it to commit ([`hold_for_layers_name`]).
 #[derive(Default)]
 pub(super) struct LayersName {
     /// A text field of the panel had the key focus in the panel's last run.
@@ -359,19 +368,44 @@ fn hold_for_layers_name(app: &mut PhotocraftApp, ctx: &egui::Context, changes: V
         held.extend(changes);
         return held;
     }
-    let front = |layout: &Layout<String>| layout.panel_state(&"layers".to_owned()) == PanelState::Front;
-    let hides = app.dock_model.layers_name.editing
-        && !changes.is_empty()
-        && front(app.ui.docking.layout())
-        && planned(app, &changes).is_ok_and(|(next, _)| !front(next.layout()));
+    let hides = !changes.is_empty() && planned(app, &changes).is_ok_and(|(next, _)| hides_layers_name(app, &next));
     if !hides {
         return changes;
     }
+    start_holding(app, ctx, changes);
+    Vec::new()
+}
+
+/// Whether `next` hides the docked Layers panel while a text field of it is being edited.
+fn hides_layers_name(app: &PhotocraftApp, next: &Workspace) -> bool {
+    let front = |layout: &Layout<String>| layout.panel_state(&"layers".to_owned()) == PanelState::Front;
+    app.dock_model.layers_name.editing && front(app.ui.docking.layout()) && !front(next.layout())
+}
+
+fn start_holding(app: &mut PhotocraftApp, ctx: &egui::Context, changes: Vec<Action<String>>) {
     let name = &mut app.dock_model.layers_name;
     name.commit = true;
     name.held = changes;
     ctx.request_repaint();
-    Vec::new()
+}
+
+/// [`hold_for_layers_name`] for `actions` made while no dock pass runs, whose planned layout is `next`. Returns whether
+/// they wait: the next [`show`] applies them after the panel has ended the rename. Changes made while others wait join
+/// them, and are refused when they do not apply after them.
+fn hold_outside_pass(app: &mut PhotocraftApp, actions: Vec<Action<String>>, next: &Workspace) -> Result<bool, String> {
+    if app.dock_model.layers_name.held.is_empty() {
+        if actions.is_empty() || !hides_layers_name(app, next) {
+            return Ok(false);
+        }
+        let ctx = app.ctx().clone();
+        start_holding(app, &ctx, actions);
+        return Ok(true);
+    }
+    let mut together = app.dock_model.layers_name.held.clone();
+    together.extend(actions);
+    planned(app, &together)?;
+    app.dock_model.layers_name.held = together;
+    Ok(true)
 }
 
 /// Notes the tool columns the docked toolbar needs in its group, `room` tall, beyond its column's own, as the pass
@@ -925,7 +959,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let changes: Vec<Action<String>> = actions.into_iter().chain(requested).collect();
     let changes = if dragging { changes } else { hold_for_layers_name(app, &ctx, changes) };
     let applied = !changes.is_empty()
-        && match apply_during(app, changes, dragging, None) {
+        && match apply_during(app, changes, dragging, None, false) {
             Ok(_) => true,
             Err(error) => {
                 app.ui.status = error;

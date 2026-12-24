@@ -96,3 +96,33 @@ fn escape_still_cancels_and_a_tab_click_after_it_renames_nothing() {
     click_tab(&mut h, "Channels");
     assert_eq!((name(&h).as_str(), states(&h)), (OLD, before), "Escape puts the old name back for good");
 }
+
+#[test]
+fn f7_while_renaming_keeps_the_typed_name_in_one_history_state() {
+    let mut h = typed(NEW);
+    let before = states(&h);
+    h.key_press_modifiers(Modifiers::NONE, Key::F7);
+    h.run_steps(6);
+    assert!(!is_front(h.state(), "layers"), "F7 hides the panel");
+    assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1));
+    show_panel(h.state_mut(), "layers", Some(true)).unwrap();
+    h.run_steps(6);
+    assert!(!field_open(&h, NEW) && !field_open(&h, OLD), "no name field is left open");
+    assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1), "coming back changes nothing");
+}
+
+#[test]
+fn a_command_that_hides_layers_while_renaming_keeps_the_typed_name_in_one_history_state() {
+    for command in [("window.toggle.layers", json!({"show": false})), ("window.panel.close", json!({"panel": "layers"}))] {
+        let mut h = typed(NEW);
+        let before = states(&h);
+        h.state_mut().run(command.0, command.1).unwrap();
+        h.run_steps(6);
+        assert!(!is_front(h.state(), "layers"), "{}: the panel hides", command.0);
+        assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1), "{}: the typed name is kept in one state", command.0);
+        show_panel(h.state_mut(), "layers", Some(true)).unwrap();
+        h.run_steps(6);
+        assert!(!field_open(&h, NEW) && !field_open(&h, OLD), "{}: no name field is left open", command.0);
+        assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1), "{}: coming back changes nothing", command.0);
+    }
+}
