@@ -742,7 +742,7 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
 }
 
 /// The basic character attributes: the font with its style, size, leading, kerning (automatic and manual), tracking and
-/// colour. Redefine stores them all when the text has overrides and is evenly formatted.
+/// colour. Redefine stores them all when the text has overrides, differs from the redefined style and is evenly formatted.
 const BASIC_CHAR_ATTRS: [&str; 11] =
     ["font_family", "font_style", "postscript_name", "weight", "italic", "size_pt", "leading_pt", "kerning", "kern", "tracking", "color"];
 
@@ -785,7 +785,8 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let run = CharStyle { style_sheet: Some(id), ..run };
         let over = st.char_overrides(&run, para.style_sheet, FAMILY);
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
-        if fill {
+        // Text that already looks like another style than its own adds nothing to that one.
+        if fill && !over.is_empty() {
             d.attrs.extend(ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str())));
         }
         d.attrs.extend(over);

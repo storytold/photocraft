@@ -112,6 +112,37 @@ fn redefine_over_differently_formatted_runs_stores_the_overrides_alone() {
 }
 
 #[test]
+fn redefining_another_style_the_text_already_matches_leaves_it_as_it_was() {
+    let (mut s, layer, _) = session();
+    let other = s.execute("type.characterStyle.new", json!({"attrs": {"color": "#0000c8"}, "fromSelection": false})).unwrap()["id"].as_u64().unwrap() as u32;
+    s.execute("type.setStyle", json!({"layer": layer, "color": "#0000c8"})).unwrap();
+    assert_eq!(overridden(&mut s, layer), true);
+    let before = attrs(&s, other);
+    s.execute("type.characterStyle.redefine", json!({"id": other, "layer": layer})).unwrap();
+    assert_eq!(attrs(&s, other), before);
+}
+
+/// The first paragraph takes its size from its paragraph style. The second must not get it from the character style.
+#[test]
+fn redefine_keeps_the_size_of_a_second_paragraph() {
+    let (mut s, _, style) = session();
+    let layer = s.execute("type.create", json!({"x": 10, "y": 120, "text": "One\nTwo", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.characterStyle.apply", json!({"id": style, "layer": layer, "clearOverrides": true})).unwrap();
+    let paragraph = s.execute("type.paragraphStyle.new", json!({"attrs": {"size_pt": 24.0}, "fromSelection": false})).unwrap()["id"].clone();
+    s.execute("type.paragraphStyle.apply", json!({"id": paragraph, "layer": layer, "range": [0, 1]})).unwrap();
+    let sizes = |s: &Session| runs(s, layer).iter().map(|r| r.size_pt).collect::<Vec<_>>();
+    let before = sizes(&s);
+    assert_ne!(before.first(), before.last());
+    // Without overrides, then with one that both paragraphs share.
+    for faux_bold in [false, true] {
+        s.execute("type.setStyle", json!({"layer": layer, "fauxBold": faux_bold})).unwrap();
+        assert_eq!(overridden(&mut s, layer), faux_bold);
+        s.execute("type.characterStyle.redefine", json!({"layer": layer})).unwrap();
+        assert_eq!(sizes(&s), before);
+    }
+}
+
+#[test]
 fn redefining_a_paragraph_style_still_stores_the_overrides_alone() {
     let (mut s, layer, _) = session();
     s.execute("type.characterStyle.apply", json!({"id": 0, "layer": layer, "clearOverrides": true})).unwrap();
