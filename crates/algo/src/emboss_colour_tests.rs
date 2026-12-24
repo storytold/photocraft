@@ -76,14 +76,17 @@ fn a_flat_area_in_32_bits_keeps_the_grey_converted_from_rgb() {
     }
 }
 
-/// 16 bits show an offset that 8 bits round away.
+/// Half way in the flat area and as far from it as the step is high, up to the rounding to whole levels. 16 bits show an
+/// offset that 8 bits round away.
 #[test]
 fn a_step_between_greys_moves_the_level_by_as_much() {
     for mode in [ColorMode::Grayscale, ColorMode::Rgb] {
         for (left, right) in [(32768.0, 32767.0), (25000.0, 30000.0)] {
             let out = edge(PixelFormat::new(mode, SampleType::U16, true), grey(left / 65535.0), grey(right / 65535.0), 0.0);
-            let [flat, step] = [5, MIDDLE].map(|x| out.pixel(x, 6)[0] * 65535.0);
-            assert!((step - flat - (right - left)).abs() < 1.5, "{mode:?}, {left} to {right}: {step} beside {flat}");
+            for (x, moved) in [(5, 0.0), (MIDDLE, right - left)] {
+                let level = out.pixel(x, 6)[0] * 65535.0;
+                assert!((level - 65535.0 / 2.0 - moved).abs() < 1.5, "{mode:?}, {left} to {right} at {x}: {level}");
+            }
         }
     }
 }
