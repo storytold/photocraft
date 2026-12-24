@@ -18,6 +18,8 @@ fn app(tool: Tool, zoom: f32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
     app.ui.views[0].zoom = zoom;
+    // The new view's pending open fit would replace `zoom` on the first canvas pass.
+    app.ui.views[0].clear_pending();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -58,16 +60,23 @@ fn lines(app: &PhotocraftApp) -> Vec<i32> {
         .collect()
 }
 
-/// Lines beside the layer's edges and centre, the canvas centre and the canvas edges.
-fn beside(tool: Tool) -> &'static [i32] {
-    if tool == Tool::SingleRowMarquee { &[98, 248, 173, 298, 4, 595] } else { &[98, 101, 298, 198, 398, 4, 795] }
+/// Lines beside the layer's edges and centre, the canvas centre and the canvas edges. The snap reaches 7 screen points,
+/// 3.5 px at 200 %, so at 200 % the canvas-edge lines lie 2 px from the edge, inside it; at 100 % they lie 4 px away.
+fn beside(tool: Tool, zoom: f32) -> &'static [i32] {
+    let near = zoom > 1.5;
+    match (tool == Tool::SingleRowMarquee, near) {
+        (true, false) => &[98, 248, 173, 298, 4, 595],
+        (true, true) => &[98, 248, 173, 298, 2, 597],
+        (false, false) => &[98, 101, 298, 198, 398, 4, 795],
+        (false, true) => &[98, 101, 298, 198, 398, 2, 797],
+    }
 }
 
 #[test]
 fn clicks_beside_layer_and_canvas_lines_select_the_line_under_the_pointer() {
     for tool in TOOLS {
         for (zoom, background) in [(1.0, false), (2.0, false), (1.0, true)] {
-            for &at in beside(tool) {
+            for &at in beside(tool, zoom) {
                 let mut app = app(tool, zoom);
                 if background {
                     let id = app.session.active().unwrap().doc.background().unwrap().id;
@@ -86,6 +95,8 @@ fn a_drag_selects_the_line_at_its_release() {
         let mut app = app(tool, 1.0);
         let m = Modifiers::NONE;
         let ([x, y], [to_x, to_y]) = (point(tool, from), point(tool, to));
+        app.ui.views[0].center = [x.midpoint(to_x) as f32, y.midpoint(to_y) as f32];
+        app.ui.views[0].clear_pending();
         tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: x.midpoint(to_x), y: y.midpoint(to_y), pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, m);
