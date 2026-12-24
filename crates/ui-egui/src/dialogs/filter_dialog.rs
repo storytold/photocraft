@@ -2127,7 +2127,12 @@ pub(super) fn finish(
         return Err(error);
     }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
-        Ok(edit) => edit,
+        Ok((cmd, mut params)) => {
+            if cmd == SMART_FILTER_SET_PARAMS && picked_displace_map(app, command, &params["params"]) {
+                params["embedMap"] = json!(true);
+            }
+            (cmd, params)
+        }
         Err(error) => {
             app.filter_preview = None;
             abandon(app, token);
@@ -2347,6 +2352,14 @@ fn keeps_displace_map(captured: &Value) -> bool {
     photocraft_io::smart_map::displace_embedded_map(&captured["filter"]["params"]).is_some()
 }
 
+/// Whether the map file Displace's dialog values `params` name is the user's pick. It may be the one the smart filter is
+/// linked to, which an unchanged path would leave as it is instead of embedding it (#27272).
+fn picked_displace_map(app: &PhotocraftApp, command: &str, params: &Value) -> bool {
+    command == "filter.distort.displace"
+        && params.get("mapDocument").and_then(Value::as_i64).is_none_or(|i| i < 0)
+        && app.framework.browsed.get(command).is_some_and(|(row, path)| row == "mapPath" && params["mapPath"] == json!(path.to_string_lossy()))
+}
+
 /// Asks for the displacement map, then runs Displace with the dialog's values and that file, as
 /// OK in a dialog that had one would (smart filters included). Cancel applies nothing. In the
 /// browser the picker gives contents, not a path the filter can read: the map has to be opened
@@ -2371,7 +2384,10 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
         }
         app.refocus(doc)?;
         let ctx = app.ctx().clone();
-        finish(app, &ctx, &command, params, &captured, &result, token)
+        app.framework.browsed.insert(command.clone(), ("mapPath".into(), path));
+        let outcome = finish(app, &ctx, &command, params, &captured, &result, token);
+        app.framework.browsed.remove(&command);
+        outcome
     })
 }
 
@@ -2947,7 +2963,8 @@ fn a_displace_map_that_stays_linked_posts_a_notice() {
         assert_eq!(run("layer.smartFilter.setParams", json!({"index": 2, "params": {"mapPath": large}})), 1, "background {background}");
         assert_eq!(run("actions.play", json!({"action": "Link"})), 1, "background {background}: a played step");
         assert_eq!(run("filter.lastFilter", json!({})), 1, "background {background}: the filter repeated");
-        let steps = json!([["filter.distort.displace", {"mapPath": large}], "filter.lastFilter"]);
+        // The blur makes the filter repeated by the script no longer the session's last one.
+        let steps = json!([["filter.distort.displace", {"mapPath": large}], "filter.lastFilter", ["filter.blur.gaussianBlur", {"radius": 1}]]);
         assert_eq!(run("file.scripts.browse", json!({"steps": steps})), 2, "background {background}: a script's steps");
     }
 }
