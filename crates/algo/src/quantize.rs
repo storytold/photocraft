@@ -439,7 +439,7 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         }
     };
     // System (Windows) holds mid grey twice; no other palette repeats a colour.
-    let repeats = |c: Rgb8| kind == PaletteKind::SystemWindows && forced == Forced::None && c == [128; 3];
+    let repeats = |c: Rgb8| kind == PaletteKind::SystemWindows && c == [128; 3];
     for c in computed {
         if pal.len() >= 256 {
             break;

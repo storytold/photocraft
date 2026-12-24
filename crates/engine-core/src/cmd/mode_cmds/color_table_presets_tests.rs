@@ -95,6 +95,24 @@ fn the_system_palettes_keep_their_colours() {
     assert!([[192, 220, 192], [166, 202, 240], [255, 251, 240], [160, 160, 164]].iter().all(|c| windows.contains(c)), "the static colours");
 }
 
+/// The System (Windows) table fills all 256 entries, so an image with clear pixels gets no transparent one (#29056).
+#[test]
+fn a_conversion_to_the_windows_palette_leaves_no_transparent_entry() {
+    for forced in ["none", "blackWhite", "primaries"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let reply = s.execute("image.mode.indexedColor", json!({"palette": "systemWindows", "forced": forced})).unwrap();
+        assert_eq!((reply["colors"].as_u64(), reply["transparentIndex"].as_u64()), (Some(256), None), "{forced}");
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.background().is_some() && doc.color_table.as_ref().unwrap().transparent.is_none(), "{forced}");
+    }
+}
+
 #[test]
 fn indexed_conversion_with_the_system_palettes_gives_each_pixel_its_colour() {
     for palette in ["systemMac", "systemWindows"] {

@@ -36,17 +36,30 @@ fn the_table_is_the_measured_one_whatever_the_image() {
     }
 }
 
-/// Forced colours still come first here, and no palette repeats a colour then or has more than 256.
+/// Forced colours come first, and the rest of the table follows them: all of them are in it.
+#[test]
+fn forced_colours_keep_the_256_entries() {
+    let sorted = |mut palette: Vec<String>| {
+        palette.sort();
+        palette
+    };
+    for (forced, first) in [(Forced::BlackWhite, ["000000", "ffffff", "800000"]), (Forced::Primaries, ["000000", "ffffff", "ff0000"])] {
+        let palette = hex(&build_palette(&[[0.5, 0.5, 0.5, 1.0]], PaletteKind::SystemWindows, 256, forced).unwrap());
+        assert_eq!(palette[..3], first, "{forced:?}");
+        assert_eq!(sorted(palette), sorted(hex(&windows_palette())), "{forced:?}");
+    }
+}
+
 #[test]
 fn the_other_palettes_hold_no_colour_twice() {
     let px = [[1.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 1.0]];
     let unique = |palette: &[Rgb8]| palette.iter().collect::<std::collections::HashSet<_>>().len() == palette.len();
     for (kind, forced) in [
         (PaletteKind::SystemMac, Forced::None),
+        (PaletteKind::SystemMac, Forced::BlackWhite),
         (PaletteKind::Web, Forced::None),
         (PaletteKind::Uniform, Forced::None),
         (PaletteKind::Exact, Forced::None),
-        (PaletteKind::SystemWindows, Forced::BlackWhite),
     ] {
         let palette = build_palette(&px, kind, 256, forced).unwrap();
         assert!(unique(&palette) && palette.len() <= 256, "{kind:?}, {forced:?}");
