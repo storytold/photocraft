@@ -546,6 +546,24 @@ fn save_in_background_off_blocks_the_app_until_the_file_is_written() {
     assert_eq!(h.state().ui.tool, crate::state::Tool::Brush, "shortcuts work again");
 }
 
+/// The answer to a quit's unsaved-changes question ends with that quit: when the save it waited for
+/// fails, the window stays open, and the next close asks again instead of dropping the changes.
+#[test]
+fn a_close_given_up_over_a_failed_save_asks_again() {
+    let mut h = app_harness();
+    let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    h.state_mut().services.save_file = Some(gates.save(Some("disk full")));
+    h.state_mut().save_as(Some("/tmp/photocraft-test/q.psd".into())).unwrap();
+    // Every document was answered for (`discard_ui`), so the close only waits for the save.
+    h.state_mut().allow_close = true;
+    assert!(press_window_close(h.state_mut()), "the close waits for the save");
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |a| !a.saving());
+    assert!(h.state().session.active().unwrap().is_dirty() && noticed(&h, "disk full"));
+    assert!(h.state().has_unsaved_work(), "the unsaved document counts again");
+    assert!(press_window_close(h.state_mut()) && h.state().discard.is_some(), "and the next close asks about it");
+}
+
 /// A failing foreground save reports its error, closes its dialog and leaves the document
 /// unsaved, as a background one does; Esc still cancels one that is encoding.
 #[test]
