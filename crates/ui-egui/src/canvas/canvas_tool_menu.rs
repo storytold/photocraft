@@ -1128,10 +1128,10 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
-/// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape or on a
-/// corner radius widget, which #13341 left unmeasured, and the Ellipse's on a pixel layer with a
-/// path active or being drawn, which #13232 left unmeasured.
-fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
+/// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
+/// [`rectangle_keeps_right_click`] says so, and the Ellipse's on a pixel layer with a path active or
+/// being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
+fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
@@ -1142,21 +1142,62 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
         VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
         _ => false,
     };
-    opens && !(tool == Tool::Rectangle && rectangle_keeps_right_click(app, doc))
+    opens && !(tool == Tool::Rectangle && rectangle_keeps_right_click(app, doc, zoom))
 }
 
-/// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
-/// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
+/// Does the Rectangle's right-click at document point `doc` open nothing? Off every shape and corner
+/// radius widget it does not. With a rectangle shape layer active, neither does a right-click on one
+/// of its widgets or on another shape (#27746). Inside or on the active rectangle away from its
+/// widgets, on another selected layer's widgets off every shape, and on a shape with any other layer
+/// active, weren't measured, so those open nothing. The
 /// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
-/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
-/// counts as on a widget.
-fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
+/// a polygon has one widget, so its corners alone give no outline). `zoom` is the clicked canvas's, in
+/// points per document pixel: another view of the document shows its shapes and widgets at its own.
+fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2], zoom: f64) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
-    let tol = crate::path_components::press_tolerance(app);
-    let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
+    let Some(st) = app.session.active() else { return false };
+    let zoom = zoom.max(0.01);
+    // The press tolerance in the clicked view: the same screen points as in the front view.
+    let tol = crate::path_components::press_tolerance(app) * f64::from(app.point_zoom().max(0.01)) / zoom;
+    let picked = crate::vector_ui::pick_shape_at(&st.doc, doc, tol);
+    if picked.is_none() && !crate::shape_controls::inside_widget_shape(app, doc) {
+        return false;
+    }
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return true };
+    let LayerContent::Shape(shape) = &layer.content else { return true };
+    let Some(photocraft_doc::vector::LiveShape::Rect { rect: [x, y, w, h], .. }) = shape.live else { return true };
+    if on_corner_widget(app, layer.id, doc, zoom) {
+        return false;
+    }
+    let inside = (x.min(x + w)..=x.max(x + w)).contains(&doc[0]) && (y.min(y + h)..=y.max(y + h)).contains(&doc[1]);
+    // A point on a widget only of another selected layer (picked nothing) stays unmeasured, as inside
+    // the active rectangle does: only a pick of another shape opens the menu.
+    inside || picked.is_none_or(|id| id == layer.id)
+}
+
+/// Is document point `doc` on one of the corner radius widgets the rectangle layer `layer` shows? A
+/// widget sits at its arc's centre, at least `CornerWidgets::INSET` points inside the corner (the
+/// framework places it in document units at the view's zoom, here `zoom`). It shows unless a side is under 30
+/// screen points, and a press within the pointer's reach of it takes it. Both of those are measured
+/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width.
+fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f64; 2], zoom: f64) -> bool {
+    let aspect = f64::from(app.ui.view.display_aspect());
+    // The length on the screen, in points, of a document vector (rotation and flip keep lengths).
+    let on_screen = |v: craft::behavior::kurbo::Vec2| (v.x * aspect).hypot(v.y) * zoom;
+    let inset = f64::from(craft::draw::ui::corner::CornerWidgets::INSET) / zoom;
+    let reach = app.tool_reach() * f64::from(app.point_zoom().max(0.01));
+    let at = craft::behavior::kurbo::Point::new(doc[0], doc[1]);
+    crate::shape_controls::corner_targets(app).iter().filter(|t| t.key == layer.0).flat_map(|t| &t.corners).any(|c| {
+        let (a, b) = (c.prev - c.vertex, c.next - c.vertex);
+        if on_screen(a).min(on_screen(b)) < 30.0 {
+            return false;
+        }
+        let side = a.hypot().min(b.hypot());
+        let centre = c.vertex + (a / a.hypot() + b / b.hypot()) * c.radius.max(inset).min(side / 2.0);
+        on_screen(centre - at) <= reach
+    })
 }
 
 /// Is the Pen's or Path Selection's menu on the own path of the one selected layer, a shape layer of one component
@@ -2280,10 +2321,18 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
 /// canvas's router (`paint_mouse::context_popup`) what opens, then opens it. `false` when nothing
 /// opens.
 pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
-    open_at_from(app, tool, mods, at, doc, point, ContextSource::Pointer)
+    let zoom = f64::from(app.point_zoom());
+    open_at_from(app, tool, mods, at, doc, point, Clicked { source: ContextSource::Pointer, zoom })
 }
 
-fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
+/// What a context request says besides its place.
+struct Clicked {
+    source: ContextSource,
+    /// The zoom of the canvas it landed on, in points per document pixel.
+    zoom: f64,
+}
+
+fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, clicked: Clicked) -> bool {
     use crate::paint_mouse::ContextPopup;
     // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
     // Command / Ctrl keep the layer picker, as for every tool. Outside the image it was not measured,
@@ -2292,9 +2341,9 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
         crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
         return true;
     }
-    match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
+    match crate::paint_mouse::context_popup(app, tool, mods, doc, clicked.source) {
         Some(ContextPopup::Menu(kind)) => {
-            let opened = open(app, tool, kind, at, doc, point);
+            let opened = open_in_view(app, tool, kind, at, doc, point, clicked.zoom);
             if opened
                 && crate::layer_pick_ui::selection_isolate(tool, mods)
                 && let Some(CanvasToolMenu { kind: MenuKind::Layers { isolate, .. }, .. }) = &mut app.ui.canvas_tool_menu
@@ -2326,6 +2375,13 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
 /// open) when the menu has nothing to show: a non-finite point, a crop that isn't pending, no layers,
 /// a tool without the menu, Content-Aware Move outside RGB, Gray and Lab, or an unmeasured Red Eye.
 pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
+    let zoom = f64::from(app.point_zoom());
+    open_in_view(app, tool, kind, at, doc, point, zoom)
+}
+
+/// [`open`] for a press on a canvas that shows the document at `zoom` points per document pixel, which a second view
+/// has of its own.
+fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, zoom: f64) -> bool {
     if !at.x.is_finite() || !at.y.is_finite() || !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
@@ -2439,7 +2495,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             if tool == Tool::RedEye && !red_eye_measured(app, Some(doc)) {
                 return false;
             }
-            if shape_tool_menu(tool) && !shape_menu_measured(app, tool, doc) {
+            if shape_tool_menu(tool) && !shape_menu_measured(app, tool, doc, zoom) {
                 return false;
             }
             let point = point.or_else(|| freeform_pen_hit(app, tool, at));
@@ -3055,7 +3111,7 @@ pub(crate) fn run(
             && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
-            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source)
+            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, Clicked { source: request.source, zoom: view.zoom })
                 && let Some(key) = other_view_of_active(app, canvas.response.id)
                 && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
                 && menu.tool == Tool::Eyedropper
@@ -3213,6 +3269,9 @@ mod object_selection_menu_tests;
 
 #[cfg(test)]
 mod rectangle_menu_tests;
+
+#[cfg(test)]
+mod rectangle_menu_on_shape_tests;
 
 #[cfg(test)]
 mod triangle_menu_tests;
