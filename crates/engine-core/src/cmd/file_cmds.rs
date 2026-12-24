@@ -109,14 +109,18 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
+/// Asks the document only, never the disk: menus call this while they draw, and a file on a network share that is
+/// off would hold the window for many seconds. [`revert_refusal`] checks the file when Revert is chosen.
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
-    let path = d.path.as_deref().ok_or("the document has never been saved")?;
-    if !is_file(path) {
-        return Err(format!("{path} is not a file on disk"));
-    }
-    Ok(())
+    d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
+}
+
+/// Why a Revert that was chosen can't run: the document's file is gone.
+pub(crate) fn revert_refusal(s: &Session) -> Option<String> {
+    let path = s.active()?.path.as_deref()?;
+    (!is_file(path)).then(|| format!("{path} is not a file on disk"))
 }
 
 /// What File › Export › Color Lookup Tables checks before anything else, in the reference
