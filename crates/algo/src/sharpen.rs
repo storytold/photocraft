@@ -4,7 +4,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
 use crate::Ctx;
-use crate::blur::{conv_sep, gaussian_kernel};
+use crate::blur::{conv_sep, gaussian_kernel, measured_kernel};
 use crate::image::Image;
 
 pub(crate) mod exact;
@@ -23,7 +23,7 @@ mod tests;
 mod fft_bench;
 
 fn with_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, mut f: impl FnMut(f32, f32) -> f32) -> Vec<f32> {
-    let k = gaussian_kernel(radius);
+    let k = measured_kernel(radius);
     let blurred = conv_sep(src, out, &k, &k, ctx.alpha);
     let mut res = src.crop(out);
     let n = src.ch;
