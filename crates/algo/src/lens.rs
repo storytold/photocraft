@@ -179,7 +179,7 @@ impl LensMap {
         let (pk1, pk2, pp1, pp2) = if lc.correct_distortion { (prof.k1, prof.k2, prof.p1, prof.p2) } else { (0.0, 0.0, 0.0, 0.0) };
         // Keystone x' = x / (1 + h x + g y), y' = y / (1 + h x + g y) (normalised by r).
         let g = -lc.vertical / 100.0 * 0.5;
-        let h = -lc.horizontal / 100.0 * 0.5;
+        let h = lc.horizontal / 100.0 * 0.5;
         // Inverse of [[1,0,0],[0,1,0],[h,g,1]] is [[1,0,0],[0,1,0],[-h,-g,1]].
         let hinv = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -h, -g, 1.0];
         let a = lc.angle.to_radians();
@@ -598,3 +598,7 @@ mod shared_sample_tests;
 #[cfg(test)]
 #[path = "lens_auto_scale_tests.rs"]
 mod lens_auto_scale_tests;
+
+#[cfg(test)]
+#[path = "lens_horizontal_perspective_tests.rs"]
+mod lens_horizontal_perspective_tests;
