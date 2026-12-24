@@ -282,6 +282,10 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
     };
     let mut p = json!({"layer": layer.0});
     p[which.key()] = paint;
+    // Layer Content Options names a fill change as a Solid Color fill layer's; the other pickers keep "Edit Shape" (#27157).
+    if t.thumbnail && which == Paint::Fill {
+        p["stepName"] = json!(photocraft_engine::vector_cmds::MODIFY_COLOR_FILL);
+    }
     app.run(COMMAND, p)
 }
 
@@ -346,5 +350,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     Some((shown, key))
 }
 
+#[cfg(test)]
+#[path = "shape_fill_history_name_tests.rs"]
+mod shape_fill_history_name_tests;
 #[cfg(test)]
 mod tests;
