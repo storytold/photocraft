@@ -93,10 +93,11 @@ fn spot_channel_thumbnails_read_ink_dark_in_every_mode() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 200, "height": 100, "mode": mode, "background": "white"})).unwrap();
         app.run("channel.newSpot", json!({"name": "Spot", "color": "#c8102e"})).unwrap();
-        // `channel.newSpot` starts with no ink; store solid ink on the left half only.
+        // `channel.newSpot` starts with no ink; store solid ink on the left half only. A spot channel takes the
+        // fill as the tone it shows (#10152), so Black lays solid ink.
         app.run("channel.target", json!({"channel": "Spot"})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
-        app.run("edit.fill", json!({"contents": "white"})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
         let i = app.session.active().unwrap().doc.channels.iter().position(|c| c.name == "Spot").unwrap();
         let (ink, paper) = (level_at(&app, Row::Alpha(i), 0.2), level_at(&app, Row::Alpha(i), 0.8));
         assert!(ink < paper, "{mode}: the spot ink ({ink}) reads darker than the paper ({paper})");

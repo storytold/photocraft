@@ -276,8 +276,7 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
                 let ink = matches!(key, Row::Alpha(i) if is_spot(doc, *i));
                 frame_image(frame, request.side, |x, y| {
                     let v = surface.sample_channel((x0 + x) as i32, (y0 + y) as i32, 0);
-                    let shown = if ink { 1.0 - v } else { v };
-                    let g = (shown.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    let g = channel_thumb_gray(ink, v);
                     [g, g, g, 255]
                 })
             }
@@ -331,6 +330,27 @@ fn channel_tint(mode: photocraft_doc::ColorMode, k: usize, byte: u8, in_color: b
         (Cmyk, 1) => egui::Color32::from_rgb(255, byte, 255),
         (Cmyk, 2) => egui::Color32::from_rgb(255, 255, byte),
         _ => egui::Color32::from_gray(byte),
+    }
+}
+
+/// The grey of an alpha, spot or Quick Mask thumbnail pixel whose stored value is `v`. A spot
+/// channel (`ink`) stores ink and shows tone: ink is dark, as in Photoshop (#10152).
+fn channel_thumb_gray(ink: bool, v: f32) -> u8 {
+    let v = if ink { 1.0 - v } else { v };
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+#[cfg(test)]
+mod channel_thumb_tests {
+    use super::channel_thumb_gray;
+
+    /// #10152: a spot channel's thumbnail shows its ink dark and bare paper white; an alpha
+    /// channel's shows what it stores.
+    #[test]
+    fn a_spot_thumbnail_shows_ink_dark_and_an_alpha_thumbnail_as_stored() {
+        assert_eq!((channel_thumb_gray(false, 1.0), channel_thumb_gray(false, 0.0)), (255, 0));
+        assert_eq!((channel_thumb_gray(true, 1.0), channel_thumb_gray(true, 0.0)), (0, 255), "solid ink black, paper white");
+        assert_eq!(channel_thumb_gray(true, 0.25), 191);
     }
 }
 

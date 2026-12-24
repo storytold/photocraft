@@ -409,19 +409,31 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 }
                 return Ok(());
             }
+            // A spot channel is filled as the tone it shows, black laying solid ink (CodeRabbit
+            // on #10217). History Fill brings back what the channel stored, ink as ink.
+            let spot = !how.restore && crate::channel_cmds::is_spot_target(doc, p);
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
-            blend_into(
-                surf,
-                area,
-                source,
-                sel.as_ref(),
-                Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
-            )?;
+            crate::channel_cmds::as_tone(surf, spot, area, |surf| {
+                blend_into(
+                    surf,
+                    area,
+                    source,
+                    sel.as_ref(),
+                    Blend {
+                        mode: how.mode,
+                        opacity: how.opacity,
+                        keep_alpha: how.preserve || lock,
+                        restore: how.restore,
+                        threshold: how.threshold,
+                        mask_target,
+                    },
+                )
+            })?;
             if how.bitmap {
                 snap_black_white(surf, area, sel.as_ref())?;
             }

@@ -344,6 +344,37 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) 
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
+/// A spot channel's `ink` as the tone it shows, for a stroke to be drawn on. Only the tiles the
+/// channel holds are turned; everywhere else the tone reads its default, the bare paper's tone,
+/// so a stroke on a large and mostly bare channel costs what the channel holds, not the canvas
+/// (CodeRabbit on #10217).
+fn tone_of(ink: &Surface) -> Result<Surface> {
+    let paper: Vec<f32> = ink.default_pixel().iter().map(|v| 1.0 - v).collect();
+    let mut tone = Surface::with_default(ink.format(), &paper);
+    tone.put_tiles(ink.tiles().map(|(c, t)| (*c, std::sync::Arc::clone(t))));
+    let coords: Vec<photocraft_geom::TileCoord> = ink.tiles().map(|(c, _)| *c).collect();
+    for c in coords {
+        crate::channel_cmds::invert_region(&mut tone, c.rect())?;
+    }
+    Ok(tone)
+}
+
+/// Writes `area` of a stroked `tone` back into the spot channel as ink. Only the stroke's own
+/// area goes through the round trip, so the rest of the channel keeps its exact values.
+fn ink_back(tone: &Surface, ink: &mut Surface, area: Rect) -> Result<()> {
+    if area.is_empty() {
+        return Ok(());
+    }
+    // One block of the tile grid at a time: a stroke over a large canvas would otherwise buffer
+    // its whole damage rectangle here, which is the cost `tone_of` was already freed of
+    // (CodeRabbit on #10217).
+    crate::channel_cmds::over_blocks(area, |block| {
+        let shown = crate::allocation::read_region(tone, block, "a spot channel's stroke")?;
+        ink.try_write_region(block, &shown)?;
+        crate::channel_cmds::invert_region(ink, block)
+    })
+}
+
 /// The Eraser's background colour in a Bitmap document (#17702): pure black when its
 /// Grayscale-document ink is 50 % or more, pure white otherwise.
 fn bitmap_erase_bg(s: &Session, c: [f32; 4]) -> [f32; 4] {
@@ -424,6 +455,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
     let ink_colors = if ink_erase.is_some() { crate::color_channels::stroke_target(s, p)? } else { None };
     let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
+    let spot = s.active().is_some_and(|d| crate::channel_cmds::is_spot_target(&d.doc, p));
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
@@ -464,6 +496,13 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
+            // A spot channel is stroked on the tone it shows (see `stroke_target`).
+            let mut tone = if spot { Some(tone_of(surf)?) } else { None };
+            let ink = &mut *surf;
+            let surf: &mut Surface = match tone.as_mut() {
+                Some(tone) => tone,
+                None => ink,
+            };
             let mut brush = brush;
             if threshold {
                 threshold_indexed_bitmap(&mut brush);
@@ -543,6 +582,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             };
             if let (Some(table), Some(pre)) = (&table, &unpainted) {
                 keep_in_color_table(table, pre, surf, damage);
+            }
+            if let Some(tone) = &tone {
+                let (ink, _) = crate::channel_cmds::target_surface(doc, id, p)?;
+                ink_back(tone, ink, damage)?;
             }
             Ok(damage)
         })
@@ -1028,6 +1071,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if threshold && doc_threshold == Some(photocraft_color::ColorMode::Bitmap) {
         brush.color = bitmap_threshold_color(s, brush.color);
     }
+    let spot = s.active().is_some_and(|d| crate::channel_cmds::is_spot_target(&d.doc, p));
     // A hard brush (hardness 1) keeps the anti-aliased polygon edge; a soft one feathers it by half
     // the brush width, the way its tip fades.
     let feather_px = ((1.0 - brush.hardness.clamp(0.0, 1.0)) * brush.size * 0.5).max(0.0);
@@ -1092,7 +1136,10 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             }
             let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
             let pre = table.as_ref().map(|_| surf.clone());
-            crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
+            // A spot channel takes the fill as the tone it shows (see `stroke_target`).
+            crate::channel_cmds::as_tone(surf, spot, bounds, |surf| {
+                crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)
+            })?;
             // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
             // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
             // as Edit › Fill does, and picks its colour from the paintable entries only: the
@@ -1148,6 +1195,9 @@ pub struct LiveStroke {
     /// passes it merged (a mirror joining redraws every tile).
     union_live: Option<(photocraft_paint::UnionLive, usize)>,
     pre: Surface,
+    /// On a spot channel, the stroke is drawn here, on the tone the channel shows, and copied
+    /// back as ink (see `stroke_target`); `pre` is then the tone before the stroke.
+    tone: Option<Surface>,
     colors: Option<crate::color_channels::ColorChannels>,
     sel: Option<Surface>,
     lock: bool,
@@ -1196,6 +1246,7 @@ impl LiveStroke {
             return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
         }
         let (layer, mut brush, zoom) = stroke_target(s, p, brush, false)?;
+        let spot = s.active().is_some_and(|d| crate::channel_cmds::is_spot_target(&d.doc, p));
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
@@ -1209,6 +1260,8 @@ impl LiveStroke {
         let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
+        // A spot channel is stroked on the tone it shows (see `stroke_target`).
+        let tone = if spot { Some(tone_of(surf)?) } else { None };
         if bitmap_eraser {
             brush.aliased = true;
         }
@@ -1233,7 +1286,7 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
-                surf,
+                tone.as_ref().unwrap_or(&*surf),
                 pts.first(),
                 fg,
                 bitmap_raw_bg.unwrap_or(s.tools.background),
@@ -1257,7 +1310,7 @@ impl LiveStroke {
             })
             .collect();
         let mirror_distinct = vec![false; mirrors.len()];
-        let pre = surf.clone();
+        let pre = tone.clone().unwrap_or_else(|| surf.clone());
         let gradient_damage = live_damage::Tracker::new(&doc, layer);
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
@@ -1270,6 +1323,7 @@ impl LiveStroke {
             mirror_distinct,
             union_live: None,
             pre,
+            tone,
             colors: crate::color_channels::stroke_target(s, p)?,
             sel,
             lock,
@@ -1350,6 +1404,11 @@ impl LiveStroke {
                 }
             }
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
+            // A spot channel's stroke is drawn on its tone and copied back as ink below.
+            let surf: &mut Surface = match self.tone.as_mut() {
+                Some(tone) => tone,
+                None => surf,
+            };
             if self.mirror_distinct.iter().any(|d| *d) {
                 // The stroke and its distinct mirrors composite as one stroke, as the commit
                 // merges them; only the tiles that changed are redrawn.
@@ -1384,6 +1443,12 @@ impl LiveStroke {
             }
             Ok(dmg)
         })?;
+        if let Some(tone) = &self.tone {
+            // The tone the stroke changed, back into the channel as ink.
+            let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
+            ink_back(tone, surf, dmg)?;
+            return Ok(dmg);
+        }
         // The preview shows the pixels the commit keeps (see `stroke_with`).
         let table = paint_color_table(&self.doc, &self.params).or_else(|| self.bitmap_bw.then(bitmap_bw_table));
         if let Some(table) = table {

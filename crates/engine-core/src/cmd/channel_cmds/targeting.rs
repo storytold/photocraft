@@ -65,16 +65,66 @@ pub fn gray_target(p: &Value) -> Option<GraySurface> {
 }
 
 /// The target is a spot channel: it stores ink but takes tone, as it reads.
-pub(crate) fn is_spot_target(doc: &Document, p: &Value) -> bool {
+pub fn is_spot_target(doc: &Document, p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
 }
 
 /// Inverts `r` of a channel surface (ink to tone and back).
-pub(crate) fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
+pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     s.try_write_region(r, &v)?;
     Ok(())
+}
+
+/// Runs `f` on `surf` as tone when it is a spot channel's (`spot`): a spot channel stores ink
+/// but reads, and takes paint, as tone, so `area` turns to tone before `f` and back to ink after
+/// it (CodeRabbit on #10217). Black paint lays solid ink, white paint takes it away, and a blend
+/// mode works on what the channel shows. A tile-sized block at a time, only over `area`: nothing
+/// the size of the document is allocated, and tiles outside `area` stay shared with history.
+pub fn as_tone<T>(surf: &mut Surface, spot: bool, area: Rect, f: impl FnOnce(&mut Surface) -> Result<T>) -> Result<T> {
+    if !spot || area.is_empty() {
+        return f(surf);
+    }
+    invert_blocks(surf, area)?;
+    let out = f(surf);
+    invert_blocks(surf, area)?;
+    // Paper (no ink) turned to tone and back is bare again: its tiles go.
+    surf.prune();
+    out
+}
+
+/// Runs `f` on `area` one block of the tile grid at a time, so a caller that needs a buffer of
+/// its own never allocates one the size of the whole area (CodeRabbit on #10217). Blocks are
+/// clipped to `area`, so an edge block is only as big as what lies inside it.
+pub fn over_blocks(area: Rect, mut f: impl FnMut(Rect) -> Result<()>) -> Result<()> {
+    let t = photocraft_geom::TILE_SIZE;
+    let mut y = area.y0.div_euclid(t).saturating_mul(t);
+    while y < area.y1 {
+        let y1 = y.saturating_add(t);
+        let mut x = area.x0.div_euclid(t).saturating_mul(t);
+        while x < area.x1 {
+            let x1 = x.saturating_add(t);
+            let block = Rect::new(x, y, x1, y1).intersect(&area);
+            if !block.is_empty() {
+                f(block)?;
+            }
+            if x1 <= x {
+                break;
+            }
+            x = x1;
+        }
+        if y1 <= y {
+            break;
+        }
+        y = y1;
+    }
+    Ok(())
+}
+
+/// [`invert_region`] over `area`, one block of the tile grid at a time.
+fn invert_blocks(surf: &mut Surface, area: Rect) -> Result<()> {
+    over_blocks(area, |block| invert_region(surf, block))
 }
 
 /// The surface a pixel command writes to and whether the layer's transparency is locked.

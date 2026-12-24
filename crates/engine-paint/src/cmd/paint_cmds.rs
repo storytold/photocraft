@@ -223,33 +223,39 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Paint Bucket", |doc, _| {
             let area = doc.bounds();
             let sel = doc.selection.clone();
+            // A spot channel is filled as the tone it shows (CodeRabbit on #10217), over where the
+            // fill can reach: the selection's bounds, or the canvas.
+            let spot = crate::channel_cmds::is_spot_target(doc, p);
+            let reach = sel.as_ref().map_or(area, |m| m.content_bounds().intersect(&area));
             let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-            let pre = table.as_ref().map(|_| surf.clone());
-            let ok = if all && region.is_none() {
-                false
-            } else if let Some((tile, scale, angle, phase)) = &pattern {
-                // Render the pattern over the canvas once, then sample it at each filled pixel.
-                let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
-                let rendered = photocraft_compose::pattern::render(tile, &place, area);
-                let w = area.width() as usize;
-                let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
-                if let Some(region) = &region {
-                    bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+            crate::channel_cmds::as_tone(surf, spot, reach, |surf| {
+                let pre = table.as_ref().map(|_| surf.clone());
+                let ok = if all && region.is_none() {
+                    false
+                } else if let Some((tile, scale, angle, phase)) = &pattern {
+                    // Render the pattern over the canvas once, then sample it at each filled pixel.
+                    let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
+                    let rendered = photocraft_compose::pattern::render(tile, &place, area);
+                    let w = area.width() as usize;
+                    let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
+                    if let Some(region) = &region {
+                        bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+                        true
+                    } else {
+                        bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                    }
+                } else if let Some(region) = &region {
+                    bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
                     true
                 } else {
-                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
+                };
+                if let (Some(t), Some(pre)) = (&table, &pre) {
+                    crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
                 }
-            } else if let Some(region) = &region {
-                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
-                true
-            } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
-            };
-            if let (Some(t), Some(pre)) = (&table, &pre) {
-                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
-            }
-            surf.prune();
-            Ok(ok)
+                surf.prune();
+                Ok(ok)
+            })
         })
     })?;
     Ok(json!({ "filled": filled }))
@@ -887,6 +893,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             mode
         };
         let doc_mode = Some(doc.mode);
+        // A spot channel takes the gradient as tone (CodeRabbit on #10217).
+        let spot = crate::channel_cmds::is_spot_target(doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
         // Clear with Lock Transparent Pixels was not measured (#17532): refuse it rather than
         // erase nothing. The edit is dropped, so no History step is recorded.
@@ -896,10 +904,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        photocraft_algo::paint::in_document_mode(doc_mode, || {
-            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
-        });
-        Ok(())
+        crate::channel_cmds::as_tone(surf, spot, area, |surf| {
+            photocraft_algo::paint::in_document_mode(doc_mode, || {
+                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            });
+            Ok(())
+        })
     })?;
     Ok(Value::Null)
 }
@@ -1437,6 +1447,10 @@ mod gradient_classic_indexed_tests;
 #[cfg(test)]
 #[path = "gradient_doc_channel_blend_tests.rs"]
 mod gradient_doc_channel_blend_tests;
+
+#[cfg(test)]
+#[path = "spot_channel_tone_tests.rs"]
+mod spot_channel_tone_tests;
 
 #[cfg(test)]
 mod bucket_no_op_history_tests;
