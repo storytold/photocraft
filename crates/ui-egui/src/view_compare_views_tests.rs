@@ -129,7 +129,7 @@ fn the_dropdown_lists_the_views_in_order_and_switches_at_once() {
 }
 
 #[test]
-fn the_level_line_drags_up_and_down_and_its_handle_follows_the_image() {
+fn the_level_line_drags_up_and_down_and_starts_at_the_centre_again() {
     let mut h = harness(None);
     compare(&mut h, json!({"view": "topBottom"})).unwrap();
     assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "starts at the image's centre");
@@ -246,7 +246,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn the_opened_image_is_above_the_level_line_and_alone_in_the_single_view() {
+    fn the_opened_image_is_above_the_level_line_whose_handle_follows_it_and_alone_in_the_single_view() {
         let _gpu = photocraft_testkit::gpu_lock();
         let mut h = harness(None);
         compare(&mut h, json!({"view": "topBottom"})).unwrap();
@@ -254,6 +254,20 @@ mod gpu_tests {
         let at = centre(&h) + vec2(50.0, 0.0);
         assert!(shows_opened(&mut h, at - vec2(0.0, 20.0)), "opened above the line");
         assert!(!shows_opened(&mut h, at + vec2(0.0, 20.0)), "current below the line");
+        // The handle covers the red below the line, and moves sideways with the image.
+        h.state_mut().ui.views[0].center[0] += 80.0;
+        h.run_steps(4);
+        let below = Pos2::new(centre(&h).x, line_y(&h) + 6.0);
+        assert!((below.x - canvas(&h).center().x).abs() > 40.0, "the image is panned");
+        let red = |h: &mut H, at: Pos2| {
+            let ppp = h.ctx.pixels_per_point();
+            let px = h.render().unwrap().get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+            px[0] > 200 && px[1] < 60 && px[2] < 60
+        };
+        let old_place = Pos2::new(canvas(&h).center().x, below.y);
+        assert!(!red(&mut h, below) && red(&mut h, old_place), "the handle is at the image's centre");
+        h.state_mut().ui.views[0].center[0] -= 80.0;
+        h.run_steps(4);
         let corners = [[8.0, 8.0], [392.0, 8.0], [8.0, 292.0], [392.0, 292.0]];
         pick(&mut h, "Original Only");
         for corner in corners {
