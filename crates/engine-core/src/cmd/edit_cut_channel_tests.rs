@@ -124,10 +124,30 @@ fn cut_with_a_white_background_leaves_no_ink_in_a_spot_channel() {
 }
 
 #[test]
+fn cut_in_a_spot_channel_keeps_the_ink_between_two_selected_areas_exactly() {
+    let mut s = session("rgb", 32);
+    s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+    s.edit("Ink", |doc, _| {
+        let bounds = doc.bounds();
+        doc.channels[0].surface.fill_rect(bounds, &[0.1]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    select(&mut s, 2, 4);
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 4, "height": 4, "mode": "add"})).unwrap();
+    s.tools.background = [1.0, 1.0, 1.0, 1.0];
+    s.execute("edit.cut", json!({})).unwrap();
+    let ink = |at: i32| doc(&s).channels[0].surface.sample_channel(at, at, 0);
+    assert_eq!((ink(3), ink(21), ink(12)), (0.0, 0.0, 0.1));
+}
+
+#[test]
 fn a_cut_that_runs_out_of_memory_keeps_the_clipboard_and_the_mask() {
     let mut s = session("rgb", 8);
     s.execute("edit.copy", json!({})).unwrap();
     let held = s.clipboard.as_ref().unwrap().surface.clone();
+    let revision = s.clipboard.revision();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     select(&mut s, 4, 8);
     let before = doc(&s).clone();
@@ -139,6 +159,7 @@ fn a_cut_that_runs_out_of_memory_keeps_the_clipboard_and_the_mask() {
             break;
         }
         assert!(s.clipboard.as_ref().unwrap().surface == held, "allocation {failures}: the clipboard");
+        assert!(s.clipboard.revision() == revision, "allocation {failures}: the clipboard is no newer copy");
         assert!(*doc(&s) == before, "allocation {failures}: the document");
         failures += 1;
     }
