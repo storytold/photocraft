@@ -62,9 +62,14 @@ fn click(h: &mut App, at: Pos2, button: PointerButton) {
     h.run_steps(3);
 }
 
-/// Whether a menu with a preset's or a group's Delete is open.
+/// Whether an open menu has an item labelled exactly `label`.
+fn has_menu_item(h: &App, label: &str) -> bool {
+    h.query_all_by_role(Role::MenuItem).any(|node| node.accesskit_node().label().is_some_and(|l| l == label))
+}
+
+/// Whether a preset's or a group's menu is open.
 fn menu_open(h: &App) -> bool {
-    h.query_all_by_role(Role::MenuItem).any(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Delete")))
+    has_menu_item(h, "Delete") || has_menu_item(h, "Delete Group")
 }
 
 #[test]
@@ -79,7 +84,7 @@ fn a_right_click_below_the_rows_opens_no_menu() {
         // Neither does it bring back the menu of the row that was asked before.
         let alpha = row(&h, "Alpha").center();
         click(&mut h, alpha, PointerButton::Secondary);
-        assert!(menu_open(&h), "{view:?}: a preset opens its menu");
+        assert!(has_menu_item(&h, "Delete"), "{view:?}: a preset opens its own menu");
         click(&mut h, below, PointerButton::Secondary);
         assert!(!menu_open(&h), "{view:?}: the empty area closes the open menu and opens none");
     }
@@ -100,6 +105,6 @@ fn a_group_and_the_menu_key_still_open_their_menu() {
         let mut h = panel(view);
         let group = row(&h, "Kit").center();
         click(&mut h, group, PointerButton::Secondary);
-        assert!(menu_open(&h), "{view:?}: a group opens its menu");
+        assert!(has_menu_item(&h, "Delete Group"), "{view:?}: a group opens its own menu");
     }
 }
