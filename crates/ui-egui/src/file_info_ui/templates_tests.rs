@@ -235,6 +235,12 @@ fn file_info_templates_footer_exposes_unavailable_empty_entry_and_three_import_r
     assert!(!h.state().framework.dialogs.is_open::<ImportOptions>(), "restoring a selection does not import it again");
     assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"));
     assert!(draft(h.state()).templates.packet.is_none());
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog_id(COMMAND)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    crate::file_info_ui::open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    let shown = h.get_by_role_and_label(Role::ComboBox, "Template Folder").accesskit_node().value();
+    assert_eq!(shown.as_deref(), Some("Template Folder"), "a deleted template is not shown as the last pick");
 }
 
 #[test]
@@ -262,6 +268,14 @@ fn keyboard_preview_does_not_open_a_template_picker_until_committed() {
     let requests = files.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].title.as_deref(), Some("Import Template"));
+    files.answer(Picked::Paths(Vec::new())).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(files.requests().len(), 2, "picking the entry the dropdown already shows runs it again");
 }
 
 #[test]

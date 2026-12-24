@@ -52,6 +52,10 @@ impl State {
         if let Err(error) = state.refresh(app) {
             state.error = Some(error);
         }
+        // A remembered template that was deleted or renamed has no entry the dropdown could show.
+        if matches!(&state.selected, Choice::Saved(path) if !state.files.iter().any(|(_, listed)| listed == path)) {
+            state.selected = Choice::Folder;
+        }
         state
     }
 
