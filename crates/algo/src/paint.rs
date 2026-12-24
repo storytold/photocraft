@@ -219,11 +219,12 @@ fn composite_area(
                 };
                 from_rgba_into(&fmt, o, &mut enc);
                 // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is. A
-                // gradient's inks also land unchanged on an empty pixel, at any coverage.
+                // gradient's inks also land unchanged on an empty pixel, at any coverage, except under Lock
+                // Transparent Pixels, which keeps that pixel empty.
                 if let Some(inks) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
                     && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
-                    && (k >= 1.0 || (on_inks && !lock_transparency && d[3] <= 0.0))
+                    && if on_inks && d[3] <= 0.0 { !lock_transparency } else { k >= 1.0 }
                 {
                     enc[..4].copy_from_slice(&inks(x, y));
                 }
@@ -303,8 +304,8 @@ pub fn paint_gradient(
 }
 
 /// [`paint_gradient`] whose ramp also has CMYK inks (#28532): in Normal mode on a CMYK surface the
-/// pixels it covers fully, or that were empty, take `ink_stops` as they are. `stops` is the same
-/// ramp in RGB, for the rest.
+/// pixels it covers fully, or that were empty, take `ink_stops` as they are (not the empty ones
+/// under Lock Transparent Pixels, which stay empty). `stops` is the same ramp in RGB, for the rest.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient_inks(
     s: &mut Surface,

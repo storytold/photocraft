@@ -721,14 +721,17 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
+    let edited = new != fill;
+    let new = stored_fill(s, &fill, new);
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
     // stop's drag that ends back where it was, off the line short of its tear-off (#17498), and an elliptical ratio
     // drag outward past the radius (#18676).
-    if changes(s, &fill, &new) || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
+    if (edited && new != fill) || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
         let label = if let Some(gesture) = gesture {
             gesture.label()
         } else {
             let style_only = style_param(SET, p)?.and_then(|style| style_history_view(&layer, &fill, canvas, p, style, fg, bg));
+            let style_only = style_only.map(|only| stored_fill(s, &fill, only));
             edit_history_label(&fill, &new, style_only.as_ref())
         };
         replace_fill(s, id, label, new)?;
@@ -812,20 +815,23 @@ impl Gesture {
     }
 }
 
-/// Whether [`replace_fill`] with `new` changes `fill`. A CMYK document keeps colours that differ from
-/// the 8-bit ones the editors send back, so an edit can end as the fill it started from.
-fn changes(s: &Session, fill: &Fill, new: &Fill) -> bool {
-    new != fill && s.active().is_none_or(|st| fill_in_mode(new.clone(), Some(fill), &st.doc) != *fill)
+/// `new`, an edit of `fill`, as the active document stores it ([`fill_in_mode`]). A CMYK document
+/// keeps colours that differ from the 8-bit ones the editors send back, so an edit can end as the
+/// fill it started from.
+fn stored_fill(s: &Session, fill: &Fill, new: Fill) -> Fill {
+    match s.active() {
+        Some(st) => fill_in_mode(new, Some(fill), &st.doc),
+        None => new,
+    }
 }
 
+/// Puts `new`, a [`stored_fill`], on layer `id` as one History state named `label`.
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
     {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         check_pixels_unlocked(doc, id)?;
     }
     s.edit(label, |doc, _| {
-        let before = doc.layer(id).and_then(|l| if let LayerContent::Fill(f) = &l.content { Some(f) } else { None });
-        let new = fill_in_mode(new, before, doc);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Fill(new);
         Ok(())
@@ -999,7 +1005,9 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
-    if changes(s, &fill, &new) {
+    let edited = new != fill;
+    let new = stored_fill(s, &fill, new);
+    if edited && new != fill {
         let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
         replace_fill(s, id, label, new)?;
     }

@@ -241,8 +241,79 @@ fn nearly_equal_stops_are_not_merged() {
     let first = kept(&s);
     assert_ne!(first[0].1, first[1].1);
     Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
+    s.execute(STOP, json!({"layer": id.0, "action": "add", "location": 0.5, "color": "#00c800"})).unwrap();
+    let three = kept(&s);
+    assert_eq!([three[0], three[2]], [first[0], first[1]]);
+}
+
+/// A ramp stored before the document had a profile stays in its inks until a colour or the method changes.
+#[test]
+fn an_edit_of_the_angle_keeps_a_ramp_stored_in_inks() {
+    let mut s = session("cmyk", 16, None);
+    let id = fill_layer(&mut s, &PAIRS[2], "smooth");
+    let ramp = |s: &Session| {
+        let Fill::Gradient { stops, .. } = fill(doc(s), id) else { panic!("not a gradient") };
+        stops.clone()
+    };
+    let first = ramp(&s);
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
     s.execute(SET, json!({"layer": id.0, "angle": 30})).unwrap();
-    assert_eq!(kept(&s), first);
+    assert_eq!(ramp(&s), first);
+}
+
+/// Classic chosen before Smoothness 100 reaches the same inks as both at once, also on a layer made
+/// by Layer > New Fill Layer, which has no method.
+#[test]
+fn classic_then_smoothness_is_the_same_as_both_at_once() {
+    let create = json!({"from": [0, 2], "to": [800, 2], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false});
+    let menu = json!({"from": "#000000", "to": "#ffffff", "angle": 0, "dither": false});
+    for (command, params) in [(CREATE, create), ("layer.newFillLayer.gradient", menu)] {
+        let [once, twice] = [false, true].map(|apart| {
+            let mut s = session("cmyk", 16, fogra39());
+            let id = s.execute(command, params.clone()).unwrap()["layer"].clone();
+            if apart {
+                s.execute(SET, json!({"layer": id, "method": "classic"})).unwrap();
+                s.execute(SET, json!({"layer": id, "smoothness": 100})).unwrap();
+            } else {
+                s.execute(SET, json!({"layer": id, "method": "classic", "smoothness": 100})).unwrap();
+            }
+            row(doc(&s))
+        });
+        for (x, (a, b)) in once.iter().zip(&twice).enumerate() {
+            assert!(far(a, b) < 0.001, "{command} x {x}: {a:?} at once, {b:?} apart");
+        }
+    }
+}
+
+/// Rasterizing keeps the inks on screen, also of a layer reopened with its saved pixels.
+#[test]
+fn rasterizing_keeps_the_inks() {
+    for (method, reopened) in ["smooth", "classic"].into_iter().flat_map(|m| [false, true].map(|r| (m, r))) {
+        let mut s = session("cmyk", 16, fogra39());
+        let mut id = fill_layer(&mut s, &PAIRS[0], method);
+        if reopened {
+            let out = photocraft_io::export(doc(&s), "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
+            let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
+            id = back.layers.iter().find(|l| l.fill_cache.is_some()).expect("the saved pixels came back").id;
+            *Arc::make_mut(s.active_mut().unwrap().doc_mut()) = back;
+        }
+        let before = row(doc(&s));
+        s.execute("layer.rasterize.fillContent", json!({"layer": id.0})).unwrap();
+        assert!(doc(&s).layers.iter().all(|l| !matches!(l.content, LayerContent::Fill(_))));
+        for (x, (a, b)) in before.iter().zip(row(doc(&s))).enumerate() {
+            assert!(far(a, &b) < 0.001, "{method}, reopened {reopened}, x {x}: {a:?} before, {b:?} after");
+        }
+    }
+}
+
+/// Stops sent back as they are don't count as a change in the History name.
+#[test]
+fn unchanged_stops_keep_the_propertys_history_name() {
+    let mut s = session("cmyk", 16, fogra39());
+    let id = fill_layer(&mut s, &PAIRS[0], "smooth");
+    let g = s.execute(GET, json!({"layer": id.0})).unwrap();
+    s.execute(SET, json!({"layer": id.0, "stops": g["stops"], "reverse": true})).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Gradient reverse on"));
 }
 
 /// Confirming a gradient, or a stop's colour, as it is records no History state; an edit records one.
