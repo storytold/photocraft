@@ -20,8 +20,8 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Blur and Smudge tools' Painting Modes in the reference application's order (#12642, #12959),
-/// a separator between its groups.
+/// The Blur, Sharpen and Smudge tools' Painting Modes in the reference application's order
+/// (#12642, #12943, #12959), a separator between its groups.
 fn painting_modes() -> Vec<Entry<BlendMode>> {
     let mode = |m: BlendMode| Entry::new(m, m.label());
     vec![
@@ -45,10 +45,10 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
     // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
     let exposure =
         number(tl!("Exposure"), exposure, 1.0..=100.0).whole().unit("%").popup_slider().tooltip(tl!("Set exposure for stroke")).show(ui).out_of_range;
-    // Dodge's Airbrush toggle, right after Exposure (#12682): the Build-up of the tool's own brush,
-    // as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest of that
-    // brush. Burn's toggle is #12665.
-    if app.ui.tool == Tool::Dodge {
+    // The Airbrush toggle, right after Exposure (#12682, #12665): the Build-up of the tool's own
+    // brush, as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest
+    // of that brush.
+    if matches!(app.ui.tool, Tool::Dodge | Tool::Burn) {
         brush_toggle(ui, app, BrushToggle::Airbrush);
     }
     let before = (*app.session.tools.brush).clone();
@@ -203,6 +203,9 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     if tool == Tool::Blur {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => blur_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
+    if tool == Tool::Sharpen {
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => sharpen_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
+    }
     if tool == Tool::Smudge {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
@@ -288,3 +291,7 @@ mod sharpen_bar_angle_tests;
 #[cfg(test)]
 #[path = "../../../color_replacement_bar_angle_tests.rs"]
 mod color_replacement_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../../../sharpen_mode_bar_tests.rs"]
+mod sharpen_mode_bar_tests;

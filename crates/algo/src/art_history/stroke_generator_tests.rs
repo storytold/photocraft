@@ -161,6 +161,7 @@ fn paint(g: &Generated, w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3]
             selection: None,
             lock_transparent: false,
             alpha: None,
+            white: None,
         },
         &g.strokes,
         None,
@@ -217,4 +218,18 @@ fn the_same_press_gives_the_same_strokes() {
     let run = |seed| generate_strokes(&pts, 12.0, 60.0, Style::LooseCurl, seed, PressureFor::default(), gradient).unwrap();
     assert_eq!(run(4), run(4), "replayable");
     assert_ne!(run(4), run(5), "the seed changes the strokes");
+}
+
+/// Tips beyond the measured sizes keep the slower growth, so a huge brush's strokes do not run
+/// far across the canvas or past the engine's size limit.
+#[test]
+fn strokes_of_large_tips_grow_more_slowly_and_without_a_jump() {
+    let growth = |from: f32, to: f32| stroke_length(to, Style::LooseLong).unwrap() / stroke_length(from, Style::LooseLong).unwrap();
+    assert!(growth(200.0, 400.0) < 0.95 * growth(20.0, 40.0));
+    let mut last = 0.0;
+    for size in 1..=5000u16 {
+        let len = stroke_length(f32::from(size), Style::LooseLong).unwrap();
+        assert!(len > last, "a larger tip never paints a shorter stroke: {size} px");
+        last = len;
+    }
 }

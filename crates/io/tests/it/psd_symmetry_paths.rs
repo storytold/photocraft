@@ -68,7 +68,11 @@ fn named(name: &str, path: Path, symmetry: Option<PathSymmetry>) -> NamedPath {
 }
 
 fn sym(preset: Option<&str>, active: bool) -> Option<PathSymmetry> {
-    Some(PathSymmetry { preset: preset.map(str::to_owned), active })
+    Some(PathSymmetry { preset: preset.map(str::to_owned), stored_count: None, active })
+}
+
+fn counted(preset: &str, count: i32, active: bool) -> Option<PathSymmetry> {
+    Some(PathSymmetry { preset: Some(preset.to_owned()), stored_count: Some(count), active })
 }
 
 fn save(d: &Document) -> Vec<u8> {
@@ -115,7 +119,11 @@ fn a_reference_file_opens_with_its_symmetry_paths_and_the_active_one() {
     let opened = open(&reference_file(reference_pths(), "Vertical Symmetry 1"));
     assert_eq!(
         symmetries(&opened),
-        vec![("Vertical Symmetry 1".into(), sym(Some("vertical"), true)), ("Radial Symmetry 1".into(), sym(Some("radial"), false)), ("Plain One".into(), None),]
+        vec![
+            ("Vertical Symmetry 1".into(), sym(Some("vertical"), true)),
+            ("Radial Symmetry 1".into(), counted("radial", 5, false)),
+            ("Plain One".into(), None),
+        ]
     );
     // The selected index moves the active symmetry; with Symmetry Off (no index) none is active.
     let second = with_top(&reference_pths(), |d| {
@@ -127,7 +135,7 @@ fn a_reference_file_opens_with_its_symmetry_paths_and_the_active_one() {
     });
     let opened = open(&reference_file(second, "Vertical Symmetry 1"));
     assert_eq!(opened.paths[0].symmetry, sym(Some("vertical"), false));
-    assert_eq!(opened.paths[1].symmetry, sym(Some("radial"), true));
+    assert_eq!(opened.paths[1].symmetry, counted("radial", 5, true));
     let off = with_top(&reference_pths(), |d| d.items.retain(|(k, _)| !k.is("pathSymmetrySelectedPath")));
     let opened = open(&reference_file(off, "Vertical Symmetry 1"));
     assert!(opened.paths.iter().all(|p| !p.symmetry.as_ref().is_some_and(|s| s.active)), "{:?}", symmetries(&opened));
@@ -164,8 +172,8 @@ fn symmetry_paths_survive_save_and_reopen() {
         named("Horizontal Symmetry 1", Path::new(vec![line((100.0, 300.0), (700.0, 300.0))]), sym(Some("horizontal"), false)),
         named("Dual Axis Symmetry 1", Path::new(vec![line((400.0, 75.0), (400.0, 525.0)), line((100.0, 300.0), (700.0, 300.0))]), sym(Some("dual"), false)),
         named("Diagonal Symmetry 1", Path::new(vec![line((100.0, 75.0), (700.0, 525.0))]), sym(Some("diagonal"), false)),
-        named("Radial Symmetry 1", spokes(6), sym(Some("radial"), true)),
-        named("Mandala Symmetry 1", spokes(4), sym(Some("mandala"), false)),
+        named("Radial Symmetry 1", spokes(6), counted("radial", 6, true)),
+        named("Mandala Symmetry 1", spokes(4), counted("mandala", 4, false)),
         named("Custom", plain(), sym(None, false)),
     ];
     let bytes = save(&d);

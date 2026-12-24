@@ -145,11 +145,13 @@ fn whole_replace_validates_the_tail_and_keeps_every_set_in_order() {
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
     assert_eq!(result["sets"], json!(["Repeated", "Empty", "Repeated 2"]));
     assert_eq!(s.actions().list.sets(), ["Repeated", "Repeated 2", "Empty"]);
-    assert_eq!(names(&s), ["Action", "Action 2"]);
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Action")], "F2");
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Action 2")], "F3");
+    assert_eq!(names(&s), ["Action", "Action"]);
+    let id = |row: usize| crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row).unwrap();
+    assert_eq!(id(0), format!("{PLAY_SHORTCUT_PREFIX}Action"), "the first of a name keeps the plain id");
+    assert_eq!(s.prefs().shortcuts[&id(0)], "F2");
+    assert_eq!(s.prefs().shortcuts[&id(1)], "F3", "the second Action has its own key");
     let saved = s.execute("actions.save", json!({"set":"Repeated 2"})).unwrap();
-    assert_eq!(saved["actions"], json!(["Action 2"]));
+    assert_eq!(saved["actions"], json!(["Action"]));
     let empty = s.execute("actions.save", json!({"set":"Empty"})).unwrap();
     assert!(empty["actions"].as_array().unwrap().is_empty());
     assert_eq!(crate::actions_edit_cmds::undo_library_label(&s), Some("Undo Replace Actions"));
@@ -162,9 +164,11 @@ fn whole_replace_validates_the_tail_and_keeps_every_set_in_order() {
 fn atn_load_keeps_function_keys_of_repeated_names_separate() {
     let mut s = crate::session();
     let result = s.execute("actions.load", json!({"data":b64(&set_of("Keys", &[("Same", 2), ("Same", 3)]))})).unwrap();
-    assert_eq!(result["functionKeys"], json!([{"action":"Same","key":"F2"},{"action":"Same 2","key":"F3"}]));
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Same")], "F2");
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Same 2")], "F3");
+    assert_eq!(result["functionKeys"], json!([{"action":"Same","key":"F2"},{"action":"Same","key":"F3"}]));
+    let id = |row: usize| crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row).unwrap();
+    assert_ne!(id(0), id(1));
+    assert_eq!(s.prefs().shortcuts[&id(0)], "F2");
+    assert_eq!(s.prefs().shortcuts[&id(1)], "F3");
 }
 
 /// Imported calls look in their own set before falling back to the first archive name.
@@ -177,8 +181,9 @@ fn whole_replace_resolves_unqualified_calls_in_their_own_set() {
     let (second, _) = crate::atn_cmds::export("Repeated", &[&child, &parent], &[], false).unwrap();
     archive.extend_from_slice(&second[4..]);
     s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(names(&s), ["Child", "Child 2", "Parent"]);
-    assert_eq!(s.actions().list.actions()[2].steps[0].params["action"], "Child 2");
+    assert_eq!(names(&s), ["Child", "Child", "Parent"]);
+    let call = &s.actions().list.actions()[2].steps[0].params;
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), call, "t").unwrap(), 1, "the Child of its own set: {call}");
 }
 
 // A call that names its action's set reaches that set's action, renamed or not, and names the set
@@ -199,13 +204,14 @@ fn whole_replace_follows_explicit_atn_set_scopes() {
     archive.extend_from_slice(&tail[4..]);
     let mut s = crate::session();
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(result["actions"], json!(["Target", "Target 2", "Caller"]));
+    assert_eq!(result["actions"], json!(["Target", "Target", "Caller"]));
     let list = s.actions().list.actions();
     let calls: Vec<&serde_json::Value> = list[2].steps.iter().map(|step| &step.params).collect();
-    assert_eq!((calls[0]["action"].as_str(), calls[0]["set"].as_str()), (Some("Target 2"), Some("Second")));
+    assert_eq!((calls[0]["action"].as_str(), calls[0]["set"].as_str()), (Some("Target"), Some("Second")));
     assert_eq!(crate::file_cmds::batch_action(list, calls[0]).unwrap(), 1);
-    assert_eq!((calls[1]["then"].as_str(), calls[1]["else"].as_str()), (Some("Target 2"), Some("Target")));
-    assert_eq!(calls[2]["action"], "Target 2");
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, calls[1], "then"), Some(1), "{}", calls[1]);
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, calls[1], "else"), Some(0), "{}", calls[1]);
+    assert_eq!(crate::actions_cmds::resolve_call(list, calls[2], "t").unwrap(), 1, "a bare call reaches its own set's Target: {}", calls[2]);
 }
 
 #[test]
@@ -220,10 +226,11 @@ fn whole_replace_keeps_diagnostics_on_their_archive_actions() {
     archive.extend_from_slice(&tail[4..]);
     let mut s = crate::session();
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(result["actions"], json!(["Target", "Target 2", "Target 3"]));
+    assert_eq!(result["actions"], json!(["Target", "Target", "Target"]));
     assert_eq!(result["unsupported"].as_array().unwrap().len(), 1);
     let diagnostic = &result["unsupported"][0];
-    assert_eq!(diagnostic["action"], "Target 3");
+    assert_eq!(diagnostic["action"], "Target");
+    assert_eq!(s.actions().list.actions()[2].steps.len(), 1, "the step is the third Target's");
     assert_eq!(diagnostic["step"], 0);
     assert_eq!(diagnostic["event"], "unknownReplacementEvent");
 }

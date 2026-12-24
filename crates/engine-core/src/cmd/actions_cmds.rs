@@ -275,7 +275,8 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
     let action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
     // The recording's index is into the user's list, which a Batch's called actions stand in for.
     let records_it = s.actions().called.is_none() && s.recording.target.is_some_and(|(_, i)| i == idx);
-    if s.recording.playback_stack.iter().any(|name| name == &action.name) || records_it {
+    let frame = crate::actions_record::PlaybackFrame::of(idx, &action);
+    if s.recording.playback_stack.iter().any(|running| running.same(&frame)) || records_it {
         return Err(bad("actions.play", format!("recursive action call to `{}`", action.name)));
     }
     if s.recording.playback_stack.len() >= 16 {
@@ -627,9 +628,9 @@ pub(crate) fn resolve(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
 
 /// Resolve the target of a recorded call (`actions.play`, a droplet's captured Play step).
 ///
-/// A call qualified with an action set resolves inside that set and nowhere else: names are unique
-/// in the list, so when two loaded sets both have a child `Child`, the later one's became `Child 2`
-/// and the name `Child` now belongs to the other set; reaching it plays the wrong steps (#11523).
+/// A call qualified with an action set resolves inside that set and nowhere else: another set may
+/// have an action of the same name, and reaching that one plays the wrong steps (#11523, #26172).
+/// Inside the set, the first action of the name is the one meant, as by name alone.
 /// The name is matched exactly inside that set; a set holding no such action is an error, as
 /// Photoshop reports it, not a fallback to the action of that name elsewhere or to one whose name
 /// merely looks like a rename. A malformed qualifier is refused the same way: falling back to the
@@ -694,7 +695,7 @@ fn list(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn get(s: &mut Session, p: &Value) -> Result<Value> {
-    let idx = resolve(s.actions().list.actions(), p, "actions.get")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.get")?;
     let action = &s.actions().list.actions()[idx];
     let steps: Vec<Value> = action
         .steps
@@ -983,6 +984,16 @@ pub fn begin_playback(s: &mut Session, action: &Action) -> Result<Option<(usize,
 /// [`begin_playback`] for a call that starts at step `from`: the steps before it are charged to the
 /// playback budget too.
 pub fn begin_playback_from(s: &mut Session, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
+    begin_playback_frame(s, crate::actions_record::PlaybackFrame::from(action.name.as_str()), action, from)
+}
+
+/// [`begin_playback_from`] for the action at `index` of [`ActionState::playable`]: its row goes on the
+/// playback stack, so a call to another action of its name is not taken for a loop.
+pub fn begin_playback_at(s: &mut Session, index: usize, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
+    begin_playback_frame(s, crate::actions_record::PlaybackFrame::of(index, action), action, from)
+}
+
+fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackFrame, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
     flush_recording(s)?;
     // The steps that run are charged one by one as they run; the ones walked past are charged
     // here ([`playback_plan`] checked that the whole action fits). Refused before the history
@@ -1005,7 +1016,7 @@ pub fn begin_playback_from(s: &mut Session, action: &Action, from: usize) -> Res
     }
     let recording = s.recording.target.take();
     s.recording.playing = s.recording.playing.saturating_add(1);
-    s.recording.playback_stack.push(action.name.clone());
+    s.recording.playback_stack.push(frame);
     Ok(recording)
 }
 
@@ -1017,14 +1028,19 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
         crate::action_history::finish_playback(s);
     }
     if let Some((_, idx)) = recording {
-        restore_recording(s, idx, &action.name, from);
+        restore_recording(s, idx, action, from);
     }
 }
 
-/// Resume recording into action `idx` and journal the named call that suspended it.
-pub fn restore_recording(s: &mut Session, idx: usize, action: &str, from: usize) {
+/// Resume recording into action `idx` and journal the call that suspended it: the action's name,
+/// and its set when it has one, as a recorded Play step names both, so the step keeps playing that
+/// set's action where another set has one of the same name (#26172).
+pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usize) {
     s.recording.target = Some((s.journal.len(), idx));
-    let mut params = json!({"action": action});
+    let mut params = json!({"action": action.name});
+    if let Some(set) = &action.set {
+        params["set"] = json!(set);
+    }
     if from > 0 {
         params["from"] = json!(from);
     }
@@ -1097,8 +1113,8 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
 /// ([`kept_gate`]) when automation wrote it and no gate is installed. A call journaled into a
 /// recording while a gate is installed marks the recorded action ([`note_automation_step`]).
 fn play(s: &mut Session, p: &Value) -> Result<Value> {
-    let (_, action, from) = playback_plan(s, p)?;
-    let recording = begin_playback_from(s, &action, from)?;
+    let (idx, action, from) = playback_plan(s, p)?;
+    let recording = begin_playback_at(s, idx, &action, from)?;
     // Nested calls and commands the steps run on their own behalf see the kept gate too.
     let kept = kept_gate(s, &action);
     if kept.is_some() {
@@ -1125,7 +1141,7 @@ pub(crate) fn not_playing(s: &Session, cmd: &str) -> Result<()> {
 /// Move to a final zero-based index, either in an action's steps or in the action list.
 fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.move")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.move")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.move")?;
     let index = |key: &str| -> Result<usize> {
         p.get(key)
             .and_then(Value::as_u64)
@@ -1148,10 +1164,13 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(result)
     } else {
         let name = s.actions().list.actions()[idx].name.clone();
+        let before = s.actions().list.actions().to_vec();
         s.actions_mut().list.move_action(idx, to).map_err(|e| list_error("actions.move", e))?;
         if let Some((_, recording)) = s.recording.target.as_mut() {
             *recording = moved_index(*recording, idx, to);
         }
+        // A move past another action of the same name changes which of them comes first.
+        rekey_play_shortcuts(s, &before, |row| Some(moved_index(row, idx, to)));
         Ok(json!({"action": name, "index": to}))
     }
 }
@@ -1160,7 +1179,7 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
 /// as automation's when an automation gate is installed).
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.delete")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.delete")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.delete")?;
     if let Some(step) = p.get("step") {
         let step = step.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad("actions.delete", "step must be a non-negative integer"))?;
         let len = s.actions().list.step_count(idx).saturating_add(pending_steps(s, idx).count());
@@ -1181,15 +1200,19 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.recording.target.is_some() {
         return Err(bad("actions.delete", "stop recording before deleting an action"));
     }
+    let before = s.actions().list.actions().to_vec();
     let list = &mut s.actions_mut().list;
     let deleted = list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?;
     let name_survives = list.actions().iter().any(|action| action.name == deleted.name);
     let scoped_name_survives = list.actions().iter().any(|action| action.name == deleted.name && action.set == deleted.set);
     update_calls_after_delete(list, idx, &deleted, name_survives, scoped_name_survives);
-    // A function key belongs to the name; only remove it when the last match disappears.
-    if !name_survives {
-        remove_shortcuts(s, std::iter::once(deleted.name.as_str()));
-    }
+    // A function key belongs to its action: the deleted one's goes, and a later action of its name
+    // keeps its own key under the id its new place gives it.
+    rekey_play_shortcuts(s, &before, |row| match row.cmp(&idx) {
+        std::cmp::Ordering::Less => Some(row),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(row - 1),
+    });
     Ok(json!({"deleted": deleted.name}))
 }
 
@@ -1278,7 +1301,7 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
 fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "actions.toggle";
     not_playing(s, cmd)?;
-    let idx = resolve(s.actions().list.actions(), p, cmd)?;
+    let idx = resolve_call(s.actions().list.actions(), p, cmd)?;
     let enabled = match p.get("enabled") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(b)) => Some(*b),
@@ -1317,36 +1340,90 @@ fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
 /// action id (`actions.playById:<id>`); [`name_id_shortcuts`] moves them to names on load.
 const PLAY_BY_ID_PREFIX: &str = "actions.playById:";
 
-/// Remove the function keys (primary and alternate) of the actions `names`.
-pub(crate) fn remove_shortcuts<'a>(s: &mut Session, names: impl IntoIterator<Item = &'a str>) {
+/// Separates the name from the count in the shortcut id of a later action of a name
+/// ([`play_shortcut_id`]); the Actions panel keys its open rows the same way.
+const REPEAT_MARK: char = '\u{1f}';
+
+/// The function-key id of the action at `index` of `list`: `actions.play:<name>` for the first
+/// action of its name in the list, `actions.play:<name>` U+001F `<n>` for the n-th (n from 2), so
+/// every action has its own key where names repeat (#26172) and the first keeps the id it always
+/// had. `None` past the list.
+pub fn play_shortcut_id(list: &[Action], index: usize) -> Option<String> {
+    let name = &list.get(index)?.name;
+    let earlier = list[..index].iter().filter(|action| &action.name == name).count();
+    Some(if earlier == 0 { format!("{PLAY_SHORTCUT_PREFIX}{name}") } else { format!("{PLAY_SHORTCUT_PREFIX}{name}{REPEAT_MARK}{}", earlier + 1) })
+}
+
+/// The row of `list` a function-key id ([`play_shortcut_id`]) names; `None` when it names no
+/// action of the list or is not one.
+pub fn play_shortcut_row(list: &[Action], id: &str) -> Option<usize> {
+    let rest = id.strip_prefix(PLAY_SHORTCUT_PREFIX)?;
+    let (name, nth) = match rest.rsplit_once(REPEAT_MARK) {
+        Some((name, n)) => (name, n.parse::<usize>().ok().filter(|&n| n >= 2)?),
+        None => (rest, 1),
+    };
+    list.iter().enumerate().filter(|(_, action)| action.name == name).nth(nth - 1).map(|(row, _)| row)
+}
+
+/// Moves the function keys (primary and alternate) after an edit of the list: each key of a row of
+/// `before` goes to the id of the row `row` maps it to in the list now, and is dropped when `row`
+/// gives none (the action was deleted). Keys of no row of `before` stay as they are.
+pub(crate) fn rekey_play_shortcuts(s: &mut Session, before: &[Action], row: impl Fn(usize) -> Option<usize>) {
+    let after = s.actions().list.actions().to_vec();
+    let moved = |id: &str| -> Option<Option<String>> {
+        let old = play_shortcut_row(before, id)?;
+        Some(row(old).and_then(|new| play_shortcut_id(&after, new)))
+    };
     let prefs = s.prefs();
-    let keys: Vec<String> = names
-        .into_iter()
-        .map(|name| format!("{PLAY_SHORTCUT_PREFIX}{name}"))
-        .filter(|key| prefs.shortcuts.contains_key(key) || prefs.alternate_shortcuts.contains_key(key))
-        .collect();
-    if keys.is_empty() {
+    let stale = prefs.shortcuts.keys().chain(prefs.alternate_shortcuts.keys()).any(|id| moved(id).is_some_and(|to| to.as_deref() != Some(id.as_str())));
+    if !stale {
         return;
     }
     s.edit_prefs(|prefs| {
-        for key in &keys {
-            prefs.shortcuts.remove(key);
-            prefs.alternate_shortcuts.remove(key);
-        }
+        prefs.shortcuts = rekey(std::mem::take(&mut prefs.shortcuts), &moved);
+        prefs.alternate_shortcuts = rekey(std::mem::take(&mut prefs.alternate_shortcuts), &moved);
     });
 }
 
-/// The stored id → name map of [`MergedFile::ids`](craft::automation::actions::MergedFile::ids).
+/// `map` with each action key moved as `moved` says ([`rekey_play_shortcuts`]); a moved key wins
+/// over one that stayed under the same id.
+fn rekey<V>(map: std::collections::BTreeMap<String, V>, moved: &impl Fn(&str) -> Option<Option<String>>) -> std::collections::BTreeMap<String, V> {
+    let mut kept = std::collections::BTreeMap::new();
+    let mut placed = Vec::new();
+    for (id, value) in map {
+        match moved(&id) {
+            None => {
+                kept.insert(id, value);
+            }
+            Some(Some(to)) => placed.push((to, value)),
+            Some(None) => {}
+        }
+    }
+    kept.extend(placed);
+    kept
+}
+
+/// The stored id → function-key id map ([`name_id_shortcuts`]).
 fn id_names(ids: &[(String, String)]) -> std::collections::HashMap<&str, &str> {
     ids.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect()
 }
 
-/// Names are the list's only identity: the calls a loaded PhotoCraft file made by stored action id
-/// (`actionId`, a Conditional's `thenActionId` / `elseActionId`) name the action
-/// [`ActionList::load`] gave that id (`ids`: stored id, name) instead. A call whose id no action
-/// has keeps the name it carried.
-pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
-    let names = id_names(ids);
+/// The calls a loaded PhotoCraft file made by stored action id (`actionId`, a Conditional's
+/// `thenActionId` / `elseActionId`) name the action [`ActionList::load`] gave that id (`rows`:
+/// stored id, row) instead: by its name, with its set when it has one, or by its row where an
+/// earlier action of that name in the same set would take the call (names may repeat, #26172). A
+/// call whose id no action has keeps the name it carried.
+pub(crate) fn name_id_calls(list: &mut ActionList, rows: &[(String, usize)]) {
+    let actions = list.actions();
+    // (name, set, row where the name and set reach an earlier action) of each stored id.
+    let targets: std::collections::HashMap<&str, (String, Option<String>, Option<usize>)> = rows
+        .iter()
+        .filter_map(|(id, row)| {
+            let action = actions.get(*row)?;
+            let first = actions.iter().position(|each| each.name == action.name && each.set == action.set);
+            Some((id.as_str(), (action.name.clone(), action.set.clone(), (first != Some(*row)).then_some(*row))))
+        })
+        .collect();
     for index in 0..list.actions().len() {
         for step in 0..list.step_count(index) {
             let mut edited = list.actions()[index].steps[step].clone();
@@ -1362,9 +1439,21 @@ pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
                     let Some(stored) = object.remove(*field) else { continue };
                     changed = true;
                     // A Batch with its own action list selects in that list, which the ids don't name.
-                    if let Some(name) = stored.as_str().and_then(|stored| names.get(stored)).filter(|_| !scoped) {
-                        object.insert((*key).into(), json!(name));
-                        object.remove(*scope);
+                    if let Some((name, set, row)) = stored.as_str().and_then(|stored| targets.get(stored)).filter(|_| !scoped) {
+                        // An action call takes the row outright; a Conditional branch takes a name.
+                        match row.filter(|_| *key == "action") {
+                            Some(row) => {
+                                object.insert((*key).into(), json!(row));
+                                object.remove(*scope);
+                            }
+                            None => {
+                                object.insert((*key).into(), json!(name));
+                                match set {
+                                    Some(set) => object.insert((*scope).into(), json!(set)),
+                                    None => object.remove(*scope),
+                                };
+                            }
+                        }
                     }
                 }
             });
@@ -1376,15 +1465,15 @@ pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
 }
 
 /// The `actions.playById:<id>` shortcut keys (primary and alternate) of a loaded PhotoCraft file's
-/// actions become `actions.play:<name>`, with the names [`ActionList::load`] gave the ids; a key
-/// whose id no action has goes.
+/// actions move to the function-key ids ([`play_shortcut_id`]) of the actions [`ActionList::load`]
+/// gave the ids (`ids`: stored id, function-key id); a key whose id no action has goes.
 pub(crate) fn name_id_shortcuts(s: &mut Session, ids: &[(String, String)]) {
     let names = id_names(ids);
     let prefs = s.prefs();
     if !prefs.shortcuts.keys().chain(prefs.alternate_shortcuts.keys()).any(|key| key.starts_with(PLAY_BY_ID_PREFIX)) {
         return;
     }
-    let named = |key: &str| key.strip_prefix(PLAY_BY_ID_PREFIX).map(|id| names.get(id).map(|name| format!("{PLAY_SHORTCUT_PREFIX}{name}")));
+    let named = |key: &str| key.strip_prefix(PLAY_BY_ID_PREFIX).map(|id| names.get(id).map(|&to| to.to_owned()));
     s.edit_prefs(|prefs| {
         for (key, value) in std::mem::take(&mut prefs.shortcuts) {
             match named(&key) {
@@ -1416,7 +1505,7 @@ pub(crate) fn name_id_shortcuts(s: &mut Session, ids: &[(String, String)]) {
 /// stops working.
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.rename")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.rename")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.rename")?;
     let name = match p.get("name") {
         Some(Value::String(n)) if !n.trim().is_empty() => n.clone(),
         Some(Value::String(_)) => return Err(bad("actions.rename", "\"name\" is empty")),
@@ -1425,8 +1514,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let old = s.actions().list.action(idx).map(|a| a.name.clone()).ok_or_else(|| bad("actions.rename", "no such action"))?;
     let pending = s.recording.target.map_or(s.journal.len(), |(start, _)| start);
-    // Names are list-wide, so a call naming `old` reaches this action; a named Batch is checked
-    // against the list before the rename because its set can still refuse it.
+    // A call reaches this action when it resolves to it in the list before the rename (by name, the
+    // first action of the name in its set or the list); a named Batch is checked against that list
+    // too because its set can still refuse it.
     let before = s.actions().list.actions().to_vec();
     let follow = |id: &str, params: &mut Value, old: &str, new: &str| rename_call(&before, idx, id, params, old, new);
     s.actions_mut().list.rename(idx, &name, |step, old, new| follow(&step.command, &mut step.params, old, new)).map_err(|e| list_error("actions.rename", e))?;
@@ -1438,17 +1528,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     for (id, params) in s.journal.iter_mut().skip(pending) {
         follow(id, params, &old, &name);
     }
-    let (from, to) = (format!("{PLAY_SHORTCUT_PREFIX}{old}"), format!("{PLAY_SHORTCUT_PREFIX}{name}"));
-    if s.prefs().shortcuts.contains_key(&from) || s.prefs().alternate_shortcuts.contains_key(&from) {
-        s.edit_prefs(|prefs| {
-            if let Some(key) = prefs.shortcuts.remove(&from) {
-                prefs.shortcuts.insert(to.clone(), key);
-            }
-            if let Some(keys) = prefs.alternate_shortcuts.remove(&from) {
-                prefs.alternate_shortcuts.insert(to, keys);
-            }
-        });
-    }
+    // Every action keeps its own function key: the renamed one's follows it to the new name, and
+    // the others of the old or new name move to the ids their places now give them.
+    rekey_play_shortcuts(s, &before, Some);
     Ok(json!({"action": name, "index": idx}))
 }
 
@@ -1482,7 +1564,7 @@ fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old:
 fn set_color(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "actions.setColor";
     not_playing(s, cmd)?;
-    let idx = resolve(s.actions().list.actions(), p, cmd)?;
+    let idx = resolve_call(s.actions().list.actions(), p, cmd)?;
     let Some(color) = p.get("color").and_then(Value::as_str) else {
         return Err(bad(cmd, "needs \"color\""));
     };
@@ -1576,7 +1658,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Move Action or Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?, "to":index}. Move a step within its action, or the action itself. to is the final zero-based index. Pending recorded steps can be moved."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?, "to":index}. Move a step within its action, or the action itself. to is the final zero-based index. Pending recorded steps can be moved."##,
             enabled: always,
             run: move_item,
             journal: false,
@@ -1596,7 +1678,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Get Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index} → {name, steps:[[id, params]…], disabled:[step…], dialogs:[step…], set:name|null, color:str} (steps is the shape file.automate.batch and droplets take; disabled lists the 0-based steps playback skips; dialogs the steps whose dialog Photoshop would show; set the action set from Load Actions; color is the Button Mode swatch, or empty)"##,
+            params: r##"{"action":name|index, "set":name?} → {name, steps:[[id, params]…], disabled:[step…], dialogs:[step…], set:name|null, color:str} (steps is the shape file.automate.batch and droplets take; disabled lists the 0-based steps playback skips; dialogs the steps whose dialog Photoshop would show; set the action set from Load Actions; color is the Button Mode swatch, or empty)"##,
             enabled: always,
             run: get,
             journal: false,
@@ -1636,7 +1718,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?} → {deleted:name} or {action, deletedStep, steps:count}. step is 0-based, including pending recorded steps. Whole-action deletion is refused while recording."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?} → {deleted:name} or {action, deletedStep, steps:count}. step is 0-based, including pending recorded steps. Whole-action deletion is refused while recording."##,
             enabled: always,
             run: delete,
             journal: false,
@@ -1646,7 +1728,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Toggle Action Steps",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?, "enabled":bool?} → {action, disabled:[step…]}. Switch one 0-based step (including pending recorded steps) on or off for playback, Batch and droplets; omitted enabled flips it. Without step, switch every step: on unless all already are, or as enabled says."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?, "enabled":bool?} → {action, disabled:[step…]}. Switch one 0-based step (including pending recorded steps) on or off for playback, Batch and droplets; omitted enabled flips it. Without step, switch every step: on unless all already are, or as enabled says."##,
             enabled: always,
             run: toggle,
             journal: false,
@@ -1656,7 +1738,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Rename Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "name":str} → {action, index}. The name must not be empty or whitespace-only and must be unique. Nested Play Action steps and the action's function key follow the rename."##,
+            params: r##"{"action":name|index, "set":name?, "name":str} → {action, index}. The name must not be empty or whitespace-only; another action may have it, in any set. Nested Play Action steps and the action's function key follow the rename."##,
             enabled: always,
             run: rename,
             journal: false,
@@ -1666,7 +1748,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Action Color",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "color":""|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray"} → {action, color}. The Button Mode colour. Empty clears it."##,
+            params: r##"{"action":name|index, "set":name?, "color":""|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray"} → {action, color}. The Button Mode colour. Empty clears it."##,
             enabled: always,
             run: set_color,
             journal: false,
@@ -1682,6 +1764,9 @@ mod playback_tests;
 
 #[cfg(test)]
 mod delete_scoped_calls_tests;
+
+#[cfg(test)]
+mod same_name_tests;
 
 #[cfg(test)]
 mod security_tests {

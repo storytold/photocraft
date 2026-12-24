@@ -82,19 +82,55 @@ fn near(a: [f32; 4], b: [f32; 4]) -> bool {
 #[test]
 fn with_no_image_aligned_the_merge_uses_the_unaligned_layout_and_warns() {
     let (a, b) = (noise(300, 300, 11), noise(300, 300, 23));
-    let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
+    for blend in [false, true] {
+        let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
+        let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "blend": blend})).unwrap();
+        assert_eq!(r["warning"], json!(PHOTOMERGE_UNALIGNED), "{r}");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(610), Some(300)), "300 + 300 + 10, the tallest: {r}");
+        let mut failed: Vec<&str> = r["failed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        failed.sort_unstable();
+        assert_eq!(failed, ["far", "t1"]);
+        let doc = &s.active().unwrap().doc;
+        assert_eq!((doc.size.width, doc.size.height), (610, 300));
+        let got = layers(&s);
+        assert_eq!(got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["t1", "far"], "every source a layer, the first on top");
+        // Each layer retains its original source pixels, including the masked-away layer.
+        assert!(near(got[0].1, a[0]) && near(got[1].1, b[0]), "{got:?}");
+        if blend {
+            let top = doc.layers[1].mask.as_ref().expect("top layer has a blend mask");
+            assert!(top.surface.read_region(Rect::new(0, 0, 300, 300)).iter().all(|&v| v == 0.0));
+            assert_eq!(doc.layers[0].mask.as_ref().unwrap().value(0, 0), 1.0);
+        } else {
+            assert!(doc.layers.iter().all(|l| l.mask.is_none()));
+        }
+        let visible = photocraft_compose::render(doc, Rect::new(0, 0, 1, 1)).px[0];
+        assert!(near(visible, if blend { b[0] } else { a[0] }), "{visible:?}");
+    }
+}
+
+#[test]
+fn unaligned_blending_keeps_earlier_pixels_where_later_sources_do_not_cover_them() {
+    let a = noise(300, 300, 11);
+    let mut b = noise(260, 280, 23);
+    for y in 40..56 {
+        for x in 40..56 {
+            b[y * 260 + x][3] = 0.0;
+        }
+    }
+    b[60 * 260 + 60][3] = 0.5;
+    let mut s = session(vec![tile("wide", &a, 300, 0, 300, 300), tile("narrow", &b, 260, 0, 260, 280)]);
     let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true})).unwrap();
-    assert_eq!(r["warning"], json!(PHOTOMERGE_UNALIGNED), "{r}");
-    assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(610), Some(300)), "300 + 300 + 10, the tallest: {r}");
-    let mut failed: Vec<&str> = r["failed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    failed.sort_unstable();
-    assert_eq!(failed, ["far", "t1"]);
-    let size = s.active().unwrap().doc.size;
-    assert_eq!((size.width, size.height), (610, 300));
-    let got = layers(&s);
-    assert_eq!(got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["t1", "far"], "every source a layer, the first on top");
-    // Each layer is its source unmoved: its top-left pixel is the source's.
-    assert!(near(got[0].1, a[0]) && near(got[1].1, b[0]), "{got:?}");
+    assert_eq!(r["aligned"], json!(false), "{r}");
+    let doc = &s.active().unwrap().doc;
+    let top = doc.layers[1].mask.as_ref().unwrap();
+    let visible = photocraft_compose::render(doc, doc.bounds());
+    let pixel = |x: usize, y: usize| visible.px[y * doc.size.width as usize + x];
+    assert!(near(pixel(0, 0), b[0]));
+    assert_eq!(top.value(0, 0), 0.0);
+    for (x, y) in [(45, 45), (60, 60), (290, 10), (30, 290)] {
+        assert_eq!(top.value(x as i32, y as i32), 1.0, "{x},{y}");
+        assert!(near(pixel(x, y), a[y * 300 + x]), "{x},{y}: {:?}", pixel(x, y));
+    }
 }
 
 #[test]
@@ -155,6 +191,24 @@ fn an_unplaced_source_is_charged_whole_tiles() {
     assert_eq!(unplaced_source_bytes([(usize::MAX, usize::MAX), (side, side)].into_iter(), bpp), usize::MAX);
 }
 
+/// Loading many small sources may fit while their additional blend masks do not. Refuse the
+/// blend before opening a document, while the same budget still permits the unmasked layout.
+#[test]
+fn an_unaligned_blend_accounts_for_its_masks() {
+    let count = 12;
+    let docs: Vec<_> = (0..count).map(|k| tile(&format!("t{k}"), &noise(24, 24, k as u64 + 100), 24, 0, 24, 24)).collect();
+    let bpp = docs[0].pixel_format().bytes_per_pixel();
+    let source_bytes = surface_bytes(24, 24, bpp);
+    let budget = SourceLoad::new(None).needed(&docs[0], bpp, 0) + (count - 1) * source_bytes;
+    let mut s = session(docs);
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "memoryBudget": budget}));
+    assert!(matches!(r, Err(ref err) if err.to_string().contains("unaligned blend needs")), "{r:?}");
+    assert_eq!(s.documents().len(), count);
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "memoryBudget": budget, "blend": false})).unwrap();
+    assert_eq!((r["aligned"].as_bool(), r["blended"].as_bool()), (Some(false), Some(false)), "{r}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), count);
+}
+
 /// CodeRabbit on #16071: with nothing aligned, a cancelled inline call stops instead of opening a panorama.
 #[test]
 fn a_cancelled_inline_call_opens_no_panorama_when_nothing_aligns() {
@@ -169,18 +223,31 @@ fn a_cancelled_inline_call_opens_no_panorama_when_nothing_aligns() {
     assert_eq!(s.documents().len(), before, "no panorama was opened");
 }
 
-/// Nothing aligned: no blend and no fill is made, so the History step is not named for them, and the result says so.
+/// The history and first snapshot reflect the masks that were actually created; no fill runs.
 #[test]
-fn nothing_aligned_names_no_blend_or_fill_step_and_says_neither_ran() {
-    for params in [json!({}), json!({"contentAwareFill": true}), json!({"blend": false})] {
+fn nothing_aligned_names_the_actual_blend_step_and_says_fill_did_not_run() {
+    for (params, blend) in [(json!({}), true), (json!({"contentAwareFill": true}), true), (json!({"blend": false}), false)] {
         let (a, b) = (noise(300, 300, 11), noise(300, 300, 23));
         let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
         let mut p = json!({"useOpenDocuments": true});
         p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
         let r = s.execute("file.automate.photomerge", p).unwrap();
-        assert_eq!((r["blended"].as_bool(), r["filled"].as_bool()), (Some(false), Some(false)), "{r}");
-        assert_eq!(s.active().unwrap().history.entries(), ["Move"], "{params}");
-        assert_eq!(s.active().unwrap().doc.layers.len(), 2, "{params}: no fill layer");
+        assert_eq!((r["blended"].as_bool(), r["filled"].as_bool()), (Some(blend), Some(false)), "{r}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.entries(), [if blend { "Auto-Blend Layers" } else { "Move" }], "{params}");
+        assert_eq!(st.doc.layers.len(), 2, "{params}: no fill layer");
+        assert_eq!(st.selected_layers().len(), if blend { 2 } else { 1 });
+        if blend {
+            let ids: Vec<_> = st.doc.layers.iter().map(|l| l.id).collect();
+            s.execute("history.selectSnapshot", json!({"snapshot": 0})).unwrap();
+            let st = s.active().unwrap();
+            assert!(st.doc.layers.iter().all(|l| l.mask.is_none()));
+            assert_eq!(st.doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(), ids);
+            let visible = photocraft_compose::render(&st.doc, Rect::new(0, 0, 1, 1)).px[0];
+            assert!(near(visible, a[0]));
+            s.execute("history.undo", json!({})).unwrap();
+            assert!(s.active().unwrap().doc.layers.iter().all(|l| l.mask.is_some()));
+        }
     }
 }
 

@@ -519,14 +519,14 @@ fn encoded(format: photocraft_codecs::Format, w: u32, h: u32) -> Vec<u8> {
 fn non_png_clipboard_images_paste() {
     // #2546: a screenshot tool that offers only image/bmp or image/jpeg pasted nothing.
     let bmp = encoded(photocraft_codecs::Format::Bmp, 3, 2);
-    let offers = vec!["text/plain".to_string(), "image/bmp".to_string()];
+    let offers = vec!["text/plain".to_string(), SVG.to_string(), "image/bmp".to_string()];
     let mut asked = Vec::new();
     let got = image_from_offers(&offers, |mime| {
         asked.push(mime.to_string());
         Some(bmp.clone())
     });
     assert_eq!(got, Some((3, 2, [255u8, 0, 0, 255].repeat(6))));
-    assert_eq!(asked, ["image/bmp"], "text offers are never fetched");
+    assert_eq!(asked, ["image/bmp"], "only the bitmap is fetched");
 
     let jpeg = encoded(photocraft_codecs::Format::Jpeg, 16, 8);
     let offers = vec!["image/jpeg".to_string()];
@@ -578,7 +578,7 @@ const HALF_RED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" he
 
 /// The clipboard as `clipboard_image` reads it when it holds only `text`.
 fn from_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
-    clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(text.to_string()))).expect("no read fails")
+    clipboard_svg_image(Ok(None), || Ok(Some(text.to_string()))).expect("no read fails")
 }
 
 #[test]
@@ -591,6 +591,131 @@ fn svg_clipboard_source_preserves_markup_and_bounds_its_size() {
     let mut oversized = HALF_RED.to_string();
     oversized.extend(std::iter::repeat_n(' ', (16 << 20) + 1));
     assert!(svg_clipboard_source(Some(oversized)).is_err());
+}
+
+#[test]
+fn artwork_paste_prefers_the_native_svg_clipboard_flavor() {
+    use craft::platform::clipboard::{Flavor, MemoryClipboard};
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::new(SVG, HALF_RED.as_bytes().to_vec())]).unwrap();
+    let native = clipboard_svg(read_native_svg(&mut clipboard), || Err("text was read instead of the SVG offer".into())).unwrap();
+    assert_eq!(native.as_deref(), Some(HALF_RED.as_bytes()));
+
+    let _ = clipboard.write(&[Flavor::new(SVG, b"invalid SVG".to_vec())]).unwrap();
+    let fallback = clipboard_svg(read_native_svg(&mut clipboard), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+}
+
+#[test]
+fn an_svg_read_failure_uses_valid_text_or_returns_the_error() {
+    let failed = || Err("the clipboard is busy".to_string());
+    let fallback = clipboard_svg(failed(), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+    assert_eq!(clipboard_svg(failed(), || Ok(Some("just words".into()))), failed());
+    assert_eq!(clipboard_svg(failed(), || Err("text read failed".into())), failed());
+    let mut oversized = HALF_RED.as_bytes().to_vec();
+    oversized.resize((16 << 20) + 1, b' ');
+    let fallback = clipboard_svg(Ok(Some(oversized)), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+}
+
+#[test]
+fn an_unrenderable_native_svg_falls_back_to_svg_text() {
+    let invalid = b"<svg width='40' height='20'><g></svg>".to_vec();
+    let artwork = clipboard_svg(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
+    assert_eq!(artwork, HALF_RED.as_bytes());
+    let image = clipboard_svg_image(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
+    assert_eq!(pixel(&image, 5, 10), [255, 0, 0, 255]);
+    assert!(clipboard_svg_image(Ok(Some(invalid)), || Ok(None)).is_err());
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn text_stays_available_while_a_native_svg_read_is_pending() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (finish, pending) = mpsc::channel();
+    let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, move |_| {
+        pending.recv().unwrap();
+        Answer::Svg(Ok(None))
+    });
+    let reads = clipboard_reads::Loads::spawn("test-text", Duration::ZERO, |_| Answer::Text(Ok(Some(HALF_RED.into()))));
+    let mut clipboard = OsClipboard { reads, svg_reads, ..Default::default() };
+    let svg = clipboard.svg_reads.as_mut().unwrap().ask(Request::Svg).unwrap();
+    let text = clipboard.read(Request::Text).text();
+    clipboard.forget_unanswered_svg();
+    finish.send(()).unwrap();
+    assert_eq!(text.unwrap().as_deref(), Some(HALF_RED));
+    assert!(clipboard.svg_reads.is_none());
+    assert_eq!(clipboard.svg_retired.len(), 1);
+    assert_eq!(svg.recv().unwrap().svg(), Ok(None));
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+#[test]
+fn an_unanswered_native_svg_read_can_be_replaced() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (finish, pending) = mpsc::channel();
+    let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, move |_| {
+        pending.recv().unwrap();
+        Answer::Svg(Ok(None))
+    });
+    let mut clipboard = OsClipboard { svg_reads, ..Default::default() };
+    let older = clipboard.svg_reads.as_mut().unwrap().ask(Request::Svg).unwrap();
+    let unanswered = Answer::Svg(Err("the clipboard's owner didn't send its data within 2 s".into()));
+    clipboard.finish_svg_read(&unanswered);
+    let retired = clipboard.svg_reads.is_none() && clipboard.svg_retired.len() == 1;
+    clipboard.svg_reads = clipboard_reads::Loads::spawn("test-new-svg", Duration::ZERO, |_| Answer::Svg(Ok(Some(HALF_RED.as_bytes().to_vec()))));
+    let current = clipboard.read(Request::Svg).svg();
+    finish.send(()).unwrap();
+    assert!(retired);
+    assert_eq!(current.unwrap().as_deref(), Some(HALF_RED.as_bytes()));
+    assert_eq!(older.recv().unwrap().svg(), Ok(None));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn paste_turns_native_svg_on_the_clipboard_into_a_layer() {
+    use std::time::Duration;
+
+    for (read_files, bitmap_error) in [
+        (false, None),
+        (false, Some(clipboard_reads::BUSY)),
+        (false, Some("the bitmap could not be decoded")),
+        (true, Some("the clipboard's owner didn't send its data within 2 s")),
+    ] {
+        let reads = clipboard_reads::Loads::spawn("test-clipboard", Duration::ZERO, move |request| match bitmap_error {
+            Some(error) => Answer::failed(request, error.into()),
+            None => Answer::Image(Ok(None)),
+        });
+        let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, |request| match request {
+            Request::HasSvg => Answer::HasSvg(Ok(true)),
+            _ => Answer::Svg(Ok(Some(HALF_RED.as_bytes().to_vec()))),
+        });
+        let clipboard = Rc::new(RefCell::new(OsClipboard { reads, svg_reads, ..Default::default() }));
+        let probe = clipboard.clone();
+        let services = Services {
+            clipboard_get_image: Some(Box::new(move || native_clipboard_pixels(&mut clipboard.borrow_mut(), read_files, &Cell::new(false)))),
+            clipboard_has_image: Some(Box::new(move || native_clipboard_has_image(&mut probe.borrow_mut(), false))),
+            clipboard_has_text: Some(Box::new(|| true)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"] {
+            assert!(photocraft_ui_egui::menus::is_enabled(&app, id), "{id}");
+        }
+        let result = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        assert_ne!(result["pasted"], json!(false), "{result}");
+        let active = app.session.active().unwrap();
+        assert_eq!(active.doc.layers.len(), layers + 1);
+        let surface = active.doc.layer(active.active_layer.unwrap()).unwrap().surface().unwrap();
+        let bounds = surface.content_bounds();
+        assert_eq!((bounds.width(), bounds.height()), (20, 20));
+    }
 }
 
 #[test]
@@ -664,6 +789,8 @@ fn svg_clipboard_text_accepts_a_long_xml_preamble() {
         assert_eq!((img.0, img.1), (40, 20));
         assert_eq!(pixel(&img, 5, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&img, 30, 10), [0, 0, 0, 0]);
+        let native = clipboard_svg_image(Ok(Some(text.into_bytes())), || Ok(None)).unwrap().unwrap();
+        assert_eq!(native, img);
     }
     assert!(from_text(&format!("<!--{padding}<svg/>--><not-svg/>")).is_none());
     assert!(from_text(&format!("<!--{padding}--><svg><g></svg>")).is_none());
@@ -689,7 +816,7 @@ fn copied_files_and_images_come_before_svg_text() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(Some(COPIED_RECTANGLE.to_string()))
+        Ok(image_from_svg_text(COPIED_RECTANGLE))
     };
     let got = clipboard_image(&mut text_read, |_| Ok(Some(vec![png.clone()])), |_| Ok(Some(blue.clone())), svg_text);
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)), "the copied file");
@@ -699,7 +826,7 @@ fn copied_files_and_images_come_before_svg_text() {
     // A copied file that isn't an image (an .svg) falls through to the image, then the text.
     let svg = dir.join("drawing.svg");
     std::fs::write(&svg, COPIED_RECTANGLE).unwrap();
-    let got = clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
+    let got = clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(image_from_svg_text(COPIED_RECTANGLE)));
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((121, 81)));
 }
 
@@ -713,7 +840,7 @@ fn a_failed_clipboard_read_is_an_error_and_the_text_is_not_read() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(Some(COPIED_RECTANGLE.to_string()))
+        Ok(image_from_svg_text(COPIED_RECTANGLE))
     };
     let got = clipboard_image(&mut text_read, |_| busy(), |_| Ok(None), svg_text);
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the file list's error");
@@ -785,7 +912,7 @@ fn an_xclip_image_is_read_after_the_missing_file_list() {
     let mismatch = || Error::Unknown { description: "incorrect type received from clipboard".to_string() };
     let red = (2u32, 2u32, [255u8, 0, 0, 255].repeat(4));
     let mut text_read = false;
-    let svg_text = |read: &mut bool| -> Result<Option<String>, String> {
+    let svg_text = |read: &mut bool| {
         *read = true;
         Ok(None)
     };
@@ -800,7 +927,7 @@ fn an_xclip_image_is_read_after_the_missing_file_list() {
 fn an_x11_wrong_type_image_read_falls_through_to_svg_text() {
     use arboard::Error;
     let mismatch = || Error::Unknown { description: "incorrect type received from clipboard".to_string() };
-    let got = clipboard_image(&mut (), |_| Ok(None), |_| clipboard_read::<(u32, u32, Vec<u8>)>(Err(mismatch())), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
+    let got = clipboard_image(&mut (), |_| Ok(None), |_| clipboard_read::<(u32, u32, Vec<u8>)>(Err(mismatch())), |_| Ok(image_from_svg_text(COPIED_RECTANGLE)));
     assert_eq!(got.expect("no read fails").map(|(w, h, _)| (w, h)), Some((121, 81)));
 }
 
@@ -811,7 +938,7 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     let text: Rc<RefCell<String>> = Rc::new(RefCell::new(HALF_RED.to_string()));
     let clip = text.clone();
     let services = Services {
-        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(clip.borrow().clone()))))),
+        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(image_from_svg_text(&clip.borrow()))))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
