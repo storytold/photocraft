@@ -106,6 +106,135 @@ fn missing_tile_is_error() {
     assert!(matches!(load_from_bytes(&b), Err(FormatError::Corrupt(_))));
 }
 
+/// The entry names of a bundle's tiles.
+fn tile_names(bytes: &[u8]) -> Vec<String> {
+    zip::ZipReader::new(bytes).unwrap().entries.iter().filter(|e| e.name.starts_with("tiles/")).map(|e| e.name.clone()).collect()
+}
+
+fn salvage(bytes: &[u8]) -> Result<(photocraft_doc::Document, Vec<Damage>)> {
+    load_from_bytes_salvaging(bytes, &LoadOptions::default())
+}
+
+/// A damaged tile costs its own area of the parts that use it, and nothing else.
+#[test]
+fn salvaging_leaves_a_damaged_tile_blank_and_names_what_it_belongs_to() {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(600, 300), ColorMode::Rgb, SampleType::U8);
+    for (name, at, value) in [("Sky", 10, 0.2), ("Sea", 20, 0.4)] {
+        let mut layer = photocraft_doc::Layer::raster(name, doc.pixel_format());
+        let surface = layer.surface_mut().unwrap();
+        for x in [at, at + 300] {
+            surface.write_pixel(x, 5, &[value, x as f32 / 600.0, 1.0, 1.0]);
+        }
+        doc.layers.push(layer);
+    }
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let whole = load_from_bytes(&bytes).unwrap();
+    assert_eq!(salvage(&bytes).unwrap(), (whole.clone(), Vec::new()), "an undamaged file loads as usual");
+
+    let tiles = tile_names(&bytes);
+    assert_eq!(tiles.len(), 4);
+    let mut hit = Vec::new();
+    for bad in &tiles {
+        let missing = rebuild(&bytes, |n, d| (n != bad).then_some(d));
+        let garbage = rebuild(&bytes, |n, d| Some(if n == bad { vec![7; d.len()] } else { d }));
+        let swapped = rebuild(&bytes, |n, d| Some(if n == bad { entry_bytes(&bytes, tiles.iter().find(|t| *t != bad).unwrap()) } else { d }));
+        for damaged in [missing, garbage, swapped] {
+            assert!(load_from_bytes(&damaged).is_err(), "a plain load still refuses it");
+            let (doc, damage) = salvage(&damaged).unwrap();
+            assert_eq!(damage.len(), 1, "{damage:?}");
+            assert_eq!(damage[0].tiles, 1);
+            let blank: Vec<_> = (0..2)
+                .flat_map(|i| [0, 1].map(|tx| (i, photocraft_geom::TileCoord::new(tx, 0))))
+                .filter(|&(i, c)| {
+                    let (now, then) = (doc.layers[i].surface().unwrap(), whole.layers[i].surface().unwrap());
+                    assert!(now.tile(c).is_none() || now.tile(c) == then.tile(c));
+                    now.tile(c).is_none()
+                })
+                .collect();
+            assert_eq!(blank.len(), 1, "only the damaged tile is blank");
+            assert_eq!(damage[0].part, format!("layer \"{}\"", whole.layers[blank[0].0].name));
+            hit.push(blank[0]);
+        }
+    }
+    hit.dedup();
+    assert_eq!(hit.len(), 4, "each tile was tried");
+}
+
+/// A damaged area of a mask takes the mask's default value, so it reveals or hides all of it.
+#[test]
+fn a_damaged_mask_area_takes_the_masks_default() {
+    for (default, painted) in [(1.0, 0.25), (0.0, 0.75)] {
+        let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(300, 20), ColorMode::Rgb, SampleType::U8);
+        let mut layer = photocraft_doc::Layer::raster("Sky", doc.pixel_format());
+        let mut mask = if default == 1.0 { photocraft_doc::LayerMask::reveal_all() } else { photocraft_doc::LayerMask::hide_all() };
+        for x in [5, 280] {
+            mask.surface.write_pixel(x, 5, &[painted]);
+        }
+        layer.mask = Some(mask);
+        doc.layers.push(layer);
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        for bad in tile_names(&bytes) {
+            let (now, damage) = salvage(&rebuild(&bytes, |n, d| (n != bad).then_some(d))).unwrap();
+            assert_eq!(damage, [Damage { part: "the mask of layer \"Sky\"".into(), tiles: 1 }]);
+            let value = |doc: &photocraft_doc::Document, x| doc.layers[0].mask.as_ref().unwrap().value(x, 5);
+            let kept = [5, 280].into_iter().filter(|&x| value(&now, x) == value(&doc, x)).count();
+            let blank = [5, 280].into_iter().filter(|&x| value(&now, x) == default).count();
+            assert_eq!((kept, blank), (1, 1));
+        }
+    }
+}
+
+/// What was salvaged is a document like any other for crash recovery.
+#[test]
+fn a_salvaged_document_is_recovered_as_it_was() {
+    let bytes = sample();
+    let bad = tile_names(&bytes).swap_remove(0);
+    let (doc, damage) = salvage(&rebuild(&bytes, |n, d| (n != bad).then_some(d))).unwrap();
+    assert!(!damage.is_empty());
+    let dir = temp_dir("salvaged-recovery");
+    let saver = Autosaver::new(&dir, "work");
+    saver.request(std::sync::Arc::new(doc.clone()), 1, None, SaveOptions::default());
+    saver.flush().unwrap().unwrap();
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(recover(&entries[0]).unwrap(), doc);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn entry_bytes(bytes: &[u8], name: &str) -> Vec<u8> {
+    zip::ZipReader::new(bytes).unwrap().read_by_name(name, usize::MAX).unwrap()
+}
+
+/// Whichever tile of a document that uses every kind of content is damaged, the rest opens.
+#[test]
+fn salvaging_opens_a_rich_document_whichever_tile_is_damaged() {
+    let bytes = sample();
+    let mut parts = std::collections::BTreeSet::new();
+    for bad in tile_names(&bytes) {
+        let (doc, damage) = salvage(&rebuild(&bytes, |n, d| (n != bad).then_some(d))).unwrap();
+        assert!(!damage.is_empty(), "{bad} is reported");
+        parts.extend(damage.into_iter().map(|d| d.part));
+        // What opened can be saved and opened again.
+        assert_eq!(load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap(), doc);
+    }
+    assert!(parts.iter().any(|p| p.starts_with("the mask of layer")) && parts.iter().any(|p| p.starts_with("channel")), "{parts:?}");
+    // With every tile gone, each of them is counted, and it is still not an error.
+    let (_, damage) = salvage(&rebuild(&bytes, |n, d| (!n.starts_with("tiles/")).then_some(d))).unwrap();
+    assert!(damage.len() >= parts.len());
+}
+
+/// Salvaging is only for pixels: a file whose structure or embedded data is damaged, or that goes
+/// past a limit, still fails.
+#[test]
+fn salvaging_does_not_cover_other_damage_or_limits() {
+    let bytes = sample();
+    assert!(matches!(salvage(&rebuild(&bytes, |n, d| (!n.starts_with("blobs/")).then_some(d))), Err(FormatError::Corrupt(_))));
+    assert!(salvage(&rebuild(&bytes, |n, d| (n != "manifest.json").then_some(d))).is_err());
+    assert!(salvage(&bytes[..bytes.len() / 2]).is_err());
+    let tight = LoadOptions { max_total_bytes: 1000, ..LoadOptions::default() };
+    assert!(matches!(load_from_bytes_salvaging(&bytes, &tight), Err(FormatError::LimitExceeded(_))));
+}
+
 #[test]
 fn missing_manifest_is_error() {
     let b = rebuild(&sample(), |n, d| (n != "manifest.json").then_some(d));
