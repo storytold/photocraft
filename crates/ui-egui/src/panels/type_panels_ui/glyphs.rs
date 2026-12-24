@@ -104,8 +104,8 @@ fn can_insert(app: &PhotocraftApp) -> bool {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut family, mut style) = face(app);
     let can = can_insert(app);
-    let families = type_tool::families();
-    let styles = type_tool::styles(&family);
+    let families = type_tool::families_unless_scanning();
+    let styles = type_tool::styles_unless_scanning(&family);
     let out =
         GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
             .families(&families)

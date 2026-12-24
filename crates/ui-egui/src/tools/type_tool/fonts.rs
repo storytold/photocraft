@@ -10,7 +10,7 @@ use super::{Arc, PhotocraftApp, PoisonError, json};
 /// Font families: the catalog's (bundled and installed) and those the host serves
 /// (`photocraft_text::served`, fetched when picked). Cached until the catalog or the served list changes.
 pub fn families() -> Arc<Vec<String>> {
-    type Cached = Option<((u64, u64), Arc<Vec<String>>)>;
+    type Cached = Option<((u64, u64, bool), Arc<Vec<String>>)>;
     static FAMILIES: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
     let catalog = photocraft_text::fonts::catalog();
     let key = families_key();
@@ -32,10 +32,30 @@ pub fn families() -> Arc<Vec<String>> {
     v
 }
 
+/// Whether the first scan of the installed fonts still runs, so a catalog lookup would wait for it.
+fn scanning() -> bool {
+    let catalog = photocraft_text::fonts::catalog();
+    // A catalog without the installed fonts (web, tests) has nothing to wait for: its first lookup reads the bundled ones.
+    Arc::ptr_eq(catalog, photocraft_text::fonts::installed_catalog()) && !catalog.is_ready()
+}
+
+/// [`families`] for the panels, which draw every frame: empty while the font scan runs, instead of freezing the window
+/// until it ends (#22904). The font picker is disabled meanwhile and wakes the window afterwards.
+pub(crate) fn families_unless_scanning() -> Arc<Vec<String>> {
+    if scanning() { Arc::default() } else { families() }
+}
+
+/// [`styles`] for the panels: empty while the font scan runs.
+pub(crate) fn styles_unless_scanning(family: &str) -> Vec<String> {
+    if scanning() { Vec::new() } else { styles(family) }
+}
+
 /// Changes whenever [`families`] does: a family installed or served while the app runs reaches the font menus with no
 /// command or input, so the regions that show them hold this in their versions.
-pub(crate) fn families_key() -> (u64, u64) {
-    (photocraft_text::fonts::catalog().generation(), photocraft_text::served::generation())
+pub(crate) fn families_key() -> (u64, u64, bool) {
+    // The scan publishes its families, moving the generation, just before lookups stop waiting for it.
+    let scanning = scanning();
+    (photocraft_text::fonts::catalog().generation(), photocraft_text::served::generation(), scanning)
 }
 
 /// Style names available for a family: the names of the catalog's faces of it (named instances included),
