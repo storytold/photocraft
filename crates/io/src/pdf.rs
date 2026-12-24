@@ -537,7 +537,7 @@ fn read_limits() -> craft_psd::annotations::Limits {
 /// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
 /// Text, author, colour, open state and date come from `/Contents`, `/T`, `/C`, `/Open` and `/M`;
 /// the popup rectangle from the annotation's `/Popup` (all zero without a usable one). Other
-/// annotation types, hidden annotations and review-status records (`/State`) are skipped. A PDF
+/// annotation types, hidden annotations and review-status records (`/State` or `/StateModel`) are skipped. A PDF
 /// that can't be read, or holds more notes or note text than [`read_limits`] allows, is an error;
 /// one without text annotations gives no notes.
 pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
@@ -588,7 +588,7 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
             continue;
         }
         // Not shown as a note: Hidden (2) or NoView (32), or a comment's status (Accepted, …).
-        if a.get::<u32>(b"F").unwrap_or(0) & (2 | 32) != 0 || a.contains_key(b"State") {
+        if a.get::<u32>(b"F").unwrap_or(0) & (2 | 32) != 0 || a.contains_key(b"State") || a.contains_key(b"StateModel") {
             continue;
         }
         let Some(rect) = a.get::<Rect>(b"Rect") else { continue };

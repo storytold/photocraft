@@ -63,6 +63,8 @@ fn a_file_that_is_no_notes_source_says_the_same() {
     assert_eq!(refused("empty.psd", &[]), NO_NOTES_IMPORTED);
     // Damaged: a PSD signature with nothing valid behind it.
     assert_eq!(refused("bad.psd", b"8BPS\0\x01\xff\xff\xff\xff\xff\xff"), NO_NOTES_IMPORTED);
+    // Likewise a PDF header with nothing behind it (#11796).
+    assert_eq!(refused("bad.pdf", b"%PDF-1.7"), NO_NOTES_IMPORTED);
     assert_eq!(refused("bad.pdf", b"%PDF-1.7\nnothing valid behind the header"), NO_NOTES_IMPORTED);
     // Truncated files that do have notes, cut at several lengths.
     for (name, bytes) in [("cut.psd", psd(2)), ("cut.pcraft", pcraft(2))] {
@@ -124,8 +126,8 @@ fn a_memory_refusal_keeps_its_own_message() {
         crate::allocation::fail_next_for_test();
         let e = import_notes_from(&mut s, name, &bytes).unwrap_err().to_string();
         assert!(e.starts_with("not enough memory for importing document"), "{name}: {e}");
-        assert_eq!(s.active().unwrap().history.past_len(), past);
-        assert!(s.active().unwrap().doc.notes.is_empty());
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{name}");
+        assert!(s.active().unwrap().doc.notes.is_empty(), "{name}");
     }
 }
 
