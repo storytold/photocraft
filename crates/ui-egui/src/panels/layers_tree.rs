@@ -790,6 +790,17 @@ impl LayerTree for PhotoLayers {
         crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self)).then(|| tl!("Color").to_string().into())
     }
 
+    /// The hovered row's own blend mode, Opacity and Fill, whichever layer is active (#32059); a Layer Style dialog's
+    /// live preview counts, as it does in the panel's fields.
+    fn row_tip(&self, id: &LayerId) -> Option<Label> {
+        let l = self.live_layer(self.layer(id)?);
+        let percent = |share: f32| format!("{:.0}", f64::from(share) * 100.0);
+        let mode = crate::i18n::fmt(tl!("Blend mode: {mode}"), &[("mode", tl!(l.blend.label()))]);
+        let opacity = crate::i18n::fmt(tl!("Opacity: {opacity}%"), &[("opacity", &percent(l.opacity))]);
+        let fill = crate::i18n::fmt(tl!("Fill: {fill}%"), &[("fill", &percent(l.fill_opacity))]);
+        Some(Label::from(format!("{mode}\n{opacity}\n{fill}")))
+    }
+
     fn hovered(&self) -> Option<LayerId> {
         self.hovered
     }
@@ -1786,6 +1797,9 @@ mod layers_indexed_lock_row_tests;
 #[cfg(test)]
 #[path = "layers_inherited_lock_icon_tests.rs"]
 mod layers_inherited_lock_icon_tests;
+#[cfg(test)]
+#[path = "layers_row_tip_tests.rs"]
+mod layers_row_tip_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
