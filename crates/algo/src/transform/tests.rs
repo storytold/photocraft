@@ -416,6 +416,26 @@ fn a_bicubic_turn_is_the_plain_sum_of_sixteen_pixels() {
     }
 }
 
+/// The quick rows and the clamped loop add in the same order, so they agree to the last bit.
+#[test]
+fn bicubic_rows_give_the_bits_of_the_clamped_loop() {
+    let foot = Rect::new(-3, 2, 5, 9);
+    let width = foot.width();
+    for n in [2, 4, 5] {
+        let px: Vec<f32> = (0..width * foot.height() * n).map(|i| ((i * 7919) % 1009) as f32 / 1009.0).collect();
+        let clamped = |x: i32, y: i32, c: usize| f64::from(px[(((y - foot.y0) * width + x - foot.x0) * n) as usize + c]);
+        for (u, v) in [(-1.7, 3.3), (0.123, 4.9), (1.0, 5.0), (2.61, 6.47)] {
+            let sample = |window: Rect| {
+                let mut acc = vec![0.0f64; n as usize];
+                sample_bicubic([u, v], &px, window, &clamped, &mut acc);
+                acc.into_iter().map(f64::to_bits).collect::<Vec<_>>()
+            };
+            // An empty window has no whole rows, which leaves the clamped loop.
+            assert_eq!(sample(foot), sample(Rect::new(0, 0, 0, 0)), "{n} channels at ({u}, {v})");
+        }
+    }
+}
+
 /// A horizontal and vertical ramp, `w` × `h` at the origin.
 fn ramp_surface(fmt: PixelFormat, w: i32, h: i32) -> Surface {
     let mut s = Surface::new(fmt);

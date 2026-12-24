@@ -240,7 +240,7 @@ fn sample_bicubic([u, v]: [f64; 2], px: &[f32], foot: Rect, clamped: &impl Fn(i3
     let n = acc.len();
     let (ix, iy) = (u.floor() as i32, v.floor() as i32);
     let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
-    if ix > foot.x0 && iy > foot.y0 && ix < foot.x1 - 2 && iy < foot.y1 - 2 {
+    if ix > foot.x0 && iy > foot.y0 && ix < foot.x1.saturating_sub(2) && iy < foot.y1.saturating_sub(2) {
         let width = foot.width() as usize;
         let rows = &px[((iy - 1 - foot.y0) as usize * width + (ix - 1 - foot.x0) as usize) * n..];
         match n {
