@@ -242,6 +242,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -612,6 +615,19 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Solarize on a Lab document's colour channels, and Last Filter about to repeat it there: refused as in the reference
+/// (#30264), which would otherwise fold a and b at their middle and shift the colours. A targeted mask, alpha channel or
+/// Quick Mask is filtered as today.
+fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const SOLARIZE: &str = "filter.stylize.solarize";
+    let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
+    let solarize = id == SOLARIZE || (id == "filter.lastFilter" && repeats());
+    (solarize
+        && crate::channel_cmds::target_of(params) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab))
+    .then_some("not available in Lab mode")
 }
 
 #[cfg(test)]
