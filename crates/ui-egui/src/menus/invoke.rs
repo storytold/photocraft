@@ -56,8 +56,9 @@ pub(super) fn workspace_id(id: &str) -> Option<&str> {
 /// switches to another one mid-drag. So the commands that cannot touch either are listed one by
 /// one, and the panel ones (open, close, arrange: `window.panel.*`, `window.toggle.*` and
 /// `type.panels.*`, the Character panel's Cmd+T among them) by prefix, since they only lay out
-/// windows. Everything else applies the box first, which is harmless when no drag is going.
-fn keeps_box_drag(id: &str) -> bool {
+/// windows. `channel.toggleColors` (the key left of 1) only changes which channels the canvas shows. Everything else
+/// applies the box first, which is harmless when no drag is going. The control channel's `engine.execute` asks too.
+pub(crate) fn keeps_box_drag(id: &str) -> bool {
     const VIEW: &[&str] = &[
         "view.zoomIn",
         "view.zoomOut",
@@ -70,6 +71,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.darkenInterface",
         "view.lightenInterface",
         "updates.status",
+        crate::hold_keys::TOGGLE_COLORS,
     ];
     VIEW.contains(&id) || ["window.panel.", "window.toggle.", "type.panels."].iter().any(|prefix| id.starts_with(prefix))
 }
