@@ -409,7 +409,7 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 }
 
 /// Loads a channel as a selection and warns when no pixel ends up more than half selected, as the channel keys do
-/// (#29168). A background load warns when it lands (`jobs_ui`).
+/// (#29168). A background load warns when it lands, if its document is still the one shown (`jobs_ui`).
 fn run_load(app: &mut PhotocraftApp, params: Value) {
     let Ok(reply) = app.run("select.loadSelection", params) else { return };
     match crate::jobs_ui::pending_job(&reply) {

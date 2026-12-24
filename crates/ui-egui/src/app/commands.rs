@@ -709,7 +709,7 @@ impl PhotocraftApp {
         {
             self.ui.view.extras = true;
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
+        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
