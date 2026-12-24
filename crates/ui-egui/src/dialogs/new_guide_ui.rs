@@ -64,7 +64,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// Edit Selected Guides: the dialog on the selected guide, with its orientation, position and colour (its own, or the
 /// preference colour it is drawn in).
 pub fn open_edit(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let (vertical, index) = crate::guide_select::selected(app).ok_or_else(|| "No guide is selected".to_string())?;
+    let (vertical, index) = crate::guide_select::editable(app).ok_or_else(|| "No guide is selected".to_string())?;
     let guide = {
         let g = &app.session.active().ok_or_else(|| "No guide is selected".to_string())?.doc.guides;
         let position = *if vertical { &g.vertical } else { &g.horizontal }.get(index).ok_or_else(|| "No guide is selected".to_string())?;
@@ -150,8 +150,8 @@ fn confirm_new(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     }
 }
 
-/// Edit Selected Guides' OK: the edited guide stays selected (at the end of the other list if it turned). A refused
-/// edit opens the dialog again on the typed values, as New Guide does.
+/// Edit Selected Guides' OK: the edited guide stays selected (at the end of the other list if it turned), and a change
+/// shows hidden guides again (#29715). A refused edit opens the dialog again on the typed values, as New Guide does.
 fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     let (target, original) = match app.guide_edit.as_ref() {
         Some(draft) => ((draft.target().vertical, draft.target().index), draft.target().original.color),
@@ -186,6 +186,9 @@ fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     };
     if let Some(i) = index {
         crate::guide_select::select(app, to, i);
+    }
+    if !app.active_show().guides {
+        app.set_show_canvas_guides(true);
     }
     Ok(())
 }

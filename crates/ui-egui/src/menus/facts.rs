@@ -130,7 +130,8 @@ struct UiRuleFacts<'a> {
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
     /// a brush resize, a running Save All.
     modal: (usize, bool, Option<&'static str>, bool, bool, bool),
-    selected_guide: bool,
+    /// Whether Edit Selected Guides and Clear Selected Guides have a guide.
+    selected_guide: [bool; 2],
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
@@ -306,7 +307,7 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                     app.save_all.is_some(),
                 ),
-                selected_guide: crate::guide_select::selected(app).is_some(),
+                selected_guide: [crate::guide_select::editable(app).is_some(), crate::guide_select::selected(app).is_some()],
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
