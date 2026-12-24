@@ -24,6 +24,9 @@ use crate::{EngineError, Result, Session};
 pub const LENS: &str = "filter.lensCorrection";
 pub const WIDE: &str = "filter.adaptiveWideAngle";
 pub const RAW: &str = "filter.cameraRaw";
+/// Set on a [`RAW`] call that is part of opening a raw file: Last Filter skips it (#27219). It
+/// stays with the journal entry, also when the filter lands later as a background job.
+pub const OPEN_DEVELOP: &str = "_openDevelop";
 pub const LENS_BATCH: &str = "file.automate.lensCorrection";
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -543,11 +546,14 @@ fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
+    // The mode comes first: a Type layer's reason offers to rasterize it, in a document whose mode
+    // the filter would refuse afterwards.
+    raw_mode(s)?;
     // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
     if !crate::channel_cmds::edits_channel(s) {
         filterable(s)?;
     }
-    raw_mode(s)
+    Ok(())
 }
 
 /// RAW Develop Filter needs an RGB or Grayscale document, on a layer or a mask.
