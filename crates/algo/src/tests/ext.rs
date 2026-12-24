@@ -329,7 +329,8 @@ fn mezzotint_is_binary_and_tracks_brightness() {
             mean[k] += px[k] / 1200.0;
         }
     }
-    assert!((mean[0] - 0.25).abs() < 0.06 && (mean[1] - 0.5).abs() < 0.06 && (mean[2] - 0.75).abs() < 0.06, "{mean:?}");
+    // The grain also flips dark and light pixels (#30870), so the ends of the scale move towards the middle.
+    assert!(mean[0] > 0.25 && mean[0] + 0.1 < mean[1] && mean[1] + 0.1 < mean[2] && mean[2] < 0.75, "{mean:?}");
 }
 
 #[test]
