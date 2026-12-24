@@ -50,8 +50,17 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
             x = x_end;
         }
     };
+    let mut tiles = out.take_tiles(area);
     let fill = |(tc, tile): &mut (TileCoord, Arc<Tile>)| {
         let a = tc.rect().intersect(&area);
+        // Missing tiles come as one shared blank. Copy-on-write would clone it, and a clone of a
+        // tile whose scratch copy fails to read shares its storage: two result tiles would write
+        // the same pixels. Each coordinate gets a tile of its own that never reads the blank.
+        if Arc::get_mut(tile).is_none()
+            && let Ok(own) = out.try_default_tile()
+        {
+            *tile = Arc::new(own);
+        }
         let mut dst = Arc::make_mut(tile).bytes_mut();
         let mut rest = &mut dst[i64::from(a.y0).rem_euclid(side) as usize * row_bytes..];
         let mut bands = Vec::new();
@@ -70,7 +79,6 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         #[cfg(target_arch = "wasm32")]
         bands.into_iter().for_each(fill_band);
     };
-    let mut tiles = out.take_tiles(area);
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
