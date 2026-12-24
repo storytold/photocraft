@@ -196,6 +196,13 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         {
             value = json!(n.round());
         }
+        // Extrude runs with the closest allowed size and depth, so the file holds that one. A fraction is still refused.
+        if matches!((id, *param), ("filter.stylize.extrude", "size" | "depth"))
+            && let Kind::Long(_, min, max) = kind
+            && let Some(n) = value.as_f64().filter(|n| n.fract() == 0.0)
+        {
+            value = json!(n.clamp(f64::from(*min), f64::from(*max)));
+        }
         d = d.with(key, kind.write(&value)?);
     }
     Some(d)
