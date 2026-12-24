@@ -101,6 +101,8 @@ pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;
 #[cfg(test)]
+mod layer_duplicate_artboard_overlap_tests;
+#[cfg(test)]
 mod layer_duplicate_artboard_tests;
 #[cfg(test)]
 mod layer_duplicate_centre_rounding_tests;
