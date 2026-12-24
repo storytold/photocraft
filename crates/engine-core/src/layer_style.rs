@@ -993,6 +993,27 @@ fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
     }
 }
 
+/// Edit commands use the Bevel & Emboss page's ranges (#14842): Depth 1..1000 % (stored
+/// 0.01..10), Size 0..250 px, Soften 0..16 px, Angle -180..180 and Altitude 0..90, as the
+/// shadow and Satin commands keep theirs. Preset construction keeps the stored values, and a
+/// value a PSD snapshot already carries survives an edit that sends it back unchanged.
+fn clamp_bevel_edit(fx: &mut Effect, opening: Option<[f32; 5]>) {
+    let Effect::BevelEmboss(bevel) = fx else { return };
+    let [depth, size, soften, angle, altitude] = opening.map_or([None; 5], |values| values.map(Some));
+    for (value, before, lo, hi) in [
+        (&mut bevel.depth, depth, 0.01, 10.0),
+        (&mut bevel.size, size, 0.0, 250.0),
+        (&mut bevel.soften, soften, 0.0, 16.0),
+        (&mut bevel.angle, angle, -180.0, 180.0),
+        (&mut bevel.altitude, altitude, 0.0, 90.0),
+    ] {
+        // A dialog can send its displayed value back unchanged alongside a PSD snapshot.
+        if before != Some(*value) {
+            *value = value.clamp(lo, hi);
+        }
+    }
+}
+
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
     if let Some(x) = b_of(p, "enabled") {
         bv.enabled = x;
@@ -1203,8 +1224,11 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     check_stroke_style(&params, CMD)?;
                 }
                 let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
+                let opening_bevel =
+                    if let Effect::BevelEmboss(bevel) = &fx { Some([bevel.depth, bevel.size, bevel.soften, bevel.angle, bevel.altitude]) } else { None };
                 overlay_effect(&mut fx, &params);
                 clamp_satin_edit(&mut fx, opening);
+                clamp_bevel_edit(&mut fx, opening_bevel);
                 fx
             }
             None => {
@@ -1214,6 +1238,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
                 clamp_satin_edit(&mut fx, None);
+                clamp_bevel_edit(&mut fx, None);
                 fx
             }
         };
@@ -1310,6 +1335,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
+    clamp_bevel_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
     let pattern = pattern.or(stroke_pattern);
@@ -1452,7 +1478,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":0..250=5,"soften":0..16=0,"angle":-180..180=120,"altitude":0..90=30,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
@@ -1539,6 +1565,8 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+#[cfg(test)]
+mod bevel_ranges_tests;
 #[cfg(test)]
 mod gradient_overlay_defaults_tests;
 #[cfg(test)]
