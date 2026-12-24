@@ -492,6 +492,10 @@ impl Form {
     /// Makes the settings valid after an edit, and drops the picked type and size when the edit changed the document.
     fn settle(&mut self, before: &Form) {
         self.options = std::mem::take(&mut self.options).fitted();
+        // A profile of the old mode's colour space does not suit the new one; Don't Color Manage suits every mode.
+        if self.options.color_mode != before.options.color_mode && self.options.profile.as_deref() != Some(new_doc_ui::UNMANAGED) {
+            self.options.profile = None;
+        }
         let picked = self.kind != before.kind || self.preset != before.preset;
         let aspect = self.options.pixel_aspect != before.options.pixel_aspect;
         let artboard = self.options.artboard != before.options.artboard;
@@ -631,6 +635,10 @@ impl StackDialog for LegacyNew {
             }
             "pixelAspect" if self.form.kind.is_artboard() && value.as_str() != Some(SQUARE_PIXELS) => {
                 return Err("artboards have square pixels".to_owned());
+            }
+            // The Color Profile row could not show it, and `file.new` would refuse it.
+            "profile" if value.as_str().is_some_and(|profile| !self.setup.lists_profile(self.form.options.color_mode, profile)) => {
+                return Err(refused());
             }
             _ => {
                 let before = self.form.clone();
@@ -830,10 +838,6 @@ fn color_rows(ui: &mut egui::Ui, cx: &mut FormCx<'_, '_>, form: &mut Form, setup
             let shown = Select::new(words.color_mode.clone(), Bind::given(options.color_mode), &modes).sizing(Sizing::Content).show(ui);
             if let Some(mode) = shown.value().copied() {
                 options.color_mode = mode;
-                // A profile of the old mode's colour space does not suit the new one; Don't Color Manage suits every mode.
-                if options.profile.as_deref() != Some(new_doc_ui::UNMANAGED) {
-                    options.profile = None;
-                }
             }
             let shown = Select::new(words.depth.clone(), Bind::given(options.depth), &depths).sizing(Sizing::FillWidth).show(ui);
             if let Some(depth) = shown.value().copied() {

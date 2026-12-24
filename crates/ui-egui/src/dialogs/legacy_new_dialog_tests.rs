@@ -2,7 +2,7 @@
 //! dialog; off, the New Document dialog.
 
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::DocumentOptions;
+use craft::ui::patterns::form_dialogs::{ColorMode, DocumentOptions};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -297,6 +297,24 @@ fn a_remembered_profile_that_is_gone_gives_way_to_the_working_one() {
     open(&mut h);
     press(&mut h, "OK");
     assert_eq!(h.state().session.documents().len(), 1, "OK creates the document");
+}
+
+#[test]
+fn a_color_mode_set_by_automation_drops_the_old_modes_profile() {
+    let mut h = harness(true);
+    let listed = super::new_doc_ui::profiles(h.state()).into_iter().find(|listed| listed.mode == ColorMode::Rgb);
+    let rgb = listed.and_then(|listed| listed.others.first().cloned()).expect("a built-in RGB profile");
+    let id = open(&mut h);
+    set(&mut h, id, "profile", json!(rgb));
+    assert_eq!(fields(&h, id)["profile"], json!(rgb));
+    set(&mut h, id, "colorMode", json!("Cmyk"));
+    assert_eq!(fields(&h, id)["profile"], Value::Null, "the row reads Working");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "profile", json!(rgb)).is_err(), "an RGB profile for CMYK");
+
+    set(&mut h, id, "profile", json!(super::new_doc_ui::UNMANAGED));
+    set(&mut h, id, "colorMode", json!("Rgb"));
+    assert_eq!(fields(&h, id)["profile"], json!(super::new_doc_ui::UNMANAGED), "Don't Color Manage suits every mode");
 }
 
 #[test]
