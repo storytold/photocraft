@@ -29,3 +29,6 @@ serde_json = { workspace = true }
 [dev-dependencies]
 photocraft-engine-core = { workspace = true, features = ["failpoints"] }
 photocraft-codecs = { workspace = true }
+
+[features]
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-engine-core/wingman", "photocraft-io/wingman"]

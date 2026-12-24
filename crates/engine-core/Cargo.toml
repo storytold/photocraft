@@ -8,10 +8,13 @@ license.workspace = true
 workspace = true
 
 [features]
+default = []
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-format/wingman", "photocraft-io/wingman", "photocraft-ops/wingman", "photocraft-text/wingman", "photocraft-vector/wingman"]
 # Exposes the allocation failpoints (`allocation::fail_next_for_test`) to other engine crates' tests; only dev-dependencies turn it on.
 failpoints = []
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-tracked = { workspace = true }
 # `#[derive(PlainData)]` for the session areas held in `Tracked`.
 craft-ui-macros = { workspace = true }

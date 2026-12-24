@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod action_history;
 mod actions_record;
 pub mod adjust_params;
@@ -465,3 +466,4 @@ mod black_white_layer_unclamped_weights_tests;
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
+}} // wingman:host

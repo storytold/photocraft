@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-format/wingman", "photocraft-text/wingman", "photocraft-vector/wingman"]
 # Real-file corpus tests (opt-in; `cargo xtask test-corpus`). Fail when the corpus is missing.
 corpus = []
 # HEIC/HEIF decode (forwarded to photocraft-codecs; see its `heif` feature).

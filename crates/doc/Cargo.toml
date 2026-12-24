@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
@@ -20,3 +21,7 @@ craft-ui-macros = { workspace = true }
 # `craft::imaging::raw::RawDevelopSettings`, the settings a RAW Develop adjustment layer holds (#1755); the facade's
 # `ui` stays off, as in photocraft-algo.
 craft = { workspace = true, features = ["imaging"] }
+
+[features]
+default = []
+wingman = []

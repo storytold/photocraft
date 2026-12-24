@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman"]
 default = []
 vulkan = ["wgpu/vulkan"]
 metal = ["wgpu/metal"]

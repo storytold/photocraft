@@ -11,12 +11,16 @@ mod git_checkout;
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 /// The stack the Windows linker reserves for the main thread, in bytes: what Linux and macOS give theirs.
 const MAIN_STACK: u32 = 8 * 1024 * 1024;
 
 /// Embeds the Windows resources, delay-loads the print-only system DLLs (#5884, #8272) and reserves the main thread's
 /// stack (#26308).
 fn main() {
+    wingman_build::main();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PHOTOCRAFT_BUILD_CHANNEL");
     println!("cargo:rustc-check-cfg=cfg(photocraft_nightly_v1)");
