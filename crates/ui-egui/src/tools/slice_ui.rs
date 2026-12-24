@@ -490,15 +490,27 @@ fn take_options(app: &mut PhotocraftApp) {
     }
 }
 
+/// The width and height `slice.divide` cuts for `target`: a stored slice's own rectangle, which its visible pieces can
+/// be smaller than, or an auto slice's resolved one. No limit for a slice that is gone, which the command reports.
+fn target_size(app: &PhotocraftApp, target: SliceTarget) -> (u32, u32) {
+    let rect = match target {
+        SliceTarget::Stored(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|slice| slice.rect),
+        SliceTarget::Auto(n) => resolved(app, n).map(|slice| slice.rect),
+    };
+    rect.map_or((u32::MAX, u32::MAX), |rect| (rect.width(), rect.height()))
+}
+
 fn take_divide(app: &mut PhotocraftApp) {
     let Some((id, target)) = app.ui.slices.divide else { return };
     match app.framework.dialogs.take_by_id::<DivideSlicesDialog>(id) {
         Some(DialogResult::Ok(divide)) => {
             app.ui.slices.divide = None;
             let mut params = target.params();
-            for (by, count, size) in [(divide.rows, "horizontal", "horizontalSize"), (divide.columns, "vertical", "verticalSize")] {
+            let (width, height) = target_size(app, target);
+            for (by, count, size, length) in [(divide.rows, "horizontal", "horizontalSize", height), (divide.columns, "vertical", "verticalSize", width)] {
                 match by {
-                    Some(DivideBy::Count(n)) => params[count] = json!(n),
+                    // The command refuses more parts than the slice has pixels: ask for 1 px parts at most.
+                    Some(DivideBy::Count(n)) => params[count] = json!(n.min(length)),
                     Some(DivideBy::Size(px)) => params[size] = json!(px),
                     _ => {}
                 }
@@ -516,6 +528,9 @@ fn take_divide(app: &mut PhotocraftApp) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod divide_cap_tests;
 
 #[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]
