@@ -120,12 +120,12 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str)
     assert_eq!((value(&h), alert(&h)), (Some(40.0), None), "{title}: letters alone bring the value back");
 }
 
-/// Puts the app's number format back to the machine's when a test ends, also by panic.
+/// Puts the app's number format back to the one tests start from when a test ends, also by panic.
 struct ResetFormat;
 
 impl Drop for ResetFormat {
     fn drop(&mut self) {
-        crate::i18n::framework_i18n().reset_format();
+        crate::i18n::use_system_region_with_latin_digits(crate::i18n::framework_i18n());
     }
 }
 
@@ -133,6 +133,7 @@ impl Drop for ResetFormat {
 /// (its codec takes the decimal symbol then) with the other symbol as the thousands mark.
 #[test]
 fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
+    let _shared = crate::i18n::lock_shared_number_format();
     let _reset = ResetFormat;
     for locale in ["en-US", "de-DE"] {
         crate::i18n::framework_i18n().set_format(craft::i18n::Format::from_tag(locale));
