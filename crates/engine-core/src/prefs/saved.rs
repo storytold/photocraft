@@ -324,7 +324,7 @@ impl SavedPrefsExt for Session {
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
-        prefs.performance.adopt_memory_percent(crate::memory::physical_memory());
+        prefs.performance.adopt_memory_percent(crate::memory::reachable_memory());
         prefs.global_light = super::normalize_global_light(prefs.global_light);
         // Open Recent slots change with the file list. Old bindings must not reserve keys,
         // even after switching to a saved shortcut set.

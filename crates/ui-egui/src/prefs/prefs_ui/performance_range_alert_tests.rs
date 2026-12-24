@@ -1,5 +1,5 @@
 //! #25960: Preferences › Performance. A whole number typed past the range of History States (1 … 1000), Cache Levels
-//! (1 … 8) or the memory field (96 MB … the machine's memory) keeps the closest end and says so once, in the reference
+//! (1 … 8) or the memory field (96 MB … the reachable memory) keeps the closest end and says so once, in the reference
 //! application's "Preferences" alert with the error icon and OK. A value in range raises none.
 
 use egui::accesskit::Role;
@@ -96,7 +96,7 @@ fn counts_typed_past_their_range_keep_the_closest_end_and_alert_once() {
 
 #[test]
 fn the_memory_field_alerts_past_its_range() {
-    let Some(ram) = crate::gpu_canvas::physical_memory().map(|ram| ram >> 20).filter(|ram| *ram > 96) else { return };
+    let Some(ram) = photocraft_engine::memory::reachable_memory().map(|ram| ram >> 20).filter(|ram| *ram > 96) else { return };
     let label = "Let PhotoCraft Use";
     let shown = |h: &H| field(h, label).accesskit_node().numeric_value();
     for (typed, end) in [("10", 96), ("999999999", ram)] {

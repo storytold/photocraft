@@ -147,7 +147,7 @@ fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Resul
         let performance = &mut candidate.prefs.performance;
         performance.memory_usage_mb = serde_json::from_value(mb.clone()).map_err(decode)?;
         performance.memory_usage_percent = serde_json::from_value(percent.clone()).map_err(decode)?;
-        performance.adopt_memory_percent(crate::memory::physical_memory());
+        performance.adopt_memory_percent(crate::memory::reachable_memory());
     }
     if color_changed {
         crate::color_cmds::validate_settings(&candidate.color)?;

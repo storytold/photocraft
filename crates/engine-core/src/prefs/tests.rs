@@ -1624,12 +1624,12 @@ fn history_budget_stays_within_the_machine() {
     assert_eq!(unset.history_budget_for(Some(8 * gib)), fit(6_012_954_150), "unset falls back to 70 %");
 }
 
-/// The public budget is the testable one on this machine, and never past the default 70 % of its
-/// memory.
+/// The public budget is the testable one on this machine, and never past the default 70 % of the
+/// memory the process can reach.
 #[test]
 fn history_budget_bytes_uses_this_machine() {
     let p = Performance::default();
-    let ram = crate::memory::physical_memory();
+    let ram = crate::memory::reachable_memory();
     assert_eq!(p.history_budget_bytes(), p.history_budget_for(ram));
     if let Some(ram) = ram.filter(|&r| r > 0) {
         assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);

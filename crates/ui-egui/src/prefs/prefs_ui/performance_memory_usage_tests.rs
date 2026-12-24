@@ -185,9 +185,9 @@ fn without_a_known_memory_size_the_page_keeps_the_field_in_mb() {
     assert_eq!(h.state().get::<u32>(MEMORY_MB), Some(1024));
 }
 
-/// This machine's memory in MB, where the page shows a share of it.
+/// The memory PhotoCraft can reach here in MB, where the page shows a share of it.
 fn machine_mb() -> Option<u64> {
-    crate::gpu_canvas::physical_memory().map(|ram| ram >> 20).filter(|ram| *ram as f64 > super::MEMORY_LEAST_MB)
+    photocraft_engine::memory::reachable_memory().map(|ram| ram >> 20).filter(|ram| *ram as f64 > super::MEMORY_LEAST_MB)
 }
 
 /// An amount between two percents stores the default's percent, so the reset changes no setting but still has to put the

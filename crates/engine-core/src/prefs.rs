@@ -1046,8 +1046,8 @@ impl Default for Export {
 /// value means that no limit in MB is set, and [`Performance::memory_usage_percent`] is the limit.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
 
-/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
-/// limit when the percent is unset.
+/// [`Performance::memory_usage_percent`]'s default, in percent of the memory the process can
+/// reach ([`crate::memory::reachable_memory`]): also the limit when the percent is unset.
 pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
 
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
@@ -1101,9 +1101,10 @@ pub struct Performance {
     /// setting of older installs: loading or setting it stores the nearest [`Performance::memory_usage_percent`]
     /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default.
     pub memory_usage_mb: u32,
-    /// Memory PhotoCraft may use, in percent of the machine's memory: bounds the process, each document's pixels plus
-    /// its History (the oldest states are dropped beyond it), the result of one transform and the automatic GPU
-    /// budget. None is the default.
+    /// Memory PhotoCraft may use, in percent of the memory it can reach (the installed RAM, or the memory cgroup's limit
+    /// where that is lower: [`crate::memory::reachable_memory`]): bounds the process, each document's pixels plus its
+    /// History (the oldest states are dropped beyond it), the result of one transform and the automatic GPU budget.
+    /// None is the default.
     #[serde(default)]
     pub memory_usage_percent: Option<u8>,
     /// Undo steps kept per document (History panel states).
@@ -1160,10 +1161,10 @@ impl Performance {
 
     /// Memory Usage in whole MB on this machine ([`Self::memory_limit_for`]).
     pub fn effective_memory_usage_mb(&self) -> u32 {
-        u32::try_from(self.memory_limit_for(crate::memory::physical_memory()) >> 20).unwrap_or(u32::MAX)
+        u32::try_from(self.memory_limit_for(crate::memory::reachable_memory()) >> 20).unwrap_or(u32::MAX)
     }
 
-    /// The one limit of Preferences › Performance › Memory Usage on a machine with `ram` bytes, in bytes:
+    /// The one limit of Preferences › Performance › Memory Usage where the process can reach `ram` bytes, in bytes:
     /// `ram / 100 * percent` (integer division, so it rounds down), at most the share the process may take
     /// ([`photocraft_raster::memory::MAX_PROCESS_PERCENT`]). `None` and `Some(0)` mean unknown and give
     /// [`Performance::memory_usage_mb`], capped on the web, where a saved 8192 is larger than the module's address
@@ -1179,8 +1180,8 @@ impl Performance {
         }
     }
 
-    /// Turns a limit in MB, as older installs stored it, into the nearest percent of the machine's `ram` bytes; of two
-    /// stored limits the lower one stays. Nothing changes when the memory is unknown or no MB limit is set.
+    /// Turns a limit in MB, as older installs stored it, into the nearest percent of the `ram` bytes the process can
+    /// reach; of two stored limits the lower one stays. Nothing changes when the memory is unknown or no MB limit is set.
     fn adopt_memory_percent(&mut self, ram: Option<u64>) {
         let Some(ram) = ram.filter(|&r| r > 0) else { return };
         if self.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB {
@@ -1193,10 +1194,10 @@ impl Performance {
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
     /// the oldest history states are dropped.
     pub fn history_budget_bytes(&self) -> usize {
-        self.history_budget_for(crate::memory::physical_memory())
+        self.history_budget_for(crate::memory::reachable_memory())
     }
 
-    /// [`Self::history_budget_bytes`] on a machine with `ram` bytes; `None` and `Some(0)` mean unknown. Saturates at
+    /// [`Self::history_budget_bytes`] where the process can reach `ram` bytes; `None` and `Some(0)` mean unknown. Saturates at
     /// `usize::MAX` on 32-bit targets.
     pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
         usize::try_from(self.memory_limit_for(ram)).unwrap_or(usize::MAX)
@@ -1229,7 +1230,7 @@ impl Performance {
 }
 
 impl Default for Performance {
-    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_PERCENT`] of the machine's memory among it.
+    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_PERCENT`] of the reachable memory among it.
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
@@ -2611,13 +2612,13 @@ impl Preferences {
         // default is no limit, and what the key reads back as, so writing it back changes nothing.
         if path == "performance.memoryUsageMb"
             && next.performance.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB
-            && let Some(ram) = crate::memory::physical_memory().filter(|&r| r > 0)
+            && let Some(ram) = crate::memory::reachable_memory()
         {
             next.performance.memory_usage_percent = Some(nearest_memory_percent(next.performance.memory_usage_mb, ram));
             next.performance.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
         } else if path == "performance" {
             // The whole section can hold both limits, as a file can.
-            next.performance.adopt_memory_percent(crate::memory::physical_memory());
+            next.performance.adopt_memory_percent(crate::memory::reachable_memory());
         }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
@@ -2689,7 +2690,7 @@ impl Preferences {
         }
         // Where the machine's memory is known, a limit set in MB is held as the percent, so resetting the MB key has
         // to reset that too, or the limit would stay.
-        if path == "performance.memoryUsageMb" && crate::memory::physical_memory().is_some_and(|ram| ram > 0) {
+        if path == "performance.memoryUsageMb" && crate::memory::reachable_memory().is_some() {
             self.performance.memory_usage_percent = Some(DEFAULT_MEMORY_USAGE_PERCENT);
         }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {

@@ -114,7 +114,8 @@ pub(super) struct PrefsCustom {
     gpu_name: String,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
-    installed_ram: Option<u64>,
+    /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
+    reachable_ram: Option<u64>,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
     path_color: Option<[u8; 3]>,
     /// The agent link's state, for the Agents page.
@@ -159,7 +160,7 @@ impl PrefsCustom {
             gpu_name: app.perf.gpu_info.adapter.clone(),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
-            installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            reachable_ram: photocraft_engine::memory::reachable_memory(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
@@ -192,7 +193,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             MEMORY_MB => {
                 GroupBox::new(tl!("Memory Usage"), None).show(ui, |ui, _| {
-                    memory_usage_rows(ui, draft, self.installed_ram);
+                    memory_usage_rows(ui, draft, self.reachable_ram);
                 });
             }
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
@@ -1293,7 +1294,7 @@ fn memory_percent_of(mb: f64, available: f64) -> u32 {
     (1..=100).rev().find(reached).unwrap_or(1)
 }
 
-/// Performance › Memory Usage where the machine's memory is known (#25957): Available RAM, Ideal Range (55 % to 72 % of
+/// Performance › Memory Usage where the reachable memory is known (#25957): Available RAM, Ideal Range (55 % to 72 % of
 /// it), then the one limit as an amount in MB with its percent, - and + buttons of 1 % and a bar over the whole range.
 fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f64) {
     let percent = draft.get::<u32>(MEMORY_PERCENT).unwrap_or_else(|| prefs::DEFAULT_MEMORY_USAGE_PERCENT.into()).clamp(1, 100);
@@ -1362,8 +1363,8 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
     }
 }
 
-/// Performance › Memory Usage's rows on a machine with `ram` bytes of memory. Where that is unknown, as in the browser,
-/// the limit is an amount in MB.
+/// Performance › Memory Usage's rows where PhotoCraft can reach `ram` bytes of memory. Where that is unknown, as in the
+/// browser, the limit is an amount in MB.
 fn memory_usage_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, ram: Option<u64>) {
     match ram.map(|ram| (ram >> 20) as f64).filter(|available| *available > MEMORY_LEAST_MB) {
         Some(available) => memory_share_rows(ui, draft, available),

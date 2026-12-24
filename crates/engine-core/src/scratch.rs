@@ -319,7 +319,7 @@ impl Settings {
         let default = unset.then_some(crate::prefs::DEFAULT_MEMORY_USAGE_PERCENT);
         Settings {
             percent: prefs.performance.memory_usage_percent.or(default),
-            // The limit where the machine's memory is unknown, with the web build's cap.
+            // The limit where the reachable memory is unknown, with the web build's cap.
             absolute_mb: prefs.performance.effective_memory_usage_mb(),
             #[cfg(not(target_arch = "wasm32"))]
             dir: prefs

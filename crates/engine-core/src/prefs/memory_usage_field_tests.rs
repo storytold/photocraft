@@ -1,4 +1,4 @@
-//! #25957: Preferences › Performance › Memory Usage is one limit, stored as a percent of the machine's memory.
+//! #25957: Preferences › Performance › Memory Usage is one limit, stored as a percent of the memory the process can reach.
 
 use serde_json::json;
 
@@ -16,9 +16,9 @@ fn budget(bytes: u64) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
-/// The machine's memory, where this system reports it.
+/// The memory this process can reach, where this system reports it.
 fn ram() -> Option<u64> {
-    crate::memory::physical_memory().filter(|&ram| ram > 0)
+    crate::memory::reachable_memory()
 }
 
 /// About a quarter of the machine as a limit in MB, and the percent it becomes. At least the 256 MB `prefs.set` takes,
@@ -51,6 +51,23 @@ fn an_older_limit_in_mb_becomes_the_nearest_percent() {
         p.adopt_memory_percent(Some(ram));
         assert_eq!(p.memory_usage_percent, Some(percent), "{saved}");
         assert_eq!(p.history_budget_for(Some(ram)), budget(ram / 100 * u64::from(percent.min(95))), "{saved}: the percent is the only limit left");
+    }
+}
+
+/// A container on a much larger host: the converted limit and the process ceiling are shares of the same total, so an
+/// older limit keeps its size instead of becoming a share of the host's memory taken of the container's.
+#[test]
+fn a_limit_in_mb_keeps_its_size_under_a_much_lower_cgroup_limit() {
+    use photocraft_raster::memory::{Policy, Snapshot, budgets, reachable_total};
+    let reachable = reachable_total(64 * GIB, Some(2 * GIB));
+    for mb in [512_u32, 1024, 2048] {
+        let mut p = performance(json!({"memoryUsageMb": mb}));
+        p.adopt_memory_percent(Some(reachable));
+        let sample = Snapshot { total_bytes: reachable, available_bytes: reachable, ..Snapshot::default() };
+        let ceiling = budgets(Policy { percent: p.memory_usage_percent, absolute_bytes: 0 }, sample, 0).process_ceiling_bytes;
+        let limit = u64::from(mb) << 20;
+        assert!(ceiling.abs_diff(limit) <= limit / 10, "{mb} MB became a ceiling of {} MB", ceiling >> 20);
+        assert_eq!(p.history_budget_for(Some(reachable)), budget(ceiling), "History and the process have one limit");
     }
 }
 
