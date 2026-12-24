@@ -335,7 +335,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
     let mut step = None;
     if opens_on_hover(app) {
         let pressed = button.is_pointer_button_down_on() || click || right;
-        let seen = HoverOpener { id: button.id, popup: flyout.layer, over: button.hovered(), pressed, open };
+        let seen = HoverOpener::new(button.id, flyout.layer).pointer(button.hovered(), pressed).open(open);
         step = flyout.hover.follow(ui.ctx(), &seen);
         match step {
             Some(HoverStep::Open) => open = true,
@@ -343,7 +343,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
                 open = false;
                 flyout.closed_by_press = pressed;
             }
-            Some(HoverStep::Enter) | None => {}
+            _ => {}
         }
     }
     // A right click on a flyout the pointer opened, which the press above closed, opens it to stay.

@@ -41,7 +41,7 @@ fn harness(on: Option<bool>) -> H {
 fn slot(h: &H, label: &str) -> Rect {
     let buttons = h.query_all_by_role(Role::Button).chain(h.query_all_by_role(Role::RadioButton)).chain(h.query_all_by_label(label));
     let named = buttons.filter(|node| node.accesskit_node().label().is_some_and(|name| name.ends_with(label)));
-    named.map(|node| node.rect()).filter(|rect| rect.width() >= 16.0 && rect.left() < 100.0).last().unwrap_or_else(|| panic!("the toolbar shows {label}"))
+    named.map(|node| node.rect()).filter(|rect| rect.width() >= 16.0 && rect.left() < 100.0).next_back().unwrap_or_else(|| panic!("the toolbar shows {label}"))
 }
 
 /// Moves the pointer and shows the two frames a flyout may take.
