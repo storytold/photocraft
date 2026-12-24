@@ -307,13 +307,18 @@ fn unscaled(pixels_per_point: f32) -> bool {
     (pixels_per_point - 1.0).abs() < 1e-3
 }
 
-/// The zones of a Free Transform session's box over `quad`, where they were measured ([`measured_bands`], at a display
-/// scale of 100 %): the Move tool's, with all of the outside past the edges rotating. `None` keeps the box's own zones.
-/// Pass the quad the running drag began on, so a box dragged small keeps the zone the press went down on.
+/// The zones of a Free Transform session's box over `quad`, where they were measured ([`measured_bands`], on a
+/// rectangular box at a display scale of 100 %): the Move tool's, with all of the outside past the edges rotating. `None`
+/// keeps the box's own zones, as for a skewed or distorted box.
+/// Pass the quad the running drag began on, so a box dragged small or skew keeps the zone the press went down on.
 pub(crate) fn session_bands(view: &craft::behavior::CanvasView, quad: [kurbo::Point; 4], pixels_per_point: f32) -> Option<MeasuredBands> {
     let [a, b, c, d] = quad;
-    let bounds = kurbo::Rect::from_points(a, b).union(kurbo::Rect::from_points(c, d));
-    measured_bands(view, bounds, pixels_per_point).filter(|_| unscaled(pixels_per_point))
+    let (along, down) = (b - a, d - a);
+    let (width, height) = (along.hypot(), down.hypot());
+    let rectangular = (a + along + down - c).hypot() <= 1e-3 && along.dot(down).abs() <= 1e-6 * width * height;
+    // A turned box is measured along its own sides, not by the bounds around it.
+    let size = kurbo::Rect::new(0.0, 0.0, width, height);
+    measured_bands(view, size, pixels_per_point).filter(|_| rectangular && unscaled(pixels_per_point))
 }
 
 /// How far off a side's line, in screen pixels, a press still is on it.

@@ -2,12 +2,13 @@
 //! display scale: an edge from 1 to 12 px outside its line, a handle within 11 px, rotation from 13 px.
 //! Measured on a 200x150 box.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::kurbo::{Affine, Point};
+use craft::behavior::{CanvasView, Cursor, CursorIcon, PaintedCursor};
 use egui::Modifiers;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing;
+use crate::canvas::{session_bands, testing};
 use crate::state::Tool;
 
 /// The box of [`app`]: left, top, right, bottom.
@@ -174,4 +175,26 @@ fn a_small_box_keeps_its_zones() {
     // Below the box, off the middle handle: the shared band ends at 11.
     assert_eq!(zone(&mut app, [215.0, 240.0]), Zone::Edge);
     assert_eq!(zone(&mut app, [215.0, 242.0]), Zone::Rotate);
+}
+
+/// The zones were measured on a rectangle: a turned one has them too, by its own sides, a skewed or distorted box not.
+#[test]
+fn only_a_rectangular_session_box_takes_the_measured_zones() {
+    let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 550.0)), Point::new(300.0, 275.0), 1.0);
+    let measured = |corners: [[f64; 2]; 4], degrees: f64| {
+        let turn = Affine::rotate_about(degrees.to_radians(), Point::new(300.0, 275.0));
+        session_bands(&view, corners.map(|[x, y]| turn * Point::new(x, y)), 1.0).is_some()
+    };
+    let [left, top, right, bottom] = BOX;
+    let upright = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    let mirrored = [[right, top], [left, top], [left, bottom], [right, bottom]];
+    let thin = [[left, top], [right, top], [right, top + 20.0], [left, top + 20.0]];
+    let skewed = [[left + 40.0, top], [right + 40.0, top], [right, bottom], [left, bottom]];
+    let distorted = [[left, top], [right, top], [right, bottom - 60.0], [left, bottom]];
+    for degrees in [0.0, 30.0] {
+        assert!(measured(upright, degrees) && measured(mirrored, degrees), "{degrees}");
+        for (name, corners) in [("thin", thin), ("skewed", skewed), ("distorted", distorted)] {
+            assert!(!measured(corners, degrees), "{name}, turned {degrees}");
+        }
+    }
 }
