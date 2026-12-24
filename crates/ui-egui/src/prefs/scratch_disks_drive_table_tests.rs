@@ -297,10 +297,12 @@ fn a_second_entry_for_a_drive_is_kept_and_goes_off_with_it() {
     let computer = Computer::new();
     let root = computer.path(D);
     let mut h = computer.open(&[on(&root), on("(system temp)"), on(&computer.folder(D))], &[]);
-    assert_eq!(order(&h), [D, C, E], "one row stands for both");
+    assert_eq!(order(&h), [D, C, E], "one row stands for the drive");
+    let field = h.get_by_role_and_label(Role::TextInput, "Path").rect();
+    assert!(field.top() > at(&h, E).y, "the other entry is a folder under the drives");
     tick(&mut h, E);
     ok(&mut h);
-    assert_eq!(active(&h), [root.clone(), "(system temp)".to_owned(), computer.folder(E), computer.folder(D)]);
+    assert_eq!(active(&h), [root.clone(), "(system temp)".to_owned(), computer.folder(D), computer.folder(E)]);
     tick(&mut h, D);
     assert!(!ticked(&h, D));
     ok(&mut h);

@@ -85,8 +85,6 @@ pub(super) struct Places {
     pub(super) shown: Vec<Place>,
     drives: Arc<[Drive]>,
     startup_active: bool,
-    /// Stored entries that name a drive another entry already stands for.
-    doubles: Vec<usize>,
     /// Stored entries on missing drives.
     missing: Vec<usize>,
 }
@@ -117,7 +115,7 @@ impl Places {
                 named().find(|(_, disk)| is_on(disk)).or_else(|| named().next()).map(|(i, _)| i)
             })
             .collect();
-        let (mut shown, mut doubles, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut shown, mut missing) = (Vec::new(), Vec::new());
         for (i, disk) in disks.iter().enumerate() {
             let drive = entries.iter().position(|entry| *entry == Some(i));
             if drive.is_some() {
@@ -126,9 +124,8 @@ impl Places {
                 }
             } else if opened.missing.iter().any(|path| path == path_of(disk)) {
                 missing.push(i);
-            } else if opened.drives.iter().any(|drive| drive.is_named(path_of(disk))) {
-                doubles.push(i);
             } else {
+                // A folder of the user's own, which includes another entry for a drive the table already stands for.
                 shown.push(Place { entry: Some(i), drive: None });
             }
         }
@@ -137,7 +134,7 @@ impl Places {
                 shown.push(Place { entry: *entry, drive: Some(drive) });
             }
         }
-        Places { shown, drives: opened.drives.clone(), startup_active: opened.startup_active, doubles, missing }
+        Places { shown, drives: opened.drives.clone(), startup_active: opened.startup_active, missing }
     }
 
     pub(super) fn has_drives(&self) -> bool {
@@ -154,9 +151,22 @@ impl Places {
         self.shown.get(at).and_then(|place| disks.get(place.entry?)).is_some_and(is_on)
     }
 
+    /// After the drive at `at` was unticked in `disks` (the list `write` hands to its edit): the other entries that name
+    /// the same drive go off with it, so the drive is off.
+    pub(super) fn switch_off_rest(&self, disks: &mut [Value], at: usize) {
+        let Some(drive) = self.shown.get(at).and_then(|place| self.drives.get(place.drive?)) else { return };
+        for (i, disk) in disks.iter_mut().enumerate() {
+            if i != at
+                && drive.is_named(path_of(disk))
+                && let Some(disk) = disk.as_object_mut()
+            {
+                disk.insert("enabled".into(), json!(false));
+            }
+        }
+    }
+
     /// Writes the order shown to `draft`, after `edit`: a drive that wasn't stored gets an entry that is off, and disks on
-    /// missing drives go last, so none of them is tried before a drive that is there. Entries that name a shown drive once
-    /// more go between, off when the drive is off.
+    /// missing drives go last, so none of them is tried before a drive that is there.
     pub(super) fn write(&self, ui: &egui::Ui, draft: &mut SettingsDraft, edit: impl FnOnce(&mut Vec<Value>)) {
         // The list as the draft holds it now: a path or a tick written earlier in this pass stays.
         let current: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -169,14 +179,6 @@ impl Places {
             })
             .collect();
         edit(&mut disks);
-        for mut double in self.doubles.iter().filter_map(|entry| current.get(*entry).cloned()) {
-            let drive = self.drives.iter().find(|drive| drive.is_named(path_of(&double)));
-            let on = drive.is_some_and(|drive| disks.iter().any(|disk| is_on(disk) && drive.is_named(path_of(disk))));
-            if !on && let Some(double) = double.as_object_mut() {
-                double.insert("enabled".into(), json!(false));
-            }
-            disks.push(double);
-        }
         disks.extend(self.missing.iter().filter_map(|entry| current.get(*entry).cloned()));
         draft.set(SCRATCH_DISKS, &disks);
         ui.data_mut(|data| {

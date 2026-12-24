@@ -1564,6 +1564,9 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             {
                 disk.insert("enabled".into(), json!(on));
             }
+            if let Some((at, false)) = ticked {
+                places.switch_off_rest(disks, at);
+            }
             if let Some((from, step)) = moved {
                 to = move_scratch_disk(disks, from, step);
             }
