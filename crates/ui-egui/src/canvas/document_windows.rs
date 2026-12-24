@@ -869,13 +869,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if let Some(pressed) = pressed {
                 ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
             }
+            let mut shown_bar = None;
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
                     cx.request_close();
                 }
                 dock |= dropped_on_main(ui, id, bar.rect, dock_target);
                 bar_rect = Some(bar.rect);
-                title_menu_pick = title_bar_menu(app, ui, id, key, &bar).map(|command| (key, command)).or(title_menu_pick);
+                shown_bar = Some(bar);
             }
             // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
             crate::panels::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
@@ -921,8 +922,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
             let ctx = ui.ctx().clone();
-            let (mut after, canvas, sampled) =
-                crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
+            let (mut after, canvas, sampled) = crate::shortcuts::around_document_window(app, &ctx, key, |app| {
+                let out = document_window_canvas(app, ui, host, key, view.clone(), focused);
+                // After the canvas and its task bar: Esc goes to the layer shown last.
+                if let Some(bar) = &shown_bar {
+                    title_menu_pick = title_bar_menu(app, ui, id, key, bar).map(|command| (key, command)).or(title_menu_pick);
+                }
+                out
+            });
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
