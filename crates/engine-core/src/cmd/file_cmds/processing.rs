@@ -665,16 +665,6 @@ fn walk_ids(doc: &Document) -> Vec<LayerId> {
     doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
 }
 
-/// The layers clipped to the layer `id` of this stack or of a group in it.
-fn clipped_to(layers: &[Layer], id: LayerId) -> Vec<&Layer> {
-    let mut rest = layers.iter().skip_while(|l| l.id != id);
-    match rest.next() {
-        Some(base) if base.clipped => Vec::new(),
-        Some(_) => rest.take_while(|l| l.clipped).collect(),
-        None => layers.iter().filter_map(Layer::children).map(|children| clipped_to(children, id)).find(|found| !found.is_empty()).unwrap_or_default(),
-    }
-}
-
 pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
     let mut n = 0;
     s.edit("Flatten All Layer Effects", |doc, _| {
@@ -684,7 +674,7 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
                 continue;
             }
             // The baked effects would widen the shape that the layers above are clipped to (#30004).
-            if clipped_to(&doc.layers, id).iter().any(|l| l.visible) {
+            if crate::clip_group::clipped_to(doc, id).iter().any(|&clipped| doc.layer(clipped).is_some_and(|l| l.visible)) {
                 continue;
             }
             // The pixel and vector masks stay on the layer (baking must not destroy them), so the
