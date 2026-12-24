@@ -145,11 +145,34 @@ fn a_document_of_another_size_does_not_repeat_the_turn() {
     assert_eq!(bounds(&s, a), A, "back in the first document");
 }
 
+/// What Again itself ran after a turn keeps to these documents too.
 #[test]
-fn a_turn_of_a_named_colour_channel_is_not_repeated() {
+fn a_repeated_turn_stays_with_its_document_size() {
+    for again in [AGAIN, "edit.transform.againCopy"] {
+        let (mut s, _, _) = session();
+        s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+        s.execute(again, json!({})).unwrap();
+        assert!(s.is_enabled(AGAIN), "{again}: in the same document");
+        s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
+        assert!(!s.is_enabled(AGAIN), "{again}: in one of another size");
+    }
+    // A box has no such point: Again takes it anywhere, as before.
+    let (mut s, _, _) = session();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
+    assert!(s.is_enabled(AGAIN));
+}
+
+#[test]
+fn a_turn_of_a_targeted_colour_channel_is_not_repeated() {
     for target in [json!({"color": 0}), json!({"colors": [0]})] {
         let (mut s, _, _) = session();
         s.execute("edit.transform.rotate90Cw", json!({"target": target})).unwrap();
         assert!(!s.is_enabled(AGAIN), "{target}");
     }
+    let (mut s, _, _) = session();
+    s.execute("channel.target", json!({"channel": {"color": 0}})).unwrap();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    assert!(!s.is_enabled(AGAIN), "Red picked in the Channels panel");
 }

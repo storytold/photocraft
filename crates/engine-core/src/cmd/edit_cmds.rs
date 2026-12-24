@@ -1195,7 +1195,8 @@ fn transform_again(s: &mut Session) -> Result<Value> {
 /// (#352). The transform is worked out before anything changes, so a refusal leaves no copy.
 fn transform_again_copy(s: &mut Session) -> Result<Value> {
     let id = active_id(s)?;
-    let p = transform_again_params(s, &[id])?;
+    let mut p = transform_again_params(s, &[id])?;
+    p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
     let journal = s.journal.len();
     // The steps are recorded (Again on a Copy is not replayable itself): with one layer selected,
     // "duplicate the current layer" plays back on any document, a layer id only on this one.
@@ -1250,12 +1251,14 @@ pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String,
 
 /// The params of the newest transform of the session: a box's, or a Rotate's or Flip's. A document of
 /// another size than the one of the Rotate or Flip was not measured and does not take that one's point.
+/// What Again itself ran repeats an entry before it, which is the one to find.
 fn last_transform(s: &Session) -> Result<&Value> {
     let journaled = |preset: &Preset| s.journal.get(preset.at).is_some_and(|(id, _)| *id == preset.command);
     let here = |preset: &Preset| s.active().is_some_and(|d| d.doc.id == preset.doc || d.doc.bounds() == preset.canvas);
     let preset = s.slot_or_default::<PresetTransforms>().0.iter().rev().find(|preset| journaled(preset) && here(preset));
     let newer = preset.map_or(0, |preset| preset.at + 1);
-    let boxed = s.journal.iter().skip(newer).rev().find(|(id, _)| id == "edit.transform").map(|(_, params)| params);
+    let again = |params: &Value| params.get("stepName").and_then(Value::as_str) == Some(crate::transform_cmds::TRANSFORM_AGAIN);
+    let boxed = s.journal.iter().skip(newer).rev().find(|(id, params)| id == "edit.transform" && !again(params)).map(|(_, params)| params);
     boxed.or(preset.map(|preset| &preset.params)).ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
 }
 

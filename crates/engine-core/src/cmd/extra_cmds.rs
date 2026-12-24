@@ -400,8 +400,8 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             _ => ROTATE,
         });
         let turned = s.execute("edit.transform", params.clone())?;
-        // Again would take a colour channel named as the target for the whole layer.
-        if !p.get("target").is_some_and(Value::is_object) {
+        // Again would take a targeted colour channel for the whole layer.
+        if matches!(crate::color_channels::target(s, p), Ok(None)) {
             crate::edit_cmds::note_preset_transform(s, journaled, format!("edit.transform.{kind}"), params);
         }
         return Ok(turned);
