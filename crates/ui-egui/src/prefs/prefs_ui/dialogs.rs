@@ -546,8 +546,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let mut confirmed = false;
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => {
+            confirmed = true;
+            (edits, range_alert)
+        }
         _ => (Vec::new(), None),
     };
     let mut picked = None;
@@ -623,6 +627,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 app.ui.status_error = true;
             }
         }
+    }
+    // OK ends the window's picks: what is on screen is the saved look from here on, also for a theme chosen before the
+    // next frame starts (#25942).
+    if confirmed {
+        super::appearance::sync_appearance(app, ctx);
     }
 }
 

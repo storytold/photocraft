@@ -242,6 +242,18 @@ fn a_saved_pick_stays_while_the_next_theme_loads() {
     assert_shows(&h, &light_gray);
 }
 
+/// OK hands the look on screen over to the saved appearance at once: a theme chosen right after it, before a frame
+/// starts, that the suite is still loading finds the saved look on screen and keeps it.
+#[test]
+fn a_theme_chosen_right_after_ok_keeps_the_saved_look_while_it_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
+    assert_shows(&h, &light_gray);
+}
+
 /// With the mode switched to Sync with system on a dark desktop, the saved dark slot is the one in use: a light pick
 /// left in the window shows nothing, so it does not keep the look while the saved dark theme loads.
 #[test]
