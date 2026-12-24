@@ -607,7 +607,11 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::tool_memory::select(app, Tool::EditToolbar);
     }
     if out.edit_toolbar_row {
-        crate::prefs_ui::open_customize_toolbar(app);
+        let ctx = app.ctx().clone();
+        if let Err(why) = crate::menus::invoke(app, &ctx, "edit.toolbar", serde_json::json!({})) {
+            app.ui.status = why;
+            app.ui.status_error = true;
+        }
     }
 }
 

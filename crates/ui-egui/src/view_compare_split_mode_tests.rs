@@ -7,6 +7,7 @@ use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::{Value, json};
 
 use crate::canvas::compare_split::{COMMAND, on};
@@ -253,6 +254,100 @@ fn another_document_ends_it_and_does_not_show_it() {
         h.state_mut().run("document.activate", json!({"document": document})).unwrap();
     }
     assert!(!on(h.state()));
+}
+
+/// Closing another document's tab leaves the comparison alone; closing the compared one ends it.
+#[test]
+fn only_a_close_of_the_compared_document_ends_it() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let tool = h.state().ui.tool;
+    invoke(&mut h, "file.close", json!({"document": 0})).unwrap();
+    assert!(on(h.state()) && h.state().ui.tool == tool, "the other document's close");
+
+    let mut h = compared();
+    invoke(&mut h, "file.close", json!({"document": 0})).unwrap();
+    assert!(!on(h.state()), "its own close, before the question about the changes is answered");
+}
+
+/// An edit with a box or a wait of its own would lose its work to the mode's tools and held back commands.
+#[test]
+fn it_does_not_start_over_an_open_warp_a_moved_patch_or_a_paused_action() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 50, "y": 50, "width": 100, "height": 80})).unwrap();
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
+    h.state_mut().ui.tool = Tool::ContentAwareMove;
+    h.run_steps(2);
+    assert!(crate::cam_transform::begin(h.state_mut(), [20, 8]));
+    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !enabled(&h, COMMAND));
+    assert!(crate::cam_transform::active(h.state()) && !on(h.state()), "the patch's box stays");
+    crate::cam_transform::cancel(h.state_mut());
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    assert!(enabled(&h, COMMAND));
+
+    invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
+    let src = json!([[50.0, 50.0], [150.0, 50.0], [150.0, 130.0], [50.0, 130.0]]);
+    let dst = json!([[50.0, 50.0], [150.0, 60.0], [150.0, 120.0], [50.0, 130.0]]);
+    crate::perspective_ui::control(h.state_mut(), &json!({"planes": [{"src": src, "dst": dst}], "mode": "warp"})).unwrap();
+    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !on(h.state()));
+    let steps = |h: &H| h.state().session.active().unwrap().history.past_len();
+    let before = steps(&h);
+    crate::perspective_ui::commit(h.state_mut());
+    assert_eq!(steps(&h), before + 1, "the warp still applies: {}", h.state().ui.status);
+
+    h.state_mut().run("actions.setPlayback", json!({"performance": "pause", "seconds": 60, "singleState": false})).unwrap();
+    let layers = ["A", "B"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
+    h.state_mut().session.actions_mut().list.push(Action::new("Two", layers)).unwrap();
+    assert!(enabled(&h, COMMAND));
+    h.state_mut().run("actions.play", json!({"action": "Two"})).unwrap();
+    assert!(crate::actions::playback::pending(h.state()), "the second step waits");
+    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !on(h.state()));
+}
+
+/// The Edit Toolbar row follows Edit › Toolbar…, which waits: Done would lose the new layout.
+#[test]
+fn the_toolbars_edit_row_opens_no_dialog_while_it_is_on() {
+    let mut h = compared();
+    h.get_by_role_and_label(Role::Button, "Edit Toolbar…").click_secondary();
+    h.run_steps(6);
+    let row = [Role::MenuItem, Role::MenuItemCheckBox].into_iter().find_map(|role| h.query_by_role_and_label(role, "Edit Toolbar…"));
+    row.expect("the flyout's row").click();
+    h.run_steps(6);
+    let app = h.state();
+    assert!(!app.framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>());
+    assert!(app.ui.status_error && on(app), "it says why: {}", app.ui.status);
+}
+
+/// Save a Copy over the document's own file from the desktop, then Revert: the opened image turns with the file.
+#[test]
+fn a_copy_over_the_own_file_keeps_the_images_aligned_after_revert() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("own.pcraft").to_string_lossy().into_owned();
+    let bytes = |doc: &photocraft_doc::Document| photocraft_format::save_to_bytes(doc, &Default::default()).map_err(|e| e.to_string());
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, _| Ok((bytes(doc)?, Vec::new())))),
+        write: Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
+    session.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20})).unwrap();
+    session.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    session.execute("select.deselect", json!({})).unwrap();
+    std::fs::write(&path, bytes(&session.active().unwrap().doc).unwrap()).unwrap();
+    app.session.execute("file.open", json!({"path": path})).unwrap();
+    app.run("image.imageRotation.180", json!({})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    crate::view_cmds::write_copy(&mut app, &doc, &path, crate::FormatChoices::default()).unwrap();
+    app.session.execute("file.revert", json!({})).unwrap();
+    let mut at = |id: &str| [5, 35].map(|x| app.session.execute(id, json!({"x": x, "y": 10})).unwrap());
+    let [left, right] = at("document.pixel");
+    assert_ne!(left, right, "the file has a red side");
+    assert_eq!(at("document.before").map(|before| before["pixel"].clone()), [left, right]);
 }
 
 #[test]

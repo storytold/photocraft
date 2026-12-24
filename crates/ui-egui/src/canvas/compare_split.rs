@@ -164,7 +164,9 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && ui.transform.is_none()
         && ui.text_edit.is_none()
         && ui.symmetry_transform.is_none()
-        && app.distort.puppet.is_none()
+        && !app.distort.active()
+        && !crate::cam_transform::active(app)
+        && !crate::actions::playback::pending(app)
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
         && crate::perspective_crop_ui::menu_document(app).is_none()
@@ -398,23 +400,25 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The View dropdowns shown so far (the options bar's and the contextual task bar's), each with whether it had the
-/// keyboard when the last pass ended.
+/// The View dropdowns a window has shown so far (the options bar's and the contextual task bar's), each with whether it
+/// had the keyboard when the window's last pass ended.
 #[derive(Clone, Default)]
 struct ViewFocus(Vec<(egui::Id, bool)>);
 
-fn view_focus_key() -> egui::Id {
-    egui::Id::unique("pc-compare-view-focus")
+/// Each window has its own focus, and its passes know nothing of another's.
+fn view_focus_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("pc-compare-view-focus", ctx.viewport_id()))
 }
 
 /// Whether a View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.
 fn view_had_focus(ctx: &egui::Context) -> bool {
-    let Some(ViewFocus(mut selects)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
+    let key = view_focus_key(ctx);
+    let Some(ViewFocus(mut selects)) = ctx.data(|data| data.get_temp(key)) else { return false };
     let had = selects.iter().any(|(_, had)| *had);
     for (id, had) in &mut selects {
         *had = focus::has(ctx, *id);
     }
-    ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(selects)));
+    ctx.data_mut(|data| data.insert_temp(key, ViewFocus(selects)));
     had
 }
 
@@ -422,9 +426,9 @@ fn view_had_focus(ctx: &egui::Context) -> bool {
 pub(crate) fn view_select(ui: &mut egui::Ui, name: &str, picked: &mut CompareView) {
     let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
     let select = Select::new(name.to_owned(), Bind::bound(picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
-    let id = select.response.id;
+    let (id, key) = (select.response.id, view_focus_key(ui.ctx()));
     ui.ctx().data_mut(|data| {
-        let ViewFocus(selects) = data.get_temp_mut_or_default(view_focus_key());
+        let ViewFocus(selects) = data.get_temp_mut_or_default(key);
         if !selects.iter().any(|(known, _)| *known == id) {
             selects.push((id, false));
         }

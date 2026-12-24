@@ -89,10 +89,6 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if crate::canvas::compare_split::blocks(app, id) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
     }
-    if id == "file.close" {
-        // The comparison ends before the close asks to save, and stays ended when the answer is Cancel.
-        crate::canvas::compare_split::end(app);
-    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -132,6 +128,10 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     if let Some(message) = crate::discard_ui::view_close_refusal(app, id, &params) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+    }
+    if id == "file.close" && params.get("document").and_then(Value::as_u64).is_none_or(|i| app.session.active_index() == Some(i as usize)) {
+        // The comparison ends before the close of its document asks to save, and stays ended when the answer is Cancel.
+        crate::canvas::compare_split::end(app);
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
