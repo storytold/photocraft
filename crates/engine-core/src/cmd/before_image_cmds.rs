@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use photocraft_algo::resample::{Resample, crop_surface};
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_color::{ColorMode, PixelFormat};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -274,6 +274,12 @@ impl DocState {
     /// its snapshots, and without a canvas change it is the opened document itself.
     pub fn before_image(&self) -> Result<Arc<Document>> {
         self.before.at(self.doc.canvas_state)
+    }
+
+    /// The colour mode and bit depth the document was opened or created with, which no canvas change alters.
+    pub fn opened_format(&self) -> (ColorMode, SampleType) {
+        let opened = self.before.opened();
+        (opened.mode, opened.depth)
     }
 }
 
