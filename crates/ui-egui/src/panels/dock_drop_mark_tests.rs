@@ -81,11 +81,12 @@ fn a_drop_beside_a_dock_column_is_marked_with_a_line_as_tall_as_the_new_column()
     let before = group(&h, "channels");
     let edge = before.right();
     let [from, to] = line(drop_channels(&mut h, Pos2::new(edge - 3.0, before.center().y)));
-    let column = group(&h, "channels");
+    let shown = group(&h, "channels");
     assert_eq!(probe::group_of(h.state(), "channels"), ["channels"], "a column of its own");
+    let columns = probe::dock_columns(&h.ctx);
+    let column = columns.iter().find(|column| column.contains(shown.center())).expect("the new column is drawn");
     assert!((from.x - edge).abs() <= SLACK && from.x == to.x, "along the edge at {edge}: {from:?} {to:?}");
-    assert!(to.y - from.y >= column.height() - SLACK, "as tall as {column:?}: {from:?} {to:?}");
-    assert!((to.y - column.bottom()).abs() <= SLACK, "down to the column's foot {column:?}: {to:?}");
+    assert!((from.y - column.top()).abs() <= SLACK && (to.y - column.bottom()).abs() <= SLACK, "as tall as {column:?}: {from:?} {to:?}");
 }
 
 #[test]
