@@ -17,10 +17,6 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
-/// The key of a Custom Shape preset's `options` with the tool's shape: its name, its group and its path. The shape is
-/// not in [`crate::state::ToolOptions`] either.
-const CUSTOM_SHAPE: &str = "customShape";
-
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
@@ -189,6 +185,10 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
     }
     Ok(reply)
 }
+
+/// The key of a Custom Shape preset's `options` with the tool's shape: its name, its group and its path. The shape is
+/// not in [`crate::state::ToolOptions`].
+const CUSTOM_SHAPE: &str = "customShape";
 
 /// What a Custom Shape preset stores of the tool's shape; `None` when the tool has no shape.
 fn stored_custom_shape(app: &PhotocraftApp) -> Option<Value> {
