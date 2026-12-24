@@ -896,6 +896,8 @@ fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::resul
 /// since a whole-section update or a hand-edited preferences file can store anything.
 pub use photocraft_paint::ResponseCurve as PressureCurve;
 
+#[cfg(test)]
+mod channel_load_shortcuts_tests;
 mod cmds;
 mod customize;
 mod files;

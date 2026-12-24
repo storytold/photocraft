@@ -332,19 +332,19 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("channel.target.slot7", "Target Channel 7", [], Some("Cmd+7"), "{}", slot_ok::<7>, |s, _| target_slot(s, 7)),
         spec!("channel.target.slot8", "Target Channel 8", [], Some("Cmd+8"), "{}", slot_ok::<8>, |s, _| target_slot(s, 8)),
         spec!("channel.target.slot9", "Target Channel 9", [], Some("Cmd+9"), "{}", slot_ok::<9>, |s, _| target_slot(s, 9)),
-        // Slots 10 and 11 and the loads have no default key: Use Legacy Channel Shortcuts gives them ⌘8, ⌘9 and the
-        // ⌥⌘ keys (#18436).
+        // Slots 10 and 11 have no default key: Use Legacy Channel Shortcuts gives them ⌘8 and ⌘9, with ⌥ for the
+        // loads (#18436). ⌥⌘ with a digit loads the channel ⌘ with that digit targets (#27554).
         spec!("channel.target.slot10", "Target Channel 10", [], None, "{}", slot_ok::<10>, |s, _| target_slot(s, 10)),
         spec!("channel.target.slot11", "Target Channel 11", [], None, "{}", slot_ok::<11>, |s, _| target_slot(s, 11)),
-        spec!("channel.load.slot3", "Load Channel 3 as Selection", [], None, "{}", slot_ok::<3>, |s, _| load_slot(s, 3)),
-        spec!("channel.load.slot4", "Load Channel 4 as Selection", [], None, "{}", slot_ok::<4>, |s, _| load_slot(s, 4)),
-        spec!("channel.load.slot5", "Load Channel 5 as Selection", [], None, "{}", slot_ok::<5>, |s, _| load_slot(s, 5)),
-        spec!("channel.load.slot6", "Load Channel 6 as Selection", [], None, "{}", slot_ok::<6>, |s, _| load_slot(s, 6)),
-        spec!("channel.load.slot7", "Load Channel 7 as Selection", [], None, "{}", slot_ok::<7>, |s, _| load_slot(s, 7)),
-        spec!("channel.load.slot8", "Load Channel 8 as Selection", [], None, "{}", slot_ok::<8>, |s, _| load_slot(s, 8)),
-        spec!("channel.load.slot9", "Load Channel 9 as Selection", [], None, "{}", slot_ok::<9>, |s, _| load_slot(s, 9)),
-        spec!("channel.load.slot10", "Load Channel 10 as Selection", [], None, "{}", slot_ok::<10>, |s, _| load_slot(s, 10)),
-        spec!("channel.load.slot11", "Load Channel 11 as Selection", [], None, "{}", slot_ok::<11>, |s, _| load_slot(s, 11)),
+        spec!("channel.load.slot3", "Load Channel 3 as Selection", [], Some("Cmd+Alt+3"), "{}", load_ok::<3>, |s, _| load_slot(s, 3)),
+        spec!("channel.load.slot4", "Load Channel 4 as Selection", [], Some("Cmd+Alt+4"), "{}", load_ok::<4>, |s, _| load_slot(s, 4)),
+        spec!("channel.load.slot5", "Load Channel 5 as Selection", [], Some("Cmd+Alt+5"), "{}", load_ok::<5>, |s, _| load_slot(s, 5)),
+        spec!("channel.load.slot6", "Load Channel 6 as Selection", [], Some("Cmd+Alt+6"), "{}", load_ok::<6>, |s, _| load_slot(s, 6)),
+        spec!("channel.load.slot7", "Load Channel 7 as Selection", [], Some("Cmd+Alt+7"), "{}", load_ok::<7>, |s, _| load_slot(s, 7)),
+        spec!("channel.load.slot8", "Load Channel 8 as Selection", [], Some("Cmd+Alt+8"), "{}", load_ok::<8>, |s, _| load_slot(s, 8)),
+        spec!("channel.load.slot9", "Load Channel 9 as Selection", [], Some("Cmd+Alt+9"), "{}", load_ok::<9>, |s, _| load_slot(s, 9)),
+        spec!("channel.load.slot10", "Load Channel 10 as Selection", [], None, "{}", load_ok::<10>, |s, _| load_slot(s, 10)),
+        spec!("channel.load.slot11", "Load Channel 11 as Selection", [], None, "{}", load_ok::<11>, |s, _| load_slot(s, 11)),
     ]
 }
 
@@ -356,21 +356,37 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
+    slot_reached(s, "channel.target.slot", N, SLOT_KEY)
+}
+
+/// [`slot_ok`] for the load commands, whose keys have ⌥ as well (#27554).
+fn load_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
+    slot_reached(s, "channel.load.slot", N, if cfg!(target_os = "macos") { "⌥⌘" } else { "Ctrl+Alt+" })
+}
+
+/// Whether `slot` is a channel of the active document; the refusal names the key of `command` for it, with the modifiers
+/// `keys`.
+fn slot_reached(s: &Session, command: &str, slot: usize, keys: &str) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if targeting::slot_target(&d.doc, N).is_some() {
+    if targeting::slot_target(&d.doc, slot).is_some() {
         return Ok(());
     }
-    // Name the key that reached slot N: the default key, or with Use Legacy Channel Shortcuts on in RGB the legacy key
+    // Name the key that reached the slot: the default key, or with Use Legacy Channel Shortcuts on in RGB the legacy key
     // (#14325). In an 8-bit CMYK, Lab or Grayscale document with the box on, the shell gives the slot its legacy key or,
-    // with a layer mask selected, the default one (#18436); the engine can't tell which, so it names none there.
-    let legacy = s.prefs().use_legacy_channel_shortcuts;
+    // with a layer mask selected, the default one (#18436); the engine can't tell which, so it names none there. Nor for a
+    // command whose keys the user changed.
+    let prefs = s.prefs();
+    let id = format!("{command}{slot}");
+    let changed = prefs.shortcuts.contains_key(&id) || prefs.alternate_shortcuts.contains_key(&id);
+    let legacy = prefs.use_legacy_channel_shortcuts;
     let key = match crate::prefs::legacy_channel_layout(d.doc.mode) {
-        Some(layout) if legacy && d.doc.mode == ColorMode::Rgb => crate::prefs::legacy_channel_key(layout, N),
+        _ if changed => None,
+        Some(layout) if legacy && d.doc.mode == ColorMode::Rgb => crate::prefs::legacy_channel_key(layout, slot),
         Some(_) if legacy && d.doc.depth == photocraft_color::SampleType::U8 => None,
-        _ => (N <= 9).then(|| N.to_string()),
+        _ => (slot <= 9).then(|| slot.to_string()),
     };
     Err(match key {
-        Some(key) => format!("no channel for {SLOT_KEY}{key}"),
+        Some(key) => format!("no channel for {keys}{key}"),
         None => "no channel for that key".to_string(),
     })
 }
@@ -380,7 +396,8 @@ fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
 fn load_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let channel = match targeting::slot_target(doc, slot) {
-        Some(ChannelTarget::Composite) => json!("composite"),
+        // From slot 3 on only the Quick Mask row of a Multichannel document has the composite target.
+        Some(ChannelTarget::Composite) => json!("quickMask"),
         Some(ChannelTarget::Color(k)) => json!({ "color": k }),
         Some(ChannelTarget::Alpha(i)) => json!(i),
         _ => return Err(EngineError::Other(format!("no channel {slot}"))),
