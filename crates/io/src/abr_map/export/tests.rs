@@ -326,3 +326,76 @@ fn an_unnamed_tip_stays_unnamed() {
     let back = read_abr(&export(&[preset("Mine", b)]).bytes, "g").unwrap();
     assert_eq!((back.presets[0].name.as_str(), back.presets[0].brush.tip_name.as_deref()), ("Mine", None));
 }
+
+/// The flow of each dab of a stroke at `pressure`, once `preset` is picked over a tool at 100 % flow.
+fn dab_flows(preset: &BrushPreset, pressure: f32) -> Vec<f32> {
+    let points = [0.0, 400.0].map(|x| photocraft_paint::StrokePoint::new(x, 0.0, pressure));
+    let mut g = photocraft_paint::dynamics::DabGenerator::new(&preset.picked_over(&BrushSettings::default()), 1.0);
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    g.push(&points, &mut dabs, &mut dual);
+    g.finish(&mut dabs, &mut dual);
+    assert!(dabs.len() > 5, "{}: {} dabs", preset.name, dabs.len());
+    dabs.iter().map(|d| d.alpha).collect()
+}
+
+/// Exports and imports `p`, and checks that every dab keeps its flow, from the first one on.
+fn assert_flow_survives(p: &BrushPreset) -> AbrExport {
+    let out = export(std::slice::from_ref(p));
+    let back = read_abr(&out.bytes, "g").unwrap();
+    for pressure in [1.0, 0.5, 0.0] {
+        let (before, after) = (dab_flows(p, pressure), dab_flows(&back.presets[0], pressure));
+        let first = (before[0], after[0]);
+        assert!((first.0 - first.1).abs() < 1e-3, "{}: first dab {first:?} at pressure {pressure}", p.name);
+        assert!(before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-3), "{}: a later dab at pressure {pressure}", p.name);
+    }
+    out
+}
+
+fn with_flow(name: &str, flow: Dynamic) -> BrushPreset {
+    preset(name, BrushSettings { transfer: Transfer { enabled: true, flow, ..Default::default() }, ..Default::default() })
+}
+
+/// The faint built-ins get their strength from a response curve, which the file can't hold.
+#[test]
+fn faint_built_ins_keep_their_flow_through_a_file() {
+    let presets = photocraft_paint::presets::builtin_shared();
+    for name in ["Airbrush Soft", "Airbrush Pressure Flow", "Ink Wash Sponge"] {
+        let p = photocraft_paint::presets::find(&presets, name).unwrap();
+        assert!(dab_flows(p, 1.0)[0] < 1.0, "{name} is faint");
+        let out = assert_flow_survives(p);
+        assert!(out.warnings.iter().any(|w| w.contains("curves") && w.contains(name)), "{:?}", out.warnings);
+    }
+}
+
+/// A Minimum under a straight pressure curve is kept, and a strength under half a percent still paints.
+#[test]
+fn a_faint_flow_keeps_its_minimum_and_never_rounds_to_nothing() {
+    let pressure = |end| Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, end]]), ..dynamic(Control::PenPressure, 0.0, 0.2) };
+    assert_flow_survives(&with_flow("Minimum", pressure(0.5)));
+    let flat = Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.0]]), ..dynamic(Control::Fade, 0.0, 0.002) };
+    let back = read_abr(&export(&[with_flow("Faintest", flat)]).bytes, "g").unwrap();
+    assert!(dab_flows(&back.presets[0], 1.0)[0] > 0.0);
+}
+
+/// Any other curve changes neither the Flow nor what the preset captures.
+#[test]
+fn other_flow_curves_leave_the_flow_alone() {
+    let bent = ResponseCurve::new(&[[0.0, 0.0], [0.5, 0.1], [1.0, 0.5]]);
+    let faint = ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.5]]);
+    for (control, curve) in [(Control::PenPressure, bent), (Control::PenTilt, faint)] {
+        let mut p = with_flow("Other", Dynamic { curve, ..dynamic(control, 0.0, 0.0) });
+        p.captures.tool_settings = false;
+        let back = read_abr(&export(std::slice::from_ref(&p)).bytes, "g").unwrap();
+        let b = &back.presets[0];
+        assert_eq!((b.brush.flow, b.brush.transfer.flow.control, &b.captures), (p.brush.flow, control, &p.captures));
+    }
+}
+
+/// The file's one Flow is also the Mixer Brush's, whose dabs ignore the dynamic: that loss is reported.
+#[test]
+fn a_mixer_flow_lost_to_a_faint_flow_is_reported() {
+    let mut p = with_flow("Mixed", Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.5]]), ..Dynamic::controlled(Control::PenPressure) });
+    p.brush.mixer.wet = 0.9;
+    let w = export(&[p]).warnings;
+    assert!(w.iter().any(|w| w.contains("Mixer")), "{w:?}");
+}

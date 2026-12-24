@@ -175,9 +175,10 @@ impl AbrWriter {
         d = d.with("protectTexture", Value::Boolean(b.protect_texture));
 
         let t = &b.transfer;
+        let (flow, flow_dynamic) = file_flow(b);
         d = d.with("usePaintDynamics", Value::Boolean(t.enabled));
         if t.enabled {
-            d = d.with("prVr", dynamic(&t.flow)).with("opVr", dynamic(&t.opacity)).with("wtVr", dynamic(&t.wetness)).with("mxVr", dynamic(&t.mix));
+            d = d.with("prVr", dynamic(&flow_dynamic)).with("opVr", dynamic(&t.opacity)).with("wtVr", dynamic(&t.wetness)).with("mxVr", dynamic(&t.mix));
         }
 
         let c = &b.color_dynamics;
@@ -214,7 +215,10 @@ impl AbrWriter {
         }
 
         if p.captures.tool_settings {
-            d = d.with("toolOptions", object(tool_options(b)));
+            d = d.with("toolOptions", object(tool_options(b, flow)));
+        } else if flow != b.flow {
+            // The file has no other place for a Flow; the settings the preset didn't capture stay out.
+            d = d.with("toolOptions", object(flow_option(flow)));
         }
         Ok(d)
     }
@@ -310,14 +314,49 @@ impl AbrWriter {
     }
 }
 
-/// The options-bar settings a preset captured. Mixer Brush options are written only when they were
-/// changed, as the import takes their presence to mean a Mixer Brush preset.
-fn tool_options(b: &BrushSettings) -> Descriptor {
-    let s = &b.smoothing;
+/// The brush Flow and the Transfer flow dynamic the file gets. The file holds no response curve, so
+/// a curve that only makes the brush fainter goes into the Flow instead: one that gives every dab
+/// the same amount, and a straight pen pressure curve from zero that ends below 100 %.
+fn file_flow(b: &BrushSettings) -> (f32, Dynamic) {
+    let d = b.transfer.flow;
+    let points = d.curve.points();
+    let (Some(&[x0, y0]), Some(&[x1, y1])) = (points.first(), points.last()) else { return (b.flow, d) };
+    // Off and the direction controls ignore the curve.
+    let curved = matches!(d.control, Control::Fade | Control::PenPressure | Control::PenTilt | Control::StylusWheel | Control::Rotation);
+    if !b.transfer.enabled || !curved {
+        return (b.flow, d);
+    }
+    let minimum = d.minimum.clamp(0.0, 1.0);
+    // The most the dynamic gives, at the curve's end.
+    let top = minimum + (1.0 - minimum) * y1;
+    // The Flow is a whole percentage: a faint brush must not round to one that paints nothing.
+    let scaled = |amount: f32| if b.flow * amount > 0.0 { (b.flow * amount).max(0.01) } else { 0.0 };
+    // Outputs never fall, so equal ends are a flat curve. Jitter can't go below the Minimum, which is
+    // all a curve at zero leaves.
+    if y0 == y1 && (y1 == 0.0 || d.jitter <= 0.0) {
+        return (scaled(top), Dynamic::default());
+    }
+    let straight = [x0, y0, x1] == [0.0, 0.0, 1.0] && points.iter().all(|[x, y]| (y - x * y1).abs() < 1e-4);
+    if d.control == Control::PenPressure && straight && y1 < 1.0 {
+        // The Minimum is a share of the Flow, so it grows as the Flow shrinks.
+        return (scaled(top), Dynamic { minimum: minimum / top, curve: ResponseCurve::LINEAR, ..d });
+    }
+    (b.flow, d)
+}
+
+/// Tool options that hold only a Flow.
+fn flow_option(flow: f32) -> Descriptor {
     let mut d = Descriptor::new("PbTl").with("brushPreset", Value::Boolean(true));
     // A four-letter name stored as a string: the code form is another key.
-    d.items.push((Id::Str(b"flow".to_vec()), integer(b.flow * 100.0)));
-    d = d
+    d.items.push((Id::Str(b"flow".to_vec()), integer(flow * 100.0)));
+    d
+}
+
+/// The options-bar settings a preset captured, with the Flow of [`file_flow`]. Mixer Brush options are
+/// written only when they were changed, as the import takes their presence to mean a Mixer Brush preset.
+fn tool_options(b: &BrushSettings, flow: f32) -> Descriptor {
+    let s = &b.smoothing;
+    let mut d = flow_option(flow)
         .with("Md  ", blend_value(b.mode))
         .with("Opct", integer(b.opacity * 100.0))
         .with("smoothing", Value::Boolean(s.enabled))
@@ -355,7 +394,7 @@ fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
         || curved(transfer.enabled, &[&transfer.opacity, &transfer.flow, &transfer.wetness, &transfer.mix]);
     // The file has one Flow, the brush's; the import gives it to both.
     let mixer = MixerSettings { wet: b.mixer.wet, load: b.mixer.load, mix: b.mixer.mix, sample_all_layers: b.mixer.sample_all_layers, ..Default::default() };
-    let mixer = b.mixer != MixerSettings::default() && b.mixer != MixerSettings { flow: b.flow, ..mixer };
+    let mixer = b.mixer != MixerSettings::default() && b.mixer != MixerSettings { flow: file_flow(b).0, ..mixer };
     [
         (color, "The brush's color"),
         (b.behind, "The Behind paint mode"),
