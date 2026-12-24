@@ -317,8 +317,12 @@ struct AddImageFlyout {
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyouts'
 /// corner mark, while they have one ([`corner_marks`]), and that tooltip. A left or a right click opens its flyout to the button's right, holding the
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
-/// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
-/// row is. The ticket marks a shortcut not measured, so the button has none.
+/// Escape or a click outside closes the flyout and changes nothing. While the preference
+/// [`opens_on_hover`] is on (the default), the pointer alone opens the flyout and it closes once the pointer has
+/// left; a left click on a flyout the pointer opened closes it and does not open it again, while a right click
+/// opens it to stay. The open flyout takes the tooltip's place, so the tooltip is only there while the flyout is
+/// closed or the preference is off. The entry is disabled while the File menu's row is. The ticket marks a
+/// shortcut not measured, so the button has none.
 ///
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
@@ -327,12 +331,11 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
     let tip = tl!("Add or generate images");
     let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
     let mark = if corner_marks(opens_on_hover(app)) == FlyoutMarks::None { PopupMark::None } else { PopupMark::ToolGroup };
-    let mut button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(mark);
-    // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place.
-    if !(flyout.open && opens_on_hover(app)) {
-        button = button.tooltip(tip.to_owned());
-    }
-    let button = button.show(ui).response;
+    let button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(mark);
+    // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place. The empty
+    // tooltip says so: a button without any shows its label.
+    let covered = flyout.open && opens_on_hover(app);
+    let button = button.tooltip(if covered { String::new() } else { tip.to_owned() }).show(ui).response;
     if measuring {
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
