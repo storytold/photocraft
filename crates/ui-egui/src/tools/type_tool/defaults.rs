@@ -210,6 +210,15 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
         super::options_bar::remember_size_choice(app, size as f32);
     }
     let o = &mut app.ui.tool_options;
+    // A newly chosen family or style brings its own width and slant, as it does on a layer. Before
+    // the font scan ends there are no axes to read, and the font controls are not shown.
+    let family = o.type_font.clone();
+    if (props.contains_key("font") || props.contains_key("fontStyle"))
+        && photocraft_text::try_shared().is_some()
+        && let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut)
+    {
+        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
+    }
     for (key, value) in props {
         match key.as_str() {
             "font" => {

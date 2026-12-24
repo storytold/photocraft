@@ -61,8 +61,13 @@ fn variable_face(family: &str) -> Vec<u8> {
 /// [`variable_face`] with its own second axis (min, default, max), "Light Condensed" being at
 /// `light` on it: text narrows below the default.
 fn variable_face_over(family: &str, second: &[u8; 4], range: [f32; 3], light: f32) -> Vec<u8> {
+    variable_face_named(family, "Variable", second, range, light)
+}
+
+/// [`variable_face_over`] with the PostScript name `<family>-<suffix>`.
+fn variable_face_named(family: &str, suffix: &str, second: &[u8; 4], range: [f32; 3], light: f32) -> Vec<u8> {
     let instances = [(CONDENSED, 300.0, light), ("Bold", 700.0, range[1]), (DISPLAY, 900.0, range[1])];
-    let source = probe_face(&INTER_REGULAR, family, &format!("{}-Variable", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
+    let source = probe_face(&INTER_REGULAR, family, &format!("{}-{suffix}", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
     let mut tables = tables(&source);
     let fixed = |v: f32| ((v * 65536.0) as i32).to_be_bytes();
     // `probe_face` names the axis 256 and the instances from 257 on.
@@ -227,6 +232,26 @@ fn a_weight_change_keeps_the_condensed_width() {
     let instance = json!({"font": format!("{}-LightCondensed", family.replace(' ', ""))});
     let back = width(instance, &[json!({"font": family, "fontStyle": "Regular", "weight": 700})]);
     assert!(same(back, bold), "{back} vs {bold}");
+    // A face chosen by its PostScript name brings its own width too.
+    let regular = format!("{}-400", family.replace(' ', ""));
+    let after_name = [json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"postscriptName": regular}), json!({"weight": 800})];
+    let back = width(json!({"font": family}), &after_name);
+    assert!(same(back, extra), "{back} vs {extra}");
+    // So does another family.
+    let other = "Mixed Weight Width Other";
+    install(vec![variable_face(other)]);
+    let expected = width(json!({"font": other, "weight": 700}), &[]);
+    let moved = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"font": other})]);
+    assert!(same(moved, expected), "{moved} vs {expected}");
+    // The settings kept for new type follow the same rule.
+    let kept = |props: Value| {
+        let mut axes = json!({"wdth": 75, "wght": 500}).as_object().unwrap().clone();
+        crate::type_cmds::drop_replaced_shape_axes(family, &props, &mut axes);
+        axes.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(kept(json!({"fontStyle": "Regular"})), ["wght"]);
+    assert_eq!(kept(json!({"font": other})), ["wght"]);
+    assert_eq!(kept(json!({"font": family})), ["wdth", "wght"]);
 }
 
 /// A variable face alone: its own style is not drawn at the width an earlier style left.
@@ -262,6 +287,24 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
         } else {
             assert!(same(heavy, regular), "{family}: no face has both, the condensed one stays: {heavy} vs {regular}");
         }
+    }
+}
+
+/// An instance keeps its width and slant past its face's weights: a variable face that lacks them
+/// does not replace it.
+#[test]
+fn a_weight_override_keeps_the_instances_width_and_slant() {
+    for (family, second, range, light) in
+        [("Mixed Weight Reach Width", b"wdth", [75.0, 100.0, 100.0], 75.0), ("Mixed Weight Reach Slant", b"slnt", [-10.0, 0.0, 0.0], -5.0)]
+    {
+        // The first face stops at weight 500; the other reaches 900 with neither axis.
+        let mut narrow = tables(&variable_face_over(family, second, range, light));
+        narrow.iter_mut().find(|(tag, _)| tag == b"fvar").unwrap().1[28..32].copy_from_slice(&(500_i32 << 16).to_be_bytes());
+        install(vec![font_of(narrow), variable_face_named(family, "Other", b"GRAD", [0.0; 3], 0.0)]);
+        let named = json!({"font": format!("{}-LightCondensed", family.replace(' ', ""))});
+        let clamped = width(named.clone(), &[json!({"variations": {"wght": 500}})]);
+        let heavy = width(named, &[json!({"variations": {"wght": 900}})]);
+        assert!(same(heavy, clamped), "{family}: {heavy} vs {clamped}");
     }
 }
 

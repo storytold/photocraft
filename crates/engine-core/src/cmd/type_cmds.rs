@@ -279,10 +279,14 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
     let font_style = p.get("fontStyle").and_then(Value::as_str);
     let same_family = family.is_some_and(|v| v == s.font_family);
+    let named_before = s.postscript_name.clone();
     if let Some(v) = family {
         if same_family && font_style.is_none() && p.get("weight").is_some() {
             carry_named_shape(s);
         }
+        // An empty name stands for the default family.
+        let previous = if s.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &s.font_family };
+        let other_family = !v.eq_ignore_ascii_case(previous);
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -298,6 +302,9 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
             }
+        } else if other_family {
+            // Another family's face has its own width and slant: the last one's do not follow.
+            drop_shape_axes(s, &mut text.fonts);
         }
         hit(true);
     }
@@ -360,6 +367,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(v) = p.get("postscriptName").and_then(Value::as_str) {
+        // Another face chosen by its name, as above; a `fontStyle` in the same call did this.
+        if font_style.is_none() && named_before.as_deref() != Some(v) {
+            drop_shape_axes(s, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts);
+        }
         s.postscript_name = Some(v.to_string());
         hit(true);
     }
@@ -394,6 +405,28 @@ fn carry_named_shape(s: &mut CharStyle) {
             s.variations.push(FontVariation { axis, value });
         }
     }
+}
+
+/// Removes from `axes`, the `variations` object kept for new type, the `wdth` and `slnt` values
+/// that the `font` or `fontStyle` of `props` replaces, as they are replaced on a layer whose family
+/// is `family` (#27104).
+pub fn drop_replaced_shape_axes(family: &str, props: &Value, axes: &mut serde_json::Map<String, Value>) {
+    let shape = |axis: &str| matches!(axis, "wdth" | "slnt");
+    let kept = |(axis, value): (&String, &Value)| {
+        let value = value.as_f64().filter(|_| shape(axis))?;
+        Some(FontVariation { axis: axis.clone(), value: value as f32 })
+    };
+    let variations: Vec<_> = axes.iter().filter_map(kept).collect();
+    if variations.is_empty() {
+        return;
+    }
+    let chosen: serde_json::Map<_, _> = ["font", "fontStyle"].iter().filter_map(|key| props.get(key).map(|v| ((*key).to_string(), v.clone()))).collect();
+    let mut style = CharStyle { font_family: family.to_string(), variations, ..Default::default() };
+    apply_font_props(&mut style, &Value::Object(chosen));
+    axes.retain(|axis, value| {
+        let replaced = |v: f64| !style.variations.iter().any(|f| f.axis == *axis && f.value == v as f32);
+        !(shape(axis) && value.as_f64().is_some_and(replaced))
+    });
 }
 
 /// Drops the `wdth` and `slnt` axis values for a face chosen by name, which has its own width and

@@ -240,7 +240,7 @@ pub struct FontDb {
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
     traits_cache: HashMap<String, Option<crate::FamilyTraits>>,
-    face_aliases: HashMap<(String, usize), String>,
+    face_aliases: HashMap<(String, usize, bool), String>,
     /// This is the shared engine's database: registrations also move [`shared_generation`].
     shared: bool,
     /// The installed font files registered, by canonical path.
@@ -773,7 +773,16 @@ impl FontDb {
         let Ok(bytes) = <[u8; 4]>::try_from(tag.as_bytes()) else {
             return false;
         };
-        tag.is_ascii() && self.selected_face_has_feature(&style.font_family, style.weight, style.italic, Tag::new(&bytes))
+        if !tag.is_ascii() {
+            return false;
+        }
+        let tag = Tag::new(&bytes);
+        // The face layout draws the run with, which CSS weight and slant alone may not name (#27104).
+        match self.drawn_face(style) {
+            Some((blob, index)) => skrifa::FontRef::from_index(blob.as_ref(), index).is_ok_and(|font| Self::has_gsub_feature(&font, tag)),
+            // A family that is not installed: the default family stands in.
+            None => self.selected_face_has_feature(&style.font_family, style.weight, style.italic, tag),
+        }
     }
 
     fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
@@ -933,8 +942,11 @@ impl FontDb {
         {
             style.variations.push(photocraft_doc::text::FontVariation { axis: "slnt".into(), value: min.max(-14.0) });
         }
+        // Shaping reads serif or sans from the family name, which an alias hides. A style that
+        // named no face kept that name before the variable face took over (#27104).
+        let serif = index.is_none() && crate::craft_fonts::is_serif_family(&family);
         if let Some(variable) = variable
-            && let Some(alias) = self.face_alias(&family, variable)
+            && let Some(alias) = self.face_alias(&family, variable, serif)
         {
             if let Some(index) = index
                 && !style.variations.iter().any(|v| v.axis == "wdth")
@@ -948,22 +960,24 @@ impl FontDb {
             return;
         }
         let (Some(index), Some(face)) = (index, face) else { return };
-        let Some(alias) = self.face_alias(&family, index) else { return };
+        let Some(alias) = self.face_alias(&family, index, false) else { return };
         style.font_family = alias;
         style.weight = face.weight.round() as u16;
         style.italic = italic;
     }
 
-    /// The private family name under which face `index` of `family` is registered alone.
-    fn face_alias(&mut self, family: &str, index: usize) -> Option<String> {
-        let key = (family.to_string(), index);
+    /// The private family name under which face `index` of `family` is registered alone. With
+    /// `serif`, a name that [`crate::craft_fonts::is_serif_family`] reads as serif.
+    fn face_alias(&mut self, family: &str, index: usize, serif: bool) -> Option<String> {
+        let key = (family.to_string(), index, serif);
         if let Some(alias) = self.face_aliases.get(&key) {
             return Some(alias.clone());
         }
         let info = self.fcx.collection.family_by_name(family)?;
         let font = info.fonts().get(index)?;
         let blob = isolated_face(font.load(Some(&mut self.fcx.source_cache))?, font.index())?;
-        let alias = format!(".PhotoCraft-face-{}-{index}", info.id().to_u64());
+        let class = if serif { "-serif" } else { "" };
+        let alias = format!(".PhotoCraft-face-{}-{index}{class}", info.id().to_u64());
         self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
         self.face_aliases.insert(key, alias.clone());
         Some(alias)
@@ -981,8 +995,9 @@ impl FontDb {
     /// loses to the static face nearest the asked one (#27104). The asked weight is the style's
     /// `wght` axis value, else (for no named face) its weight. A
     /// chosen face at that weight also gives way when the style, naming no face, sets a `wdth` value
-    /// that only the variable face reaches. `None` keeps the chosen face: it draws both, or no
-    /// variable face of `italic`'s slant and the chosen width does better.
+    /// that only the variable face reaches. The replacement draws the `wdth` and `slnt` values the
+    /// chosen face draws, a named instance's included. `None` keeps the chosen face: it draws both,
+    /// or no variable face of `italic`'s slant and that width and slant does better.
     fn weight_axis_face(&mut self, family: &str, style: &photocraft_doc::text::CharStyle, italic: bool, named: Option<usize>) -> Option<usize> {
         let axis_value = |tag: &str| style.variations.iter().find(|v| v.axis == tag).map(|v| v.value);
         let weight = match (axis_value("wght"), named) {
@@ -995,8 +1010,11 @@ impl FontDb {
         let fonts = info.fonts();
         let chosen = fonts.get(chosen)?;
         let reaches = |f: &FontInfo, tag: &str, value: f32| f.axes().iter().any(|a| a.tag == tag && (a.min..=a.max).contains(&value));
-        // A face the style names has its own width; a width left on the style does not replace it.
-        let width = if named.is_none() { axis_value("wdth") } else { None };
+        // A static face the style names has its own width; a width left on the style does not
+        // replace it. A variable face with a width axis is drawn at the style's value.
+        let width = axis_value("wdth").filter(|_| named.is_none() || chosen.axes().iter().any(|a| a.tag == "wdth"));
+        // The slant the chosen face draws through its axis.
+        let slant = axis_value("slnt").filter(|v| *v != 0.0 && reaches(chosen, "slnt", *v));
         let at_width = |f: &FontInfo| width.is_none_or(|w| reaches(f, "wdth", w) || (f.width().percentage() - w).abs() < 0.5);
         let at_weight = reaches(chosen, "wght", weight) || (chosen.weight().value() - weight).abs() < 0.01;
         if at_weight && at_width(chosen) {
@@ -1009,7 +1027,10 @@ impl FontDb {
             .enumerate()
             .filter(|(_, f)| reaches(f, "wght", weight))
             .filter(|(_, f)| slant_fits(f) || !slant_fits(chosen))
+            .filter(|(_, f)| slant.is_none_or(|s| reaches(f, "slnt", s) || (italic && slanted(f))))
             .filter(|(_, f)| (width.is_some() && at_width(f)) || f.width() == chosen.width() || reaches(f, "wdth", chosen.width().percentage()))
+            // A width the chosen face draws is not given up for the weight.
+            .filter(|(_, f)| at_width(f) || !at_width(chosen))
             .min_by_key(|(_, f)| (!at_width(f), slanted(f) != italic))?;
         // A chosen face at the asked weight is only left for one that adds the asked width.
         (!at_weight || at_width(face)).then_some(index)
