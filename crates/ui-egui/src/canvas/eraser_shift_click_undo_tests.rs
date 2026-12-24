@@ -86,6 +86,16 @@ fn a_step_through_history_ends_the_block_erasers_line() {
         }),
         "undone and replaced by other steps"
     );
+    for redo in [false, true] {
+        let later_step = |app: &mut PhotocraftApp| {
+            app.run("select.all", json!({})).unwrap();
+            undo(app);
+            if redo {
+                app.run("edit.redo", json!({})).unwrap();
+            }
+        };
+        assert!(!joins("block", later_step), "a later step undone, redone: {redo}");
+    }
 }
 
 #[test]
@@ -133,6 +143,15 @@ fn without_a_step_back_the_line_is_drawn() {
         }
     };
     assert!(joins("block", hide_and_show), "another layer hidden and shown");
+    let select_all = |app: &mut PhotocraftApp| {
+        app.run("select.all", json!({})).unwrap();
+    };
+    assert!(joins("block", select_all), "a later step");
+    let taken_back = |app: &mut PhotocraftApp| {
+        app.run("select.all", json!({})).unwrap();
+        assert!(app.session.rollback(), "the step is taken back");
+    };
+    assert!(joins("block", taken_back), "a later step that failed and was taken back");
 }
 
 #[test]

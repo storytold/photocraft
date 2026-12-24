@@ -851,16 +851,15 @@ impl StrokeHistory {
     fn moved(self, app: &PhotocraftApp) -> bool {
         let Some(st) = app.session.active() else { return true };
         let history = &st.history;
-        // Latched when the state was left: after Undo, a new step in non-linear History puts the state among the past
-        // rows again, and Redo makes it current again, but the stroke's mark is not in the document the later steps
-        // were made from.
+        // Latched by any step back, also one that undid only a later step: Redo, or a new step in non-linear History,
+        // can put the state among the past rows again.
         if history.left_since_watch(self.state) {
             return true;
         }
         if history.generation() == self.generation {
             return false;
         }
-        if history.current_id() <= self.state {
+        if history.current_id() < self.state {
             return true;
         }
         match history.row_of(self.state) {
