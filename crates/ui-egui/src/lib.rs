@@ -2059,6 +2059,9 @@ mod view_compare_split_mode_tests;
 mod view_compare_views_tests;
 
 #[cfg(test)]
+mod view_compare_color_mode_tests;
+
+#[cfg(test)]
 mod character_style_options_dialog_tests;
 
 #[cfg(test)]
