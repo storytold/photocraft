@@ -684,8 +684,11 @@ fn coloured_params(class: &str, item: &Descriptor, f: &Descriptor) -> Option<(&'
     Some((k.command, p))
 }
 
+/// The seed a render filter draws with (engine `filters_ext::seed`) as its 32-bit pattern: a whole
+/// number's low 32 bits, so a negative seed is kept, a fraction rounded, anything else 0.
 pub(super) fn seed_param(p: &J) -> Value {
-    Value::Integer(p.get("seed").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0) as i32)
+    let seed = p.get("seed").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)));
+    Value::Integer(seed.unwrap_or(0) as i32)
 }
 
 /// `filter.filterGallery` params for a `GEfc` filter item; `None` when an effect or setting is

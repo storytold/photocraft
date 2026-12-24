@@ -41,6 +41,9 @@ use crate::blocks::{enum_of, get_desc, num};
 #[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
+#[cfg(test)]
+#[path = "smart_map/negative_seed_tests.rs"]
+mod negative_seed_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;
