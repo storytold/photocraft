@@ -68,6 +68,9 @@ struct Workload {
 struct Bench {
     session: Session,
     size: (u32, u32),
+    /// The test document and its photo layer, as every editing run starts from them.
+    doc: Document,
+    photo: u64,
     /// The picture as a JPEG file.
     jpeg: Vec<u8>,
     /// Counts the runs, so that no two set a value to what it already is.
@@ -79,9 +82,15 @@ impl Bench {
         self.session.execute(id, params).map(|_| ())
     }
 
-    /// Takes the last run's edit back, so each run starts from the same picture.
-    fn undo(&mut self) -> Result<()> {
-        if self.turn > 1 { self.command("edit.undo", json!({})) } else { Ok(()) }
+    /// Opens the test document anew, so each run starts from the same picture. Not by Undo: the
+    /// user's history limit may keep no step to go back to.
+    fn fresh(&mut self) -> Result<()> {
+        if let Some(index) = self.session.active_index() {
+            // Freed here, not on the release thread, which would run beside the timed work.
+            drop(self.session.close(index));
+        }
+        self.session.add_document(self.doc.clone(), None);
+        self.command("layer.select", json!({"layer": self.photo}))
     }
 
     fn document(&self) -> Result<&Document> {
@@ -173,7 +182,7 @@ const WORKLOADS: &[Workload] = &[
     Workload {
         id: "paint.softStroke",
         name: "Paint a stroke, soft 300 px brush",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| {
             let (w, h) = (f64::from(b.size.0), f64::from(b.size.1));
             let points: Vec<_> = (0..40).map(|i| f64::from(i) / 39.0).map(|t| json!([w * (0.1 + 0.8 * t), h * (0.5 + 0.3 * (t * 9.0).sin())])).collect();
@@ -189,37 +198,37 @@ const WORKLOADS: &[Workload] = &[
             b.command("layer.setProps", json!({"opacity": opacity}))
         },
     },
-    Workload { id: "layer.duplicate", name: "Duplicate a layer", prepare: Bench::undo, run: |b| b.command("layer.duplicate", json!({})) },
+    Workload { id: "layer.duplicate", name: "Duplicate a layer", prepare: Bench::fresh, run: |b| b.command("layer.duplicate", json!({})) },
     Workload {
         id: "filter.gaussianBlur",
         name: "Gaussian Blur, 20 px",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| b.command("filter.blur.gaussianBlur", json!({"radius": 20})),
     },
     Workload {
         id: "filter.unsharpMask",
         name: "Unsharp Mask",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| b.command("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
     },
-    Workload { id: "filter.reduceNoise", name: "Reduce Noise", prepare: Bench::undo, run: |b| b.command("filter.noise.reduceNoise", json!({"strength": 6})) },
+    Workload { id: "filter.reduceNoise", name: "Reduce Noise", prepare: Bench::fresh, run: |b| b.command("filter.noise.reduceNoise", json!({"strength": 6})) },
     Workload {
         id: "adjust.curves",
         name: "Curves",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| b.command("image.adjustments.curves", json!({"points": [[0, 0], [128, 150], [255, 255]]})),
     },
     Workload {
         id: "filter.rawDevelop",
         name: "RAW Develop filter, several settings",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| b.command("filter.cameraRaw", json!({"exposure": 0.5, "shadows": 40, "clarity": 20, "sharpenAmount": 40})),
     },
-    Workload { id: "transform.rotate", name: "Turn a layer by 7 degrees", prepare: Bench::undo, run: |b| b.command("edit.transform", json!({"rotate": 7})) },
+    Workload { id: "transform.rotate", name: "Turn a layer by 7 degrees", prepare: Bench::fresh, run: |b| b.command("edit.transform", json!({"rotate": 7})) },
     Workload {
         id: "image.resize",
         name: "Image Size to a half",
-        prepare: Bench::undo,
+        prepare: Bench::fresh,
         run: |b| {
             let (w, h) = b.size;
             b.command("image.imageSize", json!({"width": w / 2, "height": h / 2}))
@@ -300,9 +309,8 @@ pub fn run(prefs: &Preferences, options: &Options, watch: &dyn Watch) -> Result<
         watch.step(done, total, workload.name);
         let mut samples = Vec::new();
         // Each workload has its own session: one that fails halfway, or its history, can't slow the next.
-        let mut bench = Bench { session: session(prefs), size: options.size, jpeg: jpeg.clone(), turn: 0 };
-        bench.session.add_document(doc.clone(), None);
-        let outcome = bench.command("layer.select", json!({"layer": photo})).and_then(|()| {
+        let mut bench = Bench { session: session(prefs), size: options.size, doc: doc.clone(), photo, jpeg: jpeg.clone(), turn: 0 };
+        let outcome = bench.fresh().and_then(|()| {
             let mut spent = Duration::ZERO;
             while samples.len() < options.runs.max(1) && spent < options.each && !watch.cancelled() {
                 bench.turn += 1;
@@ -343,6 +351,21 @@ mod tests {
         for row in rows {
             assert!(row.get("error").is_none() && row.get("skipped").is_none(), "{row}");
             assert!(row["time"]["samples"].as_u64() >= Some(1), "{row}");
+        }
+    }
+
+    #[test]
+    fn an_editing_run_starts_from_the_same_picture_without_any_history() {
+        let mut user = Preferences::default();
+        user.performance.history_states = 1;
+        let jpeg = picture(64, 48).unwrap();
+        let (doc, photo) = document(&jpeg, &user, 48).unwrap();
+        let mut bench = Bench { session: session(&user), size: (64, 48), doc, photo, jpeg, turn: 0 };
+        for _ in 0..3 {
+            bench.fresh().unwrap();
+            assert_eq!(bench.document().unwrap().layers.len(), bench.doc.layers.len());
+            bench.command("layer.duplicate", json!({})).unwrap();
+            assert!(bench.document().unwrap().layers.len() > bench.doc.layers.len());
         }
     }
 

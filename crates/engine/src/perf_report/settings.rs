@@ -72,13 +72,19 @@ pub fn environment_overrides() -> Vec<String> {
     names
 }
 
+/// A plug-in's version, unless its author wrote something else in that field.
+fn version(text: &str) -> &str {
+    let plain = text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    if plain { text } else { "(other text)" }
+}
+
 /// The installed plug-ins: what each is and its size, not who made it or where it lies.
 pub fn plugins() -> Value {
     photocraft_plugins::registry::list()
         .iter()
         .map(|p| {
             let m = p.manifest();
-            json!({ "id": m.id, "version": m.version, "kind": m.kind, "sizeKb": p.size() >> 10 })
+            json!({ "id": m.id, "version": version(&m.version), "kind": m.kind, "sizeKb": p.size() >> 10 })
         })
         .collect()
 }
@@ -148,6 +154,14 @@ mod tests {
         assert_eq!(out["performance.gpuBackend"], "vulkan");
         assert_eq!(out.as_object().unwrap().len(), 7, "every change is mentioned: {out}");
         assert!(!out.to_string().contains("SECRET"), "{out}");
+    }
+
+    #[test]
+    fn a_plug_ins_version_is_a_version() {
+        assert_eq!(version("1.2.0-beta.3+7"), "1.2.0-beta.3+7");
+        for text in ["builds/SECRET/2", "SECRET", "2 by SECRET", ""] {
+            assert!(!version(text).contains("SECRET") && version(text) != text, "{text}");
+        }
     }
 
     #[test]

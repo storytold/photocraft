@@ -363,13 +363,13 @@ impl eframe::App for PhotocraftApp {
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            crate::perf_report::hold_input(self, raw_input);
-            crate::text::installed_fonts::on_input(raw_input);
-        }
+        crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(ctx, raw_input);
         }
+        // After the tablet reader, which adds the pen's moves and presses.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::hold_input(self, raw_input);
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).
         if let Some(window_frame) = self.services.window_frame.as_mut() {

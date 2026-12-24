@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::frame_stages::FrameStages;
 use crate::gpu_canvas::now_ms;
-use crate::state::Tool;
+use crate::state::{Tool, ToolOptions};
 
 pub const COMMAND: &str = "help.performanceReport";
 
@@ -130,6 +130,10 @@ struct Borrowed {
     tool_presets: Vec<(String, String, usize)>,
     /// What `last_brush` compares to see an unsaved brush, and a new Brush to see its first use.
     brush_revs: (u64, u64),
+    /// Switching tools and documents resets some of them.
+    tool_options: ToolOptions,
+    /// The chosen tool preset, which another tool deselects.
+    tool_preset: Option<String>,
 }
 
 struct WindowRun {
@@ -297,6 +301,11 @@ pub(crate) fn busy(app: &PhotocraftApp) -> bool {
     !matches!(app.perf_report.phase, Phase::Idle)
 }
 
+/// Whether the window part runs, with its test document as the active one.
+pub(crate) fn times_window(app: &PhotocraftApp) -> bool {
+    matches!(app.perf_report.phase, Phase::Window(_))
+}
+
 /// Why a run can't start now.
 fn refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if busy(app) {
@@ -308,7 +317,15 @@ fn refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if app.session.recording.target.is_some() {
         return Some("Stop recording the action first, then start the performance report.");
     }
-    let open_edit = app.canvas_tools.person_stroking() || app.live_stroke_busy() || app.ui.transform.is_some() || app.ui.text_edit.is_some();
+    // Each of these ends when another document becomes active.
+    let open_edit = app.canvas_tools.person_stroking()
+        || app.live_stroke_busy()
+        || app.ui.transform.is_some()
+        || app.ui.text_edit.is_some()
+        || app.ui.pen.is_some()
+        || app.ui.cam_transform.is_some()
+        || app.distort.puppet.is_some()
+        || app.distort.perspective.is_some();
     (open_edit || !app.session.jobs().is_empty() || app.dialog_open())
         .then_some("Finish the current edit, dialog or background task first, then start the performance report.")
 }
@@ -516,6 +533,9 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// The Tool Presets list's key in `presets_ui.selected`.
+const TOOL_PRESETS: &str = "toolPresets";
+
 fn open_window_test(app: &mut PhotocraftApp, run: EngineRun, measured: Measured) {
     let brush = (*app.session.tools.brush).clone();
     let borrowed = Borrowed {
@@ -530,6 +550,8 @@ fn open_window_test(app: &mut PhotocraftApp, run: EngineRun, measured: Measured)
         pending_preset_entry: app.session.tools.pending_preset_entry.clone(),
         tool_presets: app.session.tools.tool_presets.clone(),
         brush_revs: (app.session.tools.brush_rev, app.session.tools.brush_saved_rev),
+        tool_options: (*app.ui.tool_options).clone(),
+        tool_preset: app.ui.presets_ui.selected.get(TOOL_PRESETS).cloned(),
     };
     let size = measured.document.bounds();
     let index = app.session.add_document(measured.document, None);
@@ -677,6 +699,11 @@ fn give_back(app: &mut PhotocraftApp, run: WindowRun) {
     tools.tool_presets = run.borrowed.tool_presets;
     (tools.brush_rev, tools.brush_saved_rev) = run.borrowed.brush_revs;
     app.sync_views();
+    // After the switch back to the user's document, which resets some too.
+    *app.ui.tool_options = run.borrowed.tool_options;
+    if let Some(name) = run.borrowed.tool_preset {
+        app.ui.presets_ui.selected.insert(TOOL_PRESETS.into(), name);
+    }
 }
 
 fn finish(app: &mut PhotocraftApp, mut run: WindowRun) {
@@ -735,13 +762,18 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft::draw::ui::crop::CropFill;
     use egui_kittest::Harness;
 
     fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+        harness_with(std::sync::mpsc::channel().1)
+    }
+
+    fn harness_with(control: std::sync::mpsc::Receiver<crate::control::ControlRequest>) -> Harness<'static, Box<PhotocraftApp>> {
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
             let theme = crate::theme::AppTheme::studio();
             PhotocraftApp::setup_context(&cc.egui_ctx, theme);
-            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default()).with_control(control);
             app.run("file.new", json!({"width": 200, "height": 160, "background": "white", "name": "SECRET"})).unwrap();
             // Both the tool in use and the one the run paints with have a preset.
             for tool in [Tool::Brush, Tool::Eraser] {
@@ -751,6 +783,7 @@ mod tests {
                 app.session.tools.current_preset = app.session.tools.presets.first().map(|p| p.name.clone());
                 app.session.tools.brush_changed();
             }
+            app.ui.tool_options.crop.fill = CropFill::ContentAware;
             app
         });
         h.run_steps(5);
@@ -770,6 +803,7 @@ mod tests {
         assert_eq!(app.session.documents().len(), 1, "the test document is closed");
         assert_eq!(app.session.active().unwrap().doc.name, "SECRET");
         assert!(!app.session.active().unwrap().is_dirty() || app.session.active().unwrap().revision <= 1, "the user's document is untouched");
+        assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware);
         assert_eq!((app.ui.tool, app.session.tools.brush.size), (Tool::Eraser, 77.0));
         assert_eq!(app.session.tools.current_preset, app.session.tools.presets.first().map(|p| p.name.clone()));
     }
@@ -787,6 +821,9 @@ mod tests {
         h.state_mut().session.recording.target = Some((0, 0));
         assert!(start(h.state_mut(), Plan::quick()).is_err(), "the run's commands are no steps of the user's action");
         h.state_mut().session.recording.target = None;
+        h.state_mut().ui.pen = Some(Default::default());
+        assert!(start(h.state_mut(), Plan::quick()).is_err(), "another document would end the unfinished path");
+        h.state_mut().ui.pen = None;
         start(h.state_mut(), Plan::quick()).unwrap();
         assert!(invoke(h.state_mut(), &json!({"start": true})).is_err(), "one run at a time");
         run_until(&mut h, |app| !busy(app));
@@ -837,6 +874,25 @@ mod tests {
     }
 
     #[test]
+    fn automation_cannot_edit_the_test_document() {
+        let (requests, control) = std::sync::mpsc::channel();
+        let mut h = harness_with(control);
+        start(h.state_mut(), Plan::quick()).unwrap();
+        run_until(&mut h, times_window);
+        let mut ask = |method: &str, params: Value| {
+            let (request, reply) = crate::control::ControlRequest::new(method, params);
+            requests.send(request).unwrap();
+            h.step();
+            reply.try_recv().expect("a reply in the same frame")
+        };
+        let refused = |reply: Value| reply["ok"] == false && reply["error"].to_string().contains("performance report");
+        assert!(refused(ask("engine.execute", json!({"command": "layer.duplicate"}))));
+        assert!(!refused(ask("engine.execute", json!({"command": "document.inspect"}))));
+        assert!(!refused(ask("ui.menu.invoke", json!({"id": COMMAND, "params": {"cancel": true}}))));
+        assert!(!busy(h.state()), "the client can stop the run");
+    }
+
+    #[test]
     fn a_cancelled_worker_ends_before_the_next_run() {
         let mut h = harness();
         let plan = Plan::quick();
@@ -853,7 +909,7 @@ mod tests {
     /// asks nothing about the test document.
     #[test]
     fn closing_the_app_ends_the_run_first() {
-        let closed = |run: bool, asks: bool| {
+        let closed = |run: bool, before: fn(&mut PhotocraftApp)| {
             let mut h = harness();
             if run {
                 start(h.state_mut(), Plan::quick()).unwrap();
@@ -863,16 +919,20 @@ mod tests {
                 );
             }
             let app = h.state_mut();
-            if asks {
-                let decision = crate::discard_ui::close_decision(app);
-                assert!(matches!(decision, craft::ui::shell::embed::CloseDecision::Close), "nothing of the user's is unsaved");
-            }
+            before(app);
             eframe::App::on_exit(&mut **app);
             assert_given_back(app);
             settings(&h)
         };
-        let usual = closed(false, false);
-        assert_eq!(closed(true, false), usual);
-        assert_eq!(closed(true, true), usual);
+        let usual = closed(false, |_| ());
+        assert_eq!(closed(true, |_| ()), usual);
+        let asked = closed(true, |app| {
+            let decision = crate::discard_ui::close_decision(app);
+            assert!(matches!(decision, craft::ui::shell::embed::CloseDecision::Close), "nothing of the user's is unsaved");
+        });
+        assert_eq!(asked, usual);
+        // The window's graphics device was lost.
+        let lost = closed(true, |app| crate::gpu_status::save_for_recovery(app).expect("nothing of the user's is unsaved"));
+        assert_eq!(lost, usual);
     }
 }

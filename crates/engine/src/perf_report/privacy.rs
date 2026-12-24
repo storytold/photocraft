@@ -5,8 +5,8 @@ use serde_json::Value;
 /// What stands where a name was.
 pub const REMOVED: &str = "<removed>";
 
-/// Names shorter than this are left alone: they would match inside ordinary words.
-const SHORTEST: usize = 3;
+/// Shorter names are left alone: a single character stands for too much else (a version's digit).
+const SHORTEST: usize = 2;
 
 /// The texts that identify this account and machine.
 #[derive(Clone, Debug, Default)]
@@ -35,21 +35,14 @@ impl Identity {
         Self::new(names)
     }
 
-    /// Replaces every one of the names in every text of `value`, keys included, and whole texts
-    /// that hold a file path.
+    /// Replaces every one of the names in every text of `value`, and whole texts that hold a file
+    /// path. Keys stay: they are the report's own words, which its readers look up, whatever the
+    /// account is called.
     pub fn scrub(&self, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.clean(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.scrub(item)),
-            Value::Object(map) => {
-                *map = std::mem::take(map)
-                    .into_iter()
-                    .map(|(key, mut item)| {
-                        self.scrub(&mut item);
-                        (self.clean(&key), item)
-                    })
-                    .collect();
-            }
+            Value::Object(map) => map.values_mut().for_each(|item| self.scrub(item)),
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }
@@ -113,13 +106,14 @@ mod tests {
             "note": "Ada's build on ada-laptop",
             "path": "loaded C:\\Users\\Someone Else\\brushes.abr",
             "unix": "log at /var/tmp/x",
-            "nested": [{"ada": "canada"}],
+            "nested": [{"ada": "canada", "time": "ADA"}],
         });
         identity.scrub(&mut value);
         assert_eq!(value["driver"], "Mesa 24.1 / LLVM 17 (radv)");
         assert_eq!(value["path"], REMOVED);
         assert_eq!(value["unix"], REMOVED);
-        assert_eq!(value["nested"][0][REMOVED], "canada", "a name inside another word is no name");
+        assert_eq!(value["nested"][0]["ada"], "canada", "a key stays, and a name inside another word is no name");
+        assert_eq!(value["nested"][0]["time"], REMOVED);
         assert!(!value["note"].as_str().unwrap().to_lowercase().contains("ada"), "{value}");
     }
 }
