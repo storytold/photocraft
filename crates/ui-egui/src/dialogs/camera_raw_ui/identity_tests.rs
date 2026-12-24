@@ -59,6 +59,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         developed_with: Default::default(),
         demosaic: Default::default(),
         decoded: None,
+        curve: None,
         crop: None,
         initial_auto: None,
         marks: Default::default(),

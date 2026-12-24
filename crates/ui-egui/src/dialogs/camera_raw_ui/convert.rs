@@ -151,12 +151,6 @@ pub(super) struct RawStart {
     pub(super) auto_tone: bool,
 }
 
-/// The camera tone curve a raw was developed with: Shadows / Highlights act on the raw data in linear light before it, and
-/// the full-size preview retones the whole frame with it, as Open will.
-fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
-    raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
-}
-
 /// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort
 /// data; with `settings`, each with the settings it opens with) and the one shown.
 fn film_items(app: &PhotocraftApp, raw: &RawOpen, settings: bool) -> (Vec<RawFilmItem>, usize) {
@@ -289,7 +283,9 @@ fn open_session(
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
             start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
-        source.set_raw_curve(tone_curve(&start.raw));
+        // The curve it was developed with: Shadows / Highlights act on the raw data in linear light before it, and the
+        // full-size preview retones the whole frame with it, as Open will.
+        source.set_raw_curve(start.raw.curve.clone());
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
         // A raw shown in place of another needs only its place: the workspace keeps the tiles.
