@@ -192,6 +192,29 @@ fn alt_held_through_both_clicks_keeps_the_line() {
     }
 }
 
+/// ⌥ latched in the Modifier Keys panel is a held ⌥: kept on it keeps the line, a change of it is a change.
+#[test]
+fn alt_latched_in_the_modifier_keys_panel_counts_as_held() {
+    let latch = |app: &mut PhotocraftApp, alt: bool| {
+        app.ui.shell.latched = craft::keymap::Mods { alt, ..craft::keymap::Mods::NONE };
+        testing::shown(app);
+    };
+    for option in [false, true] {
+        let mut app = document("block", option);
+        latch(&mut app, true);
+        testing::click(&mut app, START, Modifiers::NONE);
+        testing::shown(&mut app);
+        testing::click(&mut app, END, Modifiers::SHIFT);
+        assert_line(&app, kind(!option), &format!("checkbox {option}, Alt latched"));
+    }
+    let mut app = document("block", false);
+    latch(&mut app, true);
+    testing::click(&mut app, START, Modifiers::NONE);
+    latch(&mut app, false);
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert_marks(&app, Restored, Erased, "Alt unlatched between the clicks");
+}
+
 /// Not measured, so unchanged: the line has the second click's kind.
 #[test]
 fn brush_and_pencil_modes_still_draw_the_line_after_a_change() {
