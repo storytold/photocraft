@@ -130,7 +130,7 @@ fn a_broken_file_leaves_the_fields_and_reports_why() {
     super::shadows_highlights_presets(h.state_mut(), &ctx, id, "load");
     answer(&mut h, &files, &broken);
     assert_eq!(fields(&h, id), before, "the fields keep their values");
-    assert!(h.state().ui.status_error && !h.state().ui.status.is_empty(), "the failure is reported: {:?}", h.state().ui.status);
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("broken.SHH"), "the refusal names the file: {:?}", h.state().ui.status);
 }
 
 /// A picker can answer after its dialog was cancelled and the command opened again, under the same dialog id.

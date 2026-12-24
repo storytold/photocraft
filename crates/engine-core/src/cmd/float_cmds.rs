@@ -472,6 +472,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
+            | "shadowsHighlights.presets.save"
+            | "shadowsHighlights.presets.load"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).

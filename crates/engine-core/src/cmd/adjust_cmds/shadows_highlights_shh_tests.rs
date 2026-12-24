@@ -76,6 +76,29 @@ fn the_commands_save_and_load_by_data_and_by_path() {
     assert_eq!(loaded["highlightRadius"].as_f64(), Some(70.0));
 }
 
+/// Neither command edits a document, so a moved selection stays floating: no Move step, no redo states lost.
+#[test]
+fn the_commands_leave_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    let revision = s.active().unwrap().revision;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Untitled.SHH");
+    let path = path.to_str().unwrap();
+    let mut asked = sample();
+    asked["path"] = json!(path);
+    for (id, params) in [(SAVE, sample()), (SAVE, asked), (LOAD, json!({"path": path})), (LOAD, json!({"data": b64(&sample_file())}))] {
+        s.execute(id, params).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
+        assert_eq!(st.history.past_len(), history, "{id}: no Move step");
+        assert_eq!(st.revision, revision, "{id}: the document is untouched");
+    }
+}
+
 #[test]
 fn a_file_with_other_header_and_tail_bytes_still_loads() {
     let mut file = sample_file();

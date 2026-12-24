@@ -1199,8 +1199,11 @@ pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::C
                 if app.framework.dialogs.open_serial(id) != Some(serial) || !is_shadows_highlights(app, id) {
                     return Ok(Value::Null);
                 }
-                let (_name, bytes) = file?;
-                let loaded = app.run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))?;
+                let (name, bytes) = file?;
+                // The command's error names its id, not the file: say which file was refused.
+                let loaded = app
+                    .run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))
+                    .map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
                 let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
                 for key in SHADOWS_HIGHLIGHTS_SETTINGS {
                     if let Some(v) = loaded.get(key).and_then(Value::as_f64) {
