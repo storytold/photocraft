@@ -95,4 +95,9 @@ fn a_deleted_shape_is_reported() {
     assert!(app.ui.status.contains("Tent"), "the status line says so: {:?}", app.ui.status);
     assert_eq!(chosen(&app), "Arrow Left");
     assert!(app.session.presets().tool_presets.iter().any(|preset| preset.name == name), "the preset stays");
+
+    // The message is about that preset: it goes once another one is applied.
+    let name = save(&mut app);
+    assert!(select(&mut app, &name));
+    assert!(!app.ui.status.contains("Tent"), "an old message stays: {:?}", app.ui.status);
 }

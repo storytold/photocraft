@@ -636,6 +636,13 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
+        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        if id == "tool.presets.select"
+            && let Some(warning) = reply["warning"].as_str()
+        {
+            self.ui.status = warning.to_owned();
+            self.ui.status_error = true;
+        }
     }
 
     /// Updates secondary UI state following command execution.
