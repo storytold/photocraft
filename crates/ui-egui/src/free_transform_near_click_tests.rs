@@ -96,8 +96,7 @@ fn a_near_double_click_on_another_layer_leaves_the_box_open() {
     let (mut app, paint, _) = app();
     scale(&mut app);
     let before = steps(&app);
-    click(&mut app, OTHER);
-    click(&mut app, OTHER);
+    testing::double_click(&mut app, OTHER, Modifiers::NONE);
     assert!(app.ui.transform.is_some());
     assert_eq!(steps(&app), before);
     assert_eq!(selected(&app), vec![paint]);
