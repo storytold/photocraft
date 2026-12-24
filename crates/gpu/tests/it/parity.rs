@@ -4453,6 +4453,27 @@ fn the_focused_view_stays_resident_after_a_full_refresh() {
     }
 }
 
+/// A GPU sharing the system's memory gives the pages back while the CPU draws; the next refresh
+/// has to bring them in again.
+#[test]
+fn released_layer_pages_come_back_with_the_same_pixels() {
+    let _gamma = TEXT_GAMMA.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let d = small_big_doc();
+    let mut comp = g.comp.sibling();
+    comp.set_texture_limit(PAGED_LIMIT);
+    // Without the reused lower stack the second refresh needs every page again.
+    comp.set_composite_cache_budget(0);
+    let cpu = photocraft_compose::render(&d, d.bounds());
+    photocraft_gpu::render_to_vec(&mut comp, &g.device, &g.queue, &d, d.bounds()).unwrap();
+    let held = comp.resident_bytes();
+    comp.release_pages();
+    assert!(comp.resident_bytes() < held / 2, "{} of {held} bytes still held", comp.resident_bytes());
+    let out = photocraft_gpu::render_to_vec(&mut comp, &g.device, &g.queue, &d, d.bounds()).unwrap();
+    assert!(worst_diff(&cpu.px, &out).0 <= TOL);
+    assert_eq!(comp.resident_bytes(), held);
+}
+
 #[test]
 fn layer_pages_that_just_miss_borrow_the_effect_map_share() {
     let _gamma = TEXT_GAMMA.lock().unwrap_or_else(|e| e.into_inner());
