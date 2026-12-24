@@ -353,6 +353,11 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect, over_preview: bool, previ
     if (arrow.clicked() || preview_clicked) && popup.closed_by_press.take().is_none() {
         popup.open = !popup.open;
     }
+    // With the button up the press is over, also when its release opened the editor or was dragged off: a later Enter or
+    // Space on the arrow is not its click.
+    if !ui.input(|input| input.pointer.primary_down()) {
+        popup.closed_by_press = None;
+    }
     keep_popup(ui, popup);
     popup.open.then(|| swatch.left_bottom())
 }

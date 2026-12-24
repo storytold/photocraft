@@ -66,6 +66,27 @@ fn a_click_with_a_modifier_opens_the_editor() {
 }
 
 #[test]
+fn enter_on_the_arrow_opens_the_presets_after_a_release_opened_the_editor() {
+    let mut h = bar();
+    click_preview(&mut h, Modifiers::NONE);
+    assert!(presets_shown(&h), "the presets are open");
+    // The press closes the picker; Shift, held by the time of the release, sends the click to the editor.
+    let at = h.get_by_label("Gradient picker").rect().center();
+    for (pressed, modifiers) in [(true, Modifiers::NONE), (false, Modifiers::SHIFT)] {
+        h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }, modifiers);
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert!(editor_shown(&h), "the editor opened");
+    assert!(!presets_shown(&h), "the presets closed");
+    h.get_by_label("Gradient presets").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(presets_shown(&h), "the first Enter opens the presets");
+}
+
+#[test]
 fn a_click_with_a_gradient_fill_layer_selected_opens_the_editor() {
     let mut h = bar();
     h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
