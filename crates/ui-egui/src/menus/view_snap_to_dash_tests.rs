@@ -109,6 +109,48 @@ fn menu_list_reports_the_targets_as_checked_in_both_modes() {
     }
 }
 
+/// The Mac layout model of the menu bar (what craft-menu hands to AppKit) carries the mixed kind for a checked
+/// target: Snap off, on, and off again (#23447). It reads the model's kinds only; the mark AppKit draws for them is
+/// checked in craft-libs, on macOS.
+#[test]
+fn the_macos_menu_layout_dashes_a_checked_target_while_snap_is_off() {
+    let mut app = app();
+    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
+    assert_eq!(menu(&mut app, "view.snapTo.layers", json!({"on": false})), false);
+    for on in [false, true, false] {
+        set_snap(&mut app, on);
+        let ctx = app.ctx().clone();
+        let bar = crate::menus::native_menu::laid_out(&mut app, &ctx).bar;
+        let kind = |id: &str| bar.items().into_iter().find(|item| item.command.id == id).unwrap_or_else(|| panic!("missing item {id}")).kind;
+        let checked = if on { ItemKind::Check(true) } else { ItemKind::Mixed };
+        for id in TARGETS {
+            let want = if id == "view.snapTo.layers" { ItemKind::Check(false) } else { checked };
+            assert_eq!(kind(id), want, "{id} with Snap {on}");
+        }
+    }
+}
+
+/// Extras off greys Guides, Grid and Slices; the Mac layout keeps their kind and their greying (#23447).
+#[test]
+fn the_macos_menu_layout_keeps_the_dash_on_greyed_targets() {
+    let mut app = app();
+    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
+    assert_eq!(menu(&mut app, "view.extras", json!({"on": false})), false);
+    let greyed = ["view.snapTo.guides", "view.snapTo.grid", "view.snapTo.slices"];
+    for on in [false, true, false] {
+        set_snap(&mut app, on);
+        let ctx = app.ctx().clone();
+        let bar = crate::menus::native_menu::laid_out(&mut app, &ctx).bar;
+        let item = |id: &str| bar.items().into_iter().find(|item| item.command.id == id).unwrap_or_else(|| panic!("missing item {id}"));
+        let checked = if on { ItemKind::Check(true) } else { ItemKind::Mixed };
+        for id in TARGETS {
+            let item = item(id);
+            assert_eq!(item.kind, checked, "{id} with Snap {on}");
+            assert_eq!(item.enabled, !greyed.contains(&id), "{id} greying with Snap {on}");
+        }
+    }
+}
+
 #[test]
 fn the_in_window_menu_reports_a_dashed_target_as_mixed() {
     let mut session = photocraft_engine::Session::new();
