@@ -164,7 +164,7 @@ impl<'a> LayerEntries<'a> {
         use photocraft_doc::LayerContent as Content;
         if id != DELETE_HIDDEN {
             let Some(layer) = self.single else {
-                return self.several && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
+                return self.several && id != MASK_ALL_OBJECTS && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
             };
             let group = crate::layer_menu_ui::plain_group(layer);
             let content = &layer.content;
