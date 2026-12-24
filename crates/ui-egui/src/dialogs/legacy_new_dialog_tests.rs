@@ -288,6 +288,32 @@ fn an_artboard_type_refuses_another_pixel_aspect() {
 }
 
 #[test]
+fn a_value_the_rows_cannot_show_is_refused() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    let before = fields(&h, id);
+    let ctx = h.ctx.clone();
+    for (field, value) in [("pixelsPerInch", json!(0.5)), ("pixelAspect", json!("no-such-aspect"))] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value).is_err(), "{field}");
+        h.run_steps(2);
+        assert_eq!(fields(&h, id), before, "{field}");
+    }
+    set(&mut h, id, "pixelAspect", json!("d1DvPal"));
+    assert_eq!(fields(&h, id)["pixelAspect"], "d1DvPal");
+}
+
+#[test]
+fn a_remembered_pixel_aspect_that_is_gone_gives_way_to_square_pixels() {
+    let mut h = harness(true);
+    let mut last = serde_json::to_value(DocumentOptions::default()).unwrap();
+    last["pixelAspect"] = json!("no-such-aspect");
+    let last: DocumentOptions = serde_json::from_value(last).unwrap();
+    craft::ui::runtime::memory::set_saved_value(&h.ctx, &super::new_doc_ui::LAST_CREATED, Some(last));
+    let id = open(&mut h);
+    assert_eq!(fields(&h, id)["pixelAspect"], "square");
+}
+
+#[test]
 fn a_remembered_profile_that_is_gone_gives_way_to_the_working_one() {
     let mut h = harness(true);
     let mut last = serde_json::to_value(DocumentOptions::default()).unwrap();
@@ -310,9 +336,11 @@ fn a_refused_batch_of_fields_changes_nothing() {
     let mut h = harness(true);
     let rgb = rgb_profile(&h);
     let id = open(&mut h);
-    set(&mut h, id, "profile", json!(rgb));
-    set(&mut h, id, "documentType", json!("web"));
+    // An edited artboard has no picked size. Setting its fields again one by one would pick the type's first size.
+    set(&mut h, id, "documentType", json!("artboard"));
+    set(&mut h, id, "background", json!("Black"));
     let before = fields(&h, id);
+    assert_eq!((&before["documentType"], &before["preset"]), (&json!("artboard"), &Value::Null));
     // The second field is refused: an RGB profile does not suit the mode the first one set.
     let batch = [("colorMode".to_owned(), json!("Cmyk")), ("profile".to_owned(), json!(rgb))];
     let ctx = h.ctx.clone();

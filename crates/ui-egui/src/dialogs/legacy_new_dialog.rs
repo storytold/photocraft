@@ -35,6 +35,8 @@ const MAX_NAME: usize = 255;
 const UNTITLED: &str = "Untitled-";
 const SIZE_UNITS: [UnitKind; 6] = [UnitKind::Pixels, UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points, UnitKind::Picas];
 const RESOLUTION_UNITS: [UnitKind; 2] = [UnitKind::PixelsPerInch, UnitKind::PixelsPerCentimetre];
+/// The lowest resolution the size model holds, in pixels per inch.
+const MIN_RESOLUTION: f64 = 1.0;
 /// The sides of the square icon sizes, in pixels, in the Iconography list's order.
 const ICON_SIDES: [u32; 14] = [152, 120, 80, 58, 1024, 512, 256, 128, 48, 32, 16, 144, 114, 100];
 
@@ -305,6 +307,11 @@ impl Setup {
         profile == new_doc_ui::UNMANAGED || self.profiles.iter().any(|listed| listed.mode == mode && listed.others.iter().any(|other| other == profile))
     }
 
+    /// Whether the Pixel Aspect Ratio list has `aspect`.
+    fn lists_pixel_aspect(&self, aspect: &str) -> bool {
+        PIXEL_ASPECTS.iter().any(|(id, _)| *id == aspect) || self.pixel_aspects.iter().any(|(id, _)| id == aspect)
+    }
+
     /// The default size at the print resolution: 16 x 12 cm, or with an inch ruler the New Document dialog's default size.
     fn default_size(&self) -> DocumentOptions {
         if self.inches {
@@ -351,16 +358,20 @@ impl Form {
         size.set_unit(options.unit);
         size.set_resolution_unit(options.resolution_unit);
         self.size = size;
+        self.options.pixels_per_inch = self.size.pixels_per_inch();
         self.lengths = None;
     }
 
-    /// Opens on the settings of an earlier document. A profile no longer installed gives way to the working one, which
-    /// is what the Color Profile row shows for it.
+    /// Opens on the settings of an earlier document. A profile no longer installed gives way to the working one, and a
+    /// deleted pixel aspect ratio to square pixels, which is what their rows show for them.
     fn restore(&mut self, options: DocumentOptions, setup: &Setup) {
         self.height_unit = options.unit;
         self.options = options;
         let mode = self.options.color_mode;
         self.options.profile = self.options.profile.take().filter(|profile| setup.lists_profile(mode, profile));
+        if !setup.lists_pixel_aspect(&self.options.pixel_aspect) {
+            self.options.pixel_aspect = SQUARE_PIXELS.to_owned();
+        }
         self.changed();
         self.relink(setup);
     }
@@ -377,6 +388,8 @@ impl Form {
     }
 
     /// Picks `kind` in Document Type: a type with a Size list applies its first size, Custom changes no value.
+    /// The default type stands for a whole document (RGB, 8 bit, white), not only for a page, so it puts back every
+    /// value but the name; the others keep the color settings.
     fn pick_type(&mut self, kind: DocumentType, setup: &Setup) {
         self.kind = kind;
         self.preset = None;
@@ -636,6 +649,9 @@ impl StackDialog for LegacyNew {
             "pixelAspect" if self.form.kind.is_artboard() && value.as_str() != Some(SQUARE_PIXELS) => {
                 return Err("artboards have square pixels".to_owned());
             }
+            // The rows could not show these, and the document would get another value.
+            "pixelAspect" if value.as_str().is_some_and(|aspect| !self.setup.lists_pixel_aspect(aspect)) => return Err(refused()),
+            "pixelsPerInch" if value.as_f64().is_some_and(|ppi| ppi < MIN_RESOLUTION) => return Err(refused()),
             // The Color Profile row could not show it, and `file.new` would refuse it.
             "profile" if value.as_str().is_some_and(|profile| !self.setup.lists_profile(self.form.options.color_mode, profile)) => {
                 return Err(refused());
