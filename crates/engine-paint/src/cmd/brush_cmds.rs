@@ -673,8 +673,8 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
 
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
     // The Pencil's Opacity acts in steps of 1/255 at every depth: 50 % is 128/255 (#28565). The
-    // Eraser's Pencil mode was not measured.
-    if !brush.erase {
+    // Eraser's Pencil mode was not measured, and a 50 % switch compares the Opacity as it is set.
+    if !brush.erase && !pencil_opacity_is_switch(s, p, brush.mode) {
         brush.opacity = (brush.opacity * 255.0).round() / 255.0;
     }
     // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its

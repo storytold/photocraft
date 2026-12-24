@@ -1,5 +1,7 @@
 //! #28565: the Pencil's Opacity acts in steps of 1/255, so 50 % moves a pixel 128/255 of the way.
 
+use photocraft_color::PixelFormat;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -63,5 +65,36 @@ fn the_measured_levels() {
     let (px, _) = click(&mut session(16), "paint.pencil", Some(json!({"colors": [0, 1]})), 0.5);
     for (got, want) in px.iter().zip([53979.0, 16670.0]) {
         assert!((got * 65535.0 - want).abs() <= 2.0, "RGB/16, Red and Green: {}, not {want}", got * 65535.0);
+    }
+}
+
+/// In Indexed Color and Bitmap documents the Pencil paints a pixel fully or not at all (#17557), from
+/// half of Opacity times selection up. 70 % of 182/255 is just below half, 179/255 of it just above.
+#[test]
+fn the_switch_in_indexed_and_bitmap_documents_takes_the_opacity_as_set() {
+    let exact = json!({"palette": "exact", "forced": "none", "dither": "none"});
+    let indexed = vec![("image.mode.indexedColor", exact)];
+    let bitmap = vec![("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))];
+    for conversion in [indexed, bitmap] {
+        for (covered, paints) in [(182.0, false), (183.0, true)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4, "antiAlias": false})).unwrap();
+            s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+            for (command, p) in &conversion {
+                s.execute(command, p.clone()).unwrap();
+            }
+            s.edit("select", |doc, _| {
+                let mut selection = Surface::new(PixelFormat::GRAY8);
+                selection.fill_rect(doc.bounds(), &[covered / 255.0]);
+                doc.selection = Some(selection);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("paint.pencil", json!({"points": [[20, 20]], "size": 9, "hardness": 1, "opacity": 0.7, "color": "#000000"})).unwrap();
+            let st = s.active().unwrap();
+            let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(20, 20);
+            assert_eq!(px, if paints { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] }, "{conversion:?}, selected by {covered}/255");
+        }
     }
 }
