@@ -242,19 +242,19 @@ fn star_points_range_alert(title: String, env: &Env) -> Alert<'static> {
     Alert::new(title, words.range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]))
 }
 
-/// Whether `range`, in the unit its field shows, is the Weight's (kept in pixels at `ppi`): the Line's bar also
-/// reports the stroke width, W and H.
-fn is_weight_range(range: &RangeAlert, ppi: f64, env: &Env) -> bool {
+/// Whether `range`, in the unit its field shows, is `pixels` (0 to an end, in pixels at `ppi`): the bar also reports
+/// the ranges of its other fields.
+fn is_pixel_range(range: &RangeAlert, pixels: &std::ops::RangeInclusive<f64>, ppi: f64, env: &Env) -> bool {
     let shown = LengthUnits::new(UnitKind::Pixels, range.unit_kind.unwrap_or(UnitKind::Pixels), ppi);
-    let end = env.units().length_scale(shown).map(|scale| LINE_WEIGHT_RANGE.end() * scale);
-    *range.range.start() == *LINE_WEIGHT_RANGE.start() && end.is_some_and(|end| (range.range.end() - end).abs() <= end * 1e-9)
+    let end = env.units().length_scale(shown).map(|scale| pixels.end() * scale);
+    *range.range.start() == *pixels.start() && end.is_some_and(|end| (range.range.end() - end).abs() <= end * 1e-9)
 }
 
 /// The shared bar reports the clamped range, even if the value was already at the limit.
 fn bar_range_alert(kind: ShapeKind, range: RangeAlert, ppi: f64, env: &Env) -> Alert<'static> {
     let is_geometry = match kind {
-        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => range.range == RADIUS_RANGE,
-        ShapeKind::Line => is_weight_range(&range, ppi, env),
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => is_pixel_range(&range, &RADIUS_RANGE, ppi, env),
+        ShapeKind::Line => is_pixel_range(&range, &LINE_WEIGHT_RANGE, ppi, env),
         ShapeKind::Polygon | ShapeKind::Star => range.whole,
         _ => false,
     };
@@ -365,7 +365,7 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             .id_salt(key)
             .side(SideLabel::new().scrub(true))
             .show(ui, |ui, _| {
-                let unit = which.unit(ui.ctx());
+                let unit = if size.is_some() { which.unit(ui.ctx()) } else { UnitKind::Pixels };
                 let lengths = LengthUnits::new(UnitKind::Pixels, unit, ppi);
                 // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
                 let decimals = if unit == UnitKind::Pixels { 2 } else { *unit.decimals().end() };
