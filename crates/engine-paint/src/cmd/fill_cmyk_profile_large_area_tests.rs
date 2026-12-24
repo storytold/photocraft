@@ -2,7 +2,7 @@
 //! tile or covers many, whose tiles are painted on worker threads.
 
 use super::*;
-use photocraft_color::convert::{CmykSpace, rgb_to_cmyk, with_cmyk_space};
+use photocraft_color::convert::{CmykSpace, cmyk_to_rgb, rgb_to_cmyk, with_cmyk_space};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -76,5 +76,35 @@ fn a_colour_picked_in_inks_is_written_exactly_over_many_tiles() {
     for depth in [8, 16] {
         let p = json!({"contents": "color", "color": "#1d1d1b", "colorCmyk": [0.0, 0.0, 0.0, 1.0]});
         assert!(filled(depth, &fogra39(), &[p], false).iter().all(|px| px[..] == [0.0, 0.0, 0.0, 1.0, 1.0]), "{depth} bit");
+    }
+}
+
+/// Content-Aware and a pattern defined here read inks and write them back: both conversions take the document's
+/// profile, so the fill keeps the colour it was read from, inside one tile and over several.
+#[test]
+fn contents_read_from_inks_keep_their_colour() {
+    let icc = fogra39();
+    let space = CmykSpace::for_profile(Some(&icc));
+    let rgb = |px: &[f32]| with_cmyk_space(space.as_ref(), || cmyk_to_rgb([px[0], px[1], px[2], px[3]]));
+    for depth in [8, 16] {
+        for (x, width) in [(40, 20), (200, 400)] {
+            let mut s = session(depth, icc.clone());
+            s.execute(CMD, json!({"contents": "color", "color": "#336699"})).unwrap();
+            let around = rgb(&row(&s)[x]);
+            s.execute("select.rect", json!({"x": x, "y": 40, "width": width, "height": 20})).unwrap();
+            let pattern = s.execute("edit.definePattern", json!({"name": "inks"})).unwrap()["pattern"].clone();
+            for fill in [json!({"contents": "contentAware", "colorAdaptation": false}), json!({"contents": "pattern", "pattern": pattern})] {
+                s.execute(CMD, json!({"contents": "white"})).unwrap();
+                s.execute(CMD, fill.clone()).unwrap();
+                for (i, px) in row(&s)[x..x + width].iter().enumerate() {
+                    let got = rgb(px);
+                    assert!(
+                        got.iter().zip(around).all(|(a, b)| (a - b).abs() <= 0.015),
+                        "{depth} bit, {width} wide, {fill}, x {}: {got:?}, around it {around:?}",
+                        x + i
+                    );
+                }
+            }
+        }
     }
 }

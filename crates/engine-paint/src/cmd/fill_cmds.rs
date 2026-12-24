@@ -257,7 +257,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
-            let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
+            // A pattern defined from CMYK pixels holds inks: they are read with the profile `apply` writes with.
+            let cmyk = crate::brush_cmds::doc_cmyk_space(s);
+            let tile = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::pattern::Tile::new_in(&pat, space))
+                .ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
             // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
             // that aborts the app when it fails): with no selection that includes the layer's pixels
@@ -324,6 +327,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
             let (sel, p) = (sel.clone(), p.clone());
+            // `apply` writes the result with the document's CMYK profile, so its inks are read with it too; the job may
+            // run on its own thread, so the profile is entered there.
+            let cmyk = crate::brush_cmds::doc_cmyk_space(s);
             // A background job when started with `Session::start`, as Content-Aware Fill's own
             // workspace is: filling a large selection takes seconds (18 s on an 84 MP photo), and
             // the dialog stayed on screen with the window frozen meanwhile.
@@ -333,7 +339,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 true,
                 move |ctx| {
                     ctx.progress(0.0, "Fill");
-                    content_aware(&surf, &sel, doc_bounds, &options)
+                    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || content_aware(&surf, &sel, doc_bounds, &options))
                 },
                 move |s, source| {
                     if !area.is_empty() {
