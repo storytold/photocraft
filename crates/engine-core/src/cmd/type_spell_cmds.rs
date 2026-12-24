@@ -703,8 +703,10 @@ mod tests {
     fn a_refused_font_leaves_a_floating_selection_floating() {
         let (mut s, id) = session("ab");
         s.execute("layer.new.layer", json!({})).unwrap();
+        // An empty layer's pixels cannot float (#27188); its mask can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-        s.execute("select.float", json!({"dx": 1})).unwrap();
+        s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
         let states = s.active().unwrap().history.entries().len();
         for params in [json!({"layer": id, "text": "c", "font": " "}), json!({"layer": id, "text": "c", "fontStyle": 5})] {
             assert!(s.execute("type.insertText", params).is_err());

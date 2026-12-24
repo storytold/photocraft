@@ -67,6 +67,12 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
 #[test]
 fn a_floating_selection_dropped_partly_off_the_canvas_is_refused_before_the_drop() {
     let mut s = session(120, 100);
+    // Only a layer's own pixels float (#27188).
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 60, 60), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     select(&mut s, 40, 40);
     // Only 20 px of the piece stay on the canvas once it has dropped.
     s.execute("select.float", json!({"dx": 90, "dy": 0})).unwrap();

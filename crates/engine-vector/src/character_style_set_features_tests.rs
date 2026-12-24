@@ -90,8 +90,10 @@ fn features_reach_the_layers_using_the_style_and_keep_overrides() {
 #[test]
 fn a_refused_style_call_leaves_a_floating_selection_floating() {
     let mut s = session();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let states = s.active().unwrap().history.entries().len();
     for cmd in ["type.characterStyle.new", "type.paragraphStyle.new"] {
         let error = s.execute(cmd, json!({"fromSelection": false, "attrs": {"size": 36, "nonsense": 1}})).unwrap_err();
