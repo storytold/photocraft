@@ -652,6 +652,22 @@ fn off_canvas_solid_fill_vector_mask_survives_conversion() {
     assert_eq!(max_diff(&flat(&s), &expected), 0.0);
 }
 
+/// A fill whose mask reaches far past the canvas, further than the dense budget holds, still converts:
+/// the contents are clipped at the canvas as before instead of the conversion being refused.
+#[test]
+fn a_fill_mask_too_large_to_keep_off_canvas_still_converts_clipped() {
+    let mut s = session(8);
+    let path = json!({"subpaths": [{"closed": true, "knots": [[-5000, -5000], [35000, -5000], [35000, 25000], [-5000, 25000]]}]});
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+    let expected = flat(&s);
+    convert(&mut s);
+    assert_eq!(max_diff(&flat(&s), &expected), 0.0, "the picture is unchanged");
+    let doc = &s.active().unwrap().doc;
+    let size = doc.size;
+    let cache = active_smart(&s).cache.as_ref().unwrap().content_bounds();
+    assert!(cache.width() <= size.width && cache.height() <= size.height, "clipped at the canvas: {cache:?}");
+}
+
 #[test]
 fn empty_layer_cannot_be_converted() {
     let mut s = session(8);

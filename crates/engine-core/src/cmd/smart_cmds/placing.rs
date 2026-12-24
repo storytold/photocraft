@@ -460,16 +460,28 @@ fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> 
     // grown past the canvas would have another origin and other edges, so they would render other
     // pixels than the picture being converted: vectors under a filter stay on the canvas.
     let extend = !photocraft_compose::filter_layer::holds_filter(&layers);
-    if extend {
-        let cmyk = photocraft_compose::cmyk_space(doc);
-        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)))?;
-    }
     let mut has_fx = false;
-    let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, extend, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
-    let region = bounds.inflate(if has_fx { 256 } else { 0 });
-    // Content past the canvas can be any size; the canvas alone is what the compositor takes anyway.
-    if bounds != canvas {
-        crate::allocation::check_dense(region, 16, "converting to a Smart Object")?;
+    // What the conversion covered before shapes and fills were grown: the canvas and the pixels the
+    // layers already hold. It is never refused here, so a layer converts as it always did.
+    let clipped = layers.iter().map(|l| subtree_bounds(l, canvas, false, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
+    let mut region = clipped.inflate(if has_fx { 256 } else { 0 });
+    if extend {
+        // Growing the contents past the canvas is best effort: when the grown shapes, or the region
+        // they make, do not fit the dense budget, the conversion keeps the layers as they are and
+        // clips them at the canvas, as it did before.
+        let cmyk = photocraft_compose::cmyk_space(doc);
+        let mut grown = layers.clone();
+        let extended = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || grown.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)));
+        if extended.is_ok() {
+            let mut grown_fx = false;
+            let bounds = grown.iter().map(|l| subtree_bounds(l, canvas, true, &mut grown_fx)).fold(canvas, |a, b| a.union(&b));
+            let grown_region = bounds.inflate(if grown_fx { 256 } else { 0 });
+            // Only a region the growing made larger is checked: what the layers already held is not.
+            if grown_region == region || crate::allocation::check_dense(grown_region, 16, "converting to a Smart Object").is_ok() {
+                layers = grown;
+                region = grown_region;
+            }
+        }
     }
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     sub.layers = layers.into();
