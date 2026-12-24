@@ -161,6 +161,7 @@ fn paint(g: &Generated, w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3]
             selection: None,
             lock_transparent: false,
             alpha: None,
+            white: None,
         },
         &g.strokes,
         None,
