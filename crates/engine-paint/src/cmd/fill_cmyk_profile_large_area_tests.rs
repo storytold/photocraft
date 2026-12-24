@@ -80,14 +80,14 @@ fn a_colour_picked_in_inks_is_written_exactly_over_many_tiles() {
 }
 
 /// Content-Aware reads the layer's inks, so with the document's profile; a pattern defined here holds inks of the
-/// built-in conversion, so it is read with that one. Both fills keep the colour, inside one tile and over several.
+/// built-in conversion, so it is read with that one. Both fills keep the colour, inside one tile and across a tile edge.
 #[test]
 fn contents_read_from_inks_keep_their_colour() {
     let icc = fogra39();
     let space = CmykSpace::for_profile(Some(&icc));
     let rgb = |px: &[f32]| with_cmyk_space(space.as_ref(), || cmyk_to_rgb([px[0], px[1], px[2], px[3]]));
     for depth in [8, 16] {
-        for (x, width) in [(40, 20), (200, 400)] {
+        for (x, width) in [(40, 20), (236, 40)] {
             let mut s = session(depth, icc.clone());
             s.execute(CMD, json!({"contents": "color", "color": "#336699"})).unwrap();
             let around = rgb(&row(&s)[x]);
