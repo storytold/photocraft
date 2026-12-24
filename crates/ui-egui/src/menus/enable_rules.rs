@@ -230,7 +230,9 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
-    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else { return disabled_for(doc, active, id) };
+    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
+        return disabled_for(doc, active, id) || (selected.len() < 2 && active.is_some_and(|l| would_replace_mask(id, l)));
+    };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
     let any = match rule {
@@ -238,6 +240,19 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
     };
     !any
+}
+
+/// The Layer Mask menu adds a mask only to a layer without one (#30510).
+fn would_replace_mask(id: &str, layer: &Layer) -> bool {
+    layer.mask.is_some()
+        && matches!(
+            id,
+            "layer.layerMask.revealAll"
+                | "layer.layerMask.hideAll"
+                | "layer.layerMask.revealSelection"
+                | "layer.layerMask.hideSelection"
+                | "layer.layerMask.fromTransparency"
+        )
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
@@ -530,7 +545,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.layerMask.fromTransparency") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -889,3 +904,7 @@ mod transform_locked_selection_enabled_tests;
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_existing_tests.rs"]
+mod layer_mask_existing_tests;
