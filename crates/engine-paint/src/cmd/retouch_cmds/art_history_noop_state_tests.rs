@@ -22,11 +22,12 @@ fn fill_gray(s: &mut Session, v: f32) {
     .unwrap();
 }
 
-/// History row 1 is grey 0.5, the layer now grey 0.6: a small change every high tolerance holds back.
+/// History row 1 is grey 0.5, the layer now grey 0.4: a small change, too far from white to start a
+/// stroke by itself (#28459), that every high tolerance holds back.
 pub(super) fn held_back_session(depth: u64) -> Session {
     let mut s = session(depth);
     fill_gray(&mut s, 0.5);
-    fill_gray(&mut s, 0.6);
+    fill_gray(&mut s, 0.4);
     s
 }
 
