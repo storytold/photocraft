@@ -91,7 +91,7 @@ use shape::{
     merge_components, paste_shape_fill, paste_shape_stroke, path_to_shape, round_corners, selection_to_shape, shape_create, shape_edit, shape_info,
     shape_rasterize,
 };
-pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
+pub use shape::{line_frame_min_size, line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
@@ -453,3 +453,6 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod stroke_path_pencil_hard_tests;

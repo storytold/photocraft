@@ -176,6 +176,30 @@ fn targeting_one_ink_edits_that_ink_alone_and_shows_only_it() {
 }
 
 #[test]
+fn targeting_the_composite_after_one_ink_restores_all_ink_targets_and_eyes() {
+    let mut s = document("rgb", 8);
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    convert(&mut s);
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+
+    let st = s.active().unwrap();
+    let view = &st.channel_view;
+    let first_ink = st.doc.channels.iter().position(|channel| channel.spot.is_some()).unwrap();
+    assert_eq!(view.target, ChannelTarget::Alpha(first_ink));
+    assert!(view.all_inks, "the composite row restores the all-ink editing route");
+    for (i, channel) in st.doc.channels.iter().enumerate() {
+        assert_eq!(view.alpha_shown(i), channel.spot.is_some(), "{} visibility follows its ink status", channel.name);
+    }
+
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    let white = plates(&s, 50, 50);
+    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    let black = plates(&s, 50, 50);
+    assert!(white.iter().zip(black).all(|(white, black)| *white != black), "composite-target fills reach every ink");
+}
+
+#[test]
 fn a_brush_stroke_right_after_the_conversion_marks_every_ink_plate() {
     let mut s = document("rgb", 8);
     convert(&mut s);

@@ -58,6 +58,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if (density, feather) != (mask.density, mask.feather) {
         s.edit(label, |doc, _| {
+            crate::commands::check_all_unlocked(doc, id)?;
             let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             let mask = layer.mask.as_mut().ok_or_else(|| bad("the target layer has no pixel mask"))?;
             (mask.density, mask.feather) = (density, feather);

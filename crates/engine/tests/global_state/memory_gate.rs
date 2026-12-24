@@ -241,6 +241,26 @@ fn a_smart_object_edit_under_low_memory_keeps_its_appearance() {
     assert_eq!(state(&s).2, before.2, "the layer is still there");
 }
 
+/// A sparse document holds few pixels, but its flattened copy fills the canvas.
+#[test]
+fn a_flattened_copy_of_a_sparse_document_is_refused_before_it_is_flattened() {
+    let room = Room::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.pcraft");
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 3000, "height": 3000, "background": "transparent"})).unwrap();
+    let before = state(&s);
+    let copy = json!({"path": path.to_string_lossy(), "layers": false});
+    room.set(Some(SMALL));
+    let err = s.execute("file.saveACopy", copy.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to flatten the copy"), "{err}");
+    assert!(!path.exists());
+    assert_eq!(state(&s), before);
+    room.set(None);
+    s.execute("file.saveACopy", copy).unwrap();
+    assert!(path.exists());
+}
+
 #[test]
 fn everything_passes_without_a_simulation() {
     let _room = Room::new(None);

@@ -84,10 +84,18 @@ pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 pub fn star_path(sides: u64, percent: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
     let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
+    box_filling_polygon(sides, inner, radius, w, h)
+}
+
+/// A Triangle or Polygon frame's unit outline (#22430): the polygon (a star below a `star_ratio`
+/// of 1) stretched so its tight box is the frame's `w` × `h` box, as a star frame is, not inscribed
+/// in the box's ellipse; its corners rounded by `radius` px after the stretch.
+fn box_filling_polygon(sides: u64, star_ratio: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
+    let sides = sides.clamp(3, 100);
     let sharp =
-        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio: inner, corner_radius: 0.0, fills_box: false });
+        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio, corner_radius: 0.0, fills_box: false });
     let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
-    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(inner, i));
+    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(star_ratio, i));
     Ok(rounded.transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
 }
 
@@ -127,6 +135,8 @@ fn geometry(p: &Value) -> Result<Frame> {
             };
             if shape == "polygon" && star < 100.0 {
                 star_path(sides, star, radius, f64::from(w), f64::from(h))?
+            } else if kind == "polygon" {
+                box_filling_polygon(sides, 1.0, radius, f64::from(w), f64::from(h))?
             } else if radius > 0.0 && shape != "ellipse" {
                 // Rounded at the frame's size, then scaled into its unit outline, so the corners
                 // stay circular on a frame that isn't square.
@@ -152,6 +162,12 @@ fn geometry(p: &Value) -> Result<Frame> {
     }
     Ok(f)
 }
+
+/// The document-space outline `layer.new.frame` will create from `p`, for its live drag preview.
+pub fn preview_outline(p: &Value) -> Result<Path> {
+    Ok(geometry(p)?.outline())
+}
+
 fn normalized(path: &Path) -> Result<(Path, Affine)> {
     let (x0, y0, x1, y1) = path.control_bounds().ok_or_else(|| bad("the outline is empty"))?;
     let (w, h) = (x1 - x0, y1 - y0);
@@ -469,16 +485,25 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
 fn step_unchanged(st: &crate::DocState) -> bool {
     st.history.current_label() == SET_FRAME_STROKE && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
+/// The outline Convert to Frame clips with: a shape's path or the type's glyphs.
+fn outline(doc: &Document, layer: &Layer) -> Option<Path> {
+    match &layer.content {
+        LayerContent::Shape(sh) => Some(sh.path.clone()),
+        LayerContent::Text(t) => Some(crate::type_extra_cmds::text_path(doc, t)),
+        _ => None,
+    }
+}
+/// The width and height Convert to Frame gives `layer` when it is sent no size.
+pub fn convert_size(doc: &Document, layer: &Layer) -> Option<(f64, f64)> {
+    let (_, t) = normalized(&outline(doc, layer)?).ok()?;
+    Some((t.m[0], t.m[3]))
+}
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
     s.edit("Convert to Frame", |doc, active| {
         check_lock(doc, id)?;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let outline = match &l.content {
-            LayerContent::Shape(sh) => sh.path.clone(),
-            LayerContent::Text(t) => crate::type_extra_cmds::text_path(doc, t),
-            _ => return Err(bad("select a shape or type layer")),
-        };
+        let outline = outline(doc, l).ok_or_else(|| bad("select a shape or type layer"))?;
         let (path, transform) = normalized(&outline)?;
         let mut f = Frame { path, transform, stroke: None };
         if p.get("width").is_some() || p.get("height").is_some() {
@@ -590,9 +615,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     // Transparent margins belong to the image. Reading the Smart Object's source canvas
     // keeps repeated fitting from zooming an image in on its painted pixels each time.
     let smart_source = match &child.content {
-        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => {
-            crate::smart_cmds::source_box(&st.doc, smart).map(|bounds| (smart, bounds))
-        }
+        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => crate::smart_cmds::pixel_transform_and_box(&st.doc, smart),
         _ => None,
     };
     // A selected portion of a raster layer already has its own transform semantics.
@@ -603,7 +626,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
                 let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
                 ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
             },
-            |(smart, bounds)| (bounds, Some(smart.transform)),
+            |(pose, bounds)| (bounds, Some(pose)),
         );
         let child_id = child.id;
         return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
@@ -611,20 +634,20 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == Some("centerContent") {
         return Err(bad("centerContent requires an image in a rectangle frame"));
     }
-    if let Some((smart, [x0, y0, x1, y1])) = smart_source {
+    if let Some((pose, [x0, y0, x1, y1])) = smart_source {
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0.0 || h <= 0.0 {
             return Err(bad("the frame image has no canvas"));
         }
         match mode {
             Some("frameToContent") => {
-                let transform = smart.transform.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
+                let transform = pose.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
                 return set(s, &json!({"layer":id.0,"transform":transform.m}));
             }
             Some("contentToFrame") => {
                 let transform = proportional_pose(&f, x0, y0, w, h);
                 let child_id = child.id;
-                let relative = transform.mul(&smart.transform.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
+                let relative = transform.mul(&pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
                 // The same path as `edit.transform`, so the image's linked masks and Smart Filter
                 // mask move with it.
                 return s.edit("Fit Content to Frame", |doc, _| {

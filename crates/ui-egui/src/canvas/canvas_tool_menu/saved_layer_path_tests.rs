@@ -90,11 +90,13 @@ fn the_layer_row_and_the_saved_row_are_different_anchor_targets() {
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Layer(layer))));
     let on_layer = crate::direct_select::Owner::current(&app).expect("an owner");
     app.ui.direct_selection.escape_hidden = Some(0);
+    app.ui.direct_selection.escape_tool = Some(app.ui.tool);
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     assert!(crate::direct_select::Owner::current(&app).is_some_and(|now| now != on_layer), "the saved row is another target");
     assert_eq!(app.ui.direct_selection.escape_hidden, None, "another row starts the Escape presses again");
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     app.ui.direct_selection.escape_hidden = Some(0);
+    app.ui.direct_selection.escape_tool = Some(app.ui.tool);
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
 }
@@ -107,6 +109,7 @@ fn renaming_a_path_and_selecting_its_row_again_keeps_the_target() {
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::rename(PathRef::Saved(0), "Cutout"));
     app.ui.direct_selection.escape_hidden = Some(0);
+    app.ui.direct_selection.escape_tool = Some(app.ui.tool);
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
     assert!(!app.ui.selected_path_saved, "only a saved path called layer carries the flag");

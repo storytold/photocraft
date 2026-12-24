@@ -28,13 +28,13 @@ fn shown_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("frame-task-bar-inspect", ctx.viewport_id()))
 }
 
-fn target(app: &PhotocraftApp) -> Option<(u64, &Layer, &Frame)> {
+fn target(app: &PhotocraftApp, chrome_hiding: bool) -> Option<(u64, &Layer, &Frame)> {
     if crate::canvas::tools::in_gesture(app)
         || app.ui.transform.is_some()
         || app.dialog_open()
         || !app.ui.panels.context_task_bar
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841), Shift+Tab with the dock.
+        || chrome_hiding
     {
         return None;
     }
@@ -49,7 +49,7 @@ fn empty(layer: &Layer) -> bool {
 
 /// The Frame bar's rect from the last finished viewport pass, while its target still matches.
 pub(crate) fn shown(app: &PhotocraftApp, ctx: &egui::Context) -> Option<(egui::Rect, Shown)> {
-    let (doc, layer, _) = target(app)?;
+    let (doc, layer, _) = target(app, crate::view_cmds::chrome_hiding(app))?;
     let shown = ctx.data(|data| data.get_temp::<Shown>(shown_id(ctx)))?;
     if shown.doc != doc || shown.layer != layer.id || shown.empty != empty(layer) {
         return None;
@@ -64,7 +64,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     let ctx = ui.ctx().clone();
     let record = shown_id(&ctx);
     let measuring = ui.is_sizing_pass();
-    let Some((doc, layer, f)) = target(app) else {
+    let Some((doc, layer, f)) = target(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         if !measuring {
             ctx.data_mut(|data| data.remove::<Shown>(record));
         }
