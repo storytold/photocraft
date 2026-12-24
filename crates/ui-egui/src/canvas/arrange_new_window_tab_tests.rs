@@ -261,7 +261,7 @@ fn consolidate_all_is_enabled_for_two_views_of_one_document() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     let id = app.session.documents()[0].doc.id;
-    let consolidate = |app: &PhotocraftApp| super::super::tabs::tab_context_items(id, 0, 1, super::super::tabs::view_count(app), false)[0].3;
+    let consolidate = |app: &PhotocraftApp| super::super::tabs::tab_context_items(id, 0, 1, super::super::tabs::view_count(app), false, false, false)[0].3;
     assert!(!consolidate(&app), "one view: nothing to consolidate");
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();

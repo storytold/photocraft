@@ -651,6 +651,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
+    content_credentials_prompt::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     crate::actions::library::answer,
@@ -1056,6 +1057,7 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]

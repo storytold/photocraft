@@ -308,6 +308,56 @@ fn remember_fit_image(s: &mut Session, p: &Value) {
     }
 }
 
+/// `file.setContentCredentials` (#27779): turns Content Credentials on or off for one open document. No history step, so
+/// every state and snapshot of the document gets the setting too and Undo or Redo can't bring the other one back. The
+/// setting is saved with a `.pcraft`, so a change leaves the document modified.
+fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "file.setContentCredentials";
+    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+    let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
+    let index = match p.get("document") {
+        Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("`document` must be an index".into()))?,
+        None => s.active_index().ok_or(EngineError::NoDocument)?,
+    };
+    let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
+    let (id, before) = (st.doc.id, st.doc.clone());
+    let reply = json!({"document": index, "contentCredentials": on});
+    if before.content_credentials == on {
+        return Ok(reply);
+    }
+    // A running job applies its result only to the document it started on. The dispatcher checks the active one.
+    if s.job_locks(id) {
+        return Err(EngineError::Other("a command is still running on this document; wait for it to finish or cancel it (Esc)".into()));
+    }
+    // States that share a document go on sharing it.
+    let mut switched: std::collections::HashMap<*const Document, Arc<Document>> = std::collections::HashMap::new();
+    let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
+    for doc in held.chain(crate::action_history::documents(s, id)).chain([&before]) {
+        if doc.content_credentials != on {
+            switched.entry(Arc::as_ptr(doc)).or_insert_with(|| {
+                let mut new = Document::clone(doc);
+                new.content_credentials = on;
+                Arc::new(new)
+            });
+        }
+    }
+    let replacement = |doc: &Arc<Document>| switched.get(&Arc::as_ptr(doc)).cloned();
+    let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
+    if let Some(new) = replacement(&before) {
+        *st.doc_mut() = new;
+    }
+    st.history.replace_documents(replacement);
+    st.type_steps.replace_documents(replacement);
+    for snap in st.snapshots_mut() {
+        if let Some(new) = replacement(&snap.doc) {
+            snap.doc = new;
+        }
+    }
+    st.bump_view_revision(false);
+    crate::action_history::replace_documents(s, id, replacement);
+    Ok(reply)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     macro_rules! spec {
         ($id:expr, $label:expr, $menu:expr, $sc:expr, $params:expr, $enabled:expr, $run:expr) => {
@@ -342,6 +392,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 .ok_or_else(|| EngineError::BadParams { cmd: "file.revealInFinder".into(), msg: format!("document {i} has no saved file") })?;
             crate::layer_menu_cmds::reveal(&path, p.get("dryRun").and_then(Value::as_bool).unwrap_or(false))
         }),
+        // The document tab's menu (#27779): the flag of the document it names, open but maybe not active.
+        spec!(
+            "file.setContentCredentials",
+            "Content Credentials",
+            &[],
+            None,
+            r##"{"document":index? (default active),"enabled":bool} (Content Credentials on or off for that document; no history step)"##,
+            has_doc,
+            set_content_credentials
+        ),
         spec!("file.revert", "Revert", &["File"], Some("F12"), "{} (reloads the saved file as one undoable step)", can_revert, |s, _| revert(s)),
         spec!(
             "file.saveACopy",

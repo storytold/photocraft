@@ -971,6 +971,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         "edit.redo" => Some(Ok(step(app, true))),
         "edit.toggleLastState"
         | "history.selectState"
+        | "file.setContentCredentials"
         | "edit.contentAwareScale"
         | "edit.puppetWarp"
         | SAVE_FOR_WEB

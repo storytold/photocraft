@@ -937,11 +937,13 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     // judge the first non-empty one; no segment at all is the whole-preferences update.
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
     let Some(section) = segments.next() else { return true };
+    // History Log names its log file; the Content Credentials group in that section (#16838) holds no path.
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
     let key = segments.next();
-    matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
+    matches!(section, "colorSettings" | "scriptEvents" | "plugIns" | "scratchDisks")
+        || (section == "historyLog" && key != Some("contentCredentials"))
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
