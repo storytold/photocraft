@@ -117,13 +117,13 @@ fn a_frame_that_did_not_shift_stays_put_although_something_moved_in_it() {
     }
 }
 
-/// A 64 x 64 static background with a 16 x 16 object at `object` (the model of the #21154 review): no camera
-/// motion. The object's texture is a fixed function of its own pixel, so it is the same whatever its position.
-fn background_with_object(object: (usize, usize)) -> Vec<f32> {
+/// A 64 x 64 static background with a 16 x 16 object at `object` (the models from #21154 and #22744).
+/// The object's texture is a fixed function of its own pixel, so it is the same whatever its position.
+fn background_with_object(object: (usize, usize), bars: [usize; 2], bar_amount: f32) -> Vec<f32> {
     let mut g: Vec<f32> = (0..64 * 64)
         .map(|i| {
             let (x, y) = ((i % 64) as f32, (i / 64) as f32);
-            let bar = if x == 10.0 || x == 50.0 { 0.2 } else { 0.0 };
+            let bar = if bars.contains(&(i % 64)) { bar_amount } else { 0.0 };
             0.8 * (0.25 + 0.5 * x / 63.0 + 0.3 * y / 63.0 + bar)
         })
         .collect();
@@ -139,6 +139,29 @@ fn background_with_object(object: (usize, usize)) -> Vec<f32> {
 /// alignment (#21154 review).
 #[test]
 fn a_moving_object_does_not_make_a_shift_that_misaligns_the_static_background() {
-    let (base, img) = (background_with_object((20, 20)), background_with_object((19, 18)));
+    let (base, img) = (background_with_object((20, 20), [10, 50], 0.2), background_with_object((19, 18), [10, 50], 0.2));
     assert_eq!(mtb_offset(64, 64, &base, &img, 5), (0, 0), "the camera did not move");
+}
+
+/// #22744: the object moves one way, the camera moves another. The corrected background bars
+/// agree across the frame while the object accounts for the newly disagreeing tiles.
+#[test]
+fn a_shift_of_sparse_background_texture_is_aligned_despite_a_moving_object() {
+    let base = background_with_object((44, 12), [5, 11], 0.35);
+    let moved_object = background_with_object((43, 11), [5, 11], 0.35);
+    let img: Vec<_> = (0usize..64 * 64).map(|i| moved_object[(i / 64).saturating_sub(1) * 64 + (i % 64).saturating_sub(1)]).collect();
+    assert_eq!(mtb_offset(64, 64, &base, &img, 5), (-1, -1), "the camera also moved");
+
+    // The same evidence along columns rather than rows must also confirm the shift.
+    let transpose = |g: &[f32]| (0..64 * 64).map(|i| g[(i % 64) * 64 + i / 64]).collect::<Vec<_>>();
+    assert_eq!(mtb_offset(64, 64, &transpose(&base), &transpose(&img), 5), (-1, -1), "the camera also moved with horizontal bars");
+}
+
+/// A looser mismatch budget alone would let this object's motion misalign the stationary bars.
+/// The object accounts for all the improved tiles, but covers too few rows and columns to confirm a camera shift.
+#[test]
+fn a_local_improvement_cannot_use_the_relaxed_budget() {
+    let base = background_with_object((44, 12), [10, 50], 0.2);
+    let img = background_with_object((42, 11), [10, 50], 0.2);
+    assert_eq!(mtb_offset(64, 64, &base, &img, 5), (0, 0), "only the object moved");
 }

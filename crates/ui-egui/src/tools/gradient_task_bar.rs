@@ -3,20 +3,21 @@
 //!
 //! 1. the grip (the bar's);
 //! 2. the gradient's swatch (reversed when Reverse is on) and the arrow that opens the gradient preset picker under
-//!    it; a click on a preset applies its stops to the layer (`gradient.fill.set`), and `+` makes a new preset of the
-//!    layer's gradient (`gradient.presets.new`);
+//!    it; a click on a preset applies its stops to the layer (`gradient.fill.set`), and `+` asks for a name and makes a
+//!    new preset of the layer's gradient (`gradient.presets.new`);
 //! 3. the gradient style (Linear, Radial, Angle, Reflected, Diamond), through `gradient.fill.set`;
 //! 4. the stop circle (#19546), while a stop of the kind the toggle edits is selected on the canvas or in Properties:
 //!    a colour stop's colour, whose click opens the Color Picker on it (`gradient.fill.stop {action: "color"}`, one
 //!    step named Change color stop color), or an opacity stop's opacity as grey (black for 100 %), whose click opens a
 //!    vertical slider in 1/255 steps (`gradient.fill.stop {kind: "opacity", action: "opacity"}`, one step per drag
 //!    named Change opacity stop opacity);
-//! 5. Reverse, through `gradient.fill.set`;
+//! 5. Reverse, through `gradient.fill.set`; it looks the same on and off, as in the reference, and reports its state
+//!    to assistive technology;
 //! 6. the colour/opacity stop toggle (#19546): on, the circle and the canvas's gradient line edit the opacity stops
 //!    (`UiState::gradient_opacity_stops`, kept across tools and layers; no history step). The selected stop goes to
 //!    the other kind's stop at the same location, or none;
 //! 7. Properties (`window.panel.properties`, shown);
-//! 8. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 8. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while the active layer is a gradient fill layer that is on the canvas (shown through its groups), not Lock
 //! All, with its content targeted (not its mask, a channel or the Quick Mask), whatever the tool, while Window ›
@@ -30,14 +31,14 @@ use craft::color_ui::ui::gradient::{GradientStops, StopRef};
 use craft::color_ui::ui::{Paint, PaintChip, PaintChipSize};
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::theme::Srgba;
-use craft::ui::buttons::IconButton;
+use craft::ui::buttons::{ActiveLook, IconButton};
 use craft::ui::canvas::canvas_space;
 use craft::ui::canvas_controls::{TaskBar, TaskBarHang};
 use craft::ui::contract::{Bind, Entry, LabelKind, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, with_env};
 use craft::ui::value_drag::Slider;
 use egui::{Pos2, Rect, vec2};
 use photocraft_doc::{Fill, GradientStyle as DocStyle, LayerContent, LayerId};
@@ -288,7 +289,9 @@ struct Run {
 /// Shows the bar under the active gradient fill layer's on-canvas control, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };
@@ -344,13 +347,21 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
         if let Some(circle) = circle {
             stop_circle(ui, circle, &mut slider_open, &mut run.changes, t.layer);
         }
-        if IconButton::new(IconId::new("flip_horizontal"))
-            .label(Label::from(tl!("Reverse").to_owned()))
-            .tooltip(tl!("Reverse the order of the gradient's colours").to_owned())
-            .selected(reverse)
-            .show(ui)
-            .clicked()
-        {
+        // No "on" plate: the swatch and the canvas show the state (#23451).
+        let reverse_button = with_env(
+            ui,
+            |set| {
+                set.values.set(ActiveLook::Bare);
+            },
+            |ui| {
+                IconButton::new(IconId::new("flip_horizontal"))
+                    .label(Label::from(tl!("Reverse").to_owned()))
+                    .tooltip(tl!("Reverse the order of the gradient's colours").to_owned())
+                    .selected(reverse)
+                    .show(ui)
+            },
+        );
+        if reverse_button.clicked() {
             run.changes.push(Change::Reverse);
         }
         if IconButton::new(IconId::new("grid_small"))

@@ -29,16 +29,17 @@ pub(crate) struct PreviousState {
     found: Adjustment,
     /// The document revision the settings were last compared at.
     seen: u64,
-    /// Whether the settings changed since the record started; it stays set.
+    /// Whether the settings changed since the record started or Threshold was reset.
     changed: bool,
+    /// The level to compare after Reset. Holding View previous still uses `found`.
+    threshold_reset: Option<f32>,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
     /// The document shown while held, with its key.
     shown: Option<(u64, Arc<Document>)>,
 }
 
-/// Follows the layer the panel shows: starts the record, marks it changed once the settings differ from the ones
-/// found. Returns whether they changed.
+/// Follows the layer the panel shows and remembers the first change from its starting settings.
 fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
     let hidden = app.properties_hidden;
     let Some(st) = app.session.active() else { return false };
@@ -48,13 +49,17 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
         Some(p) => {
             if p.seen != revision {
                 p.seen = revision;
-                p.changed |= p.found != *adj;
+                p.changed |= match (p.threshold_reset, adj) {
+                    (Some(reset), Adjustment::Threshold { level }) => *level != reset,
+                    _ => p.found != *adj,
+                };
             }
             p.changed
         }
         None => {
             let found = adj.clone();
-            app.adjust_previous = Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, held: None, shown: None });
+            app.adjust_previous =
+                Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, threshold_reset: None, held: None, shown: None });
             false
         }
     }
@@ -111,10 +116,25 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     if reset.inner {
         // Reset through the layer's adjustment command.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
-        let _ = app.run("layer.setAdjustment", params);
+        let reset_result = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if reset_result.is_ok()
+            && matches!(adj, Adjustment::GradientMap { .. })
+            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
+            && !app.session.tools.mask_targeted
+        {
+            app.adjust_previous = None;
+        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
+        }
+        if reset_result.is_ok()
+            && let Some(layer) = app.session.active().and_then(|s| s.doc.layer(id))
+            && let LayerContent::Adjustment(Adjustment::Threshold { level }) = &layer.content
+            && let Some(p) = app.adjust_previous.as_mut()
+        {
+            p.threshold_reset = Some(*level);
+            p.changed = false;
         }
     }
 }
@@ -168,3 +188,7 @@ fn preview_key(revision: u64, layer: LayerId) -> u64 {
     let h = revision.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_mul(0x100_0000_01b3) ^ layer.0;
     (h & (BASE - 1)) | BASE
 }
+
+#[cfg(test)]
+#[path = "threshold_layer_reset_buttons_tests.rs"]
+mod threshold_layer_reset_buttons_tests;

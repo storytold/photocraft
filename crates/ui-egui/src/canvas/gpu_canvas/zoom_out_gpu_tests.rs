@@ -46,7 +46,18 @@ fn zoomed_out_between_levels_keeps_the_detail_a_pixel_covers() {
         gpu.upload_buffer_full(key, &stripes(side, stripe), SampleType::U8);
         let center = [side as f32 / 2.0; 2];
         let zoom = 1.0 / stripe as f32;
-        draws.push(ViewParams { doc: key, doc_size: [side, side], zoom, center, rotation: 0.0, view_key: key, display: 0, output: 0, hdr: None });
+        draws.push(ViewParams {
+            doc: key,
+            doc_size: [side, side],
+            zoom,
+            center,
+            rotation: 0.0,
+            view_key: key,
+            display: 0,
+            output: 0,
+            hdr: None,
+            unfiltered: false,
+        });
     }
     let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
     let cell = CELL as f32;

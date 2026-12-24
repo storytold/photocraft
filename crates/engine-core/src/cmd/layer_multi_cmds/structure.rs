@@ -535,6 +535,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         let ids = top_level(doc, &sel);
         let neighbours = active.map(|id| deletion_neighbours(doc, id)).unwrap_or_default();
         let before = crate::clip_group::Before::read(doc, &ids);
+        let bound = crate::variables_cmds::bound_layers(doc);
         for id in &ids {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
@@ -542,6 +543,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc, &bound);
         *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
         Ok(())
     })?;

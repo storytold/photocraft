@@ -1,5 +1,5 @@
 //! #26308: dragging the chip picker's grip, past the window's edge and back to its smallest, keeps every rect finite
-//! (egui asserted on a NaN rect) and the size it is left at comes back on reopen.
+//! (egui asserted on a NaN rect) and the size it is left at comes back on reopen. #26408: its right edge widens it.
 
 use egui::accesskit::Role;
 use egui::{Rect, vec2};
@@ -40,4 +40,26 @@ fn dragging_the_chip_pickers_grip_keeps_it_finite_and_remembers_the_size() {
     open_chip(&mut h);
     let again = popover(&h);
     assert!((again.size() - left.size()).length() < 1.0, "{left:?} reopened as {again:?}");
+}
+
+#[test]
+fn the_chip_pickers_right_edge_widens_it_and_it_reopens_centred_on_the_chip() {
+    let mut h = bar(Tool::Brush);
+    let chip = rect_of(&h, Role::ComboBox, "Brush Preset picker").expect("the chip");
+    open_chip(&mut h);
+    let before = popover(&h);
+    let edge = before.right_center() - vec2(1.0, 0.0);
+    drag(&mut h, edge, edge + vec2(160.0, 0.0));
+    let wider = popover(&h);
+    assert!(wider.width() > before.width() + 100.0, "the right edge widens it: {before:?} -> {wider:?}");
+    assert!((wider.left() - before.left()).abs() < 1.0, "the left edge stays while it widens: {before:?} -> {wider:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    open_chip(&mut h);
+    let again = popover(&h);
+    assert!((again.width() - wider.width()).abs() < 1.0, "it reopens at the new width: {wider:?} -> {again:?}");
+    // Centred on the chip, kept inside the window where the chip is near its edge.
+    let viewport = h.ctx.viewport_rect();
+    let centred = (chip.center().x - again.width() / 2.0).clamp(viewport.left(), viewport.right() - again.width());
+    assert!((again.left() - centred).abs() < 2.0, "it reopens centred on the chip: {again:?} under {chip:?}");
 }

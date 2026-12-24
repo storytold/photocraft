@@ -193,7 +193,7 @@ fn healing_angle_pressure_and_reset_preserve_brush_clone_and_pattern_settings() 
 }
 
 #[test]
-fn brush_settings_changes_show_in_healing_and_clone_bar_stays_unchanged() {
+fn brush_settings_changes_show_in_healing_without_adding_healing_fields_to_clone_bar() {
     let mut h = bar(Tool::Healing);
     h.state_mut().run("tools.setBrush", json!({"brush": {"angle": -75.0, "pressureSize": true}})).unwrap();
     h.run_steps(3);
@@ -203,7 +203,7 @@ fn brush_settings_changes_show_in_healing_and_clone_bar_stays_unchanged() {
     assert!(!h.state().session.tools.brush.pressure_size);
     let clone = bar(Tool::CloneStamp);
     assert!(has_control(&clone, Role::Button, SETTINGS));
-    assert!(!has_control(&clone, Role::Button, PANEL));
+    assert!(has_control(&clone, Role::Button, PANEL));
     assert!(!has_control(&clone, Role::SpinButton, "Angle"));
     assert!(!has_control(&clone, Role::Button, PRESSURE));
     assert!(has_control(&clone, Role::SpinButton, "Opacity"));
