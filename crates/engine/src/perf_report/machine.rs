@@ -17,6 +17,22 @@ pub fn describe() -> Value {
     })
 }
 
+/// The scratch disk, where tiles go once memory is short: a full or busy one slows every edit. Its
+/// folder and its last error, which names the folder, stay out.
+pub fn scratch() -> Value {
+    let stats = photocraft_raster::spill::stats();
+    json!({
+        "tilesInMemoryMb": stats.resident_bytes >> 20,
+        "memoryBudgetMb": stats.budget_bytes >> 20,
+        "fileMb": stats.scratch_bytes >> 20,
+        "sizeLimitMb": stats.size_cap_bytes.map(|bytes| bytes >> 20),
+        "tilesWritten": stats.evictions,
+        "tilesReadBack": stats.reloads,
+        "paused": stats.paused,
+        "freeSpaceUnknown": stats.free_space_unmeasured,
+    })
+}
+
 /// The value after `key` on the first line of `text` that starts with it, without quotes.
 #[cfg(any(target_os = "linux", test))]
 fn field(text: &str, key: &str) -> Option<String> {

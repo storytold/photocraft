@@ -205,7 +205,7 @@ On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.l
 
 Ask a user who reports lag for Help › Performance Report… and its saved file. The report (`schema` in the file, layout in `crates/engine/src/perf_report.rs`) has these parts:
 
-- `environment`: version, system, processor, memory, the settings that differ from the defaults, PhotoCraft and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
+- `environment`: version, system, processor, memory, the scratch disk (`paused` means it is full or failing), the settings that differ from the defaults, PhotoCraft and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
 - `application`: the graphics adapter and driver, window and screen size, the brush in use, and the slow frames kept from before the run (what the user actually did when it lagged).
 - `engine`: fixed workloads on a 12 megapixel picture. `machine.oneCore`, `machine.allCores` and `machine.disk` say how fast the computer itself is, so compare the other rows with them before blaming our code.
 - `window`: the running window with a 24 megapixel document, per step. `time` is our work per frame, `betweenFrames` what the user sees, and `stages` where the work went. A long `betweenFrames` with a short `time` means waiting for the graphics driver or the screen.

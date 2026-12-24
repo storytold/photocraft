@@ -57,6 +57,7 @@ pub fn environment(session: &CoreSession) -> Value {
             "arch": std::env::consts::ARCH,
         },
         "machine": machine::describe(),
+        "scratchDisk": machine::scratch(),
         "changedSettings": settings::changed_preferences(session.prefs()),
         "environmentOverrides": settings::environment_overrides(),
         "plugins": settings::plugins(),

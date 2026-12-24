@@ -441,7 +441,7 @@ Help › Performance Report… (`ui.menu.invoke` with `help.performanceReport`, 
 set of operations and makes a JSON report the user can save, read and share. Without parameters it opens
 the question that starts it. `{"start": true}` starts at once and replies `{"running": true}`; add
 `"quick": true` for a short check whose times say little. `{"status": true}` replies `{running, report}`,
-where `report` is the last finished report or `null`, and `{"cancel": true}` stops a run. A run is refused
+where `report` is the last finished report or `null` (a run started with `start` opens no dialog at its end), and `{"cancel": true}` stops a run. A run is refused
 while another runs, during an open edit or dialog and while background jobs run. It opens a test document
 in a tab, closes it again and gives back the active document, the tool and the brushes.
 

@@ -46,17 +46,20 @@ struct Plan {
     document: (u32, u32),
     /// Frames per window step.
     frames: usize,
+    /// Whether to ask at the end what to do with the report. An automation client reads it with
+    /// `{"status": true}` instead, which an open dialog would refuse.
+    ask: bool,
 }
 
 impl Default for Plan {
     fn default() -> Self {
-        Self { engine: workloads::Options::default(), document: DOCUMENT, frames: 60 }
+        Self { engine: workloads::Options::default(), document: DOCUMENT, frames: 60, ask: true }
     }
 }
 
 impl Plan {
     fn quick() -> Self {
-        Self { engine: workloads::Options::quick(), document: (640, 480), frames: 6 }
+        Self { engine: workloads::Options::quick(), document: (640, 480), frames: 6, ask: true }
     }
 }
 
@@ -310,11 +313,12 @@ pub(crate) fn invoke(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
         return Err(tl!(why).to_owned());
     }
     if set("start") {
-        start(app, if set("quick") { Plan::quick() } else { Plan::default() })?;
+        let plan = if set("quick") { Plan::quick() } else { Plan::default() };
+        start(app, Plan { ask: false, ..plan })?;
         return Ok(json!({"running": true}));
     }
     let prompt = StandardPrompt::custom(
-        tl!("PhotoCraft times a fixed set of operations on a test picture, first in the background and then in this window. This takes about one to three minutes. Please leave the mouse and keyboard alone until it is done; Esc stops it.").to_owned(),
+        tl!("PhotoCraft times a fixed set of operations on a test picture, first in the background and then in this window. This usually takes less than a minute, on a slow computer up to about three. Please leave the mouse and keyboard alone until it is done; Esc stops it.").to_owned(),
     )
     .title(tl!("Performance Report").to_owned())
     .paragraph(tl!("The report holds the measured times, your processor, memory, graphics card and system version, the settings you changed, your plug-ins, and the size and layer count of open documents.").to_owned())
@@ -398,7 +402,8 @@ fn describe(app: &PhotocraftApp) -> Value {
 
 fn measure(plan: Plan, performance: &Performance, shared: &Shared) -> Result<Measured, String> {
     let engine = workloads::run(performance, &plan.engine, shared).map_err(|e| e.to_string())?;
-    let (document, layer) = workloads::window_document(performance, plan.document.0, plan.document.1).map_err(|e| e.to_string())?;
+    let (mut document, layer) = workloads::window_document(performance, plan.document.0, plan.document.1).map_err(|e| e.to_string())?;
+    document.name = tl!("Performance Report").to_owned();
     Ok(Measured { engine, document, layer })
 }
 
@@ -646,8 +651,18 @@ fn finish(app: &mut PhotocraftApp, mut run: WindowRun) {
     });
     let environment = std::mem::take(&mut run.environment);
     let sections = vec![("application", std::mem::take(&mut run.app)), ("engine", std::mem::take(&mut run.engine)), ("window", window)];
+    let ask = run.plan.ask;
     give_back(app, run);
     let report = engine::assemble(environment, sections);
+    if ask {
+        summary(app, &report);
+    }
+    app.ui.status = tl!("Performance report ready").to_owned();
+    app.perf_report.report = Some(report);
+}
+
+/// Tells the slowest rows and asks what to do with the report.
+fn summary(app: &mut PhotocraftApp, report: &Value) {
     let mut prompt = StandardPrompt::custom(
         tl!("The performance report is ready. The file is plain text, so you can read it before you share it, for example in a bug report.").to_owned(),
     )
@@ -661,8 +676,6 @@ fn finish(app: &mut PhotocraftApp, mut run: WindowRun) {
         prompt = prompt.paragraph(format!("{heading} {}", listed.join(", ")));
     }
     app.framework.dialogs.open(prompt);
-    app.ui.status = tl!("Performance report ready").to_owned();
-    app.perf_report.report = Some(report);
 }
 
 /// The card over the window while the worker measures.
