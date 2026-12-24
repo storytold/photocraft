@@ -7,8 +7,9 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
-use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
+use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -17,7 +18,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
@@ -306,9 +307,9 @@ impl Pane<'_> {
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
         let pressure_override = self.pressure_override(id);
-        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
-        let transfer = matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
-        let n = if transfer {
+        // Size, Flow and Opacity offer five controls (#17757, #27448). A saved controller remains in `d` until the user edits it.
+        let five = matches!(id, "brush-size-ctl" | "brush-opacity-ctl" | "brush-flow-ctl");
+        let n = if five {
             5
         } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
             8
@@ -330,7 +331,7 @@ impl Pane<'_> {
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
         // The chooser restricts new selections, not editing a loaded Rotation response curve.
-        let preserve_rotation_curve = !angle && transfer;
+        let preserve_rotation_curve = !angle && five;
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
@@ -340,6 +341,25 @@ impl Pane<'_> {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
                         Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
                     });
+                });
+            });
+        } else if id == "brush-size-ctl"
+            && let Some((_, stored)) = CONTROLS[n..].iter().find(|(control, _)| *control == d.control)
+        {
+            // The framework's row shows an empty list for a stored control it does not offer; this one names it (#27448).
+            let entries: Vec<Entry<Control>> = CONTROLS[..n].iter().map(|(control, label)| Entry::new(*control, tl!(*label).to_owned())).collect();
+            let rotation = d.control == Control::Rotation;
+            let words = Env::of(ui).words::<BrushSettingsWords>();
+            Field::new(words.control.clone()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Select::new(words.control.clone(), Bind::bound(&mut d.control), &entries).unlisted_label(tl!(*stored).to_owned()).show(ui);
+                    if rotation {
+                        let toggle = ToggleButton::new(words.response_curve.clone(), Bind::given(open || shaped))
+                            .icon(IconSpec::svg(IconId::new("spline")))
+                            .icon_only()
+                            .show(ui);
+                        curve_toggled = !toggle.events.is_empty();
+                    }
                 });
             });
         } else {
@@ -676,6 +696,10 @@ mod brush_settings_dual_mode_list_tests;
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_size_control_list_tests.rs"]
+mod brush_settings_size_control_list_tests;
 
 #[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
