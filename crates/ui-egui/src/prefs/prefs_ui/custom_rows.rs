@@ -1525,7 +1525,6 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
             for (at, place) in places.shown.iter().enumerate() {
                 let Some((i, disk)) = place.entry.and_then(|i| Some((i, disks.get(i)?))) else { continue };
-                let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
                 if place.drive.is_none() {
                     scratch_folder_row(ui, draft, (i, disk), at, picked, &mut clicked, &mut ticked);
                 }
@@ -1533,7 +1532,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
                 // out of reach.
                 #[cfg(not(target_arch = "wasm32"))]
-                if path.trim() == SYSTEM_TEMP {
+                if disk.get("path").and_then(Value::as_str).is_some_and(|path| path.trim() == SYSTEM_TEMP) {
                     let dir = photocraft_engine::system_temp_dir().display().to_string();
                     Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
                         .role(TypeRole::Caption)
@@ -1551,29 +1550,29 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
         });
     });
-    // Written after the rows: a path field that loses the focus to this click commits by its entry's old position.
-    if let Some((at, on)) = ticked
-        && (on || scratch_disk_may_untick(&places.entries(&disks)))
-    {
+    let added = Button::new(tl!("Add disk")).show(ui).clicked();
+    let ticked = ticked.filter(|(_, on)| *on || scratch_disk_may_untick(&places.entries(&disks)));
+    // Past either end nothing moves, and the draft stays as it is.
+    let moved = moved.filter(|(from, step): &(usize, isize)| from.checked_add_signed(*step).is_some_and(|to| to < places.shown.len()));
+    let mut to = None;
+    // One write for all of it, since each reorders the entries the places stand for. A changed path alone reorders
+    // nothing: a field commits when the mouse goes down elsewhere, and the row under that click would move away.
+    if added || ticked.is_some() || moved.is_some() {
         places.write(ui, draft, |disks| {
-            if let Some(disk) = disks.get_mut(at).and_then(Value::as_object_mut) {
+            if let Some((at, on)) = ticked
+                && let Some(disk) = disks.get_mut(at).and_then(Value::as_object_mut)
+            {
                 disk.insert("enabled".into(), json!(on));
+            }
+            if let Some((from, step)) = moved {
+                to = move_scratch_disk(disks, from, step);
+            }
+            if added {
+                disks.push(json!({"enabled": true, "path": ""}));
             }
         });
     }
-    let mut picked = clicked.or(picked);
-    if let Some((from, step)) = moved {
-        let mut to = None;
-        // Past either end nothing moves, and the draft stays as it is.
-        if from.checked_add_signed(step).is_some_and(|to| to < places.shown.len()) {
-            places.write(ui, draft, |disks| to = move_scratch_disk(disks, from, step));
-        }
-        picked = to.or(picked);
-    }
-    set_scratch_disk_selection(ui, picked);
-    if Button::new(tl!("Add disk")).show(ui).clicked() {
-        places.write(ui, draft, |disks| disks.push(json!({"enabled": true, "path": ""})));
-    }
+    set_scratch_disk_selection(ui, to.or(clicked).or(picked));
     let scratch = photocraft_raster::spill::stats();
     if scratch.free_space_unmeasured {
         let dir = scratch.dir.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| tl!("Unknown").into());

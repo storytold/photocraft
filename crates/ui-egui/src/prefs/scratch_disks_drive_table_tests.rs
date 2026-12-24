@@ -261,7 +261,7 @@ fn a_folder_of_the_users_own_stays_below_the_table_in_the_same_order() {
 }
 
 #[test]
-fn a_folders_tick_and_a_new_folder_go_before_a_stored_drive_that_is_gone() {
+fn a_tick_or_a_new_folder_below_the_table_puts_a_stored_drive_that_is_gone_last() {
     let computer = Computer::new();
     let (gone, mine) = (computer.folder("/gone"), computer.path("mine"));
     let stored = [on(&gone), off(&mine), on("(system temp)")];
@@ -278,6 +278,18 @@ fn a_folders_tick_and_a_new_folder_go_before_a_stored_drive_that_is_gone() {
     h.run_steps(4);
     ok(&mut h);
     assert!(place(&h, "").is_some() && place(&h, "") < place(&h, &gone), "{:?}", saved(&h));
+
+    let typed = computer.path("typed");
+    let mut h = computer.open(&stored, &[&gone]);
+    h.get_by_role_and_label(Role::TextInput, "Path").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "Path").type_text(&typed);
+    // The press commits the text, and the click still ticks the box.
+    h.get_by_role_and_label(Role::CheckBox, "Enabled").click();
+    h.run_steps(4);
+    ok(&mut h);
+    assert_eq!(active(&h), [typed, "(system temp)".to_owned(), gone]);
 }
 
 #[test]

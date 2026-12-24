@@ -12,7 +12,9 @@ use craft::ui::patterns::preferences::SettingsDraft;
 use craft::ui::table::Table;
 use serde_json::{Value, json};
 
-use super::{SCRATCH_DISKS, SYSTEM_TEMP};
+use super::SCRATCH_DISKS;
+#[cfg(not(target_arch = "wasm32"))]
+use super::SYSTEM_TEMP;
 
 const NUMBER: ColumnKey = ColumnKey::new("number");
 const ACTIVE: ColumnKey = ColumnKey::new("active");
@@ -262,8 +264,8 @@ pub(super) fn table(ui: &mut egui::Ui, places: &Places, disks: &[Value], picked:
 /// The Free Space cell: gigabytes with two decimals and no space before the unit.
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn free_space(bytes: u64, decimal: char) -> String {
-    let text = format!("{:.2}GB", bytes as f64 / f64::from(1 << 30));
-    if decimal == '.' { text } else { text.replace('.', &decimal.to_string()) }
+    let size = format!("{:.2}", bytes as f64 / f64::from(1 << 30)).replace('.', &decimal.to_string());
+    crate::i18n::fmt(tl!("{size}GB"), &[("size", &size)])
 }
 
 /// The drives of this computer, and which `stored` paths are on drives it doesn't have. A browser has none.

@@ -33,7 +33,8 @@ pub struct Survey {
     /// drive) are left out.
     pub drives: Vec<Drive>,
     /// The asked paths that name a whole drive, or [`SCRATCH_FOLDER`] on one, that is not there or can never hold a
-    /// scratch file (an optical drive). Any other folder is left out: only the user knows what it is.
+    /// scratch file (an optical drive). On Unix a drive that isn't there is known by a mount point that is gone from
+    /// where the system mounts drives. Any other folder is left out: only the user knows what it is.
     pub missing: Vec<PathBuf>,
 }
 
@@ -197,8 +198,14 @@ mod system {
         other_mounts()
     }
 
-    /// Only a folder that is certainly not there is missing: one the system can't answer for stays.
+    /// Where drives are mounted; a folder anywhere else that is gone needn't have been one.
+    const MOUNT_FOLDERS: [&str; 4] = ["/mnt", "/media", "/run/media", "/Volumes"];
+
+    /// Only a mount point that is certainly not there is missing: one the system can't answer for stays.
     pub(super) fn is_missing(root: &Path) -> bool {
+        if !MOUNT_FOLDERS.iter().any(|folder| root != Path::new(folder) && root.starts_with(folder)) {
+            return false;
+        }
         match std::fs::metadata(root) {
             Ok(found) => !found.is_dir(),
             Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
@@ -366,8 +373,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mount_point_that_is_gone_is_missing() {
-        let gone = std::env::temp_dir().join(format!("photocraft-gone-{}", std::process::id())).join(SCRATCH_FOLDER);
-        assert_eq!(missing(&[gone.clone(), std::env::temp_dir()]), [gone]);
+        let name = format!("photocraft-gone-{}", std::process::id());
+        let gone = Path::new("/mnt").join(&name).join(SCRATCH_FOLDER);
+        let own = std::env::temp_dir().join(&name).join(SCRATCH_FOLDER);
+        assert_eq!(missing(&[gone.clone(), own]), [gone], "a folder of the user's own stays listed");
     }
 
     #[cfg(windows)]
