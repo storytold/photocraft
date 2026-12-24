@@ -97,6 +97,8 @@ pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
 
 #[cfg(test)]
+mod filter_slider_whole_numbers_tests;
+#[cfg(test)]
 mod paint_test_support;
 
 mod app;
