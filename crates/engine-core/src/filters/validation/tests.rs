@@ -92,7 +92,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("sharpen.smartSharpen", "radius", 0.1, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
         ("noise.addNoise", "amount", 0.1, 400.0),
-        ("noise.median", "radius", 1.0, 500.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
         ("stylize.emboss", "angle", -180.0, 180.0),
         ("stylize.emboss", "height", 1.0, 100.0),
@@ -126,6 +125,44 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
             rejected(&mut s, "filter.other.offset", key, json!("4"));
         }
     }
+}
+
+#[test]
+fn median_limits_scripted_radii_and_keeps_type_errors_atomic() {
+    const ID: &str = "filter.noise.median";
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        for value in [json!("big"), json!(true), json!(false), Value::Null, json!([]), json!({})] {
+            rejected(&mut s, ID, "radius", value);
+        }
+        for radius in [0.99, 1.0, 500.0, 500.01] {
+            s.precheck(ID, &json!({"radius": radius})).unwrap();
+        }
+    }
+
+    // A small red patch survives the minimum radius but disappears at the maximum.
+    let run = |params: Value| {
+        let mut s = session(8);
+        s.edit("patch", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(2, 4, 6, 8), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let reply = s.execute(ID, params).unwrap();
+        let d = s.active().unwrap();
+        let pixels = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
+        (reply["filter"]["radius"].as_f64().unwrap(), pixels)
+    };
+    let small = run(json!({"radius": 1}));
+    let large = run(json!({"radius": 500}));
+    assert_ne!(small.1, large.1);
+    assert_eq!((small.0, large.0), (1.0, 500.0));
+    assert_eq!(run(json!({})), small);
+    for radius in [-3.0, 0.0, 0.5] {
+        assert_eq!(run(json!({"radius": radius})), small);
+    }
+    assert_eq!(run(json!({"radius": 600})), large);
 }
 
 #[test]

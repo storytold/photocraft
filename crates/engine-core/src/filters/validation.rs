@@ -27,6 +27,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // Median scripts use the nearest radius the dialog accepts (#30816).
+    ("filter.noise.median", "radius"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
