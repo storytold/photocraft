@@ -205,10 +205,20 @@ pub fn io_result_warnings(app: &mut PhotocraftApp, result: &serde_json::Value, w
 }
 
 /// A displacement map too large to embed in a smart filter stays linked to its file: say so when
-/// `command` applied or edited the filter, inline or as a job (#27272).
+/// `command` applied, repeated or edited the filter, inline, as a job or as a script's step (#27272).
 pub(crate) fn linked_displace_map(app: &mut PhotocraftApp, command: &str, result: &serde_json::Value) {
-    if matches!(command, "filter.distort.displace" | "layer.smartFilter.setParams") {
-        io_result_warnings(app, result, tl!("Displace"));
+    const DISPLACE: &str = "filter.distort.displace";
+    match command {
+        DISPLACE | "layer.smartFilter.setParams" => io_result_warnings(app, result, tl!("Displace")),
+        "filter.lastFilter" if photocraft_engine::filters::last_filter(&app.session).is_some_and(|(id, _)| id == DISPLACE) => {
+            io_result_warnings(app, result, tl!("Displace"));
+        }
+        "file.scripts.browse" => {
+            for step in result["results"].as_array().into_iter().flatten() {
+                linked_displace_map(app, step["command"].as_str().unwrap_or_default(), &step["result"]);
+            }
+        }
+        _ => {}
     }
 }
 
