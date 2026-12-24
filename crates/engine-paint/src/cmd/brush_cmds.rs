@@ -399,6 +399,14 @@ fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Op
     }
 }
 
+/// The Pencil paints the transparent pixels an Indexed document's layer locks (#28573): such a
+/// layer locks them from the conversion on, and the user can't unlock them. The Eraser, also in its
+/// Pencil mode, and the Brush respect the lock, as every tool does on other layers. `table` is the
+/// colour table when the target is layer pixels ([`paint_color_table`]).
+fn paints_locked_index(cmd: &str, brush: &BrushSettings, mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>) -> bool {
+    cmd == "paint.pencil" && !brush.erase && mode == photocraft_color::ColorMode::Indexed && table.is_some_and(|t| t.transparent.is_some())
+}
+
 /// The document's own CMYK profile (absent, built-in or not a CMYK document: `None`, the
 /// default conversions), which the stroke's colour conversions must honour — the compositors
 /// and composite exports enter the same scope.
@@ -463,6 +471,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let canvas = doc.bounds();
             let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+            let lock = lock && !paints_locked_index(cmd, &brush, mode, table.as_ref());
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
             if threshold {
@@ -1208,6 +1217,7 @@ impl LiveStroke {
         let canvas = doc.bounds();
         let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
+        let lock = lock && !paints_locked_index(cmd, &brush, mode, table.as_ref());
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
             brush.aliased = true;
@@ -2818,6 +2828,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../pencil_behind_clear_refused_stroke_tests.rs"]
 mod pencil_behind_clear_refused_stroke_tests;
+
+#[cfg(test)]
+#[path = "../pencil_indexed_transparent_paint_tests.rs"]
+mod pencil_indexed_transparent_paint_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
