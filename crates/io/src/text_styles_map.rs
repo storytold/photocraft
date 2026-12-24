@@ -109,3 +109,20 @@ pub fn export_tysh(data: &[u8], t: &TextLayer, styles: &TextStyles, dpi: f32) ->
     }
     photocraft_text::psd_styles::write_style_sheets(data, t, styles, dpi)
 }
+
+/// Warnings for the named styles a PSD of `doc` leaves out: they are kept in the text data of the
+/// type layers ([`export_tysh`]), so a document without one has no place for them (#27569).
+/// `layered` is whether the file has a layer section: the Indexed, Bitmap and Multichannel
+/// writers have none, so they write no type layer even when the document has one.
+pub(crate) fn unsaved_style_warnings(doc: &Document, layered: bool) -> Vec<String> {
+    let has_type_layer = doc.walk().into_iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)));
+    if layered && has_type_layer {
+        return Vec::new();
+    }
+    let why = if has_type_layer { "this color mode has no layers" } else { "this document has none" };
+    [("character", doc.text_styles.character.is_empty()), ("paragraph", doc.text_styles.paragraph.is_empty())]
+        .into_iter()
+        .filter(|(_, none)| !none)
+        .map(|(kind, _)| format!("{kind} styles were not saved: the file keeps them with its type layers, and {why}"))
+        .collect()
+}
