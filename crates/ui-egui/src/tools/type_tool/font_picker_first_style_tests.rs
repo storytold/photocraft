@@ -83,6 +83,7 @@ fn a_family_row_click_applies_the_familys_first_listed_style_as_one_step() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    scroll_until(&mut h, "Inter", |rows| rows.iter().any(|row| row == "Inter"));
     h.get_by_role_and_label(Role::TreeItem, "Inter").click();
     h.run();
     h.run_steps(4);
@@ -97,6 +98,7 @@ fn a_style_row_under_the_chevron_still_applies_that_style() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    scroll_until(&mut h, "Inter", |rows| rows.iter().any(|row| row == "Inter"));
     h.get_by_label("Expand Inter").click();
     h.run();
     scroll_until(&mut h, "SemiBold", |rows| rows.iter().any(|row| row == "SemiBold"));
