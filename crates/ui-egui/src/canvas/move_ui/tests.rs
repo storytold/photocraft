@@ -1701,6 +1701,53 @@ fn an_alt_drag_builds_its_snapshot_for_the_copy() {
     assert!(super::snapshot_drag(&app), "the copy's drag follows the pointer as a snapshot");
 }
 
+/// A click makes a preview too, and its render holds the only slot until it ends: a drag pressed on the same
+/// layers soon after takes that render over instead of staying live to its end.
+#[test]
+fn a_drag_pressed_right_after_a_click_takes_over_the_clicks_render() {
+    let mut app = large_layer_app();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    assert!(super::snapshot_drag(&app), "the press starts the render");
+    // Its render is still running (the real one may end any time: the channel is the test's own).
+    let (_running, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().rx = Some(rx);
+    // Marks the render the click started.
+    let marker = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.0, 1.0, 0.0, 1.0]] };
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().picture = Some(marker);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2048.0, y: 64.0 }, m);
+    assert!(app.move_preview.is_none() && app.move_spare.is_some(), "the click leaves its render running");
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(super::snapshot_drag(&app), "the drag has a picture, though the click's render may still hold the slot");
+    assert!(app.move_spare.is_none(), "the render is spent");
+    let picture = app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).and_then(|s| s.picture.as_ref());
+    assert!(picture.is_some_and(|b| b.px == [[0.0, 1.0, 0.0, 1.0]]), "it is the click's render, not a new one");
+}
+
+/// A spare render of other layers (or another revision) is not taken over.
+#[test]
+fn a_spare_render_of_other_layers_is_not_taken_over() {
+    let mut app = large_layer_app();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    let (_running, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().rx = Some(rx);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.0, 1.0, 0.0, 1.0]] });
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2048.0, y: 64.0 }, m);
+    assert!(app.move_spare.is_some());
+    // The document changed meanwhile (its snapshot is another one).
+    app.move_spare.as_mut().unwrap().source = std::sync::Weak::new();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(app.move_spare.is_none(), "spent either way");
+    assert!(app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_none_or(|s| s.picture.is_none()), "no picture of the other document");
+}
+
 /// The render of a snapshot is taken once, at the start of the frame (`each_pass`), not by the view
 /// that draws it: a view prepared earlier in the frame than the one that took it would show the
 /// layers hidden (the views share the canvas's texture) without the picture.

@@ -174,6 +174,8 @@ const AIM_STEP: u64 = 1 << 21;
 pub(crate) struct MovePreview {
     doc: DocId,
     revision: u64,
+    /// The document the preview was built from.
+    source: std::sync::Weak<Document>,
     /// Layers that move: `whole` and `alone` together.
     ids: Vec<LayerId>,
     /// Layers that move whole, and those whose targeted mask moves alone
@@ -209,6 +211,8 @@ pub(crate) struct MovePreview {
 
 /// The reduced picture of the moving layers a drag shows at the pointer ([`snapshot_shapes`]).
 pub(crate) struct Snapshot {
+    /// The document area the drag asked for (`rect` is that, grown to the proxy grid).
+    asked: Rect,
     /// The document area it shows, at offset (0, 0).
     rect: Rect,
     /// Where it may show wherever it is dragged: the artboard holding the layers, or the canvas
@@ -222,6 +226,37 @@ pub(crate) struct Snapshot {
     /// with different profiles each show it in their own colours, and a profile changed
     /// mid-drag converts it again.
     textures: Vec<(u64, egui::TextureHandle)>,
+}
+
+/// The render of a drag that was a click, still running: the slot stays held until it ends, so a drag
+/// pressed on the same layers meanwhile would find none and stay live to its end. That drag takes the
+/// render over instead ([`adopt_spare`]).
+pub(crate) struct MoveSpare {
+    doc: DocId,
+    /// The document as the render took it. A press changes the revision (it selects) without changing a pixel, so
+    /// the snapshot of the document is what tells the same content, as for the Navigator's image.
+    source: std::sync::Weak<Document>,
+    /// The layers it shows ([`MovePreview::moving`]).
+    moving: Vec<LayerId>,
+    snapshot: Snapshot,
+}
+
+/// A Move drag that never left its press ends: its preview is dropped. A snapshot render that has
+/// not arrived yet is kept as the spare ([`adopt_spare`]) for a drag that follows soon.
+pub(crate) fn discard_preview(app: &mut PhotocraftApp) {
+    let Some(p) = app.move_preview.take() else { return };
+    if let Some(snapshot) = p.snapshot.filter(|s| s.rx.is_some()) {
+        app.move_spare = Some(MoveSpare { doc: p.doc, source: p.source, moving: p.moving, snapshot });
+    }
+}
+
+/// The spare render, if it is of what this drag would render: the same document content, the same layers
+/// over the same area, cut by the same edge. Whatever the spare is, it is spent: a later drag never takes an
+/// older one.
+fn adopt_spare(app: &mut PhotocraftApp, doc: &Arc<Document>, moving: &[LayerId], area: Rect, clip: Rect) -> Option<Snapshot> {
+    let spare = app.move_spare.take()?;
+    let same = spare.doc == doc.id && spare.source.ptr_eq(&Arc::downgrade(doc)) && spare.moving == moving;
+    (same && spare.snapshot.asked == area && spare.snapshot.clip == clip).then_some(spare.snapshot)
 }
 
 /// Displays a snapshot keeps textures for at once (the oldest is dropped past that).
@@ -253,6 +288,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
     }
     let slot = SnapshotSlot::take()?;
     let only = snapshot_document(doc, moving);
+    let asked = rect;
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
@@ -267,7 +303,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
         let _ = tx.send(picture);
     });
     started.ok()?;
-    Some(Snapshot { rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
+    Some(Snapshot { asked, rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
 }
 
 /// What a drag snapshot of the layers `moving` renders: `doc` with every other layer hidden (and
@@ -385,6 +421,14 @@ fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
 /// the picture in the same frame, or the others would paint the texture without the layers and
 /// without the picture.
 pub(crate) fn collect_snapshot(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // A click's spare render ([`discard_preview`]) is kept only while it runs: once it ends nothing blocks a
+    // new render, and its picture would otherwise stay in memory until the next drag.
+    if let Some(spare) = &app.move_spare {
+        match spare.snapshot.rx.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            _ => app.move_spare = None,
+        }
+    }
     let Some(s) = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()) else { return };
     let Some(rx) = &s.rx else { return };
     match rx.try_recv() {
@@ -538,7 +582,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         return None;
     }
     let Some(offset) = drag_offset(app) else {
-        app.move_preview = None;
+        discard_preview(app);
         return None;
     };
     // An ⌥-drag's copy is made once the pointer has moved a little, which is a new revision: a
@@ -620,7 +664,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
                     && !pattern
                     && snapshot_composites_alike(&doc, &ids, &moving) =>
             {
-                bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
+                bounds.and_then(|b| adopt_spare(app, &doc, &moving, b, clip).or_else(|| start_snapshot(&doc, &moving, b, clip)))
             }
             _ => None,
         };
@@ -634,6 +678,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
+            source: Arc::downgrade(&doc),
             ids,
             whole,
             alone,
@@ -983,6 +1028,7 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
+            source: std::sync::Weak::new(),
             ids: vec![f.layer],
             whole: vec![f.layer],
             alone: Vec::new(),
