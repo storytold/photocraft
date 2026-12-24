@@ -287,6 +287,15 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
+    // The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words. Which alert wins on
+    // a hidden, locked or group layer wasn't measured: those keep theirs.
+    if tool == Tool::ColorReplacement
+        && !hidden
+        && layer_refusal(app, tool).is_none()
+        && let Some(why) = app.session.active().and_then(|st| photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc))
+    {
+        return Some(tl!(why).to_owned());
+    }
     let template = if hidden {
         HIDDEN
     } else if tool == Tool::RedEye {
@@ -770,3 +779,7 @@ mod gradient_classic_bitmap_alert_tests {
 #[cfg(test)]
 #[path = "../red_eye_refusal_alerts_tests.rs"]
 mod red_eye_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../color_replacement_mode_alert_tests.rs"]
+mod color_replacement_mode_alert_tests;
