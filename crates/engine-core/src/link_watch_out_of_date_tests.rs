@@ -204,3 +204,16 @@ fn set_layer_position_lands_by_the_bounds_of_the_pixels_its_move_draws() {
     let out = f.s.execute("layer.setPosition", json!({"layer": f.layer, "x": 35, "y": 35, "anchor": "bottomRight"})).unwrap();
     assert_eq!(out, json!({"bounds": [15, 15, 20, 20]}));
 }
+
+/// #28338: a move draws a file of another size than the layer was measured at, but only an update of the link centres the
+/// layer on its old middle and stores the new size, so the file stays out of date for that to happen.
+#[test]
+fn a_move_that_draws_a_resized_file_leaves_it_out_of_date() {
+    let mut f = saved_and_closed();
+    save(&f.art, &square_png(20, "#0000ff"));
+    reopen(&mut f);
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Nearest);
+    f.s.execute("layer.translate", json!({"layer": f.layer, "dx": 1, "dy": 0})).unwrap();
+    assert!(is(centre(&f.s), BLUE), "the move draws the file as it is now: {:?}", centre(&f.s));
+    assert_eq!(f.s.out_of_date_links(), [f.stored.clone()].into(), "the file is not acknowledged before the layer follows its new size");
+}
