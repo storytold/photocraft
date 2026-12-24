@@ -708,7 +708,10 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Composites `src` × coverage onto a surface over `area` (any pixel format).
+/// Composites `src` × coverage onto a surface over `area` (any pixel format). With the
+/// transparency locked, Normal mode mixes the colour by the source's strength alone and keeps the
+/// old alpha (`composite_atop`, as Edit › Fill does, #29237); other modes keep the Alpha
+/// restored over `composite`, as today.
 fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], opacity: f32, mode: BlendMode, lock_alpha: bool) {
     let fmt = surf.format();
     let ch = fmt.channels();
@@ -718,10 +721,16 @@ fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32]
             continue;
         }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], src[3] * c], opacity);
-        if lock_alpha {
-            out[3] = dst[3];
-        }
+        let source = [src[0], src[1], src[2], src[3] * c];
+        let out = if lock_alpha && mode == BlendMode::Normal {
+            photocraft_color::blend::composite_atop(mode, dst, source, opacity)
+        } else {
+            let mut out = photocraft_compose::psblend::composite(mode, dst, source, opacity);
+            if lock_alpha {
+                out[3] = dst[3];
+            }
+            out
+        };
         photocraft_raster::from_rgba_into(&fmt, out, px);
     }
     surf.write_region(area, &vals);
