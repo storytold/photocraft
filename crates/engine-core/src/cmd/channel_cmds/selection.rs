@@ -402,6 +402,11 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 st.channel_view.all_inks = every_ink;
                 super::fix_view(st);
             }
+            // A Multichannel document's only channel shows again, also when its eye was turned off
+            // in Quick Mask (#28415). Undo and redo keep the eye as they find it (not measured).
+            if multichannel && st.doc.channels.len() == 1 {
+                st.channel_view.set_alpha_visible(0, true);
+            }
         }
         // Kept for every Multichannel exit, even with no saved ink: a redone entry can save an
         // ink targeted between undo and redo, which the redone exit targets again. An exit that
