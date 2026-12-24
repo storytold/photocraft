@@ -55,7 +55,7 @@ pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
     ("sepia", "Sepia", [172, 122, 51]),
     ("deepRed", "Deep Red", [255, 0, 0]),
     ("deepBlue", "Deep Blue", [0, 34, 205]),
-    ("deepEmerald", "Deep Emerald", [0, 140, 0]),
+    ("deepEmerald", "Deep Emerald", [0, 141, 0]),
     ("deepYellow", "Deep Yellow", [255, 213, 0]),
     ("underwater", "Underwater", [0, 194, 177]),
 ];
@@ -1919,3 +1919,7 @@ mod levels_degenerate_input_tests;
 #[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;
+
+#[cfg(test)]
+#[path = "photo_filter_presets_tests.rs"]
+mod photo_filter_presets_tests;
