@@ -8,6 +8,7 @@ use super::view::{
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
+use crate::mask_view_cmds::{LayerMaskView, MaskViewMode};
 
 // ---------------------------------------------------------------------------------------------
 // Channel management
@@ -306,17 +307,29 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The key left of 1 (#29289): shows every colour channel, or hides them all when they are all shown and an alpha
-/// channel or the Quick Mask is shown with them. With nothing else shown they stay. The target doesn't change.
+/// channel, the Quick Mask or a layer mask is shown with them. With nothing else shown they stay. The target doesn't
+/// change. A layer mask shown by itself switches between its overlay and its gray view, which draws no colour channel.
 pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let colors = color_count(&st.doc);
+    let mask = crate::mask_view_cmds::current(st);
+    let gray = mask.is_some_and(|m| m.mode == MaskViewMode::Gray);
     let v = &st.channel_view;
-    let all = v.visible_colors(colors) == colors;
+    let all = !gray && v.visible_colors(colors) == colors;
     let other_shown = (0..st.doc.channels.len()).any(|i| v.alpha_shown(i)) || (st.doc.quick_mask.is_some() && !v.quick_mask_hidden);
-    if !all || other_shown {
-        st.channel_view.color_hidden = vec![all; colors];
-        fix_view_now(st);
+    let nothing_else = all && !other_shown;
+    if nothing_else && mask.is_none() {
+        return Ok(list(s));
     }
+    let v = &mut st.channel_view;
+    if !nothing_else {
+        v.color_hidden = vec![all; colors];
+    }
+    if nothing_else || gray {
+        let mode = if gray { MaskViewMode::Overlay } else { MaskViewMode::Gray };
+        v.layer_mask = mask.map(|m| LayerMaskView { mode, ..m });
+    }
+    fix_view_now(st);
     Ok(list(s))
 }
 

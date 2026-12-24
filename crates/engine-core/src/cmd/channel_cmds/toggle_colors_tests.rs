@@ -2,6 +2,7 @@
 //! hides them again, as the reference application does.
 
 use super::*;
+use crate::mask_view_cmds::MaskViewMode;
 
 fn session() -> Session {
     let mut s = crate::session();
@@ -42,6 +43,32 @@ fn colour_channels_with_nothing_else_shown_never_go_dark() {
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert_eq!(toggle(&mut s), [true; 3]);
+}
+
+#[test]
+fn a_shown_layer_mask_switches_between_overlay_and_gray() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let mode = |s: &Session| crate::mask_view_cmds::current(s.active().unwrap()).map(|v| v.mode);
+    s.execute("layer.toggleMaskOverlay", json!({})).unwrap();
+    toggle(&mut s);
+    assert_eq!(mode(&s), Some(MaskViewMode::Gray), "the mask alone");
+    assert_eq!(toggle(&mut s), [true; 3]);
+    assert_eq!(mode(&s), Some(MaskViewMode::Overlay), "the picture is back under the mask");
+    // Leaving the mask view from the mask alone gives the normal picture.
+    toggle(&mut s);
+    s.execute("layer.toggleMaskOverlay", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.channel_view.is_plain(&st.doc));
+    // With an alpha shown too, the colours go and both stay.
+    s.execute("layer.toggleMaskOverlay", json!({})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": true})).unwrap();
+    assert_eq!(toggle(&mut s), [false; 3]);
+    assert_eq!(mode(&s), Some(MaskViewMode::Overlay));
+    assert!(s.active().unwrap().channel_view.alpha_shown(0));
     assert_eq!(toggle(&mut s), [true; 3]);
 }
 

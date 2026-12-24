@@ -277,7 +277,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Toggle Color Channels",
             menu: &[],
             shortcut: None,
-            params: r##"{} (shows every colour channel; hides them all when they are all shown together with an alpha channel or the Quick Mask, so only that stays; the active channel stays active; the key left of 1 with every tool but the Brush and the Pencil; view state, not an undo step)"##,
+            params: r##"{} (shows every colour channel; hides them all when they are all shown together with an alpha channel, the Quick Mask or a layer mask, so only that stays; the active channel stays active; the key left of 1 with every tool but the Brush and the Pencil; view state, not an undo step)"##,
             enabled: can_toggle_colors,
             run: manage::toggle_colors,
             journal: false,
