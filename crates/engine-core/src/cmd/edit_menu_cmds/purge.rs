@@ -20,6 +20,23 @@ fn clip_bytes(s: &Session) -> usize {
     pixels.saturating_add(knots.saturating_mul(std::mem::size_of::<photocraft_doc::Knot>()))
 }
 
+/// A purge ends the run of edits that share a coalesce key: the next one is a state of its own
+/// (a typed Opacity after a typed Opacity). An open type edit keeps its key while its state is
+/// still there, since taking its changes back and cancelling it look for that key.
+fn end_run(s: &mut Session) {
+    if let Some(st) = s.active_mut()
+        && !st.coalesce.as_deref().is_some_and(crate::type_edit_steps::is_session_key)
+    {
+        st.coalesce = None;
+    }
+}
+
+/// Edit › Purge › Video Cache: there are no video layers, so nothing is freed.
+pub(super) fn purge_video_cache(s: &mut Session) -> Result<Value> {
+    end_run(s);
+    Ok(json!({"purged": [], "bytes": 0, "message": "nothing to purge (no video layers)"}))
+}
+
 /// Apply the requested irreversible purge and record its boundary so action finalization cannot resurrect undo states.
 pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
     let mut freed = 0usize;
@@ -34,6 +51,8 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
         let before = history_bytes(s, false);
         if let Some(st) = s.active_mut() {
             st.history.purge_undo();
+            // The state the key names is part of the one before it now, for a type edit too.
+            st.coalesce = None;
         }
         freed += before.saturating_sub(history_bytes(s, false));
         items.push("undo");
@@ -99,6 +118,7 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
             items.push("adjustment table cache");
         }
     }
+    end_run(s);
     s.edit_state.fade = None;
     let msg = if items.is_empty() { "nothing to purge".to_string() } else { format!("purged {}", items.join(", ")) };
     Ok(json!({"purged": items, "bytes": freed, "message": msg}))

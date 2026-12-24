@@ -17,6 +17,11 @@ use crate::{EngineError, Result, Session};
 /// The prefix of a type editing session's coalesce key: only those sessions keep their changes.
 const SESSION_PREFIX: &str = "type-";
 
+/// Whether coalesce key `key` belongs to a type editing session.
+pub(crate) fn is_session_key(key: &str) -> bool {
+    key.starts_with(SESSION_PREFIX)
+}
+
 /// A journal entry: a command id and its params.
 type Entry = (String, Value);
 
@@ -56,7 +61,7 @@ impl TypeSteps {
     /// document before it was `before` and the folding layer before it `fold`. A type session's
     /// change is kept, at most `limit` of them; any other edit forgets the session's changes.
     pub(crate) fn note(&mut self, key: Option<&str>, coalesced: bool, before: &Arc<Document>, fold: Fold, limit: usize) {
-        let Some(key) = key.filter(|k| k.starts_with(SESSION_PREFIX)) else {
+        let Some(key) = key.filter(|k| is_session_key(k)) else {
             *self = Self::default();
             return;
         };
