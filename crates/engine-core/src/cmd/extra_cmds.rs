@@ -226,47 +226,26 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
         // outside, a pixel is stroked when its centre is less than width + 1 from a selected
         // pixel's; inside, less than width + ½ from an unselected pixel's (fitted to Photoshop's
         // strokes of a 14 px circle: 6 px Outside; 3, 5 and 6 px Inside). Both give whole
-        // pixels on straight edges. Soft selections keep soft edges.
+        // pixels on straight edges. Soft selections keep soft edges; a layer's own partly
+        // transparent edge is weighted by its alpha (#26654).
         let hard = padded.iter().all(|v| *v <= 0.0 || *v >= 1.0);
-        let in_r = if hard && in_px > 0 { in_px as f32 - 0.5 } else { in_px as f32 };
-        let mut outer = sel::expand(&padded, pw, ph, out_px as f32);
-        let mut inner = sel::contract(&padded, pw, ph, in_r);
-        if hard {
-            outer.iter_mut().for_each(|v| *v = if *v > 0.0 { 1.0 } else { 0.0 });
-            inner.iter_mut().for_each(|v| *v = if *v >= 1.0 { 1.0 } else { 0.0 });
-        }
-        let band: Vec<f32> = outer
-            .chunks_exact(pw)
-            .zip(inner.chunks_exact(pw))
-            .skip(pad)
-            .take(h)
-            .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
-            .collect();
-        // With no selection the edge is the layer's alpha, and the reference strokes it at the
-        // strength of that alpha: a uniformly 50 % edge gets a 50 % Center stroke (#26654). A band
-        // pixel is weighted only where the layer pixels within the band's reach share one partial
-        // alpha (that alpha is the weight). Where they differ, as across an opaque shape's
-        // anti-aliased edge, a soft brush's falloff or a 50 % area meeting an opaque one, the band
-        // keeps today's full strength: those were not measured. Inside and Outside were not
-        // measured either, and a layer with no partly transparent pixel skips the weights.
-        let center = !matches!(location.as_str(), "inside" | "outside");
-        let partial = from_layer && center && edge.iter().any(|a| *a > 0.0 && *a < 1.0);
-        let band = if partial {
-            let reach = out_px.max(in_px) + 1;
-            let most = max_within(&edge, w, h, reach);
-            // 1 − the least non-zero alpha within reach (0 where there is none).
-            let clear: Vec<f32> = edge.iter().map(|a| if *a > 0.0 { 1.0 - a.min(1.0) } else { 0.0 }).collect();
-            let least = max_within(&clear, w, h, reach);
-            band.iter()
-                .zip(most.iter().zip(&least))
-                .map(|(b, (hi, clear))| {
-                    let (hi, lo) = (hi.clamp(0.0, 1.0), 1.0 - clear);
-                    // One level of 8-bit rounding counts as the same alpha.
-                    if hi > 0.0 && hi < 1.0 && hi - lo <= 1.5 / 255.0 { b * hi } else { *b }
-                })
-                .collect()
+        let band: Vec<f32> = if from_layer && !hard {
+            stroke_band::layer_edge_band(&padded, pad, (w, h), out_px, in_px)
         } else {
-            band
+            let in_r = if hard && in_px > 0 { in_px as f32 - 0.5 } else { in_px as f32 };
+            let mut outer = sel::expand(&padded, pw, ph, out_px as f32);
+            let mut inner = sel::contract(&padded, pw, ph, in_r);
+            if hard {
+                outer.iter_mut().for_each(|v| *v = if *v > 0.0 { 1.0 } else { 0.0 });
+                inner.iter_mut().for_each(|v| *v = if *v >= 1.0 { 1.0 } else { 0.0 });
+            }
+            outer
+                .chunks_exact(pw)
+                .zip(inner.chunks_exact(pw))
+                .skip(pad)
+                .take(h)
+                .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
+                .collect()
         };
         let band = sel::mask_to_surface(&band, canvas);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
@@ -278,48 +257,6 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
-}
-
-/// The largest value of `m` (`w` × `h`) within `r` pixels of each pixel along both axes (a square
-/// window), by a row pass and a column pass, each linear in the line's length whatever `r` is.
-fn max_within(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    // A sliding-window maximum over one line with a deque of indices whose values decrease.
-    fn window(line: &[f32], r: usize, out: &mut Vec<f32>) {
-        let n = line.len();
-        let mut queue = std::collections::VecDeque::with_capacity(n.min(2 * r + 1));
-        let mut next = 0;
-        out.clear();
-        for i in 0..n {
-            while next < n && next <= i + r {
-                while queue.back().is_some_and(|&k: &usize| line[k] <= line[next]) {
-                    queue.pop_back();
-                }
-                queue.push_back(next);
-                next += 1;
-            }
-            while queue.front().is_some_and(|&k| k + r < i) {
-                queue.pop_front();
-            }
-            out.push(queue.front().map_or(0.0, |&k| line[k]));
-        }
-    }
-    let mut rows = vec![0.0f32; w * h];
-    let mut out = Vec::with_capacity(w.max(h));
-    for (src, dst) in m.chunks_exact(w.max(1)).zip(rows.chunks_exact_mut(w.max(1))) {
-        window(src, r, &mut out);
-        dst.copy_from_slice(&out);
-    }
-    let mut column = Vec::with_capacity(h);
-    let mut result = vec![0.0f32; w * h];
-    for x in 0..w {
-        column.clear();
-        column.extend((0..h).map(|y| rows[y * w + x]));
-        window(&column, r, &mut out);
-        for (y, v) in out.iter().enumerate() {
-            result[y * w + x] = *v;
-        }
-    }
-    result
 }
 
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
@@ -1658,6 +1595,7 @@ mod layer_from_background_modes_tests;
 #[cfg(test)]
 #[path = "layer_from_background_visible_tests.rs"]
 mod layer_from_background_visible_tests;
+mod stroke_band;
 #[cfg(test)]
 #[path = "extra_cmds/stroke_edge_alpha_tests.rs"]
 mod stroke_edge_alpha_tests;

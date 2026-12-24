@@ -1,5 +1,5 @@
-//! #26654: Edit › Stroke with no selection weights the band by the layer's own alpha, as the
-//! reference application does: a 50 % edge gets a 50 % stroke. Fully opaque layers and strokes of
+//! #26654: Edit › Stroke with no selection weights the band by the layer's own alpha, as measured
+//! in the reference application: a 50 % edge gets a 50 % stroke. Fully opaque layers and strokes of
 //! a selection keep today's result.
 
 use serde_json::json;
@@ -76,69 +76,87 @@ fn a_selection_is_stroked_as_before() {
     assert_eq!(at(&s, 100, 200)[3], 0, "inside the selection, away from its edge");
 }
 
-/// The sliding maximum the weights come from equals a brute-force square window.
-#[test]
-fn the_weights_window_matches_a_brute_force_maximum() {
-    let (w, h) = (23, 17);
-    let m: Vec<f32> = (0..w * h).map(|i| ((i * 37 + 11) % 101) as f32 / 100.0).collect();
-    for r in [0, 1, 2, 5, 30] {
-        let got = super::max_within(&m, w, h, r);
-        for y in 0..h {
-            for x in 0..w {
-                let mut want = 0.0f32;
-                for yy in y.saturating_sub(r)..(y + r + 1).min(h) {
-                    for xx in x.saturating_sub(r)..(x + r + 1).min(w) {
-                        want = want.max(m[yy * w + xx]);
-                    }
-                }
-                assert_eq!(got[y * w + x], want, "r {r} at ({x}, {y})");
-            }
-        }
-    }
-}
-
-/// Inside and Outside were not measured on a partly transparent edge: they keep today's
-/// full-strength band.
-#[test]
-fn inside_and_outside_keep_todays_band_on_a_partly_transparent_edge() {
-    for (location, x) in [("outside", 8), ("inside", 12)] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
-        s.edit("paint", |doc, active| {
-            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            let half = photocraft_raster::from_rgba(&surf.format(), [0.0, 128.0 / 255.0, 1.0, 0.5]);
-            surf.fill_rect(photocraft_geom::Rect::new(10, 10, 40, 30), &half);
-            Ok(())
-        })
-        .unwrap();
-        s.execute("edit.stroke", json!({"width": 4, "location": location, "color": "#c81e1e"})).unwrap();
-        // x 8 is in the Outside band, x 12 in the Inside one.
-        assert_eq!(at(&s, x, 20), [200, 30, 30, 255], "{location}: full strength at ({x}, 20)");
-    }
-}
-
-/// A soft edge (alpha falling off over several pixels, as a soft brush or a blur leaves it) was
-/// not measured: it keeps today's stroke. Only an edge whose layer pixels within the band's reach
-/// share one partial alpha is weighted.
-#[test]
-fn a_soft_edge_keeps_todays_stroke() {
+/// One stroke of a 60 × 40 transparent document whose layer has the alpha `alpha(x, y)`, in the issue's blue.
+fn stroked(alpha: impl Fn(i32, i32) -> f32, width: i32, location: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
     s.edit("paint", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
-        surf.fill_rect(photocraft_geom::Rect::new(20, 0, 60, 40), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
-        // A ramp from 1/8 to 7/8 alpha over x 13..20.
-        for x in 13..20 {
-            let a = (x - 12) as f32 / 8.0;
-            surf.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, 40), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, a]));
+        for (x, y) in (0..40).flat_map(|y| (0..60).map(move |x| (x, y))) {
+            let blue = photocraft_raster::from_rgba(&fmt, [0.0, 128.0 / 255.0, 1.0, alpha(x, y)]);
+            surf.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &blue);
         }
         Ok(())
     })
     .unwrap();
-    stroke(&mut s);
-    // x 13..=19 as Stroke gave them before #26654.
-    let want = [[226, 16, 16, 60], [200, 30, 30, 255], [200, 30, 30, 255], [200, 30, 30, 255], [200, 30, 30, 255], [238, 9, 9, 207], [247, 4, 4, 227]];
-    let got: Vec<_> = (13..20).map(|x| at(&s, x, 20)).collect();
-    assert_eq!(got, want);
+    s.execute("edit.stroke", json!({"width": width, "location": location, "color": "#c81e1e"})).unwrap();
+    s
+}
+
+/// Red and alpha at x on the row through the middle, against the values given (within 1).
+fn check(s: &Session, case: &str, want: &[(i32, [i32; 2])]) {
+    for &(x, [red, alpha]) in want {
+        let got = at(s, x, 20);
+        assert!((got[0] - red).abs() <= 1 && (got[3] - alpha).abs() <= 1, "{case}, x {x}: {got:?}, the reference has red {red}, alpha {alpha}");
+    }
+}
+
+/// The reference's 4 px Center strokes of an area of one alpha (from x 20 on): just outside the edge,
+/// just inside it and deep in the area, which is painted all the way through.
+#[test]
+fn a_center_stroke_has_the_strength_of_the_edge_at_every_alpha() {
+    for (percent, outside, band, deep) in
+        [(25, [200, 64], [115, 112], [115, 112]), (50, [200, 128], [133, 192], [133, 191]), (75, [200, 191], [160, 239], [62, 207])]
+    {
+        let s = stroked(|x, _| if x >= 20 { percent as f32 / 100.0 } else { 0.0 }, 4, "center");
+        check(&s, &format!("{percent} %"), &[(18, outside), (19, outside), (20, band), (21, band), (40, deep)]);
+        assert_eq!(at(&s, 17, 20)[3], 0, "{percent} %: nothing past the outer reach");
+    }
+}
+
+/// At 75 % the band (weight 0.75) and the area behind it (0.25) differ, so the reach shows on each side.
+#[test]
+fn inside_and_outside_weight_their_own_side_of_the_edge() {
+    let three_quarters = |x: i32, _: i32| if x >= 20 { 0.75 } else { 0.0 };
+    let s = stroked(three_quarters, 4, "inside");
+    check(&s, "inside", &[(20, [160, 239]), (23, [160, 239]), (24, [62, 207])]);
+    assert_eq!(at(&s, 19, 20)[3], 0, "Inside paints nothing outside");
+    let s = stroked(three_quarters, 4, "outside");
+    check(&s, "outside", &[(16, [200, 191]), (19, [200, 191]), (20, [62, 207])]);
+    assert_eq!(at(&s, 15, 20)[3], 0, "nothing past the outer reach");
+}
+
+/// A soft edge: alpha rises by 1/8 per pixel from x 13 to 1 at x 20. The alphas follow by hand from the
+/// rule, `a + (1 − a) · min(largest within the outer reach, 1 − smallest within the inner reach)`.
+#[test]
+fn a_soft_edge_is_weighted_along_its_falloff() {
+    let ramp = |x: i32, _: i32| ((x - 12) as f32 / 8.0).clamp(0.0, 1.0);
+    for (location, want) in [
+        ("center", [(10, 0), (11, 32), (13, 116), (16, 223), (19, 235)]),
+        ("inside", [(10, 0), (11, 0), (13, 60), (16, 191), (19, 243)]),
+        ("outside", [(10, 64), (11, 96), (13, 171), (16, 191), (19, 227)]),
+    ] {
+        let s = stroked(ramp, 4, location);
+        for (x, alpha) in want {
+            let got = at(&s, x, 20)[3];
+            assert!((got - alpha).abs() <= 1, "{location}, x {x}: alpha {got}, want {alpha}");
+        }
+    }
+}
+
+/// The band's outline does not jump when a layer is a hair short of opaque: along curves and at narrow and
+/// wide, odd and even widths it is the opaque layer's band.
+#[test]
+fn a_nearly_opaque_shape_strokes_like_an_opaque_one() {
+    let disc = |a: f32| move |x: i32, y: i32| if (x - 30).pow(2) + (y - 20).pow(2) <= 150 { a } else { 0.0 };
+    for location in ["inside", "center", "outside"] {
+        for width in [1, 2, 3, 6, 9] {
+            let (nearly, opaque) = (stroked(disc(254.0 / 255.0), width, location), stroked(disc(1.0), width, location));
+            for (x, y) in (0..40).flat_map(|y| (0..60).map(move |x| (x, y))) {
+                let (n, o) = (at(&nearly, x, y), at(&opaque, x, y));
+                assert!(n.iter().zip(o).all(|(n, o)| (n - o).abs() <= 2), "{width} px {location} at ({x}, {y}): {n:?} vs {o:?}");
+            }
+        }
+    }
 }
