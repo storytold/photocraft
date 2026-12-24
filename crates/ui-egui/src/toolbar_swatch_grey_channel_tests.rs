@@ -15,9 +15,11 @@ fn app_with(fg: [f32; 3], bg: [f32; 3]) -> Box<PhotocraftApp> {
     app
 }
 
-fn level(c: [f32; 4]) -> f32 {
-    assert!((c[0] - c[1]).abs() < 0.002 && (c[1] - c[2]).abs() < 0.002, "a grey, got {c:?}");
-    c[0] * 255.0
+/// The 8-bit grey the chip draws.
+fn level(c: [f32; 4]) -> u8 {
+    let drawn = egui::Color32::from(crate::panels::color::srgba(c));
+    assert!(drawn.r() == drawn.g() && drawn.g() == drawn.b(), "a grey, got {c:?}");
+    drawn.r()
 }
 
 #[test]
@@ -26,14 +28,14 @@ fn one_colour_channel_draws_both_chips_as_greys() {
         let mut app = app_with([0.0, 0.0, 1.0], [1.0, 1.0, 0.0]);
         app.run("channel.target", json!({"channel": channel})).unwrap();
         let [fg, bg] = chip_colors(&app);
-        assert!((level(fg) - 40.0).abs() <= 1.5, "{channel}: foreground {fg:?}");
-        assert!((level(bg) - 233.0).abs() <= 1.5, "{channel}: background {bg:?}");
+        assert_eq!(level(fg), 40, "{channel}: foreground {fg:?}");
+        assert_eq!(level(bg), 233, "{channel}: background {bg:?}");
         assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "the stored foreground keeps its RGB");
         assert_eq!(app.session.tools.background, [1.0, 1.0, 0.0, 1.0], "the stored background keeps its RGB");
     }
     let mut app = app_with([220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0], [1.0, 1.0, 0.0]);
     app.run("channel.target", json!({"channel": "red"})).unwrap();
-    assert!((level(chip_colors(&app)[0]) - 110.0).abs() <= 1.5);
+    assert_eq!(level(chip_colors(&app)[0]), 110);
 }
 
 #[test]

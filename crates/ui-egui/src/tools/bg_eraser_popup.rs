@@ -6,7 +6,7 @@
 //! The Color Replacement tool's popup (#11931) uses the same fields. Both report values typed out
 //! of range for the caller's alert. Quick Selection's popup (#12928) is the same
 //! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
-//! [`quick_selection_rows`]. The Healing Brush's popup (#12107) uses the same rows.
+//! [`quick_selection_rows`]. The Healing Brush's (#12107) and the Spot Healing Brush's (#12580) popups use the same rows.
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).

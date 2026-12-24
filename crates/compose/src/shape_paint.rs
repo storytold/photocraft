@@ -39,6 +39,32 @@ fn shape_frame(bounds: (f64, f64, f64, f64), canvas: Rect) -> Rect {
     if b.is_empty() { canvas } else { b }
 }
 
+/// Whether a crop changes a shape paint's placement after translating the prior canvas by
+/// `(dx, dy)`. Shape bounds must come from the post-crop path, matching the renderer's aligned
+/// path preparation. This decides whether a clipped cache can retain its paint pixels.
+pub fn crop_changes_paint_layout(shape: &ShapeLayer, translated_old_canvas: Rect, new_canvas: Rect, dx: i32, dy: i32) -> bool {
+    let moved = dx != 0 || dy != 0;
+    let paint_changes = |fill: &Fill| match fill {
+        Fill::Gradient { align: false, .. } => translated_old_canvas != new_canvas,
+        Fill::Gradient { dither: true, .. } => moved,
+        Fill::Pattern { link: false, .. } => moved,
+        _ => false,
+    };
+    let active_stroke = shape.stroke.as_ref().filter(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0);
+    let mut fills = shape.fill.iter().chain(active_stroke.map(|stroke| &stroke.paint));
+    if fills.clone().any(paint_changes) {
+        return true;
+    }
+    if !fills.any(|fill| matches!(fill, Fill::Pattern { link: true, .. })) {
+        return false;
+    }
+    let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE);
+    let bounds = path.as_ref().unwrap_or(&shape.path).control_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let old = shape_frame(bounds, translated_old_canvas);
+    let new = shape_frame(bounds, new_canvas);
+    (old.x0, old.y0) != (new.x0, new.y0)
+}
+
 /// The paint of a pattern `fill` on a shape whose path has the control bounds `bounds`, sampled
 /// from `patterns` as it paints in `space`. `None` for other fills, and for a pattern that is
 /// missing or not paintable (the shape then draws no paint there, as a pattern fill layer).

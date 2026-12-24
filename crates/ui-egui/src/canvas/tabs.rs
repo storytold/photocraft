@@ -92,8 +92,7 @@ fn show_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, views: &[(usize, ViewKey)],
                 .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
         );
     }
-    let mut strip =
-        DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(app.session.prefs().workspace.large_tabs).takes_files(true);
+    let mut strip = DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(crate::prefs_ui::large_tabs(app)).takes_files(true);
     if let Some(tab) = selected {
         strip = strip.selected(tab);
     }
@@ -313,7 +312,7 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
 pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: usize, has_path: bool) -> [TabMenuItem; 8] {
     [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({}), views > 1),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), views > 1),
         ("Close", "file.close", json!({"document": index}), true),
         ("Close All", "file.closeAll", json!({}), true),
         ("Close Others", "file.closeOthers", json!({"document": index}), count > 1),

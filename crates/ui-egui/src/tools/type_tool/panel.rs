@@ -15,7 +15,7 @@ use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
-use super::defaults::{apply, apply_defaults, formatting_params, target, target_text};
+use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
 use super::editing::edit_home;
 use super::{PhotocraftApp, fonts, json, values};
 
@@ -71,11 +71,7 @@ fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
 /// is explicit, so it follows the button the user saw rather than the layer's first run. The new
 /// state is also new type's (#12463).
 pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool) {
-    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| match *tag {
-        "liga" => json!({"ligatures": !shown_on}),
-        "dlig" => json!({"discretionaryLigatures": !shown_on}),
-        _ => json!({"features": { (*tag): !shown_on }}),
-    });
+    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| opentype_props(tag, !shown_on));
     let Some(mut p) = formatting_params(app) else {
         if let Some(props) = props {
             apply_defaults(app, &props);
@@ -93,6 +89,7 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
+    super::dynamic_text::section(app, ui);
     type_options(app, ui);
 }
 

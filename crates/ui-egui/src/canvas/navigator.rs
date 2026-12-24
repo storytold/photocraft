@@ -43,6 +43,8 @@ pub fn navigator_gpu_view(app: &PhotocraftApp, idx: usize, rect: Rect, ctx: &egu
         center: [w as f32 / 2.0, h as f32 / 2.0],
         rotation: 0.0,
         view_key: egui::Id::unique(("pc-navigator", ctx.viewport_id(), idx)).value(),
+        // The Navigator stays a filtered thumbnail whatever View › Pixel Art Preview says.
+        unfiltered: false,
         ..params
     })
 }
