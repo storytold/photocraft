@@ -300,19 +300,19 @@ pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'st
             .units(&UNIT_KINDS[..])
             .corner_menu(false)
             .arrow_pointer(true)
-            .double_press_guide(modal_edit(app))
+            .double_press_guide(modal_edit(app, host.idx))
     })
 }
 
 /// Whether an edit that waits for its commit or cancel holds the canvas: text, a transform or warp, a crop, or
-/// strokes of the Remove tool.
-fn modal_edit(app: &PhotocraftApp) -> bool {
+/// strokes of the Remove tool. A Transform Symmetry session counts only on the document it began on (`idx`).
+fn modal_edit(app: &PhotocraftApp, idx: usize) -> bool {
     let ui = &app.ui;
     ui.text_edit.is_some()
         || ui.transform.is_some()
         || ui.type_transform.is_some()
         || ui.cam_transform.is_some()
-        || ui.symmetry_transform.is_some()
+        || crate::symmetry_ui::open_on(app, idx)
         || app.distort.active()
         || crate::crop_ui::pending(app)
         || crate::perspective_crop_ui::pending(app)

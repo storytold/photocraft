@@ -186,6 +186,12 @@ pub fn is_open(app: &PhotocraftApp) -> bool {
     app.ui.symmetry_transform.is_some()
 }
 
+/// Whether Transform Symmetry is open on document `idx`. A session left open on another document stays hidden
+/// while this one is active, so it holds nothing of this one's canvas.
+pub fn open_on(app: &PhotocraftApp, idx: usize) -> bool {
+    app.ui.symmetry_transform.as_ref().is_some_and(|t| t.document == idx)
+}
+
 /// The options bar's members while the transform is open, before the bar's commit and cancel buttons.
 pub fn bar_members(ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<SymmetryWords>();
