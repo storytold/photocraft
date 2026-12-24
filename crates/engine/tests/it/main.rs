@@ -139,6 +139,8 @@ mod missing_layer_error;
 mod move_bounds_after_erase;
 mod multi_channel_editing;
 mod multichannel_all_inks_readers;
+#[path = "../../src/multichannel_delete_active_ink_tests.rs"]
+mod multichannel_delete_active_ink_tests;
 mod multichannel_ink_rows_visible;
 mod nonfinite_style;
 mod open_identity;

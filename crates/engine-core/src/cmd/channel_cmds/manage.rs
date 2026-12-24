@@ -227,15 +227,15 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
-    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let mut view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
+        view.remove_alpha(i, &st.doc);
         st.channel_view = view;
-        st.channel_view.remove_alpha(i);
         fix_view_now(st);
     }
     keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
