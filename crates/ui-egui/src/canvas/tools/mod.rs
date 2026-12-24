@@ -17,6 +17,8 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
 #[cfg(test)]
 mod space_pan_floating_document_tests;
