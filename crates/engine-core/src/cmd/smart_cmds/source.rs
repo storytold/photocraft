@@ -336,7 +336,7 @@ const BLOCK_PIXELS: u64 = 1 << 20;
 fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&RasterConversion>) -> Surface {
     let b = src.bounds();
     let (bw, bh) = block_size(b.width());
-    let mut out = Surface::new(fmt);
+    let mut out: Option<Surface> = None;
     // On the tile grid even if the bounds aren't, so no tile is shared by two blocks.
     let mut y = b.y0 - b.y0.rem_euclid(TILE_SIZE);
     while y < b.y1 {
@@ -350,12 +350,14 @@ fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&Ras
                     Some(c) => c.composite(src, block),
                     None => photocraft_compose::composite_to_surface(src, block, fmt, None),
                 };
-                out.put_tiles(part.take_tiles(block));
+                let dst = out.get_or_insert_with(|| Surface::with_default(fmt, &part.default_pixel()));
+                dst.put_tiles(part.take_tiles(block));
             }
             x = x1;
         }
         y = y1;
     }
+    let mut out = out.unwrap_or_else(|| Surface::new(fmt));
     out.prune();
     out
 }
