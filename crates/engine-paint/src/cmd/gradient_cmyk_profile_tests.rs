@@ -45,6 +45,7 @@ fn row(s: &Session) -> Vec<Vec<f32>> {
 fn every_pixel_is_the_rgb_ramp_through_the_document_profile() {
     let icc = fogra39();
     let space = CmykSpace::for_profile(icc.as_ref());
+    assert!(space.is_some(), "the profile must build a CMYK space, or both sides use the built-in conversion");
     for (depth, step) in [(8, 1.0 / 255.0), (16, 0.001)] {
         for (colors, method) in [BLACK_WHITE, LIGHT_BLUE, RED_BLUE].into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
             let mut rgb = session("rgb", 16, None);
@@ -75,6 +76,7 @@ fn one_tile_and_many_tiles_get_the_same_inks() {
 fn blend_modes_on_inks_take_the_profile_too() {
     let icc = fogra39();
     let space = CmykSpace::for_profile(icc.as_ref());
+    assert!(space.is_some(), "the profile must build a CMYK space, or both sides use the built-in conversion");
     let mut s = session("cmyk", 16, icc);
     s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
     drag(&mut s, RED_BLUE, "smooth", "multiply");
@@ -94,5 +96,28 @@ fn no_profile_and_32_bit_keep_the_built_in_conversion() {
         let got = pixel(&s, 0, 50);
         let want = with_cmyk_space(None, || rgb_to_cmyk([1.0, 0.0, 0.0]));
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{depth} bit: {got:?}, want {want:?}");
+    }
+}
+
+/// Not measured, so unchanged: Dither on, Smoothness below 100, a transparent stop and more than two
+/// colours give the same pixels with the profile as without it.
+#[test]
+fn gradients_that_were_not_measured_keep_the_built_in_conversion() {
+    let icc = fogra39();
+    assert!(CmykSpace::for_profile(icc.as_ref()).is_some());
+    let variants = [
+        json!({"dither": true}),
+        json!({"dither": false, "smoothness": 50}),
+        json!({"dither": false, "transparency": [[0, 100], [1, 50]]}),
+        json!({"dither": false, "colors": ["#ff0000", "#00ff00", "#0000ff"]}),
+    ];
+    for extra in variants {
+        let mut p = json!({"from": [100, 50], "to": [700, 50], "colors": RED_BLUE, "method": "smooth", "classic": true});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut with = session("cmyk", 8, icc.clone());
+        with.execute("paint.gradient", p.clone()).unwrap();
+        let mut without = session("cmyk", 8, None);
+        without.execute("paint.gradient", p).unwrap();
+        assert_eq!(row(&with), row(&without), "{extra}");
     }
 }
