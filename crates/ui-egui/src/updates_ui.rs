@@ -51,6 +51,15 @@ impl Default for Runtime {
     }
 }
 
+/// `--no-update-check`, called once at start, before the first pass: this launch gets no checker, as a build
+/// without one has none. So there is no check at start, no update is offered, Help ▸ Check for Updates is
+/// unavailable and `updates.status` says `supported: false`. For a managed install, which is updated outside
+/// PhotoCraft.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn turn_off_at_start(app: &mut PhotocraftApp) {
+    app.updates_rt.updater = None;
+}
+
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
