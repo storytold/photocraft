@@ -61,6 +61,9 @@ async fn video_export_progress_ping_cancel_and_scoped_cleanup() {
     send!(json!({"jsonrpc":"2.0", "method":"notifications/initialized"}));
     send!(call(2, "doc_new", json!({"width":64,"height":48,"name":"clip"})));
     assert_eq!(next!()["result"]["isError"], false);
+    // Render Video needs a layer beside the Background (#26991).
+    send!(call(20, "command_run", json!({"id":"layer.new.layer", "params":{}})));
+    assert_eq!(next!()["result"]["isError"], false);
     send!(call(3, "command_run", json!({"id":"timeline.create", "params":{"duration":6,"fps":6}})));
     assert_eq!(next!()["result"]["isError"], false);
     let render = |id, dir, format, token: Option<Value>| {
@@ -102,6 +105,8 @@ async fn video_export_progress_ping_cancel_and_scoped_cleanup() {
     send!(render(8, "../outside", "png", None));
     assert_eq!(next!()["result"]["isError"], true);
     send!(call(9, "doc_new", json!({"width":1600,"height":1200,"name":"clip"})));
+    assert_eq!(next!()["result"]["isError"], false);
+    send!(call(21, "command_run", json!({"id":"layer.new.layer", "params":{}})));
     assert_eq!(next!()["result"]["isError"], false);
     send!(call(10, "command_run", json!({"id":"timeline.create", "params":{"duration":100,"fps":30}})));
     assert_eq!(next!()["result"]["isError"], false);
