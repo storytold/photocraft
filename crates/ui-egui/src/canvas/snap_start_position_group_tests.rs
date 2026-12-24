@@ -271,6 +271,19 @@ fn the_zoom_that_counts_is_the_dragged_views() {
     assert_eq!([moved.x0 - b[0], moved.y0 - b[1]], [0, 60], "pulled back in x at the dragged view's 100 %");
 }
 
+/// A selection over part of both pixel layers cuts the dragged box to itself (150 to 350), but not the start boxes: the
+/// layers' real left edge after 150 px is 250, not Rgt's start at 300. Not measured, so no start line is drawn.
+#[test]
+fn several_pixel_layers_cut_by_a_selection_draw_no_start_lines() {
+    let mut app = document(&ALL, false);
+    select(&mut app, &["Lft", "Rgt"]);
+    app.run("select.rect", json!({"x": 150, "y": 150, "width": 200, "height": 150})).unwrap();
+    let (lines, moved) = drag(&mut app, [150, 0], LFT);
+    assert_eq!(moved, [150, 0], "the layers move whole");
+    assert_eq!(span(&lines, Axis::Y, 300), None, "{lines:?}");
+    assert_eq!(span(&lines, Axis::X, 200), None, "{lines:?}");
+}
+
 /// Not measured, so nothing changed: a mask in the group, another zoom, a group selected together with a layer.
 #[test]
 fn unmeasured_drags_have_no_start_targets() {

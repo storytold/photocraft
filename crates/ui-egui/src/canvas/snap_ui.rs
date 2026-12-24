@@ -176,7 +176,8 @@ fn drag_zoom(app: &PhotocraftApp) -> f32 {
 
 /// The [`StartDrag`] of a drag of the selected layers. `None` for a tool other than the Move tool, an open transform
 /// box, and what was not measured for a group or several layers: artboards, groups selected together with layers,
-/// layers that move along by a link only, and zooms other than 100 %.
+/// layers that move along by a link only, zooms other than 100 %, and several layers without a group while a selection
+/// cuts the box of a pixel layer among them (the dragged box is then smaller than the layers' union).
 fn start_drag(app: &PhotocraftApp) -> Option<StartDrag> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
@@ -196,6 +197,8 @@ fn start_drag(app: &PhotocraftApp) -> Option<StartDrag> {
     }
     let groups = moved.iter().filter(|id| is_group(id)).count();
     match groups {
+        // A selection cuts the dragged box of a pixel layer to itself, but the start boxes are whole layers.
+        0 if st.doc.selection.is_some() && photocraft_engine::transform_cmds::carries_selection(&st.doc, &moved) => None,
         0 => Some(StartDrag::Layers),
         n if n == moved.len() => Some(StartDrag::Groups),
         _ => None,
