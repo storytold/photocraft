@@ -629,7 +629,7 @@ fn main() -> eframe::Result {
     }
 
     attach_log_file(logger);
-    let reset_request = reset_preferences::Request::watch(reset_preferences, control_port.is_some());
+    let reset_request = std::sync::Arc::new(reset_preferences::Request::watch(reset_preferences, control_port.is_some()));
 
     // The saved preferences the launch needs before the window opens, read once without opening
     // the settings store (the app opens it later).
@@ -656,15 +656,18 @@ fn main() -> eframe::Result {
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
-    let _ = (new_instance, &launch_options);
-    if reset_request.wanted() {
-        #[cfg(not(target_os = "macos"))]
-        if let Some(primary) = single_instance {
-            primary.shutdown();
-        }
-        reset_preferences::ask_and_restart(&prefs.interface.language);
+    let single_instance = {
+        let _ = (new_instance, &launch_options);
+        &None::<single_instance::Primary>
+    };
+    if reset_request.wanted_early() {
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new());
         return Ok(());
     }
+    // LaunchServices keeps macOS to one PhotoCraft, except for the program run directly, as with
+    // `--reset-preferences`: that one finds this lock taken.
+    #[cfg(target_os = "macos")]
+    let instance_lock = services::config_dir().and_then(|dir| single_instance::lock_alone(&dir).ok());
 
     init_user_plugins();
 
@@ -811,12 +814,13 @@ fn main() -> eframe::Result {
     // its first frame, and the question follows below.
     let reset_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reset_in_callback = reset_wanted.clone();
+    let request_in_callback = reset_request.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
-            if reset_request.finish() {
+            if request_in_callback.finish() {
                 reset_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Nothing may still be reading the settings file when it is reset.
                 drop(settings.map(std::thread::JoinHandle::join));
@@ -1073,11 +1077,18 @@ fn main() -> eframe::Result {
     // earlier interruption: keep that record so the retry, or the next start, still reports it.
     // On macOS a window that was created has already finished in its exit hook; this is then a no-op.
     nightly_session::finish_once(&nightly_session, unclean_notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+    // Without graphics the callback never ran, and a reset may be what the start needs.
+    let reset_wanted = reset_wanted.load(std::sync::atomic::Ordering::Relaxed)
+        || (result.is_err() && !app_created.load(std::sync::atomic::Ordering::Relaxed) && reset_request.finish());
+    #[cfg(target_os = "macos")]
+    drop(instance_lock);
     // The window is gone: refuse further files and free the lock, so a launch that is waiting (or
     // the CPU-compatibility relaunch below) becomes the primary instead of handing its files to a
-    // process that is exiting.
+    // process that is exiting. The reset question keeps both until its own relaunch.
     #[cfg(not(target_os = "macos"))]
-    if let Some(primary) = single_instance {
+    if let Some(primary) = single_instance
+        && !reset_wanted
+    {
         primary.shutdown();
     }
     // Closed or failed outside graphics initialization: not a driver crash. A renderer error
@@ -1093,8 +1104,15 @@ fn main() -> eframe::Result {
     {
         s.finish();
     }
-    if reset_wanted.load(std::sync::atomic::Ordering::Relaxed) {
-        reset_preferences::ask_and_restart(&prefs.interface.language);
+    if reset_wanted {
+        if let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            s.finish();
+        }
+        #[cfg(target_os = "macos")]
+        let files = apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let files = Vec::new();
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), files);
         return Ok(());
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.

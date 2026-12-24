@@ -26,6 +26,12 @@ impl AppleEvents {
         Self { _registration: registration, inbox }
     }
 
+    /// The documents opened so far, for a launch that ends without a UI to take them.
+    pub fn take_files(&self) -> Vec<String> {
+        let events = self.inbox.drain();
+        events.into_iter().flat_map(|e| if let Event::Open(paths) = e { paths } else { Vec::new() }).map(|p| p.to_string_lossy().into_owned()).collect()
+    }
+
     /// The queue the UI drains (see `Services::os_events`); events arriving later wake `ctx`.
     pub fn connect(&self, ctx: &egui::Context) -> photocraft_ui_egui::OsEventsFn {
         let ctx = ctx.clone();

@@ -268,6 +268,13 @@ impl Primary {
         Box::new(move || shared.take())
     }
 
+    /// The files later launches have handed over so far, acknowledged to them: for a primary that
+    /// has no UI yet.
+    pub fn take_files(&self) -> Vec<String> {
+        let events = self.shared.take();
+        events.into_iter().flat_map(|event| if let OsEvent::Open(paths) = event { paths } else { Vec::new() }).collect()
+    }
+
     /// Stop taking files and release the lock: launches waiting on this one are refused and take
     /// the lock over themselves. Call when the event loop has ended, and before relaunching.
     pub fn shutdown(&self) {
@@ -389,6 +396,15 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The instance lock without taking files, for a process that is not the primary. `WouldBlock`
+/// while another PhotoCraft holds it.
+pub fn lock_alone(dir: &Path) -> Result<File, std::fs::TryLockError> {
+    create_private_dir(dir).map_err(std::fs::TryLockError::Error)?;
+    let lock = open_lock(&dir.join(LOCK_FILE)).map_err(std::fs::TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
 }
 
 fn serve(dir: &Path, lock: File, timing: Timing, transport: &Transport) -> Result<Primary, String> {

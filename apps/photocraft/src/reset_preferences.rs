@@ -9,6 +9,9 @@
 //!
 //! People press the keys just after the click, so they are watched until the window opens. Native
 //! Wayland has no way to ask for held keys; the flag works there.
+//!
+//! A running PhotoCraft would save its own settings over a reset, so nothing is reset while one
+//! holds the instance lock, and this process holds it until the new one starts.
 
 use std::process::Command;
 use std::sync::Arc;
@@ -16,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use photocraft_ui_egui::i18n;
+
+use crate::single_instance::{self, Primary};
 
 /// Set for the process started after the answer: it neither watches the keys, which may still be
 /// held, nor acts on the flag, which is still on its command line.
@@ -64,15 +69,16 @@ impl Request {
         self.flag
     }
 
-    /// Whether to ask now.
-    pub fn wanted(&self) -> bool {
-        self.flag || self.keys.load(Ordering::Relaxed)
+    /// Whether to ask before anything else starts. On macOS held keys wait for the window: a
+    /// document opened from Finder arrives as an Apple event, which only the event loop receives.
+    pub fn wanted_early(&self) -> bool {
+        self.flag || (cfg!(not(target_os = "macos")) && self.keys.load(Ordering::Relaxed))
     }
 
-    /// [`Self::wanted`] for the last time: stops watching the keys.
+    /// Whether to ask, for the last time: stops watching the keys.
     pub fn finish(&self) -> bool {
         self.done.store(true, Ordering::Relaxed);
-        self.wanted()
+        self.flag || self.keys.load(Ordering::Relaxed)
     }
 }
 
@@ -83,38 +89,75 @@ impl Drop for Request {
 }
 
 /// Asks, resets the saved preferences after a Yes, and starts PhotoCraft again with the same
-/// arguments. This process must have given up single-instance, and must end afterwards.
-pub fn ask_and_restart(language: &str) {
+/// arguments plus `files`, the documents that reached this process another way. `primary` is given
+/// up just before that start. This process must end afterwards.
+pub fn ask_and_restart(language: &str, primary: Option<&Primary>, mut files: Vec<String>) {
     i18n::set_current(i18n::Lang::from_pref(language));
-    if confirmed() {
-        match reset() {
-            Ok(()) => log::info!("the preferences were reset at startup"),
-            Err(error) => tell(&i18n::fmt(i18n::t("The preferences could not be reset: {error}"), &[("error", &error)])),
-        }
+    // A launch that is not the primary (`--safe-gpu`, macOS, ...) takes the lock for the question.
+    let lock = if primary.is_none() { crate::services::config_dir().map(|dir| single_instance::lock_alone(&dir)) } else { None };
+    if matches!(lock, Some(Err(std::fs::TryLockError::WouldBlock))) {
+        tell_already_running(language);
     } else {
-        log::info!("the preferences were not reset: not confirmed");
+        if let Some(Err(error)) = &lock {
+            log::warn!("could not check for a running PhotoCraft: {error}");
+        }
+        match ask_while_receiving(primary, &mut files) {
+            rfd::MessageDialogResult::Yes => match reset() {
+                Ok(()) => log::info!("the preferences were reset at startup"),
+                Err(error) => tell(&i18n::fmt(i18n::t("The preferences could not be reset: {error}"), &[("error", &error)])),
+            },
+            // rfd's answer when it has no way to show the question (Linux without a dialog tool).
+            rfd::MessageDialogResult::Cancel => tell(i18n::t("The preferences were not reset, because the question could not be shown.")),
+            _ => log::info!("the preferences were not reset: not confirmed"),
+        }
     }
-    let started = std::env::current_exe().and_then(|exe| Command::new(exe).args(std::env::args_os().skip(1)).env(ANSWERED_ENV, "1").spawn());
+    if let Some(primary) = primary {
+        primary.shutdown();
+    }
+    drop(lock);
+    let started = std::env::current_exe().and_then(|exe| Command::new(exe).args(std::env::args_os().skip(1)).args(files).env(ANSWERED_ENV, "1").spawn());
     if let Err(error) = started {
         tell(&i18n::fmt(i18n::t("PhotoCraft could not start again: {error}"), &[("error", &error.to_string())]));
     }
 }
 
-/// `--reset-preferences` while PhotoCraft is running: the running one keeps its settings.
-#[cfg(not(target_os = "macos"))]
+/// A reset asked for while PhotoCraft is running: the running one keeps its settings.
 pub fn tell_already_running(language: &str) {
     i18n::set_current(i18n::Lang::from_pref(language));
     tell(i18n::t("PhotoCraft is already running, so its preferences were not reset. Quit it, then try again."));
 }
 
-fn confirmed() -> bool {
+/// Asks the question. Meanwhile later launches hand their files to `primary`; they are added to
+/// `files`, so those launches neither wait nor open a window with the settings about to change.
+fn ask_while_receiving(primary: Option<&Primary>, files: &mut Vec<String>) -> rfd::MessageDialogResult {
+    let answered = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        if let Some(primary) = primary {
+            let answered = &answered;
+            let receiving = std::thread::Builder::new().name("reset-files".into()).spawn_scoped(scope, move || {
+                while !answered.load(Ordering::Relaxed) {
+                    files.extend(primary.take_files());
+                    std::thread::sleep(POLL);
+                }
+            });
+            if let Err(e) = receiving {
+                log::warn!("could not receive files during the reset question: {e}");
+            }
+        }
+        // The dialog stays on the main thread, where macOS needs it.
+        let answer = ask();
+        answered.store(true, Ordering::Relaxed);
+        answer
+    })
+}
+
+fn ask() -> rfd::MessageDialogResult {
     rfd::MessageDialog::new()
         .set_title("PhotoCraft")
         .set_description(i18n::t("Reset all PhotoCraft preferences to their defaults? Recent files, presets and saved shortcut sets are kept."))
         .set_level(rfd::MessageLevel::Warning)
         .set_buttons(rfd::MessageButtons::YesNo)
         .show()
-        == rfd::MessageDialogResult::Yes
 }
 
 fn tell(message: &str) {
@@ -147,8 +190,10 @@ type KeysHeld = Box<dyn FnMut() -> bool + Send>;
 mod platform {
     use winsafe::{GetAsyncKeyState, co::VK};
 
+    /// The left Alt: AltGr is reported as left Ctrl with the right Alt, and AltGr+Shift types
+    /// characters on many layouts.
     pub fn keys_held() -> Option<super::KeysHeld> {
-        Some(Box::new(|| [VK::CONTROL, VK::MENU, VK::SHIFT].into_iter().all(GetAsyncKeyState)))
+        Some(Box::new(|| [VK::CONTROL, VK::LMENU, VK::SHIFT].into_iter().all(GetAsyncKeyState)))
     }
 }
 
@@ -170,9 +215,14 @@ mod platform {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 
-    /// An X11 session, or Xwayland while one of its windows has the keyboard.
+    use crate::linux_libs::{DisplaySession, session_from_env};
+
+    /// Only in an X11 session: Xwayland sees the keys only while one of its windows has the
+    /// keyboard, and asking could start it just for this.
     pub fn keys_held() -> Option<super::KeysHeld> {
-        std::env::var_os("DISPLAY").filter(|display| !display.is_empty())?;
+        if session_from_env(|name| std::env::var(name).ok()) != DisplaySession::X11 {
+            return None;
+        }
         let mut connection = None;
         let mut failed = false;
         Some(Box::new(move || {
