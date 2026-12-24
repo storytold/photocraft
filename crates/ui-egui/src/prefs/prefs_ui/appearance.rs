@@ -86,15 +86,16 @@ pub(crate) fn cycle_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Darken Interface (⇧⌘F1, `lighter` false) and Lighten Interface (⇧⌘F2): the next of
-/// Photoshop's four brightnesses from the theme on screen, stopping at either end, as in
+/// Photoshop's four brightnesses from the theme on screen ([`saved_look`]), stopping at either end, as in
 /// Photoshop. Another theme steps from the nearest brightness: Medium Gray for a dark one, Light
 /// Gray for a light one. The choice is saved like picking it in Preferences › Interface.
 pub(crate) fn step_brightness(app: &mut PhotocraftApp, ctx: &egui::Context, lighter: bool) -> Result<(), String> {
     let brightnesses = AppTheme::brightnesses();
-    let at = brightnesses.iter().position(|k| *k == app.ui.theme).unwrap_or(if app.ui.theme.is_dark() { 1 } else { 2 });
+    let current = saved_look(app, ctx);
+    let at = brightnesses.iter().position(|k| *k == current).unwrap_or(if current.is_dark() { 1 } else { 2 });
     let next = if lighter { (at + 1).min(brightnesses.len() - 1) } else { at.saturating_sub(1) };
     let Some(theme) = brightnesses.get(next) else { return Ok(()) };
-    if *theme == app.ui.theme {
+    if *theme == current {
         return Ok(());
     }
     app.save_theme(theme)?;
@@ -241,6 +242,16 @@ fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
         Some(preview) => Cow::Owned(preview.over(saved)),
         None => Cow::Borrowed(saved),
     }
+}
+
+/// The theme to derive a saved choice from: the one on screen, or the saved one while the screen shows an unsaved pick
+/// of the open Preferences window, which must not reach the saved settings before OK or Apply (#25942).
+pub(crate) fn saved_look(app: &PhotocraftApp, ctx: &egui::Context) -> AppTheme {
+    if !app.framework.preview_shown {
+        return app.ui.theme.clone();
+    }
+    let (id, dark) = selected_theme(&app.session.prefs().interface, system_theme(app, ctx));
+    app.framework.theme_for(&id, dark, ctx)
 }
 
 /// Whether `shown` ([`shown_interface`]) selects another theme or mode than the saved appearance does, so what is on
