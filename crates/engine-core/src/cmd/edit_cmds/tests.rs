@@ -30,6 +30,7 @@ fn new_clipboard_document_rejects_an_unrepresentable_origin() {
         resolution: None,
         source: None,
         board: None,
+        canvas: None,
     });
     let result = new_from_clipboard(&mut s);
     assert!(result.unwrap_err().to_string().contains("clipboard origin"));
@@ -162,6 +163,7 @@ fn paste_centers_clipboard_bounds_near_coordinate_limits() {
             resolution: None,
             source: None,
             board: None,
+            canvas: None,
         };
         let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(0, 0, 20, 20), &json!({}), false);
         assert_eq!(i64::from(origin) + i64::from(dx), 9);
@@ -361,8 +363,17 @@ fn external_clip_session(w: i32, h: i32, cw: i32, ch: i32) -> Session {
     s.execute("file.new", json!({"width": w, "height": h})).unwrap();
     let mut surface = Surface::new(PixelFormat::RGBA8);
     surface.fill_rect(Rect::new(0, 0, cw, ch), &[1.0, 0.0, 0.0, 1.0]);
-    *s.clipboard =
-        Some(Clip { svg: None, components: None, surface, bounds: Rect::new(0, 0, cw, ch), layers: None, resolution: None, source: None, board: None });
+    *s.clipboard = Some(Clip {
+        svg: None,
+        components: None,
+        surface,
+        bounds: Rect::new(0, 0, cw, ch),
+        layers: None,
+        resolution: None,
+        source: None,
+        board: None,
+        canvas: None,
+    });
     s
 }
 
@@ -427,6 +438,7 @@ fn paste_offset_clamp_survives_extreme_coordinates() {
         resolution: None,
         source: None,
         board: None,
+        canvas: None,
     };
     let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(i32::MIN, i32::MIN, i32::MIN + 4, i32::MIN + 4), &json!({}), false);
     assert_eq!((dx, dy), (i32::MIN, i32::MIN), "an unrepresentable shift saturates instead of wrapping");
@@ -1586,13 +1598,23 @@ fn lift_reference(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Clip {
     };
     let mut out = Surface::new(with_alpha);
     if area.is_empty() {
-        return Clip { svg: None, components: None, surface: out, bounds: Rect::EMPTY, layers: None, resolution: None, source: None, board: None };
+        return Clip {
+            svg: None,
+            components: None,
+            surface: out,
+            bounds: Rect::EMPTY,
+            layers: None,
+            resolution: None,
+            source: None,
+            board: None,
+            canvas: None,
+        };
     }
     let px = lift_region(src, sel, area, with_alpha.channels()).unwrap();
     out.try_write_region(area, &px).unwrap();
     out.prune();
     let bounds = out.content_bounds();
-    Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None }
+    Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None, canvas: None }
 }
 
 fn noise(fmt: PixelFormat, r: Rect, seed: u32) -> Surface {

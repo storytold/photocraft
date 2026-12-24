@@ -141,8 +141,17 @@ fn actual_paste_and_place_keep_off_board_content_above_the_board() {
             let mut surface = photocraft_raster::Surface::new(s.active().unwrap().doc.pixel_format());
             let bounds = Rect::new(0, 0, 10, 6);
             surface.fill_rect(bounds, &[0.5, 0.5, 0.5, 1.0]);
-            *s.clipboard =
-                Some(crate::edit_cmds::Clip { svg: None, components: None, surface, bounds, layers: None, resolution: None, source: None, board: None });
+            *s.clipboard = Some(crate::edit_cmds::Clip {
+                svg: None,
+                components: None,
+                surface,
+                bounds,
+                layers: None,
+                resolution: None,
+                source: None,
+                board: None,
+                canvas: None,
+            });
             LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap())
         } else {
             let image = photocraft_codecs::Image::from_u8(10, 6, photocraft_codecs::ChannelLayout::Rgb, vec![128; 10 * 6 * 3]).unwrap();

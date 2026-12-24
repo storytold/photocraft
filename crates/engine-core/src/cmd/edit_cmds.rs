@@ -241,7 +241,17 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     };
     let mut out = Surface::new(with_alpha);
     if area.is_empty() {
-        return Ok(Clip { svg: None, components: None, surface: out, bounds: Rect::EMPTY, layers: None, resolution: None, source: None, board: None });
+        return Ok(Clip {
+            svg: None,
+            components: None,
+            surface: out,
+            bounds: Rect::EMPTY,
+            layers: None,
+            resolution: None,
+            source: None,
+            board: None,
+            canvas: None,
+        });
     }
     // Only the selected area is read: converting the whole layer (a 24 MP Background gaining
     // alpha) cost about a second per Layer via Copy (#668).
@@ -293,7 +303,7 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     out.put_tiles(shared);
     out.prune();
     let bounds = out.content_bounds();
-    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None })
+    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None, canvas: None })
 }
 
 /// [`lift`] over one rectangle: `src`'s pixels with alpha (`n` channels), the selection
@@ -480,6 +490,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
         (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
     };
+    let source_canvas = (!d.doc.has_artboards()).then_some(canvas);
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
@@ -511,7 +522,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
             Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
             _ => clip.bounds,
         };
-        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, canvas: source_canvas, ..clip })
     };
     Ok((work, pixels))
 }
@@ -643,7 +654,7 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
     }
     let b = bounds;
     let (resolution, source) = (Some(d.doc.resolution_dpi), Some(d.doc.id));
-    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None });
+    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None, canvas: None });
     Ok(json!({"bounds": [b.x0, b.y0, b.width(), b.height()], "target": if filter { "filterMask" } else { "mask" }}))
 }
 
@@ -739,7 +750,11 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     } else {
         None
     };
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset_with_selection(&clip, d.doc.id, canvas, p, in_place, selection));
+    let (dx, dy) = match shift {
+        Some((dx, dy, _)) => (dx, dy),
+        None if in_place => in_place_offset(&clip, &d.doc),
+        None => paste_offset_with_selection(&clip, d.doc.id, canvas, p, false, selection),
+    };
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -876,6 +891,32 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
+}
+
+/// How far Paste in Place moves copied pixels or a copied layer: into a document of another size,
+/// the middle keeps its fraction of the canvas width and height (#29679), without a move back onto
+/// the canvas. Not at all in the document they were copied in, where the documents also differ in
+/// resolution or have artboards, or for several layers.
+fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
+    let to = doc.bounds();
+    let elsewhere = clip.source.is_some_and(|source| source != doc.id);
+    let same_scale = clip.resolution == Some(doc.resolution_dpi) && !doc.has_artboards();
+    let one = clip.layers.as_ref().is_none_or(|copied| copied.layers.len() == 1);
+    let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
+    // The painted pixels count, not the empty border of the selection they were copied with.
+    let b = clip.surface.content_bounds();
+    if b.is_empty() {
+        return (0, 0);
+    }
+    (scaled_shift(b.x0, b.x1, from.width(), to.width()), scaled_shift(b.y0, b.y1, from.height(), to.height()))
+}
+
+/// [`in_place_offset`] of the span `b0..b1` along one axis; the new edge's fraction is cut off
+/// towards zero, as the reference application does.
+fn scaled_shift(b0: i32, b1: i32, from: u32, to: u32) -> i32 {
+    let half = (f64::from(b1) - f64::from(b0)) / 2.0;
+    let edge = mid(b0, b1) * f64::from(to) / f64::from(from.max(1)) - half;
+    (edge as i32).saturating_sub(b0)
 }
 
 /// The midpoint of `a..b`, each edge converted before adding so extreme coordinates can't overflow.
@@ -1655,6 +1696,10 @@ mod tests;
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
 mod flatten_history_match_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_in_place_canvas_size_tests.rs"]
+mod edit_paste_in_place_canvas_size_tests;
 
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
