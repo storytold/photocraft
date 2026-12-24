@@ -641,6 +641,16 @@ pub(crate) fn progress(app: &PhotocraftApp) -> Option<crate::panels::status_bar:
     Some(crate::panels::status_bar::Progress { label: tl!("Redrawing").to_owned(), fraction: Some(r.fraction()), cancel: None, refused: None })
 }
 
+/// Whether a change of `damage` (`None`: everything) waits for the running redraw's reduced first
+/// picture. Starting over would drop that picture before anyone saw it, so a drag whose steps come
+/// faster than the picture is drawn showed nothing until it stopped. Its landing asks for a frame,
+/// which draws the newest state. An edit of less than the view is drawn at once as before.
+pub(crate) fn first_picture_pending(app: &PhotocraftApp, doc: &Document, damage: Option<Rect>, visible: Rect, scale: f32) -> bool {
+    preview_level(scale).is_some()
+        && app.redraws.get(&doc.id).is_some_and(|r| r.preview.is_some())
+        && damage.is_none_or(|d| d.contains_rect(&visible.intersect(&doc.bounds())))
+}
+
 /// Stop document `doc`'s redraw (its canvas was redrawn some other way, or is gone).
 pub(crate) fn cancel(app: &mut PhotocraftApp, doc: DocId) {
     app.redraws.remove(&doc);
@@ -817,12 +827,14 @@ fn draw(
         let batch = batch.par_iter();
         #[cfg(target_arch = "wasm32")]
         let batch = batch.iter();
-        let pieces: Vec<Piece> = batch
-            .map(|&block| Piece::Block {
-                block,
-                texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
+        let pieces: Option<Vec<Piece>> = batch
+            .map(|&block| {
+                // A replaced redraw leaves the cores to the next one at once.
+                let picture = photocraft_compose::render_cached_until(doc, blocks[block], prefix, stop)?;
+                Some(Piece::Block { block, texels: crate::gpu_canvas::display_texels(format, display, &picture) })
             })
             .collect();
+        let Some(pieces) = pieces else { return };
         for p in pieces {
             if stop.load(Ordering::Relaxed) || tx.send(p).is_err() {
                 return;

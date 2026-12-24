@@ -930,3 +930,60 @@ fn pending_blocks_keep_the_reduced_picture(continued: bool) {
     settle(&mut g);
     assert_matches_synchronous(&mut g, doc);
 }
+
+/// Start `doc`'s redraw, zoomed out, with its reduced first picture still to land: the worker is
+/// stopped and the test hands the pieces over through the returned channel. Also the generation of
+/// the stopped worker.
+fn redraw_before_its_first_picture(g: &mut Gpu, doc: DocId) -> (std::sync::mpsc::Sender<Piece>, u64) {
+    g.harness.step();
+    let r = g.harness.state_mut().redraws.get_mut(&doc).expect("the redraw runs");
+    assert!(r.preview.is_some(), "the reduced picture is still to land");
+    r.stop.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.rx = rx;
+    (tx, r.worker_generation)
+}
+
+#[test]
+fn steps_faster_than_the_first_picture_let_it_land_and_then_draw_the_newest_state() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let (tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    for opacity in [0.5, 0.4, 0.3] {
+        g.harness.state_mut().run("layer.setProps", json!({"opacity": opacity})).expect("opacity");
+        g.harness.step();
+        let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+        assert_eq!(r.worker_generation, generation, "a step replaced the redraw before its first picture landed");
+    }
+    let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    let texels = crate::gpu_canvas::display_texels(r.format, None, &photocraft_compose::render(&preview_document(&r.doc, 1 << level), rect));
+    tx.send(Piece::Preview { level, rect, texels }).expect("the redraw takes the picture");
+    // The frame the picture lands in goes on with the last step, though nothing else changes.
+    g.harness.step();
+    let app = g.harness.state();
+    let newest = &app.session.active().expect("document").doc;
+    if let Some(r) = app.redraws.get(&doc) {
+        assert_ne!(r.worker_generation, generation, "the landed picture's redraw went on");
+        assert!(Arc::ptr_eq(&r.doc, newest) || *r.doc == **newest, "the new redraw draws the last step");
+    }
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn an_edit_smaller_than_the_view_does_not_wait_for_the_first_picture() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let (_tx, generation) = redraw_before_its_first_picture(&mut g, doc);
+    let app = g.harness.state_mut();
+    app.run("select.rect", json!({"x": 500, "y": 300, "width": 40, "height": 40})).expect("select");
+    app.run("edit.fill", json!({"color": "#00ff00"})).expect("fill");
+    g.harness.step();
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw goes on");
+    assert_ne!(r.worker_generation, generation, "the edit was held back");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}

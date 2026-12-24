@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use photocraft_doc::LayerId;
 
 use super::composite::{composite_stack_at, composite_stack_at_with};
@@ -59,6 +61,42 @@ pub fn render_cached(doc: &Document, rect: Rect, cache: &PrefixCache) -> Buffer 
     match render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, Some(cache), &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
         Err(never) => match never {},
+    }
+}
+
+/// [`render_cached`] that gives up (`None`) soon after `stop` is set, in the middle of a tile too:
+/// for a redraw that may be replaced while it runs.
+pub fn render_cached_until(doc: &Document, rect: Rect, cache: &PrefixCache, stop: &AtomicBool) -> Option<Buffer> {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, Some(cache), &StoppableBufferAlloc(stop)).ok()
+}
+
+/// [`InfallibleBufferAlloc`] that fails once its flag is set: every tile takes several buffers.
+struct StoppableBufferAlloc<'a>(&'a AtomicBool);
+
+/// The render was told to stop.
+struct Stopped;
+
+impl StoppableBufferAlloc<'_> {
+    fn check(&self) -> Result<(), Stopped> {
+        if self.0.load(Ordering::Relaxed) { Err(Stopped) } else { Ok(()) }
+    }
+}
+
+impl BufferAlloc for StoppableBufferAlloc<'_> {
+    type Error = Stopped;
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(Buffer::filled(rect, color))
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(buffer.clone())
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Stopped> {
+        self.check()?;
+        Ok(photocraft_raster::scratch::take(rect.width() as usize * rect.height() as usize, value))
     }
 }
 

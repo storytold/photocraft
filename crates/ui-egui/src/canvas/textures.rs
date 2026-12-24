@@ -395,6 +395,10 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         crate::render_path::note(app, id.0, crate::render_path::Path::Cpu(crate::render_path::CpuReason::CanvasTooLarge { bytes, budget }));
         return false;
     }
+    // The cache keeps its old revision and key, so the frame the picture lands in comes back here.
+    if present && crate::background_redraw::first_picture_pending(app, &doc, damage, visible, scale) {
+        return true;
+    }
     let partial = present && damage.is_some();
     let budget_start = crate::gpu_canvas::now_ms();
     gpu_budget(app, &gpu, idx, partial, visible);

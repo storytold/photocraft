@@ -270,3 +270,21 @@ fn renders_off_the_tile_grid_add_nothing() {
     let _ = render_cached(&d, edge, &cache);
     assert!(cache.bytes() >= before, "the edge tile is kept");
 }
+
+/// A stopped render gives no picture, and leaves nothing behind that the next one would show.
+#[test]
+fn a_stopped_render_gives_nothing_and_the_next_one_matches() {
+    let rgb = stack(SampleType::U8);
+    let mut cmyk = Document::with_background("inks", Size::new(700, 600), ColorMode::Cmyk, SampleType::U8, Color::WHITE);
+    let over = solid(&cmyk, "over", cmyk.bounds(), [0.2, 0.6, 0.4, 0.5]);
+    cmyk.layers.push(over);
+    assert!(crate::cmyk::blends_on_inks(&cmyk));
+    for d in [rgb, cmyk] {
+        let cache = PrefixCache::default();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(render_cached_until(&d, d.bounds(), &cache, &stop).is_none());
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let picture = render_cached_until(&d, d.bounds(), &cache, &stop).expect("not stopped");
+        same_bits(&picture, &render(&d, d.bounds()), &d.name);
+    }
+}
