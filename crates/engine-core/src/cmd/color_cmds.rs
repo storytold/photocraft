@@ -1068,8 +1068,8 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// sRGB tone curve (sGray), through `craft-cms` (relative colorimetric with black point
 /// compensation), returned as equal R, G and B so the pixel conversion keeps it: RGB 0,200,0
 /// becomes gray 172, as the reference paints it (173, measured), not its Rec.601 luma 117 (#11940).
-/// The reference's swatch conversion doesn't follow the document's Dot Gain curve (that gives 153),
-/// so pixel conversions such as Image › Mode › Grayscale keep using the document's profile. Other
+/// Pixel conversions such as Image › Mode › Grayscale use the document's profile instead (153 with Dot
+/// Gain 20 %), and so does the Eraser on locked pixels ([`eraser_swatch_in_doc`], #28504). Other
 /// modes, and a failed conversion, keep the colour. So do Grayscale documents outside the default
 /// gray working space, which #11940 did not measure: a Working Gray other than Dot Gain 20 %, or a
 /// document tagged with a gray profile other than that one. An 8-bit Monotone document (one ink)
@@ -1086,15 +1086,20 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 }
 
 /// The background colour as the Eraser paints it where it can't remove opacity (the Background, a layer with locked
-/// transparency). In an 8-bit Duotone document with one or two inks that is the colour's gray in the document's gray profile
-/// (Working Gray when untagged): RGB 0,200,0 becomes 171 with Gray Gamma 2.2 and 153 with Dot Gain 20 %, whatever the
-/// inks (#28503, measured). Every other document, including the unmeasured three and four inks and deeper Duotones,
-/// takes [`swatch_in_doc`], as Edit › Fill does. So does an automation session whose working space here is a profile
+/// transparency). In an 8-bit Grayscale document (#28504), and an 8-bit Duotone document with one or two inks (#28503), that
+/// is the colour's gray in the document's gray profile (Working Gray when untagged): RGB 0,200,0 becomes 171 with Gray
+/// Gamma 2.2 and 153 with Dot Gain 20 %, whatever the inks (measured). Every other document, including the unmeasured
+/// three and four inks and deeper Grayscale and Duotone, takes [`swatch_in_doc`], as Edit › Fill does. So does an automation session whose working space here is a profile
 /// file, which it may not read (see [`ColorState::working_reads_file`]).
 pub fn eraser_swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     s.active()
         .filter(|st| {
-            st.doc.mode == ColorMode::Duotone && st.doc.depth == SampleType::U8 && st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2))
+            let measured_mode = match st.doc.mode {
+                ColorMode::Grayscale => true,
+                ColorMode::Duotone => st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2)),
+                _ => false,
+            };
+            measured_mode && st.doc.depth == SampleType::U8
         })
         .and_then(|st| {
             let embedded = embedded_profile(&st.doc);

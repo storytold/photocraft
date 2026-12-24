@@ -2933,6 +2933,10 @@ mod define_brush_mask_target_tests;
 mod eraser_duotone_grey_level_tests;
 
 #[cfg(test)]
+#[path = "../eraser_grayscale_profile_level_tests.rs"]
+mod eraser_grayscale_profile_level_tests;
+
+#[cfg(test)]
 #[path = "../eraser_color_channel_tests.rs"]
 mod eraser_color_channel_tests;
 
