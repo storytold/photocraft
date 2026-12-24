@@ -1350,6 +1350,16 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "integrations.controlPort", "value": 7878})).is_ok());
 }
 
+/// Edit Smart Filter given a Displace map as a file; edits that name no file stay allowed.
+#[test]
+fn a_map_file_in_a_smart_filter_edit_is_refused() {
+    let edit = |p: serde_json::Value| authorize_engine_command("layer.smartFilter.setParams", &p);
+    for embed in [false, true] {
+        assert!(edit(serde_json::json!({"index": 0, "params": {"mapPath": "outside.png"}, "embedMap": embed})).is_err(), "embedMap {embed}");
+        assert!(edit(serde_json::json!({"index": 0, "params": {"horizontal": 20, "mapPath": ""}, "embedMap": embed})).is_ok(), "embedMap {embed}");
+    }
+}
+
 #[test]
 fn registry_filesystem_path_params_are_classified() {
     let probe = serde_json::json!({
@@ -1364,6 +1374,8 @@ fn registry_filesystem_path_params_are_classified() {
         "input": "/outside/photocraft-input",
         "output": "/outside/photocraft-output",
         "paths": ["/outside/photocraft-probe.psd"],
+        // Edit Smart Filter takes the filter's own parameters nested.
+        "params": {"mapPath": "/outside/photocraft-probe.png"},
     });
     let preference_probe = serde_json::json!({"path": ".scriptEvents", "value": {}});
     let unclassified: Vec<_> = photocraft_engine::command_specs()
