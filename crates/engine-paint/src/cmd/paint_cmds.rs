@@ -98,6 +98,20 @@ fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) ->
     Some([r, g, b, 1.0])
 }
 
+/// Refuses a click the document's colour mode can't take, before it settles a floating selection
+/// (#26993): any in Bitmap, and Clear on the pixels in Indexed Color.
+pub(crate) fn bucket_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    let clears_pixels =
+        || crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(fill_mode(p, "paint.bucket", true), Ok(FillMode::Clear));
+    match s.active().map(|st| st.doc.mode) {
+        Some(ColorMode::Bitmap) => Err(EngineError::Other(BITMAP_REFUSAL.into())),
+        Some(ColorMode::Indexed) if clears_pixels() => {
+            Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
@@ -105,17 +119,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
     let mode = fill_mode(p, "paint.bucket", true)?;
-    if mode == FillMode::Clear
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed)
-    {
-        return Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()));
-    }
+    bucket_mode_refusal(s, p)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
-    // Before the region, the target and the document copy: a Bitmap click changes nothing.
-    if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
-        return Err(EngineError::Other(BITMAP_REFUSAL.into()));
-    }
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
