@@ -116,8 +116,8 @@ impl ChannelView {
         {
             self.set_alpha_visible(n, true);
         }
-        if doc.mode == ColorMode::Multichannel && doc.channels.len() == 1 {
-            // One channel is a single target, not every ink of several.
+        if doc.mode == ColorMode::Multichannel && doc.channels.iter().filter(|c| c.spot.is_some()).count() <= 1 {
+            // One ink is a single target, not every ink of several; alpha channels don't count.
             self.all_inks = false;
             self.all_inks_before_quick_mask = false;
         }

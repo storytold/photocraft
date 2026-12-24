@@ -63,6 +63,22 @@ fn the_last_of_every_active_ink_is_a_single_target() {
     assert_eq!(active(&s), Some(("Yellow".to_string(), true)));
 }
 
+/// An alpha channel beside the last ink isn't one more ink: the ink is a single target all the
+/// same, which the trash deletes.
+#[test]
+fn the_last_ink_beside_an_alpha_channel_is_a_single_target() {
+    let mut s = multichannel();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Cyan"})).unwrap();
+    assert!(s.active().unwrap().channel_view.all_inks, "both inks left are still active");
+    s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    assert!(!s.active().unwrap().channel_view.all_inks);
+    assert_eq!(active(&s), Some(("Yellow".to_string(), true)));
+    delete_active(&mut s);
+    assert_eq!(active(&s), Some(("Alpha 1".to_string(), true)));
+}
+
 #[test]
 fn undo_and_redo_follow_the_deleted_ink() {
     let mut s = multichannel();
