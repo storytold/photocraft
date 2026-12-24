@@ -45,7 +45,7 @@ fn invoke(app: &mut PhotocraftApp, command: &str, params: Value) {
 fn tab_menu(app: &mut PhotocraftApp, name: &str, command: &'static str) {
     let ctx = app.ctx().clone();
     let index = tab(app, name);
-    let view = crate::canvas::document_windows::ViewKey::first(app.session.documents()[index].doc.id);
+    let view = crate::state::ViewKey::first(app.session.documents()[index].doc.id);
     let params = if command == "file.closeAll" { json!({}) } else { json!({"document": index}) };
     crate::canvas::tabs::tab_item(app, &ctx, view, command, params);
 }
