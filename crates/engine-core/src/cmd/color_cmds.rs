@@ -1191,12 +1191,29 @@ fn profile_json(p: &Profile) -> Value {
 
 // ------------------------------------------------------------------ conversion
 
-/// Converts one surface's colour channels with `t` into `to` (alpha copied). Surfaces whose
-/// model is not `from` fall back to the generic per-pixel conversion.
+/// [`try_convert_surface`] for callers that can't refuse: without the memory the process ends, and
+/// a tile that can't be read back converts as a placeholder no edit commits.
 pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> Surface {
+    use photocraft_raster::AllocationError::{LengthMismatch, NotEnoughMemory, ScratchRead, SizeOverflow};
+    match converted_surface(s, from, to, t) {
+        Ok(out) => out,
+        Err(NotEnoughMemory { .. } | SizeOverflow) => std::alloc::handle_alloc_error(std::alloc::Layout::new::<photocraft_raster::Tile>()),
+        Err(ScratchRead(_) | LengthMismatch { .. }) => s.convert(PixelFormat { sample: s.format().sample, ..to }),
+    }
+}
+
+/// Converts one surface's colour channels with `t` into `to` (alpha copied), keeping its depth.
+/// Surfaces whose model is not `from` fall back to the generic per-pixel conversion.
+pub fn try_convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> Result<Surface> {
+    crate::allocation::checkpoint("converting the colours")?;
+    Ok(converted_surface(s, from, to, t)?)
+}
+
+fn converted_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
+    use photocraft_raster::AllocationError;
     let sf = s.format();
     if sf.mode != from || t.inputs() != sf.mode.color_channels() || t.outputs() != to.mode.color_channels() || sf.alpha != to.alpha {
-        return s.convert(to);
+        return s.try_convert(to);
     }
     let (ss, ds) = (sf.channels(), to.channels());
     let to = PixelFormat { sample: sf.sample, ..to };
@@ -1229,25 +1246,27 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
     };
     let mut converted = Vec::with_capacity(distinct.len());
     for batch in distinct.chunks(32) {
-        let mut staging = vec![0u8; dst_len * batch.len()];
+        let bytes = dst_len * batch.len();
+        let mut staging = photocraft_raster::scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
         {
-            let sources: Vec<_> = batch.iter().map(|tile| tile.bytes()).collect();
+            let sources = batch.iter().map(|tile| tile.try_bytes()).collect::<std::result::Result<Vec<_>, _>>().map_err(AllocationError::ScratchRead)?;
             let jobs: Vec<(&[u8], &mut [u8])> = sources.iter().map(|bytes| &**bytes).zip(staging.chunks_mut(dst_len.max(1))).collect();
             let _ = t.convert_bytes_many(kind, jobs, ss, ds, true);
         }
         for bytes in staging.chunks(dst_len.max(1)) {
             let coord = photocraft_geom::TileCoord::new(0, 0);
             let mut surface = Surface::new(to);
-            surface.tile_mut(coord).bytes_mut().copy_from_slice(bytes);
+            surface.try_tile_mut(coord)?.bytes_mut().copy_from_slice(bytes);
             converted.push(surface.tile(coord).cloned());
         }
+        photocraft_raster::scratch::give(staging);
     }
     for (coord, index) in tiles {
         if let Some(Some(tile)) = converted.get(index) {
             out.put_tiles([(coord, tile.clone())]);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Converts every colour the model holds (fill, text, shape and effect colours, type styles) of
