@@ -897,7 +897,6 @@ mod tests {
             rect(&mut s, 0, 0, 20, 20, "replace");
             let r = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
             let spot = r["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             s.execute("channel.target", json!({"channel": "composite"})).unwrap();
             s.execute("image.applyImage", json!({"source": {"channel": spot}, "blending": "normal"})).unwrap();
             assert!(near(&px(&s, 5, 5), &[1.0; 5]) && near(&px(&s, 30, 5), &right), "depth {depth}: spot ink applies as ink, {:?}", px(&s, 5, 5));
@@ -917,7 +916,6 @@ mod tests {
             let cyan = px(&s, 5, 5)[0];
             rect(&mut s, 0, 0, 10, 20, "replace");
             let spot = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap()["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             let ink = |s: &Session| [5, 15, 30].map(|x| chan(s, spot as usize, x, 5));
             let before = ink(&s);
             assert!(near(&before, &[1.0, 0.0, 0.0]), "depth {depth}: {before:?}");

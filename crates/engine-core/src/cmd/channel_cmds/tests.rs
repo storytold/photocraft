@@ -449,7 +449,8 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
-                if depth == 8 && default == 0.0 {
+                assert_eq!(doc(&s).selection.is_some(), command == "channel.new", "a spot channel takes the place of the selection");
+                if depth == 8 && default == 0.0 && command == "channel.new" {
                     // Mutating the new channel must not change the selection it was made from.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {

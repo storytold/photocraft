@@ -103,6 +103,10 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     let i = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
+        if from_sel {
+            // The ink takes the place of the selection (#32125).
+            doc.selection = None;
+        }
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         doc.channels.push(AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
         Ok(doc.channels.len() - 1)
