@@ -133,8 +133,11 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             let mut current = current;
             if outgoing_tool == Tool::Brush {
                 let mut start = fresh_brush(Tool::Brush, &current);
-                // Reset Tool gives the texture a pattern of its own.
-                (start.texture.pattern, start.texture.pattern_id) = (current.texture.pattern.clone(), current.texture.pattern_id.clone());
+                // Reset Tool gives the texture the first pattern of the library. Another one was picked since.
+                let texture = &current.texture;
+                if app.session.patterns.items.first().is_some_and(|first| texture.pattern_id.as_ref() == Some(&first.id)) {
+                    (start.texture.pattern, start.texture.pattern_id) = (texture.pattern.clone(), texture.pattern_id.clone());
+                }
                 if current.scattering == start.scattering {
                     current.scattering = fresh.scattering.clone();
                 }

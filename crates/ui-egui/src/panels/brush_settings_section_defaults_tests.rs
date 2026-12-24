@@ -93,6 +93,10 @@ fn reset_tool_with_another_painting_tool_keeps_its_section_values() {
     }
 }
 
+/// The tools that start with the Brush's settings when they are first picked after it.
+const START_WITH_THE_BRUSH: [Tool; 7] =
+    [Tool::MixerBrush, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::ColorReplacement, Tool::SpotHealing, Tool::Remove];
+
 /// The other tools' sections weren't measured. A tool that starts with the Brush's settings gets the general values, as
 /// before, of each section that is still as the reset left it.
 #[test]
@@ -106,7 +110,7 @@ fn a_tool_first_picked_after_the_reset_takes_over_only_the_sections_that_were_ch
         json!({"dualBrush": {"flip": false}}),
         json!({"colorDynamics": {"purity": 0.5}}),
     ];
-    for tool in [Tool::MixerBrush, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::ColorReplacement, Tool::SpotHealing, Tool::Remove] {
+    for tool in START_WITH_THE_BRUSH {
         for (edited, patch) in edits.iter().enumerate() {
             let mut app = app(Tool::Brush);
             reset(&mut app);
@@ -119,6 +123,39 @@ fn a_tool_first_picked_after_the_reset_takes_over_only_the_sections_that_were_ch
                 assert_eq!(section, expected, "{tool:?} after {patch}");
             }
         }
+    }
+}
+
+/// A pattern picked on the Texture page is a change, also while Texture is off. The one that Reset Tool gives is none, and
+/// neither is the generated one of a Brush first used without a reset.
+#[test]
+fn a_tool_first_picked_after_the_brush_takes_over_a_picked_pattern() {
+    let first_pick = |app: &mut PhotocraftApp, tool: Tool| {
+        crate::tool_memory::select(app, tool);
+        crate::paint_mouse::sync_tool_brush(app);
+        app.session.tools.brush.texture.clone()
+    };
+    for tool in START_WITH_THE_BRUSH {
+        for from_the_library in [true, false] {
+            let mut app = app(Tool::Brush);
+            let before = reset(&mut app);
+            let mut after = before.clone();
+            (after.texture.pattern, after.texture.pattern_id) = if from_the_library {
+                let picked = &app.session.patterns.items[1];
+                (Pattern::Tile(photocraft_engine::pattern_cmds::library_brush_tile(&app.session, picked)), Some(picked.id.clone()))
+            } else {
+                (Pattern::Procedural { style: PatternStyle::Canvas, size: 128, seed: 1 }, None)
+            };
+            crate::brush_panel::commit(&mut app, &before, &after);
+            assert!(!after.texture.enabled);
+            assert_eq!(first_pick(&mut app, tool), after.texture, "{tool:?}, from the library: {from_the_library}");
+        }
+        // The app started with another tool's brush, so the Brush gets its own on its first use.
+        let mut app = app(Tool::Eraser);
+        app.ui.tool_brushes.clear();
+        let first_use = first_pick(&mut app, Tool::Brush);
+        assert_eq!((first_use.each_tip, first_use.pattern_id), (true, None));
+        assert_eq!(first_pick(&mut app, tool), BrushSettings::default().texture, "{tool:?}");
     }
 }
 
