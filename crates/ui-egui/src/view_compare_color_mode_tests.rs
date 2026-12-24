@@ -108,10 +108,12 @@ fn a_converted_document_shows_only_the_opened_image_and_the_next_one_the_kept_vi
             assert!(compare(&mut h, refused.clone()).is_err(), "{case}: {refused}");
             assert_eq!(report(h.state()), answer, "{case}: {refused} changes nothing");
         }
-        // The only view there is, asked for or not, is no choice to keep.
+        // The only view there is, asked for or not, is no choice to keep, also while the comparison ends or is off.
         compare(&mut h, json!({"view": "single"})).unwrap();
+        assert!(compare(&mut h, json!({"on": false, "view": "leftRight"})).is_err() && on(h.state()), "{case}: a refusal ends nothing");
         stop(&mut h);
         assert!(compare(&mut h, json!({"view": "leftRight"})).is_err() && !on(h.state()), "{case}: a refusal starts nothing");
+        compare(&mut h, json!({"on": false, "view": "single"})).unwrap();
 
         new_document(&mut h, "rgb", 8);
         assert_eq!(compare(&mut h, json!({})).unwrap()["view"], "topBottom", "{case}: the next document");
@@ -178,6 +180,13 @@ fn the_message_comes_once_per_session_until_it_is_switched_off() {
     stop(&mut h);
     new_document(&mut h, "rgb", 8);
     compare(&mut h, json!({"view": "leftRight"})).unwrap();
+    stop(&mut h);
+
+    // Asked for by name, the single view is no loss either, and the message is still to come.
+    new_document(&mut h, "rgb", 8);
+    run(&mut h, "image.mode.bits16", json!({}));
+    compare(&mut h, json!({"view": "single"})).unwrap();
+    assert!(!told(&h));
     stop(&mut h);
 
     compare_converted(&mut h);

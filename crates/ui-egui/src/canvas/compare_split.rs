@@ -235,14 +235,14 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
         Some(value) => value.as_bool().ok_or("on must be a boolean")?,
         None => position.is_some() || view.is_some() || !on(app),
     };
-    if want && view.is_some_and(|view| view != CompareView::Single) && SingleOnly::of(app).is_some() {
+    if view.is_some_and(|view| view != CompareView::Single) && SingleOnly::of(app).is_some() {
         return Err("the split views need a document in the color mode and bit depth it was opened with, other than Indexed Color and Bitmap".into());
     }
     if position.is_some() && want && view.unwrap_or(view_now(app)) == CompareView::Single {
         return Err("the view \"single\" has no line to put at a position".into());
     }
     if want && !on(app) {
-        start(app)?;
+        start(app, view)?;
     } else if !want {
         end(app);
     }
@@ -271,7 +271,7 @@ pub(crate) fn report(app: &PhotocraftApp) -> Value {
 /// Shows and remembers `view`. Another view's line starts at the image's centre. A document that has only the single
 /// view shows it without a choice, so nothing is remembered.
 fn show_as(app: &mut PhotocraftApp, view: CompareView) {
-    if on(app) && SingleOnly::of(app).is_some() {
+    if SingleOnly::of(app).is_some() {
         return;
     }
     let now = Remembered::of(app);
@@ -302,7 +302,8 @@ fn remember_tool(app: &mut PhotocraftApp) {
     }
 }
 
-fn start(app: &mut PhotocraftApp) -> Result<(), String> {
+/// Starts the mode, for a command that asked for the view `asked`, if it did.
+fn start(app: &mut PhotocraftApp, asked: Option<CompareView>) -> Result<(), String> {
     let document = app.session.active().and_then(|st| crate::view_cmds::doc_instance(app, st.doc.id));
     let Some(document) = document else { return Err("no document open".into()) };
     if !available(app) {
@@ -317,7 +318,7 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     let position = centre_share(app, view);
     app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
     changed(app, tl!("Comparing with the original image."));
-    if kept.view != CompareView::Single {
+    if asked.unwrap_or(kept.view) != CompareView::Single {
         tell_converted(app);
     }
     Ok(())
