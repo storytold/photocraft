@@ -2222,9 +2222,17 @@ pub(super) fn finish(
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.artboardsToPdf" {
+    if cmd == "file.export.artboardsToPdf"
+        && let Ok(reply) = &outcome
+    {
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
-        crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
+        let mut message = format!("{}\n{dir}", tl!("Artboards To PDF was successful."));
+        // A document without a profile has nothing to leave out, so it gets no note (#13653).
+        if reply["iccOmitted"] == true {
+            message.push('\n');
+            message.push_str(tl!("The document's ICC profile could not be embedded in the PDF."));
+        }
+        crate::dialogs::alerts::alert(app, message);
     }
     // Conditional Mode Change keeps the settings of a run that converted the document, before the playing action resumes
     // and can fail after the conversion.
