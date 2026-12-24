@@ -375,7 +375,7 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
 struct ViewFocus(egui::Id, bool);
 
 fn view_focus_key() -> egui::Id {
-    egui::Id::new("pc-compare-view-focus")
+    egui::Id::unique("pc-compare-view-focus")
 }
 
 /// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.

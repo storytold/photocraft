@@ -5,6 +5,7 @@ use egui::accesskit::{Action, ActionRequest, Role, TreeId};
 use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
 use crate::canvas::compare_split::{COMMAND, on, report};
@@ -259,7 +260,8 @@ mod gpu_tests {
             let at = testing::to_screen(h.state(), corner);
             assert!(shows_opened(&mut h, at), "the single view shows the opened image at {corner:?}");
         }
-        assert!(shows_opened(&mut h, centre(&h)), "no line or handle in the middle");
+        let middle = centre(&h);
+        assert!(shows_opened(&mut h, middle), "no line or handle in the middle");
         pick(&mut h, "Split Left/Right");
         let at = centre(&h) + vec2(0.0, 40.0);
         assert!(shows_opened(&mut h, at - vec2(20.0, 0.0)) && !shows_opened(&mut h, at + vec2(20.0, 0.0)));
