@@ -6,7 +6,8 @@ use super::{Adjustment, ColorMode, EngineError, Layer, LayerContent, Result, Ses
 
 /// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask).
 /// Optional opacity is a 0..1 fraction, validated before the creation edit.
-pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &str) -> Result<Value> {
+/// `kind_label` names the layer and the history state.
+pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str, p: &Value, cmd: &str) -> Result<Value> {
     let opacity = match p.get("opacity") {
         None => 1.0,
         Some(value) => value
@@ -37,15 +38,14 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => LabelColor::None,
         Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`layerColor` must be a layer color id, not {v}")))?,
     };
-    let label = format!("New {} Layer", adj.layer_label());
-    let default_name = adj.layer_label().to_string();
+    let label = format!("New {kind_label} Layer");
     let id = s.edit(&label, |doc, active| {
-        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(kind_label)), LayerContent::Adjustment(adj));
         // The menu omits Amount. A script can set it and let the new layer choose a seed.
         if p.get("amount").is_some_and(|amount| !amount.is_null())
             && let LayerContent::Adjustment(adjustment) = &mut l.content
         {
-            crate::adjust_params::assign_grain_seed(adjustment, l.id);
+            crate::adjust_params::assign_grain_seed(adjustment);
         }
         l.opacity = opacity;
         l.blend = mode;
@@ -145,6 +145,7 @@ pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
 pub fn adjustment_kind(a: &Adjustment) -> &'static str {
     match a {
         Adjustment::BrightnessContrast { .. } => "brightnessContrast",
+        Adjustment::Light { .. } => "light",
         Adjustment::Levels { .. } => "levels",
         Adjustment::Curves { .. } => "curves",
         Adjustment::Exposure { .. } => "exposure",
@@ -159,6 +160,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::ClarityDehaze { .. } => "clarityDehaze",
         Adjustment::Grain { .. } => "grain",
         Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",

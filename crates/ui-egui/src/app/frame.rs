@@ -67,7 +67,7 @@ impl PhotocraftApp {
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
-        // `None` (Wayland/web) keeps `false`.
+        // `None` (web) keeps `false`.
         let services = &mut self.services;
         self.caps_lock = WindowHost::of(ctx).injected_caps_lock().unwrap_or_else(|| services.caps_lock.as_mut().is_some_and(|f| f()));
         self.frame += 1;
@@ -280,7 +280,14 @@ impl PhotocraftApp {
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
-            .options_bar(options_shown, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar(
+                options_shown,
+                |app| Some(panels::region_versions::options_bar(app)),
+                |ui, _cx, app| {
+                    app.framework.windows.note("options bar", ui);
+                    panels::options_bar(app, ui)
+                },
+            )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             // The grip floats the bar and only the band under the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
@@ -290,6 +297,7 @@ impl PhotocraftApp {
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
+                app.framework.windows.note_main(ui);
                 if home {
                     canvas::document_area(app, ui);
                 } else {
@@ -297,6 +305,7 @@ impl PhotocraftApp {
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
+                transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());
             })
@@ -331,6 +340,7 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        crate::shortcut_dispatch::run_floating_screen_modes(self, &ctx);
         crate::layer_transfer::finish(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
@@ -352,6 +362,8 @@ impl PhotocraftApp {
         view_cmds::persist(self, &ctx);
         // And the Color panel's options (#9592, #22756).
         crate::color_panel_ui::persist(self);
+        // What this frame did can leave a layer selected that the Layers panel filter hides (#27780).
+        crate::layer_filter_ui::settle::settle(self, &ctx);
         // Synthetic input judges the previews of the dialogs it opened or edited this pass; input
         // that began mid-pass (no snapshot to compare) could have reached any open dialog.
         match self.automation_pass_dialogs.take() {

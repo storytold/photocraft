@@ -21,9 +21,16 @@ impl Session {
     /// Runs a history move with the layer and mask bookkeeping every move takes.
     fn history_move(&mut self, step: impl FnOnce(&mut Self) -> bool) -> bool {
         let before = self.active_layer_stamp();
+        let channel_before = self.active().map(|st| st.channel_view.target);
         let taken = step(self);
         self.note_layer_change(before);
         self.sync_mask_overlays_after(taken);
+        // A kept channel view brought back by the step can target or leave the layer mask: the tools' mask flag follows.
+        // A step into Quick Mask leaves it, as entering does: the app reads it to give up its own mask target there.
+        let quick_mask = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        if taken && !quick_mask && self.active().map(|st| st.channel_view.target) != channel_before {
+            self.sync_tools_mask_target();
+        }
         taken
     }
 

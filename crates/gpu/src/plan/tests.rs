@@ -42,6 +42,34 @@ fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
 }
 
 #[test]
+fn clarity_and_dehaze_is_composited_on_the_cpu() {
+    // The shader works pixel by pixel; Clarity and Dehaze read the pixels around each one (#22746).
+    let mut doc = Document::new("clarity", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("clarity", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 40.0, dehaze: 0.0 })));
+    assert!(plan(&doc).unwrap_err().0.contains("Clarity and dehaze"));
+    // Negative Dehaze alone reads no neighbours but lays a veil the shader lacks.
+    doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: -50.0 });
+    assert!(plan(&doc).unwrap_err().0.contains("Clarity and dehaze"));
+    assert!(!adjustment_on_gpu(&Adjustment::ClarityDehaze { clarity: 0.0, dehaze: -50.0 }, ColorMode::Rgb));
+    // Both at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 0.0 });
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
+fn a_light_layer_is_composited_on_the_cpu() {
+    // Its Contrast, Highlights, Shadows and Whites need the tones of the whole image (#6543).
+    let light = |exposure| Adjustment::Light { exposure, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    let mut doc = Document::new("light", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("light", LayerContent::Adjustment(light(1.0))));
+    assert!(plan(&doc).unwrap_err().0.contains("Light"));
+    assert!(!adjustment_on_gpu(&light(1.0), ColorMode::Rgb));
+    // All at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(light(0.0));
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
 fn raw_develop_layers_fall_back_to_the_cpu() {
     // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
     let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
@@ -713,7 +741,7 @@ fn cached_adjustment_rows_match_freshly_built_tables() {
         for a in row_cached_adjustments() {
             let fresh: Vec<Vec<f32>> = match &a {
                 Adjustment::Levels { .. } | Adjustment::Curves { .. } => adjust::tone_luts_depth(&a, Some(depth)).into_iter().take(3).collect(),
-                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges, depth == SampleType::F32).into_iter().collect(),
+                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges, Some(depth)).into_iter().collect(),
                 Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
                     let curves = adjust::BalanceCurve::rgb([*shadows, *midtones, *highlights], *preserve_luminosity);
                     (0..3).map(|ch| (0..4096).map(|k| curves[ch].eval(k as f32 / 4095.0)).collect()).collect()
@@ -748,9 +776,9 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     // Levels and Curves round to the document's quantum, so their keys hold the depth.
     assert_ne!(key(&levels, SampleType::U8), key(&levels, SampleType::U16));
     assert_ne!(key(&curves, SampleType::U16), key(&curves, SampleType::F32));
-    // Hue/Saturation range tables add their saturations differently at 32 bits only; Color Balance
-    // curves don't depend on depth.
-    assert_eq!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::U16));
+    // Hue/Saturation range tables take the measured edges at 8 bits only (#14744) and add their
+    // saturations differently at 32 bits only; Color Balance curves don't depend on depth.
+    assert_ne!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::U16));
     assert_ne!(key(&hue_sat, SampleType::U16), key(&hue_sat, SampleType::F32));
     assert_eq!(key(&balance, SampleType::U8), key(&balance, SampleType::U16));
     // Dragging the master Hue/Saturation sliders leaves the range tables (and their entry) alone.

@@ -34,7 +34,7 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .active_layer
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
-        && app.session.is_enabled("select.float")
+        && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
@@ -515,7 +515,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;

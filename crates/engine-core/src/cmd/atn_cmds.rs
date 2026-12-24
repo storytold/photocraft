@@ -221,6 +221,9 @@ mod layer_effects_set_tests;
 mod layer_list_tests;
 
 #[cfg(test)]
+mod expand_canvas_bounds_tests;
+
+#[cfg(test)]
 mod automate_tests;
 
 #[cfg(test)]
@@ -258,6 +261,9 @@ mod perspective_crop_step_tests;
 
 #[cfg(test)]
 mod deleted_call_export_tests;
+
+#[cfg(test)]
+mod levels_auto_entry_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

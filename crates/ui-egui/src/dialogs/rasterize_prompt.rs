@@ -138,7 +138,7 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         return false;
     }
     let Some((kind, layer)) = needed(app) else { return false };
-    if tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing {
+    if paints_new_layer(app, tool, kind) {
         return !brush_on_new_layer(app);
     }
     match (tool, kind) {
@@ -162,6 +162,17 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);
     true
+}
+
+/// Whether a press of `tool` on a layer of `kind` paints a new layer above it instead of asking to rasterize:
+/// Preferences › General › Create new layer when brushing (#25924).
+fn paints_new_layer(app: &PhotocraftApp, tool: Tool, kind: Kind) -> bool {
+    tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing
+}
+
+/// Whether a press of `tool` now would paint a new layer above the active one, so its cursor is not refused (#28282).
+pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
+    needed(app).is_some_and(|(kind, _)| paints_new_layer(app, tool, kind))
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
@@ -408,12 +419,9 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
-    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
-    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
-    if kind != Kind::Shape
-        && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
-    {
+    // A painting tool's prompt names its step "Rasterize Layer" for every layer kind (#12888, #17562,
+    // #27756); Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
@@ -533,3 +541,7 @@ mod remove_smart_object_tests;
 #[cfg(test)]
 #[path = "gradient_smart_object_learn_more_tests.rs"]
 mod gradient_smart_object_learn_more_tests;
+
+#[cfg(test)]
+#[path = "shape_rasterize_history_tests.rs"]
+mod shape_rasterize_history_tests;

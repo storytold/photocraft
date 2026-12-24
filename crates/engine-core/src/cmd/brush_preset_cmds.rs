@@ -135,6 +135,37 @@ fn find_source(presets: &[BrushPreset], source: u64) -> Option<(String, usize)> 
     Some((presets[i].name.clone(), occurrence_of(presets, i)))
 }
 
+/// The tip sources of the presets set aside for the other tools, then of the ones the shell follows; `None` for one
+/// not in the library. [`follow_noted`] finds them again after the preset store's library joined this one.
+pub(crate) fn noted_sources(s: &mut Session) -> Vec<Option<u64>> {
+    let tools = &s.tools;
+    let noted: Vec<Option<(String, usize)>> =
+        tools.tool_presets.iter().map(|(_, name, nth)| Some((name.clone(), *nth))).chain(tools.followed_presets.iter().map(|f| f.now.clone())).collect();
+    if noted.is_empty() {
+        return Vec::new();
+    }
+    // Cloning the library gives the tips fresh sources, so it is made unique first.
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    noted.into_iter().map(|n| n.and_then(|(name, nth)| nth_index(lib, &name, nth)).map(|i| lib[i].brush.tip.source())).collect()
+}
+
+/// Point what [`noted_sources`] looked up at where those presets are now, and forget the ones that are gone.
+pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
+    let presets = &s.tools.presets;
+    let mut sources = sources.into_iter();
+    s.tools.tool_presets.retain_mut(|(_, name, nth)| {
+        let Some(source) = sources.next().flatten() else { return true };
+        let Some(now) = find_source(presets, source) else { return false };
+        (*name, *nth) = now;
+        true
+    });
+    for (followed, source) in s.tools.followed_presets.iter_mut().zip(sources) {
+        if let Some(source) = source {
+            followed.now = find_source(presets, source);
+        }
+    }
+}
+
 /// A library edit can move, rename, or remove one of several equal names. Each tip's
 /// tracked source survives these operations. Capture it after making the library unique
 /// because cloning the library gives the cloned tips fresh sources.

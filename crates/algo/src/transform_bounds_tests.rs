@@ -188,17 +188,77 @@ fn a_reduced_bicubic_turn_keeps_the_columns_of_its_given_corners() {
     assert!(b.x0 <= left + 1 && b.x1 >= right - 1, "{b:?} lost columns of {left}..{right}");
 }
 
+/// A scale about the layer centre (200,150), then a move.
+fn scale_about_centre(sx: f64, sy: f64, dx: f64, dy: f64) -> Homography {
+    Homography([sx, 0.0, 200.0 * (1.0 - sx) + dx, 0.0, sy, 150.0 * (1.0 - sy) + dy, 0.0, 0.0, 1.0])
+}
+
+/// Measured in the reference application (#28926): the 200×150 layer at (100,75), enlarged, reduced
+/// or both, gives these bounds at 8, 16 and 32 bits, with every edge pixel opaque.
 #[test]
-fn a_fractionally_translated_scale_keeps_its_real_edge_alpha() {
-    let area = Rect::new(100, 75, 300, 225);
-    let mut src = Surface::new(PixelFormat::RGBA8);
-    src.fill_rect(area, &[0.5, 0.5, 0.5, 1.0]);
-    let scale = 1.73;
-    let h = Homography([scale, 0.0, 200.0 * (1.0 - scale) + 0.25, 0.0, scale, 150.0 * (1.0 - scale), 0.0, 0.0, 1.0]);
-    for interp in [Interp::Bilinear, Interp::Bicubic] {
-        let warped = warp_surface(&src, area, &h, interp).unwrap();
-        assert_eq!(warped.covered_bounds().x1, 374, "{interp:?}: the last column really is painted");
-        let edge = warped.sample_channel(373, 150, 3);
-        assert!((edge - 0.25).abs() < 1.0 / 255.0, "{interp:?}: the last column is one-quarter covered ({edge})");
+fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
+    let (src8, area) = lined_layer();
+    let measured = [
+        ((1.73, 1.73, 0.0, 0.0), Rect::new(27, 20, 373, 280)),
+        ((0.57, 0.57, 0.0, 0.0), Rect::new(143, 107, 257, 193)),
+        ((1.303, 1.177, 0.37, 0.21), Rect::new(70, 62, 331, 238)),
+        ((0.913, 0.871, 0.37, 0.21), Rect::new(109, 85, 292, 216)),
+        ((1.303, 0.871, 0.0, 0.0), Rect::new(70, 85, 330, 215)),
+    ];
+    for sample in [photocraft_color::SampleType::U8, photocraft_color::SampleType::U16, photocraft_color::SampleType::F32] {
+        let src = src8.try_convert(PixelFormat::new(src8.format().mode, sample, true)).unwrap();
+        for ((sx, sy, dx, dy), bounds) in measured {
+            let h = scale_about_centre(sx, sy, dx, dy);
+            for interp in [Interp::Bilinear, Interp::Bicubic] {
+                let what = format!("{sample:?} {interp:?} {sx} x {sy}");
+                let warped = warp_surface(&src, area, &h, interp).unwrap();
+                assert_eq!(warped.content_bounds(), bounds, "{what}");
+                let px = warped.read_region(bounds);
+                // Nearer to 1 than a 16-bit step, with room for the rounding of 32-bit pixels.
+                assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] > 1.0 - 1e-6), "{what}: a partly transparent pixel");
+                // Only the edges changed: inside them the unclipped sampler draws the same.
+                let inside = Rect::new(bounds.x0 + 3, bounds.y0 + 3, bounds.x1 - 3, bounds.y1 - 3);
+                let open = warp_surface_in_canvas(&src, area, &h, interp, area).unwrap().read_region(inside);
+                let far = warped.read_region(inside).iter().zip(&open).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(far <= 1.0 / 255.0 + 1e-6, "{what}: the interior moved by {far}");
+            }
+        }
+    }
+}
+
+/// A line scaled to a box that rounds to no pixel keeps a trace instead of vanishing: reduced on a
+/// deep layer, or thinned while it gets longer at any depth.
+#[test]
+fn a_line_scaled_below_a_pixel_does_not_vanish() {
+    let line = Rect::new(101, 75, 102, 225);
+    let reduced = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let thinned = Homography([0.3, 0.0, -0.2, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]);
+    let cases = [
+        (PixelFormat::RGBA16, reduced),
+        (PixelFormat::RGBA32F, reduced),
+        (PixelFormat::RGBA8, thinned),
+        (PixelFormat::RGBA16, thinned),
+        (PixelFormat::RGBA32F, thinned),
+    ];
+    for (format, h) in cases {
+        let mut src = Surface::new(format);
+        src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+        for interp in [Interp::Bilinear, Interp::Bicubic] {
+            let warped = warp_surface(&src, line, &h, interp).unwrap();
+            assert!(!warped.content_bounds().is_empty(), "{format:?} {interp:?} {h:?}");
+        }
+    }
+}
+
+/// A box moved by part of a pixel keeps soft edges, also when its quad's scale is a rounding error off 1.
+#[test]
+fn a_fractional_move_with_a_rounding_error_in_its_scale_is_drawn_as_a_move() {
+    let (src, area) = lined_layer();
+    let alpha = |s: &Surface| [99, 100, 299, 300].map(|x| (s.sample_channel(x, 150, 3) * 255.0).round());
+    let plain = alpha(&warp_surface(&src, area, &scale_about_centre(1.0, 1.0, 0.25, 0.0), Interp::Bilinear).unwrap());
+    assert!([plain[1], plain[3]].iter().all(|a| *a > 0.0 && *a < 255.0), "the move itself has soft edges: {plain:?}");
+    for error in [-1e-12, 1e-12] {
+        let moved = warp_surface(&src, area, &scale_about_centre(1.0 + error, 1.0 + error, 0.25, 0.0), Interp::Bilinear).unwrap();
+        assert_eq!(alpha(&moved), plain, "scale off by {error}");
     }
 }

@@ -91,6 +91,7 @@ impl Desktop {
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
         let mut h = Harness::builder().with_size(MAIN).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            super::testing::not_a_mac(&cc.egui_ctx);
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.background_jobs = false;
@@ -459,5 +460,29 @@ fn enter_opens_the_gradient_picker_in_the_window() {
         assert_eq!(crate::gradient_ui::enter_picker::opened_at(d.app()), Some(at));
         assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
+    });
+}
+
+/// #27162: the picker's first button has the focus, but the second Enter closes the picker, and holding it does not open it again.
+#[test]
+fn a_second_enter_closes_the_gradient_picker_in_the_window() {
+    in_each_window(Tool::Gradient, |d| {
+        let at = d.at(90.0, 70.0);
+        d.send(vec![Event::PointerMoved(at)]);
+        let opened = |d: &Desktop| crate::gradient_ui::enter_picker::opened_at(d.app()).is_some();
+        d.press(Key::Enter, Modifiers::NONE);
+        d.steps(3);
+        assert!(opened(d), "the first Enter opens it");
+        let key = |pressed, repeat| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+        d.send(vec![key(true, false)]);
+        assert!(!opened(d), "the second one closes it");
+        for _ in 0..3 {
+            d.send(vec![key(true, true)]);
+            d.steps(2);
+        }
+        assert!(!opened(d), "it stays closed while the key is held");
+        d.send(vec![key(false, false)]);
+        d.press(Key::Enter, Modifiers::NONE);
+        assert!(opened(d), "a new press opens it");
     });
 }

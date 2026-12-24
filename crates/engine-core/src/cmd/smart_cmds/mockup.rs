@@ -439,6 +439,10 @@ pub(super) fn amount(params: &Value, key: &str, default: f32, max: f32) -> f32 {
     params[key].as_f64().filter(|v| v.is_finite()).map_or(default, |v| v.clamp(0.0, f64::from(max)) as f32) / 100.0
 }
 
+/// Retired Mockup Settings keys sent before #25509; accepted and dropped on replay so recorded
+/// steps keep working (#26100).
+const LEGACY_SETTINGS: [&str; 2] = ["__mockupMode", "__mockupPerspective"];
+
 /// Only Convert to Mockup can create private calibration and input references.
 pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bool) -> Result<()> {
     let mockup = current["__mockupSurface"] == true;
@@ -456,12 +460,23 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         "__mockupMaskColor",
         "__mockupColorTolerance",
     ];
-    let reserved =
-        request.as_object().is_some_and(|params| params.keys().any(|key| key.starts_with("__mockup") && (!mockup || !adjustable.contains(&key.as_str()))));
+    let reserved = request.as_object().is_some_and(|params| {
+        params.keys().any(|key| key.starts_with("__mockup") && (!mockup || (!adjustable.contains(&key.as_str()) && !LEGACY_SETTINGS.contains(&key.as_str()))))
+    });
     if reserved || (mockup && replace) {
         return Err(other("Mockup inputs and calibration can only be set by Convert to Mockup."));
     }
     Ok(())
+}
+
+/// Drops retired Mockup Settings keys from a validated edit patch so replaying pre-#25509 steps
+/// does not write unused keys into the filter (#26100).
+pub(super) fn strip_legacy_settings(params: &mut Value) {
+    if let Some(map) = params.as_object_mut() {
+        for key in LEGACY_SETTINGS {
+            map.remove(key);
+        }
+    }
 }
 
 pub(super) fn check_render_extent(canvas: Rect) -> Result<()> {

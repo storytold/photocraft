@@ -171,9 +171,9 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 curve(&mut h, c);
             }
         }
-        // adjust::hue_range_tables reads the ranges and whether the depth is 32-bit.
+        // adjust::hue_range_tables, whose range edges and saturation sums depend on the depth.
         Adjustment::HueSaturation { ranges, .. } => {
-            (2u8, depth == photocraft_color::SampleType::F32).hash(&mut h);
+            (2u8, depth).hash(&mut h);
             for HueRange { hue, saturation, lightness, bounds } in ranges {
                 [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
                 bounds.map(f32::to_bits).hash(&mut h);
@@ -212,7 +212,9 @@ fn to_row(t: &[f32]) -> [f32; 4096] {
 /// Whether the adjustment kernel can evaluate `adj` in a document of colour `mode`: Levels and
 /// Curves on CMYK ink or Lab channels convert through ICC profiles per pixel, and so do the
 /// adjustments a Lab document evaluates on L, a and b (`photocraft_compose::adjust::lab_channel_adjustment`)
-/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does.
+/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does. Neither
+/// can it evaluate a spatial adjustment (Clarity and Dehaze, `photocraft_compose::adjust::spatial_reach`),
+/// whose result at a pixel reads the pixels around it.
 pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
     use photocraft_compose::adjust::{cmyk_channel_adjustment, lab_channel_adjustment};
     // A CMYK Channel Mixer mixes inks, in any document.
@@ -224,7 +226,16 @@ pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) ->
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
         _ => false,
     };
-    !tone_in_space && !own_channels
+    !tone_in_space && !own_channels && !reads_neighbours(adj)
+}
+
+/// Whether `adj` is Light with a setting that changes the image, or Clarity and Dehaze with one: its result reads
+/// the pixels around each pixel (Clarity, positive Dehaze), lays a veil (negative Dehaze) or
+/// follows the image's tones (Light), and the kernel does none of these, so the CPU evaluates it.
+pub(super) fn reads_neighbours(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::ClarityDehaze { clarity, dehaze } if *clarity != 0.0 || *dehaze != 0.0)
+        || photocraft_compose::adjust::light::controls(adj).is_some_and(|c| !c.is_identity())
+        || photocraft_compose::adjust::spatial_reach(adj) > 0
 }
 
 /// A tone transfer as the shader's `t_decode`/`t_encode` exponent (0: the sRGB curve).
@@ -312,13 +323,7 @@ pub(super) fn adjustment_program_in(
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (
-                    8,
-                    p,
-                    Some(cached_rows(adj, depth, || {
-                        adjust::hue_range_tables(ranges, depth == photocraft_color::SampleType::F32).iter().map(|t| to_row(t)).collect()
-                    })),
-                )
+                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges, Some(depth)).iter().map(|t| to_row(t)).collect())))
             } else {
                 (8, p, None)
             }
@@ -424,6 +429,8 @@ pub(super) fn adjustment_program_in(
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
+        // Identity when all are 0; every other setting is sent to the CPU by `adjustment_on_gpu`.
+        Adjustment::ClarityDehaze { .. } | Adjustment::Light { .. } => (0, p, None),
         Adjustment::Grain { amount, size, roughness, seed, .. } => {
             // Resolve wavelengths from the full canvas once in Rust for both compositors.
             let g = adjust::GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas);

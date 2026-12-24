@@ -17,10 +17,15 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{
+    KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_list, check_list_marker,
+    check_size_tracking, refresh_at, type_size_in_range,
+};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
+/// The baseline shift limit of a style, narrower than the one of `type.setStyle`.
+const STYLE_BASELINE_SHIFT_MAX_PT: f64 = 1296.0;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -152,6 +157,56 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Refuses size, tracking, kerning, leading, baseline shift and scales outside the ranges of the
+/// character style options (#28057), under the panel spelling and the model spelling.
+fn check_ranges(cmd: &str, obj: &Map<String, Value>) -> Result<()> {
+    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
+    if let Some(x) = obj.get("size") {
+        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
+    }
+    if let Some(x) = obj.get("size_pt")
+        && !x.as_f64().is_some_and(type_size_in_range)
+    {
+        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
+    }
+    // These panel keys have the same ranges as in `type.setStyle`.
+    for key in ["tracking", "leading", "horizontalScale", "verticalScale"] {
+        if let Some(x) = obj.get(key) {
+            check_size_tracking(&Value::Object(std::iter::once((key.to_string(), x.clone())).collect())).map_err(|m| bad(cmd, m))?;
+        }
+    }
+    // Only numbers: the kerning words and `null` / `"auto"` leading keep their own handling.
+    let leading = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+    for (key, (min, max)) in [
+        ("kerning", (KERN_MIN, KERN_MAX)),
+        ("kern", (KERN_MIN, KERN_MAX)),
+        ("leading_pt", leading),
+        ("baselineShift", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("baseline_shift_pt", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("vertical_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+        ("horizontal_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+    ] {
+        if let Some(x) = obj.get(key).and_then(Value::as_f64)
+            && !(min..=max).contains(&x)
+        {
+            return Err(bad(cmd, format!("{key} must be between {min} and {max}")));
+        }
+    }
+    Ok(())
+}
+
+/// The `check_params` hook for the four style `.set` and `.new` commands: `dispatch` runs it
+/// before a floating selection is dropped, so a refused range leaves the document and its
+/// History as they were. `parse_attrs` repeats the check for the commands themselves.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, "type.characterStyle.set" | "type.characterStyle.new" | "type.paragraphStyle.set" | "type.paragraphStyle.new")
+        && let Some(obj) = p.get("attrs").and_then(Value::as_object)
+    {
+        check_ranges(id, obj)?;
+    }
+    Ok(())
+}
+
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
 /// (`size_pt`, `align`: values as in `type.info`) or the Character/Paragraph panel keys of
 /// `type.setStyle` (`size`, `font`, `align`, …).
@@ -162,15 +217,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let char_keys: HashSet<String> = ts::char_attrs(&CharStyle::default()).keys().cloned().collect();
     let para_keys: HashSet<String> = ts::para_attrs(&ParagraphStyle::default()).keys().cloned().collect();
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
-    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
-    if let Some(x) = obj.get("size") {
-        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
-    }
-    if let Some(x) = obj.get("size_pt")
-        && !x.as_f64().is_some_and(type_size_in_range)
-    {
-        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
-    }
+    check_ranges(cmd, obj)?;
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
@@ -188,6 +235,12 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         } else {
             friendly.insert(k.clone(), x.clone());
         }
+    }
+    // `apply_char_props` ignores a 0 % vertical scale (#17962); a style stores it, as it does
+    // for `vertical_scale: 0`.
+    if friendly.get("verticalScale").and_then(Value::as_f64) == Some(0.0) {
+        friendly.remove("verticalScale");
+        c.insert("vertical_scale".into(), Value::from(0.0));
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
@@ -445,24 +498,46 @@ fn styles(s: &Session) -> Result<TextStyles> {
 }
 
 fn char_json(d: &CharacterStyleDef, styles: &TextStyles) -> Value {
-    json!({ "id": d.id, "name": d.name, "attrs": d.attrs, "resolved": styles.resolve_char(None, Some(d.id), FAMILY) })
+    json!({ "id": d.id, "name": d.name, "attrs": d.attrs, "resolved": styles.resolve_char_def(None, Some(d), FAMILY) })
 }
 
 fn para_json(d: &ParagraphStyleDef, styles: &TextStyles) -> Value {
-    json!({ "id": d.id, "name": d.name, "paragraphAttrs": d.para_attrs, "characterAttrs": d.char_attrs, "resolved": { "paragraph": styles.resolve_para(Some(d.id)), "character": styles.resolve_char(Some(d.id), None, FAMILY) } })
+    json!({ "id": d.id, "name": d.name, "paragraphAttrs": d.para_attrs, "characterAttrs": d.char_attrs, "resolved": { "paragraph": styles.resolve_para_def(Some(d)), "character": styles.resolve_char_def(Some(d), None, FAMILY) } })
+}
+
+/// Styles with an id already seen are dropped (id lookups resolve to the first, so the first wins)
+/// and named in `warnings`. `listed` is the id of the entry the list starts with (Basic Paragraph,
+/// or No Character Style), which is always id 0 (`para_style(0)` is Basic Paragraph whatever id
+/// its definition stores): a stored style with that id could never be selected either.
+fn first_by_id<'a, T>(defs: &'a [T], listed: u32, id: impl Fn(&T) -> u32, name: impl Fn(&T) -> &str, warnings: &mut Vec<String>) -> Vec<&'a T> {
+    let mut seen = HashSet::from([listed]);
+    let mut out = Vec::new();
+    for d in defs {
+        if seen.insert(id(d)) {
+            out.push(d);
+        } else {
+            warnings.push(format!("duplicate style id {} (`{}`) ignored: the first style with that id wins", id(d), name(d)));
+        }
+    }
+    out
 }
 
 fn list(s: &Session, p: &Value, paragraph: bool) -> Result<Value> {
     let st = styles(s)?;
     let cur = current(s, p);
+    let mut warnings = Vec::new();
     Ok(if paragraph {
-        let mut v = vec![para_json(&st.basic, &st)];
-        v.extend(st.paragraph.iter().map(|d| para_json(d, &st)));
-        json!({ "styles": v, "current": cur })
+        // Basic Paragraph is addressed by id 0, not by the id its definition happens to store: a
+        // stored style with that id is a different, selectable style.
+        let mut basic = para_json(&st.basic, &st);
+        basic["id"] = json!(0);
+        let mut v = vec![basic];
+        v.extend(first_by_id(&st.paragraph, 0, |d| d.id, |d| &d.name, &mut warnings).into_iter().map(|d| para_json(d, &st)));
+        json!({ "styles": v, "current": cur, "warnings": warnings })
     } else {
         let mut v = vec![json!({ "id": 0, "name": ts::NO_CHARACTER_STYLE, "attrs": {} })];
-        v.extend(st.character.iter().map(|d| char_json(d, &st)));
-        json!({ "styles": v, "current": cur })
+        v.extend(first_by_id(&st.character, 0, |d| d.id, |d| &d.name, &mut warnings).into_iter().map(|d| char_json(d, &st)));
+        json!({ "styles": v, "current": cur, "warnings": warnings })
     })
 }
 
@@ -789,7 +864,7 @@ macro_rules! style_specs {
                 label: concat!("List ", $noun, " Styles"),
                 menu: &[],
                 shortcut: None,
-                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool}}"#),
+                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool},"warnings":[string] (a style whose id repeats an earlier one is left out and named)}"#),
                 enabled: has_doc,
                 journal: false,
                 run: |s, p| list(s, p, $paragraph),
@@ -806,3 +881,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../character_style_set_ranges_tests.rs"]
+mod character_style_set_ranges_tests;

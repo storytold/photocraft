@@ -103,6 +103,8 @@ mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_enter_picker_tests;
 #[cfg(test)]
+mod gradient_enter_second_press_tests;
+#[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
 mod gradient_picker_gear_menu_tests;
@@ -137,6 +139,8 @@ mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]
+mod pen_ctrl_alt_path_selection_tests;
+#[cfg(test)]
 mod symmetry_unsupported_alert_tests;
 
 #[cfg(test)]
@@ -152,3 +156,5 @@ mod object_selection_not_found_tests;
 mod options_bar_field_labels_tests;
 #[cfg(test)]
 mod remove_overlay_options_tests;
+#[cfg(test)]
+mod retouch_angle_scrub_icon_tests;

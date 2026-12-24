@@ -89,6 +89,7 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
+    super::dynamic_text::section(app, ui);
     type_options(app, ui);
 }
 
@@ -187,8 +188,7 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
+    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
     values::apply_paragraph_events(app, &out.edits);
     if standalone_panel {
         list_buttons(app, ui);

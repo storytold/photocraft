@@ -345,8 +345,9 @@ impl PhotocraftApp {
 
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
-    /// a name passes false and keeps every type (not measured). With a customised list, a layered
-    /// document is not offered the types that can't keep its layers (measured on #18241). `title`
+    /// a name passes false and keeps every type (not measured). With `listed`, the default list as
+    /// well as a customised one holds only the types that keep the whole document
+    /// ([`save_as_keeps`], measured on #18241 and #26060). `title`
     /// is the command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
@@ -694,16 +695,16 @@ impl PhotocraftApp {
     }
 
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
-    /// chosen file opens as its own document holding one embedded smart object, in name order,
-    /// reporting each failure as File › Open does.
+    /// chosen file opens as its own document holding one embedded smart object, in the order the
+    /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
         let request = self.open_many_request();
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
-            // Each file is a tracked open job like File › Open's, in name order. No `show_if_open`:
-            // the file opens as another document even when it is already open.
-            let mut paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
-            paths.sort_by(|a, b| crate::file_open::natural_cmp(a, b));
+            // Each file is a tracked open job like File › Open's, in the order the dialog hands them over, the last one
+            // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
+            // when it is already open.
+            let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -944,6 +945,10 @@ mod tests;
 mod open_as_single_file_tests;
 
 #[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_order_tests.rs"]
+mod open_as_smart_object_order_tests;
+
+#[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
 
@@ -954,8 +959,8 @@ enum Listed {
     All,
     /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
     Enabled,
-    /// [`Listed::Enabled`], and with a customised list a layered document drops the types that
-    /// can't keep its layers, as measured on #18241 (Save As). The default list keeps every type.
+    /// [`Listed::Enabled`] without the types that can't keep the whole document
+    /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As).
     KeepingLayers,
 }
 
@@ -966,21 +971,152 @@ impl PhotocraftApp {
             Listed::All => return None,
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
         };
+        // Save As offers only what keeps the whole document, the default list as well as a
+        // customised one; Save a Copy offers the rest (#26060).
         if matches!(listed, Listed::KeepingLayers)
-            && formats != SaveFormats::default()
             && let Some(st) = self.session.active()
-            && crate::services::plain_raster(&st.doc).is_none()
         {
-            // TIFF keeps the layers too: a save to it is not a copy (`saves_copy`).
-            formats.enabled.retain(|id| id == "tif" || photocraft_engine::file_cmds::holds(&st.doc, id));
+            let state = save_as_state(&st.doc);
+            formats.enabled.retain(|id| state.keeps(&st.doc, id));
         }
         Some(formats)
     }
 }
 
+/// How the lone layer of a flat document stands, which decides the flat types that keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoneLayer {
+    /// The Background layer.
+    Background,
+    /// A layer that is not the Background, opaque over the whole canvas.
+    Opaque,
+    /// A layer that is not the Background, with transparent pixels.
+    Transparent,
+}
+
+/// What decides the types Save As offers for a document, worked out once for the whole list
+/// ([`save_as_state`]): the opacity of a lone layer is read from its tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveAsState {
+    /// A state #26060 did not measure (Multichannel, Duotone, or a mode and depth with no list):
+    /// every type stays.
+    Unmeasured,
+    /// Several layers, or one with a mask, style or blending a flat file drops. `tiff` when a
+    /// TIFF keeps them, by the rule that makes a TIFF save the document's own file (`saves_copy`).
+    Layered { tiff: bool },
+    /// A flat document, for [`flat_keeps`]; `icon` when it fits an icon's 256 × 256 pixels.
+    Flat { mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, icon: bool },
+}
+
+/// The [`SaveAsState`] of `doc`.
+pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
+    // Not measured, with or without layers (a Multichannel document may have no layer row).
+    if matches!(doc.mode, ColorMode::Multichannel | ColorMode::Duotone) {
+        return SaveAsState::Unmeasured;
+    }
+    let Some(layer) = crate::services::plain_raster(doc) else {
+        // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        return SaveAsState::Layered { tiff };
+    };
+    let lone = if doc.background().is_some() {
+        LoneLayer::Background
+    } else if !flat_reads_lone(doc.mode, doc.depth) || crate::opaque_layer(doc, layer) {
+        // Only RGB/8 was measured with a layer that is not the Background: the other modes
+        // don't read the layer's tiles.
+        LoneLayer::Opaque
+    } else {
+        LoneLayer::Transparent
+    };
+    // Spot channels are not measured: only alpha channels count.
+    let alpha = doc.channels.iter().any(|channel| channel.spot.is_none());
+    let icon = doc.size.width <= 256 && doc.size.height <= 256;
+    SaveAsState::Flat { mode: doc.mode, depth: doc.depth, lone, alpha, icon }
+}
+
+impl SaveAsState {
+    /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
+    /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
+    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
+    /// [`flat_keeps`] names. States the measurements don't cover keep every type.
+    pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
+        if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
+            return photocraft_engine::file_cmds::holds(doc, id);
+        }
+        match self {
+            SaveAsState::Unmeasured => true,
+            SaveAsState::Layered { tiff } => id == "pdf" || (id == "tif" && tiff),
+            SaveAsState::Flat { icon: false, .. } if id == "ico" => false,
+            SaveAsState::Flat { mode, depth, lone, alpha, .. } => flat_keeps(mode, depth, lone, alpha, id).unwrap_or(true),
+        }
+    }
+}
+
+/// [`SaveAsState::keeps`] for one type of `doc`.
+pub(crate) fn save_as_keeps(doc: &photocraft_doc::Document, id: &str) -> bool {
+    save_as_state(doc).keeps(doc, id)
+}
+
+/// Whether [`flat_keeps`] reads the lone layer and the alpha channels for `mode` and `depth`:
+/// they were measured on RGB/8 only.
+fn flat_reads_lone(mode: ColorMode, depth: SampleType) -> bool {
+    matches!((mode, depth), (ColorMode::Rgb, SampleType::U8))
+}
+
+/// Whether the flat type `id` keeps a flat document of `mode` and `depth` whose lone layer is
+/// `lone`, with alpha channels when `alpha`; `None` for a mode and depth #26060 did not measure,
+/// which keep every type. The reference application's lists, with PhotoCraft's own DDS, FITS and
+/// ICO where they keep the image. The lone layer and the alpha channels were measured on RGB/8.
+pub(crate) fn flat_keeps(mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, id: &str) -> Option<bool> {
+    let types: &[&str] = match (mode, depth) {
+        (ColorMode::Rgb, SampleType::U8) => &["bmp", "dds", "fits", "gif", "ico", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif", "webp"],
+        (ColorMode::Rgb, SampleType::U16) => &["cin", "dpx", "fits", "iff", "jxl", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Rgb, SampleType::F32) => &["exr", "fits", "hdr", "jxl", "pnm", "tif"],
+        (ColorMode::Cmyk, SampleType::U8) => &["jpg", "pdf", "tif"],
+        (ColorMode::Lab, SampleType::U8) => &["pdf", "tif"],
+        (ColorMode::Grayscale, SampleType::U8) => &["bmp", "fits", "gif", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif"],
+        (ColorMode::Bitmap, _) => &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Indexed, _) => &["bmp", "gif", "iff", "pdf", "png", "tga", "tif"],
+        _ => return None,
+    };
+    let mut keeps = types.contains(&id);
+    if flat_reads_lone(mode, depth) {
+        // An alpha channel stays only in the types that store extra channels.
+        if alpha {
+            keeps &= ["bmp", "iff", "pdf", "tga", "tif"].contains(&id);
+        }
+        // A layer that is not the Background drops BMP, GIF, Netpbm and Targa; transparency drops
+        // JPEG too, and FITS, which stores no alpha.
+        keeps &= match lone {
+            LoneLayer::Background => true,
+            LoneLayer::Opaque => ["dds", "fits", "ico", "iff", "jpg", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+            LoneLayer::Transparent => ["dds", "ico", "iff", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+        };
+    }
+    Some(keeps)
+}
+
+/// Why `file.saveAs` refuses to save `doc` to `path`: its type can't keep the whole document
+/// ([`save_as_keeps`]), so the save would be a flattened copy, which is Save a Copy's job
+/// (#26060). `None` when the type keeps it, or `path` names no save type.
+pub(crate) fn save_as_refusal(doc: &photocraft_doc::Document, path: &str) -> Option<String> {
+    let ext = photocraft_engine::file_cmds::extension(path)?;
+    let id = filters::save_type(&ext)?;
+    if save_as_keeps(doc, id) {
+        return None;
+    }
+    let format = photocraft_engine::prefs::save_formats::name(id).unwrap_or(id);
+    Some(crate::i18n::fmt(tl!("{format} can't keep everything this document has. Use File › Save a Copy to save it as {format}."), &[("format", format)]))
+}
+
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "save_as_format_list_tests.rs"]
+mod save_as_format_list_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/save_dialog_title_tests.rs"]

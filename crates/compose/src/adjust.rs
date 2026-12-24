@@ -12,8 +12,10 @@ use photocraft_geom::Rect;
 use crate::Buffer;
 
 mod channels;
+pub mod clarity;
 mod color;
 mod grain;
+pub mod light;
 pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
@@ -68,6 +70,10 @@ impl Transfer {
             photocraft_color::ColorMode::Grayscale | photocraft_color::ColorMode::Duotone | photocraft_color::ColorMode::Bitmap => Transfer::Gamma(1.732),
             _ => Transfer::Srgb,
         }
+    }
+    /// Whether the samples are linear light already (a 32-bit document's).
+    pub(crate) fn is_linear(self) -> bool {
+        self == Transfer::Gamma(1.0)
     }
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
@@ -203,7 +209,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -345,6 +351,15 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        // Without the document (a lone buffer, a colour preview) the buffer is the whole image; the
+        // compositor finds the image's tones once for a render (`Ctx::apply_layer_adjustment`).
+        Adjustment::Light { contrast, .. } => match light::controls(adj) {
+            Some(controls) if mode == ColorMode::Rgb && depth != Some(SampleType::F32) => {
+                light::LightTone::new(&controls, light::LightImage::new(buf).as_ref()).apply(buf)
+            }
+            _ => apply_in_canvas(&Adjustment::light_as_brightness_contrast(*contrast), buf, transfer, depth, mode, canvas),
+        },
+        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth, transfer.is_linear()),
         // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
         // the compositor passes the canvas (`Ctx::apply_adjustment`).
         Adjustment::RawDevelop { settings } => {
@@ -354,6 +369,35 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
     }
+}
+
+/// What [`spatial_reach`] gives an adjustment whose result reads the whole image (Dehaze's haze
+/// colour is the image's brightest): farther than any canvas, so an edit anywhere beneath it
+/// damages the whole canvas.
+pub const WHOLE_IMAGE_REACH: i32 = 1 << 24;
+
+/// How far (in pixels) `adj`'s result at a pixel reaches for its input: 0 for the adjustments
+/// that change each pixel on its own, [`WHOLE_IMAGE_REACH`] for those that read the whole image
+/// ([`whole_image`]).
+pub fn spatial_reach(adj: &Adjustment) -> i32 {
+    if whole_image(adj) { WHOLE_IMAGE_REACH } else { tile_reach(adj) }
+}
+
+/// How far around a tile `adj` reads pixels: renders of a document holding layers with a nonzero
+/// reach give every tile a margin of the summed reaches of those layers (capped, see
+/// `render::spatial_margin`), so tiles don't seam (`render::render_tile`). What an adjustment
+/// reads from the whole image is found once for a render instead (`render::prepare_haze`).
+pub fn tile_reach(adj: &Adjustment) -> i32 {
+    match adj {
+        Adjustment::ClarityDehaze { clarity: amount, .. } => clarity::reach(*amount),
+        _ => 0,
+    }
+}
+
+/// Whether `adj`'s result at a pixel depends on the whole image (Dehaze: the haze colour; Light: the
+/// tones of the image and of each pixel's surroundings).
+pub fn whole_image(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::ClarityDehaze { dehaze, .. } if clarity::whole_image(*dehaze)) || light::controls(adj).is_some_and(|c| c.reads_image())
 }
 
 /// What one straight-alpha sRGB colour becomes under `adj` in an 8-bit RGB document: [`apply_in`] over a 1 x 1 buffer,
@@ -519,6 +563,8 @@ mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
 #[cfg(test)]
+mod levels_cmyk_composite_tests;
+#[cfg(test)]
 mod levels_degenerate_input_tests;
 #[cfg(test)]
 mod threshold_luminance_ties_tests;
@@ -527,6 +573,9 @@ mod tone_tests;
 
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
+
+#[cfg(test)]
+mod hue_range_edges_tests;
 
 /// Legacy Brightness/Contrast scales contrast around 128 of 255 (contrast 80 keeps 128 at 128,
 /// measured on Photoshop 27.11; a 0.5 pivot moved it to 130).

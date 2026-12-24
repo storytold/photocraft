@@ -37,7 +37,7 @@ jobs:
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       NIGHTLY_ARCH: ${{ matrix.arch }}
       CARGO_TERM_COLOR: always

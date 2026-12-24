@@ -1,9 +1,10 @@
 //! Moving content previewed in its place in the layer stack (#17296).
 //!
 //! Most boxes draw the moving pixels as one texture over the document without them, which is what
-//! the commit shows as long as those pixels are drawn over whatever is under them. Two boxes need
+//! the commit shows as long as those pixels are drawn over whatever is under them. Three boxes need
 //! more. A Pass Through group whose children blend with (or adjust) the layers under the group is
-//! no single picture: flattened, it previews isolated. And Content-Aware Scale's result keeps the
+//! no single picture: flattened, it previews isolated. A layer in a masked group with effects
+//! (#27058) changes the shape those effects are built from. And Content-Aware Scale's result keeps the
 //! layer's blend mode, masks, style and the layers over it. For those the document itself is
 //! composited with the content moved, by the compositor that draws the canvas, and drawn over the
 //! canvas through the framework's styled preview, which keeps it until the box or the document
@@ -27,8 +28,9 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
-use super::preview::{composite_at, hide_ids, over_under, par_rows, plain};
+use super::preview::{SourcePixels, composite_at, has_rendered_smart_filters, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
+use crate::state::FreeTransform;
 
 /// The rows [`write_scaled`] samples before it writes them.
 const BAND_ROWS: i32 = 256;
@@ -42,6 +44,8 @@ pub(super) struct InPlace {
     stacks: Mutex<Vec<Arc<Stack>>>,
     /// Whether the commit refuses the box, for the box it was last asked for.
     too_large: Mutex<Option<(u64, bool)>>,
+    /// The same of the group with its smart objects' unfiltered pixels, which only the preview moves.
+    sources_too_large: Mutex<Option<(u64, bool)>>,
 }
 
 impl InPlace {
@@ -51,26 +55,51 @@ impl InPlace {
             navigator: StyledPreview::new(format!("transform-{session}-in-place-navigator")),
             stacks: Mutex::default(),
             too_large: Mutex::default(),
+            sources_too_large: Mutex::default(),
         }
     }
 
     /// Whether the commit refuses to move group `id` from `rect` to `quad` for its size, which has to
     /// be asked of the full-size document. `key` stands for the document and the box.
     fn too_large(&self, key: u64, doc: &Document, id: LayerId, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
-        let mut kept = self.too_large.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, refused)) = kept.filter(|(k, _)| *k == key) {
-            return refused;
-        }
-        let refused = Homography::rect_to_quad(rect, quad)
-            .is_some_and(|h| photocraft_engine::transform_cmds::transform_too_large(doc, id, &h, rect_to_quad_affine(rect, quad)));
-        *kept = Some((key, refused));
-        refused
+        once(&self.too_large, key, || refuses(doc, id, rect, quad))
     }
+
+    /// [`Self::too_large`] of the group showing `unfiltered`: a filter can leave far fewer pixels than its source has.
+    fn sources_too_large(&self, key: u64, doc: &Document, id: LayerId, unfiltered: &[SourcePixels], rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+        once(&self.sources_too_large, key, || {
+            let mut doc = doc.clone();
+            if let Some(group) = doc.layer_mut(id) {
+                super::preview::show_unfiltered(group, unfiltered);
+                // As the composite moves it: a hidden layer has no pixels in it.
+                as_pixels(group, false);
+            }
+            refuses(&doc, id, rect, quad)
+        })
+    }
+}
+
+/// The answer `kept` has for `key`, else `ask`'s, which it then keeps.
+fn once(kept: &Mutex<Option<(u64, bool)>>, key: u64, ask: impl FnOnce() -> bool) -> bool {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, answer)) = kept.filter(|(k, _)| *k == key) {
+        return answer;
+    }
+    let answer = ask();
+    *kept = Some((key, answer));
+    answer
+}
+
+/// Whether a transform of layer `id` from `rect` to `quad` is refused for its size.
+fn refuses(doc: &Document, id: LayerId, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+    Homography::rect_to_quad(rect, quad).is_some_and(|h| photocraft_engine::transform_cmds::transform_too_large(doc, id, &h, rect_to_quad_affine(rect, quad)))
 }
 
 /// The document a composite is made from, `k` times smaller than the real one.
 struct Stack {
     revision: u64,
+    /// Whether the group's smart objects show without their smart filters.
+    unfiltered: bool,
     k: u32,
     /// Whether the document can be reduced; one that can't is kept at full size for every scale.
     reducible: bool,
@@ -83,7 +112,8 @@ struct Stack {
 
 /// How the box changes its content.
 enum Change<'a> {
-    /// A Pass Through group moved whole from the box's rectangle to its quad.
+    /// A Pass Through group, or a layer in a masked group with effects, moved whole from the box's
+    /// rectangle to its quad.
     Group { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
     /// Content-Aware Scale's result (`textures`) written over `to`.
     Scaled { textures: &'a PreviewTextures, to: Rect },
@@ -99,6 +129,9 @@ pub(super) struct InPlaceSource<'a> {
     /// The covering layers, drawn over the composite.
     covering: &'a [LayerId],
     layer: LayerId,
+    /// [`super::OpenPreview::unfiltered`]: the group's smart objects without their smart filters.
+    /// Empty while they are too large for the box: the group then follows it with its filters.
+    unfiltered: &'a [SourcePixels],
     change: Change<'a>,
     /// The document area the box changes; empty when none of it is on the canvas.
     area: Rect,
@@ -117,7 +150,7 @@ impl<'a> InPlaceSource<'a> {
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let id = LayerId(t.layer);
         let layer = st.doc.layer(id).filter(|l| l.visible)?;
-        let mut quad = t.quad_array();
+        let (rect, mut quad) = box_map(t)?;
         let (mut x0, mut y0, mut x1, mut y1) =
             quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), [x, y]| (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)));
         if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
@@ -126,6 +159,7 @@ impl<'a> InPlaceSource<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // The budget (Memory Usage) decides what the commit refuses, and can change while the box is open.
         (st.revision, pv.session, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
+        let mut unfiltered = pv.unfiltered.as_slice();
         let (change, everywhere) = if let Some(live) = &pv.content_aware {
             if scaled_pixels_draw_alone(&st.doc, id) {
                 return None;
@@ -136,22 +170,41 @@ impl<'a> InPlaceSource<'a> {
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
         } else {
-            if !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
+            // A held warp and the selected part of a layer are not moved by the box's map alone, and a
+            // Smart Object's box shows it without its Smart Filters.
+            let filtered = matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
+            let in_styled_group = pv.moves_whole() && pv.held.is_none() && !filtered && crate::transform_fx::in_styled_masked_group(&st.doc, id);
+            if !(blends_through(layer, st.doc.mode) || in_styled_group) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
                 return None;
             }
             let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
             nearest.hash(&mut hasher);
-            let rect = t.rect_array();
             let mut key = hasher.clone();
             quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
             // What the commit refuses stays where it is.
             let refused = pv.in_place.too_large(key.finish(), &st.doc, id, rect, quad);
+            if !refused && !unfiltered.is_empty() && pv.in_place.sources_too_large(key.finish(), &st.doc, id, unfiltered, rect, quad) {
+                unfiltered = &[];
+            }
             if refused {
                 quad = corners(rect);
                 [x0, y0, x1, y1] = rect;
             } else if rect_to_quad_affine(rect, quad).is_none() {
                 // A frame in the group can't take perspective: then the group stays too.
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
+            }
+            // Smart objects without their filters can reach past the box, where they are and where it puts them,
+            // those shown since it opened too.
+            let sources = super::preview::unfiltered_bounds(layer, unfiltered);
+            if !sources.is_empty() {
+                let still = corners([sources.x0, sources.y0, sources.x1, sources.y1].map(f64::from));
+                let map = t.session.homography();
+                let moved = still.map(|[x, y]| map.as_ref().map_or(Point::new(x, y), |h| h.apply(Point::new(x, y)))).map(|p| [p.x, p.y]);
+                for [x, y] in still.into_iter().chain(moved) {
+                    if x.is_finite() && y.is_finite() {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
             }
             (Change::Group { rect, quad, nearest }, draws_everywhere(layer))
         };
@@ -170,6 +223,7 @@ impl<'a> InPlaceSource<'a> {
             under: &pv.doc,
             covering: pv.above.as_ref().map_or(&[][..], |a| a.ids.as_slice()),
             layer: id,
+            unfiltered,
             change,
             area,
             doc_revision: st.revision,
@@ -189,7 +243,8 @@ impl<'a> InPlaceSource<'a> {
         let k = if scale.is_finite() && scale > 0.0 { (1.0 / scale + 1e-6).floor().clamp(1.0, 4096.0) as u32 } else { 1 };
         let mut stacks = self.kept.stacks.lock().unwrap_or_else(PoisonError::into_inner);
         stacks.retain(|s| s.revision == self.doc_revision);
-        if let Some(s) = stacks.iter().find(|s| s.k == k || !s.reducible) {
+        let unfiltered = !self.unfiltered.is_empty();
+        if let Some(s) = stacks.iter().find(|s| s.unfiltered == unfiltered && (s.k == k || !s.reducible)) {
             return Arc::clone(s);
         }
         let mut doc = match &self.change {
@@ -205,6 +260,7 @@ impl<'a> InPlaceSource<'a> {
         let reducible = crate::canvas::channel_view::proxy_matches(&doc) && !has_path_drawn_shape(&doc.layers);
         let reduced = reducible && k > 1;
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
+            super::preview::show_unfiltered(group, self.unfiltered);
             as_pixels(group, reduced);
         }
         let mut under = doc.clone();
@@ -215,7 +271,7 @@ impl<'a> InPlaceSource<'a> {
             doc = photocraft_compose::proxy::proxy_document(&doc, k);
             under = photocraft_compose::proxy::proxy_document(&under, k);
         }
-        let stack = Arc::new(Stack { revision: self.doc_revision, k: if reduced { k } else { 1 }, reducible, doc, under });
+        let stack = Arc::new(Stack { revision: self.doc_revision, unfiltered, k: if reduced { k } else { 1 }, reducible, doc, under });
         // The canvas's scale changes between a drag and rest, and the Navigator has its own.
         if stacks.len() >= 3 {
             stacks.remove(0);
@@ -286,9 +342,22 @@ impl StyledSource for InPlaceSource<'_> {
     }
 }
 
+/// The document rect the box moves and the quad it takes it to, as the commit maps them: a Smart
+/// Object's box is over its source, so its pixels move by what the box did since it opened. `None`
+/// when that box is degenerate.
+fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
+    let Some(p) = t.placed else { return Some((t.rect_array(), t.quad_array())) };
+    let rect = [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1];
+    if t.untouched() {
+        return Some((rect, corners(rect)));
+    }
+    let map = t.doc_map()?;
+    Some((rect, corners(rect).map(|[x, y]| map.apply(Point::new(x, y))).map(|p| [p.x, p.y])))
+}
+
 /// Whether `layer` is a Pass Through group whose content composites differently over the layers
 /// under it than on its own: something in it takes them into account.
-fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
+pub(super) fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
     layer.blend == BlendMode::PassThrough && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| meets_layers_below(c, mode)))
 }
 

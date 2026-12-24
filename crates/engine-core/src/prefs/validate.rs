@@ -51,12 +51,19 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
 pub fn is_hidden(path: &str) -> bool {
-    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+    HIDDEN_UNTIL_IMPLEMENTED.contains(&path)
+        || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+        || (!cfg!(target_os = "windows") && WINDOWS_ONLY.contains(&path))
 }
 
 /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
+
+/// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
+/// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
@@ -311,6 +318,14 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
+    }
+    if path == "general" {
+        // Use the edit rules before deserialization turns a stored Preserve Details into Bicubic Automatic. It would
+        // also take the section as a list of its values, which names no method to check.
+        let section = v.as_object().ok_or("`general` needs an object")?;
+        if let Some(method) = section.get("imageInterpolation") {
+            check_value("general.imageInterpolation", method)?;
+        }
     }
     if path == "performance"
         && let Some(size) = v.get("cacheTileSize")

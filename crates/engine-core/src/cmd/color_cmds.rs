@@ -1257,12 +1257,20 @@ pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: Colo
     for l in &mut doc.layers {
         convert_layer_colors(l, from, &mut |c| convert_color(c, from, to, t));
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to, t));
 }
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, to, t);
+}
+
+/// Type keeps the RGB colour it was given in a Grayscale document, which draws it as a gray. That
+/// gray is what converts with the pixels: the RGB colour would come back on the next edit (#27090).
+fn drawn_type_color(c: &mut Color, from: ColorMode) {
+    if from == ColorMode::Grayscale {
+        *c = c.in_mode(from);
+    }
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
@@ -1346,9 +1354,9 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
     match &mut l.content {
         LayerContent::Fill(f) => convert_fill(f, from, cc),
         LayerContent::Text(tx) => {
-            cc(&mut tx.color);
-            for r in &mut tx.runs {
-                cc(&mut r.style.color);
+            for c in std::iter::once(&mut tx.color).chain(tx.runs.iter_mut().map(|r| &mut r.style.color)) {
+                drawn_type_color(c, from);
+                cc(c);
             }
         }
         LayerContent::Shape(sh) => {
@@ -1370,8 +1378,8 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
 
 /// Applies `cc` to every colour a type style sets (character styles, paragraph styles and Basic
 /// Paragraph), so type converted with its document still matches its styles instead of showing
-/// a local override.
-fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
+/// a local override. `from` as for [`convert_layer_colors`].
+fn convert_style_colors(st: &mut TextStyles, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let sets = st
         .character
         .iter_mut()
@@ -1380,6 +1388,7 @@ fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
     for attrs in sets {
         for v in attrs.values_mut().filter(|v| v.is_object()) {
             let Ok(mut c) = serde_json::from_value::<Color>(v.clone()) else { continue };
+            drawn_type_color(&mut c, from);
             cc(&mut c);
             if let Ok(n) = serde_json::to_value(c) {
                 *v = n;
@@ -1430,6 +1439,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
     doc.color_table = None;
     doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
     Ok(())
 }
 
@@ -1451,7 +1461,7 @@ fn ink_duotone(doc: &mut Document) {
             }
         });
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| {
+    convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
             let [r, g, b] = d.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
@@ -1592,6 +1602,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // profile, so no working space is read for it.
     let untagged = s.color().document_profile(doc);
     let label = mode_step_label(mode);
+    let mut lost = Vec::new();
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
             clear_indexed_only_locks(doc, mode);
@@ -1610,10 +1621,12 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
+            lost = crate::adjust_params::light_loss(doc, mode);
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
     }
-    Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
+    let result = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference
@@ -1947,6 +1960,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // Other adjustment kinds, source/destination modes and depths retain existing behavior,
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
+    let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
         // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
@@ -1983,15 +1997,14 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             // the same colours with other bytes (another name, another date) is replaced, as the
             // conversion would have, so the reply's profile is the document's.
             doc.icc_profile = Some(dst.to_bytes());
-            Ok(())
-        } else if dither {
-            profile_dither::convert(doc, &untagged, &dst, intent, bpc)
-        } else {
-            convert_document_from(doc, &untagged, &dst, intent, bpc)
+            return Ok(());
         }
+        lost = space_mode(dst.color_space).map(|to| crate::adjust_params::light_loss(doc, to)).unwrap_or_default();
+        if dither { profile_dither::convert(doc, &untagged, &dst, intent, bpc) } else { convert_document_from(doc, &untagged, &dst, intent, bpc) }
     })?;
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    Ok(json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true }))
+    let result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2016,6 +2029,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    // An automation gate means the caller only holds directory capabilities, which do not cover a
+    // working space stored as a profile file (as in `convert_mode`).
+    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+        return Err(EngineError::Other(format!(
+            "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            Builtin::CoatedCmyk.id()
+        )));
+    }
     let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
@@ -2028,6 +2049,8 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
+    // Choosing a proof condition shows it, as the fixed presets do.
+    pv.enabled = true;
     Ok(
         json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
     )
@@ -2539,7 +2562,7 @@ mod tests {
         s.execute("view.proofSetup", json!({"profile": "coated-cmyk", "intent": "perceptual", "simulatePaper": true})).unwrap();
         let pv = s.color().proof(id);
         assert_eq!((pv.setup.intent, pv.setup.simulate_paper), (Intent::Perceptual, true));
-        s.execute("view.proofColors", json!({})).unwrap();
+        s.execute("view.proofColors", json!({"on": true})).unwrap();
         assert!(s.color().proof(id).enabled);
         let d = doc(&s).clone();
         let t = s.color().display_transform(&d).unwrap();

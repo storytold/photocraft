@@ -81,7 +81,6 @@ struct SessionFacts {
     path_components: (bool, bool),
     presets: Revision,
     no_patterns: bool,
-    type_defaults: bool,
     measurement_log: bool,
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
@@ -164,8 +163,11 @@ struct ShownFacts<'a> {
     /// Transform menu ticks can change without changing the document or opening a box.
     last_transform_mode: Option<String>,
     move_transform_controls: bool,
+    point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Flip Horizontal's tick, the active view's own (#8461).
+    flip_horizontal: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
     /// Each saved ratio's name and the bits of its factor.
     custom_pars: Vec<(&'a str, u32)>,
@@ -214,8 +216,10 @@ impl<'a> MenuFacts<'a> {
             shown: ShownFacts {
                 last_transform_mode: super::state::last_transform_mode(app),
                 move_transform_controls: ui.tool_options.move_show_transform,
+                point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                flip_horizontal: crate::view_cmds::flip_checked(app),
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
@@ -273,7 +277,6 @@ impl<'a> RuleFacts<'a> {
                 path_components: (s.path_clipboard.is_some(), photocraft_engine::path_edit_cmds::components_copied_last(s)),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
-                type_defaults: s.type_defaults.is_some(),
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),

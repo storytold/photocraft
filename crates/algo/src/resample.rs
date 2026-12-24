@@ -71,7 +71,7 @@ fn keys(method: Resample, s: f64) -> Kernel {
     Kernel::Keys { a, stretch: stretch / s }
 }
 
-fn keys_weight(x: f64, a: f64) -> f64 {
+pub(crate) fn keys_weight(x: f64, a: f64) -> f64 {
     let x = x.abs();
     if x < 1.0 {
         (a + 2.0) * x * x * x - (a + 3.0) * x * x + 1.0
@@ -400,6 +400,12 @@ pub fn resize_surface(s: &Surface, sx: f64, sy: f64, filter: Resample) -> Surfac
 /// whether its transparent pixels are stored white or black. Inside the canvas nothing changes.
 pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
     resize(s, sx, sy, filter, Some(canvas))
+}
+
+/// [`resize_surface_in_canvas`] (or, with no canvas, [`resize_surface`]) that stops between groups
+/// of bands once `ctl` is cancelled; its result is then not the resized image.
+pub(crate) fn resize_until(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, (sx, sy), filter, canvas, READ_BUDGET, ctl, false)
 }
 
 /// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic
@@ -998,12 +1004,17 @@ pub fn translate_surface(s: &Surface, dx: i32, dy: i32) -> Surface {
     s.translated(dx, dy, s.content_bounds())
 }
 
-/// Keeps only the pixels inside `keep` (others become the default pixel).
+/// Keeps only the pixels inside `keep` (others become the default pixel). Tiles wholly inside are shared, not copied, and
+/// a missing tile stays missing.
 pub fn crop_surface(s: &Surface, keep: Rect) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let r = s.content_bounds().intersect(&keep);
-    if !r.is_empty() {
-        out.write_interleaved(r, &s.to_interleaved(r));
+    for (at, tile) in s.tiles() {
+        let part = at.rect().intersect(&keep);
+        if part == at.rect() {
+            out.put_tiles([(*at, std::sync::Arc::clone(tile))]);
+        } else if !part.is_empty() {
+            out.write_interleaved(part, &s.to_interleaved(part));
+        }
     }
     out
 }
