@@ -89,6 +89,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
     });
     app.ui.brush_section = section;
+    if let Some(alert) = &reported.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
     if let Some((name, nth)) = reported.picked.as_ref().and_then(BrushKey::preset_name) {
         super::brush_panel::run_or_status(app, "brush.presets.setCurrent", preset_params(name, nth));
     }
@@ -110,3 +113,7 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
 }
+
+#[cfg(test)]
+#[path = "brush_settings_invalid_entry_alert_tests.rs"]
+mod brush_settings_invalid_entry_alert_tests;
