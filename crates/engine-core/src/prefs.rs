@@ -654,7 +654,7 @@ impl Default for Workspace {
             auto_show_hidden_panels: true,
             open_documents_as_tabs: true,
             enable_floating_document_window_docking: true,
-            large_tabs: false,
+            large_tabs: true,
             enable_narrow_options_bar: false,
             remember_workspace_changes: true,
         }
@@ -2838,6 +2838,10 @@ mod type_units_order_tests;
 #[cfg(test)]
 #[path = "prefs/units_rulers_ranges_tests.rs"]
 mod units_rulers_ranges_tests;
+
+#[cfg(test)]
+#[path = "prefs/workspace_large_tabs_default_tests.rs"]
+mod workspace_large_tabs_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]
