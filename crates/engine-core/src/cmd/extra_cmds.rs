@@ -43,9 +43,22 @@ fn has_mask(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn has_clip_and_selection(s: &Session) -> std::result::Result<(), String> {
+    paste_into_ready(s, &crate::channel_cmds::inject_target(s, "edit.pasteSpecial.pasteInto", Value::Null))
+}
+
+/// Paste Into and Paste Outside need a clipboard, a selection and an active layer that is shown
+/// (#29687). A paste into the mask or channel `p` or the Channels panel targets adds no layer and
+/// needs none.
+pub(crate) fn paste_into_ready(s: &Session, p: &Value) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     crate::edit_cmds::clip_ready(s)?;
-    d.doc.selection.as_ref().map(|_| ()).ok_or_else(|| "Paste Into needs a selection".into())
+    d.doc.selection.as_ref().ok_or("Paste Into needs a selection")?;
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    if !pixels || crate::color_channels::target(s, p).map_err(|e| e.to_string())?.is_some() {
+        return Ok(());
+    }
+    let layer = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    if layer.visible { Ok(()) } else { Err("the active layer is hidden".into()) }
 }
 
 fn has_background(s: &Session) -> std::result::Result<(), String> {
@@ -1587,6 +1600,10 @@ mod tests;
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
 mod layer_from_background_history_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_into_active_layer_tests.rs"]
+mod edit_paste_into_active_layer_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]

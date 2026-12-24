@@ -222,6 +222,11 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // A call can name its target, which decides whether Paste Into and Paste Outside need a
+        // shown active layer; the menu (no params) reads the Channels panel's (#29687).
+        if matches!(spec.id, "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside") {
+            return crate::extra_cmds::paste_into_ready(self, params);
+        }
         // An explicit `rect` defines a pattern directly without reading the active selection.
         if spec.id == "edit.definePattern" && params.get("rect").and_then(Value::as_array).is_some_and(|a| a.len() == 4) {
             self.active().ok_or_else(|| "no document open".to_string())?;
