@@ -1,6 +1,6 @@
-//! #13602: a brush tip under 3 points across on screen shows as the framework's small tip (craft-libs'
+//! #13602: a round brush tip under 5 points across on screen (#28576) shows as the framework's small tip (craft-libs'
 //! `PaintedCursor::SmallTip`): the tip itself, at its own size, inside four crosshair arms that leave it clear, rather
-//! than the plain crosshair. Tips 3 points across or more keep their outline, and a Pencil square under 3 points gets
+//! than the plain crosshair. Larger tips keep their outline, and a Pencil square under 3 points gets
 //! the same arms around it. Driven through real egui input on the real canvas at 100 %; the assertions read the cursor
 //! the tool asked the tool host for.
 
@@ -37,10 +37,10 @@ fn small_tip(c: &PaintedCursor) -> Option<f32> {
 }
 
 #[test]
-fn a_round_brush_tip_under_three_points_shows_at_its_size_inside_the_arms() {
+fn a_round_brush_tip_under_five_points_shows_at_its_size_inside_the_arms() {
     let mut h = harness(Tool::Brush);
     let mut last = 0.0;
-    for size in [1.0f32, 2.0] {
+    for size in [1.0f32, 2.0, 4.0] {
         // Normal Brush Tip draws a hard tip's ring just inside its edge: within the tip, at least the framework's dot,
         // and growing with the tip rather than held at a minimum.
         let c = cursor(&mut h, size);
@@ -49,7 +49,7 @@ fn a_round_brush_tip_under_three_points_shows_at_its_size_inside_the_arms() {
         assert!(at > last, "{size} px: the ring grows with the tip ({last} before, {at} now)");
         last = at;
     }
-    for size in [4.0f32, 6.0] {
+    for size in [5.0f32, 6.0] {
         let c = cursor(&mut h, size);
         assert!(matches!(c, PaintedCursor::Circle { .. }), "{size} px keeps the circle: {c:?}");
     }

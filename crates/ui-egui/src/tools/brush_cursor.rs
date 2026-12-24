@@ -168,8 +168,8 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
-    // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
-    // (#13602).
+    // Normal is not clamped: a tip under 5 points across shows at its own size inside the framework's small-tip arms
+    // (#13602, #28576).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
@@ -491,11 +491,17 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
     let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
+    // The brush the tip was built from: only a plain round one shows small up to 5 points across, a ring standing in for
+    // a shaped tip does not (#28576).
+    let plain = is_plain(crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(brush));
+    let cursor = BrushCursor::new(tip)
+        .round_brush(plain)
+        .pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample)))
+        .centre(centre)
+        .painting(painting)
+        .icon(icon)
+        .tone(tone)
+        .cursor(cx, &options, &space.view);
     // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
@@ -519,6 +525,10 @@ mod sampled_cursor_hotspot_tests;
 #[cfg(test)]
 #[path = "brush_cursor_small_tip_limit_tests.rs"]
 mod brush_cursor_small_tip_limit_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_hard_small_tip_tests.rs"]
+mod brush_cursor_hard_small_tip_tests;
 
 #[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
