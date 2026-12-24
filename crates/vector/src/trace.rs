@@ -69,7 +69,7 @@ fn is_one_rectangle(values: &[f32], width: usize) -> bool {
         let (Some(first), Some(last)) = (profile.iter().position(|&v| v > 0.0), profile.iter().rposition(|&v| v > 0.0)) else {
             return false;
         };
-        let full = |v: &f32| *v >= 1.0 - 1.0 / 512.0;
+        let full = |v: &f32| *v >= 1.0;
         profile.get(first..=last).is_some_and(|p| p.iter().any(full)) && profile.get(first + 1..last).is_none_or(|p| p.iter().all(full))
     };
     // Each pixel is then the product of its two profiles, up to 8-bit rounding.

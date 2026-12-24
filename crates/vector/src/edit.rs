@@ -346,7 +346,9 @@ fn split_refusal(path: &Path, s: usize, end: usize) -> Option<&'static str> {
         return None;
     }
     let next_joins = s.checked_add(1).and_then(|n| path.subpaths.get(n)).is_some_and(|n| n.op == PathOp::Join);
-    if sp.op != PathOp::Combine || next_joins {
+    // A first subpath stored as exclude (a traced selection outline) is applied as combine.
+    let traced_first = s == 0 && sp.op == PathOp::Exclude;
+    if (sp.op != PathOp::Combine && !traced_first) || next_joins {
         return Some(
             "deleting this segment would split a shape component that subtracts, intersects, excludes or joins other subpaths; that isn't supported yet",
         );
@@ -389,8 +391,9 @@ pub fn delete_segment(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String>
     if let Some(why) = refusal {
         return Err(why.into());
     }
-    // Open: `end` = `k + 1` < len.
-    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: sp.op };
+    // Open: `end` = `k + 1` < len. The half split off a traced first subpath combines, as it did before.
+    let op = if s == 0 && sp.op == PathOp::Exclude { PathOp::Combine } else { sp.op };
+    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op };
     let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
     path.subpaths.insert(at, rest);
     Ok(())
@@ -936,6 +939,10 @@ mod tests {
             assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Combine, op, op], "{op:?}");
             assert_eq!(p.components().iter().map(|r| r.end).collect::<Vec<_>>(), ends, "{op:?}");
         }
+        // A traced outline stores exclude on its first subpath, which still splits.
+        let mut p = Path::new(vec![line(PathOp::Exclude)]);
+        delete_segment(&mut p, [0, 0]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]

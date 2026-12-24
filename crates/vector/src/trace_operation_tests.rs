@@ -46,6 +46,8 @@ fn every_other_selection_excludes() {
     assert_eq!(ops(|x, y| circle(x, y) - inside(x, y, 17, 12, 23, 18)), [PathOp::Exclude; 2]);
     assert_eq!(ops(|x, y| inside(x, y, 3, 3, 13, 13) + inside(x, y, 20, 15, 35, 25)), [PathOp::Exclude; 2]);
     assert_eq!(ops(|x, y| inside(x, y, 10, 10, 30, 20) * 0.75), [PathOp::Exclude]);
+    // A 16-bit or float selection can be just short of full.
+    assert_eq!(ops(|x, y| inside(x, y, 10, 10, 30, 20) * 0.999), [PathOp::Exclude]);
     // A soft edge several pixels wide.
     let ramp = |v: usize, n: usize| (v.min(n - 1 - v) as f32 / 8.0).min(1.0);
     assert_eq!(ops(|x, y| ramp(x, W) * ramp(y, H)), [PathOp::Exclude]);
