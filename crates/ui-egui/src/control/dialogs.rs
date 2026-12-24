@@ -348,6 +348,11 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
+    // change its OK runs.
+    if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
+        return Some(command);
+    }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
     match key.as_str() {

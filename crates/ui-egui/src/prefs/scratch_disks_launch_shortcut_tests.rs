@@ -152,6 +152,35 @@ fn a_control_client_is_told_when_the_policy_refuses_the_disks() {
     assert!(!recovered.load(Ordering::Relaxed), "the start still waits");
 }
 
+/// Over `ui.dialog.confirm` the policy's refusal keeps its code, as for the dialogs that carry a key.
+#[test]
+fn the_control_confirm_replies_with_the_policys_error_code() {
+    let (mut h, recovered) = launch(Some(true));
+    let before = saved(&h);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.services.automation_command = Some(Box::new(|id, _| {
+        if id == "prefs.set" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "scratch disks are not authorized".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
+    let id = app.top_dialog().expect("the window is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "disks", json!([{"enabled": true, "path": "/scratch/charlie"}])).unwrap();
+    let (request, _rx) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("ui.dialog.confirm replies at once") };
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorCode"], "path_not_authorized", "{reply}");
+    h.run_steps(3);
+    assert!(open(&h));
+    assert_eq!(saved(&h), before);
+    assert!(!recovered.load(Ordering::Relaxed), "the start still waits");
+}
+
 #[test]
 fn the_page_mentions_the_keys_only_where_they_can_be_read() {
     for (held, shown) in [(Some(false), true), (None, false)] {

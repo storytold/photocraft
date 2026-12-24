@@ -105,7 +105,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     if let Err(error) = app.run("prefs.set", params(&disks)) {
-        app.ui.status = crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]);
-        app.ui.status_error = true;
+        // A notice, as the status bar is not drawn over the start screen this window is for.
+        crate::notices::error(app, crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]));
     }
 }
