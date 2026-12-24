@@ -321,6 +321,8 @@ pub(crate) struct DockModel {
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    /// The flyout the last pass showed ([`renamed_layer`]).
+    flyout_shown: Option<String>,
     toolbar_extra: u16,
     /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
     over_hidden: Option<OverHidden>,
@@ -339,6 +341,7 @@ impl Default for DockModel {
             keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
             flyout_requested: false,
             flyout_focus: None,
+            flyout_shown: None,
             toolbar_extra: 0,
             over_hidden: None,
         }
@@ -353,6 +356,13 @@ pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), 
     // The next dock pass drops it again when nothing is hidden.
     app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default() });
     Ok(())
+}
+
+/// The layer whose name field the Layers panel opens now. In the pass that opens the panel's flyout there is none yet:
+/// the flyout takes its first focus at the end of that pass, which would close the field again.
+pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
+    let opening = app.ui.flyout.as_deref() == Some("layers") && app.dock_model.flyout_shown != app.ui.flyout;
+    app.layers_rename.filter(|_| !opening)
 }
 
 /// Whether [`show_over_hidden`] keeps `id`'s group on screen while the panels are hidden.
@@ -888,6 +898,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     let shell = Env::of(ui).get::<ShellEntry>().0;
     let over_hidden = kept_over_hidden(app, shell.as_ref(), panels_hidden && !hide_toolbar);
+    // A flyout hidden with the panels opens anew when they show again.
+    let docks_shown = over_hidden.is_some() || shell.as_ref().is_none_or(|shell| shell.dock_visible(PaneEdge::Top));
+    let shown_flyout = flyout.clone().filter(|_| docks_shown);
     // The dock keeps named panels only while the shell says that it hides the panels alone, so after Tab it is told that.
     let shell = shell.filter(|_| over_hidden.is_some()).map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
@@ -977,6 +990,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             DockEvent::FlyoutChanged { panel: None } if app.dock_model.flyout_focus.is_some_and(|(id, _)| app.ui.flyout.as_deref() == Some(id)) => {}
             DockEvent::FlyoutChanged { panel } if !app.dock_model.flyout_requested => app.ui.flyout = panel,
             _ => {}
+        }
+    }
+    if app.dock_model.flyout_shown != shown_flyout {
+        app.dock_model.flyout_shown = shown_flyout;
+        // A rename that waited for its flyout goes on in the next pass.
+        if app.layers_rename.is_some() {
+            ctx.request_repaint();
         }
     }
     if let Some((panel, target)) = app.dock_model.flyout_focus.take()

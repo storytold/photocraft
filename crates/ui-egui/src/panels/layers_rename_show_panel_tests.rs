@@ -99,6 +99,24 @@ fn a_panel_collapsed_to_its_tab_bar_expands_and_stays() {
     type_the_name(&mut h);
 }
 
+#[test]
+fn in_a_column_collapsed_to_icons_the_flyout_opens_with_the_field() {
+    let mut h = window();
+    invoke(&mut h, "ui.menu.invoke", json!({"id": "window.panel.iconic", "params": {"panel": "layers", "iconic": true}}));
+    assert!(!layers_drawn(&h));
+    rename(&mut h);
+    assert!(field_open(&h), "the name field is open in the flyout");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+
+    // The flyout hides with the panels and opens again with the field.
+    h.ctx.memory_mut(|memory| memory.stop_text_input());
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(!layers_drawn(&h));
+    rename(&mut h);
+    type_the_name(&mut h);
+}
+
 /// With the panels hidden by `hide`, only the Layers group shows; Tab brings the others back, and hides Layers with them
 /// the next time.
 fn hidden_panels_show_the_layers_group_alone(hide: Modifiers, tools: bool) {

@@ -123,7 +123,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.find_layers_focus {
         panel = panel.focus_filter_name();
     }
-    if let Some(id) = app.layers_rename {
+    let renamed = super::panel_docking::renamed_layer(app);
+    if let Some(id) = renamed {
         panel = panel.start_rename(LayerRowKey::Layer(id));
     }
     // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
@@ -154,7 +155,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.requests_taken {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
-        app.layers_rename = None;
+        if renamed.is_some() {
+            app.layers_rename = None;
+        }
     }
     if filter != before || on == app.ui.layer_filter_off {
         let was = crate::layer_filter_ui::selected::isolating(&app.ui);
