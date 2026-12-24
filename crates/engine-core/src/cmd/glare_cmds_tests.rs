@@ -6,7 +6,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::json;
 
-use super::REDUCE_GLARE;
+use super::{REDUCE_GLARE, apply_to_surface};
 use crate::Session;
 
 const W: i32 = 96;
@@ -106,4 +106,55 @@ fn a_smart_object_re_renders_what_the_pixel_layer_gets_at_the_same_amount() {
     // One 8-bit level of rounding between the two paths.
     assert!(max_difference(&on_smart, &on_pixels) <= 1.5 / 255.0, "the smart filter renders amount 40");
     assert!(max_difference(&on_pixels, &reduced_at(100)) > 1.5 / 255.0, "amount 40 differs from amount 100");
+}
+
+/// A smart object whose source is missing filters its cached pixels, and passes the selection here
+/// instead of keeping it as a filter mask.
+#[test]
+fn a_smart_filter_on_cached_pixels_stays_inside_the_selection() {
+    let mut s = scene(true);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": W / 2, "height": H})).unwrap();
+    let selection = s.active().unwrap().doc.selection.clone().unwrap();
+    let surface = active_surface(&s);
+    let canvas = Rect::new(0, 0, W, H);
+    let params = json!({"amount": 100});
+    let render = |sel| pixels(&crate::filters::apply_filter_to_surface(REDUCE_GLARE, &params, &surface, canvas, sel, canvas).unwrap().unwrap());
+    let (before, whole, limited) = (pixels(&surface), render(None), render(Some(&selection)));
+    for (i, p) in limited.iter().enumerate() {
+        let inside = (i as i32) % W < W / 2;
+        assert_eq!(*p, if inside { whole[i] } else { before[i] }, "pixel {i}");
+    }
+    assert!(max_difference(&whole, &before) > 1.5 / 255.0, "the filter changes the scene");
+}
+
+#[test]
+fn a_smart_filter_on_too_large_a_canvas_is_an_error_not_an_unfiltered_picture() {
+    let surface = active_surface(&scene(true));
+    let error = apply_to_surface(REDUCE_GLARE, &json!({"amount": 70}), &surface, Rect::new(0, 0, 20_001, 20_000)).unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+}
+
+#[test]
+fn an_all_white_layer_has_a_light_source_but_no_change() {
+    let mut s = scene(false);
+    s.edit("paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(Rect::new(0, 0, W, H), &[1.0; 4].repeat((W * H) as usize));
+        Ok(())
+    })
+    .unwrap();
+    let result = s.execute(REDUCE_GLARE, json!({"amount": 100})).unwrap();
+    assert_eq!(result["lightSource"], true);
+    assert_eq!(result["changed"], false);
+}
+
+#[test]
+fn a_smart_filter_keeps_the_documents_transfer_curve() {
+    let mut s = scene(true);
+    s.execute("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(REDUCE_GLARE, json!({})).unwrap();
+    let d = s.active().unwrap();
+    let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+    assert_eq!(sm.smart_filters[0].params["encodingGamma"], json!(1.0));
 }

@@ -460,7 +460,7 @@ pub fn camera_raw_region_until(
 }
 
 /// Mixes `new` over `old` by the selection's coverage.
-fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
+pub(crate) fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     let area = old.content_bounds().union(&new.content_bounds());
     let fmt = new.format();
     let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
