@@ -793,6 +793,9 @@ impl Ex<'_> {
                     fill_rule(&mut raw, &mut regenerated, f, None);
                 }
                 let (w, h) = (self.canvas.width(), self.canvas.height());
+                if let Some(warning) = crate::vector_map::path_limit_warning(&format!("layer \"{}\": its shape path", l.name), &sh.path, w, h) {
+                    self.warnings.push(warning);
+                }
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
@@ -931,6 +934,9 @@ impl Ex<'_> {
             (None, None) => {}
             (Some(vm), Some(i)) if crate::vector_map::vector_mask_block_matches(&raw[i].1, vm, w, h) => {}
             (Some(vm), pos) => {
+                if let Some(warning) = crate::vector_map::path_limit_warning(&format!("layer \"{}\": its vector mask", l.name), &vm.path, w, h) {
+                    self.warnings.push(warning);
+                }
                 let data = crate::vector_map::vector_mask_bytes(vm, w, h);
                 match pos {
                     Some(i) => raw[i].1 = data,
