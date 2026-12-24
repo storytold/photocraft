@@ -3,6 +3,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{LayerId, LayerMask};
+use photocraft_engine::mask_view_cmds::MaskViewMode;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -126,7 +127,7 @@ fn the_controls_act_on_that_mask() {
         h.get_by_label("Black and White").click();
         h.run_steps(4);
         let view = photocraft_engine::mask_view_cmds::current(h.state().session.active().unwrap());
-        assert!(view.is_some_and(|v| v.layer == id), "{kind:?}: the mask shows on the canvas");
+        assert!(view.is_some_and(|v| v.layer == id && v.mode == MaskViewMode::Gray), "{kind:?}: the mask shows on the canvas");
         run(&mut h, "view.layerMask", json!({"layer": id.0, "mode": "off"}));
 
         h.get_by_label("More options").click();
