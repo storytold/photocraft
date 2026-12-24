@@ -1623,6 +1623,25 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"loaded": true, "color": [r, g, b, 1.0]}))
 }
 
+/// Why `paint.colorReplacement` refuses `doc`'s colour mode or depth, in the reference application's
+/// words (#11923); the canvas press shows the same text in an alert (#27160). 32-bit Grayscale, CMYK
+/// and Lab, Multichannel and Duotone weren't measured and keep painting.
+pub fn color_replacement_mode_refusal(doc: &photocraft_doc::Document) -> Option<&'static str> {
+    use photocraft_color::{ColorMode, SampleType};
+    match (doc.mode, doc.depth) {
+        (ColorMode::Indexed, _) => {
+            Some("Could not use the Color Replacement tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        (ColorMode::Bitmap, _) | (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) => {
+            Some(photocraft_engine_core::hidden_target::COLOR_REPLACEMENT_MASK)
+        }
+        (ColorMode::Rgb, SampleType::F32) => Some(
+            "Could not use the Color Replacement tool because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).",
+        ),
+        _ => None,
+    }
+}
+
 /// `paint.colorReplacement`'s stroke and settings. The replacement colour is the brush colour
 /// (the foreground unless `color` says otherwise). It paints layer pixels only: a mask, alpha
 /// channel or Quick Mask `target` is refused rather than recolouring the layer instead.
@@ -1633,20 +1652,9 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
     if let Some(why) = photocraft_engine_core::hidden_target::color_replacement_target(s, p) {
         return Err(EngineError::Other(why.into()));
     }
-    // The modes and depths the reference application refuses, with its words (#11923). The live
-    // stroke runs this setup too, so it previews nothing in them. 32-bit Grayscale, CMYK and Lab,
-    // Multichannel and Duotone weren't measured and keep painting.
-    if let Some(st) = s.active() {
-        use photocraft_color::{ColorMode, SampleType};
-        let why = match (st.doc.mode, st.doc.depth) {
-            (ColorMode::Indexed, _) => Some("it does not work with Indexed Color images (convert image to RGB Color mode to edit)."),
-            (ColorMode::Bitmap, _) | (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) => Some("it only works in full color modes."),
-            (ColorMode::Rgb, SampleType::F32) => Some("it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit)."),
-            _ => None,
-        };
-        if let Some(why) = why {
-            return Err(EngineError::Other(format!("Could not use the Color Replacement tool because {why}")));
-        }
+    // The live stroke runs this setup too, so it previews nothing in a refused mode.
+    if let Some(why) = s.active().and_then(|st| color_replacement_mode_refusal(&st.doc)) {
+        return Err(EngineError::Other(why.into()));
     }
     if let Some(t) = p.get("target").filter(|t| t.as_str() != Some("pixels"))
         && crate::color_channels::explicit(p, s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc)))?.is_none()
