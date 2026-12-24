@@ -167,7 +167,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
         // generic hidden refusal.
         "paint.historyBrush"
-            if target == Target::Pixels
+            if (target == Target::Pixels || (target == Target::Mask && history_brush_mask_measured(layer)))
                 && !matches!(st.doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap)
                 && params.get("eraseToHistory").and_then(Value::as_bool) != Some(true) =>
         {
@@ -197,6 +197,12 @@ fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
 /// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
 pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
     !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
+}
+
+/// Whether the History Brush's hidden and locked texts (#28462) apply to `layer`'s raster mask: an enabled mask on a
+/// pixel layer. Disabled masks and the masks of other layer kinds keep the shared texts (not measured).
+pub fn history_brush_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.
