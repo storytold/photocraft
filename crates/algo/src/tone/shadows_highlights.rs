@@ -180,17 +180,30 @@ fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     if sigma < 0.3 {
         return guide;
     }
+    // Past the image the border pixels repeat. A Gaussian about as wide as the image sees mostly those, so they need
+    // cells of their own and exact weights: in ever larger cells, and with the three box passes, the borders got lost
+    // and the result went to the plain mean of the image (#26557). Between a quarter and half of the shorter side the
+    // one fades into the other, so that no step of the Radius jumps.
+    let wide = (4.0 * sigma / w.min(h) as f32 - 1.0).clamp(0.0, 1.0);
+    if wide == 0.0 || wide == 1.0 {
+        return edge_aware_average(lum, &guide, w, h, sigma, wide == 1.0);
+    }
+    let mut out = edge_aware_average(lum, &guide, w, h, sigma, false);
+    for (o, exact) in out.iter_mut().zip(edge_aware_average(lum, &guide, w, h, sigma, true)) {
+        *o += (exact - *o) * wide;
+    }
+    out
+}
+
+/// The average of `lum` under a Gaussian of `sigma`, weighted by the closeness to each pixel's `guide`. With `borders`
+/// the weights are exact and the border pixels have cells of their own, for a Gaussian about as wide as the image.
+fn edge_aware_average(lum: &[f32], guide: &[f32], w: usize, h: usize, sigma: f32, borders: bool) -> Vec<f32> {
     // The average at each of a few brightness levels, interpolated at the pixel's own level
     // (Durand and Dorsey, "Fast bilateral filtering", 2002). The averages are smooth, so they are
     // taken on a grid `d` times coarser, with σ ≥ 4 cells there.
-    //
-    // Past the image the border pixels repeat. A Gaussian about as wide as the image sees mostly those, so they need
-    // cells of their own and exact weights: in ever larger cells, and with the three box passes, the borders got lost
-    // and the result went to the plain mean of the image (#26557).
     let d = ((sigma / 4.0).floor() as usize).max(1);
-    let wide = sigma >= w.min(h) as f32 / 4.0;
-    let (columns, rows) = if wide { (Axis::with_borders(w, sigma), Axis::with_borders(h, sigma)) } else { (Axis::even(w, d), Axis::even(h, d)) };
-    let kernels = wide.then(|| (columns.kernel(sigma), rows.kernel(sigma)));
+    let (columns, rows) = if borders { (Axis::with_borders(w, sigma), Axis::with_borders(h, sigma)) } else { (Axis::even(w, d), Axis::even(h, d)) };
+    let kernels = borders.then(|| (columns.kernel(sigma), rows.kernel(sigma)));
     let (rw, rh) = (columns.ends.len(), rows.ends.len());
     let cells = rw * rh;
     let step = 1.0 / (LEVELS - 1) as f32;

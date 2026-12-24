@@ -67,3 +67,20 @@ fn thin_flat_images_do_not_depend_on_the_radius() {
         assert!(narrow.iter().zip(&wide).all(|(a, b)| (a[0] - b[0]).abs() < 0.01), "{w} × {h}: {:?} vs {:?}", narrow[0], wide[0]);
     }
 }
+
+/// The change from the box passes to the exact Gaussian is gradual: around the widths where it starts and ends, a tiny
+/// step of the Radius changes no pixel visibly.
+#[test]
+fn a_tiny_step_of_the_radius_does_not_jump() {
+    let run = |radius: f32| {
+        let mut px: Vec<[f32; 4]> = [0.2, 0.8, 0.2, 0.8].map(|v| [v, v, v, 1.0]).to_vec();
+        let p = ShadowsHighlights { shadow_amount: 100.0, shadow_tone: 100.0, shadow_radius: radius, black_clip: 0.0, white_clip: 0.0, ..Default::default() };
+        shadows_highlights(&mut px, 2, 2, &p);
+        px
+    };
+    // Gaussians of a quarter and of half the 2 px side.
+    for (below, above) in [(0.4376, 0.4378), (0.8752, 0.8754)] {
+        let (a, b) = (run(below), run(above));
+        assert!(a.iter().zip(&b).all(|(a, b)| (a[0] - b[0]).abs() < 0.02), "Radius {below} to {above}: {a:?} vs {b:?}");
+    }
+}
