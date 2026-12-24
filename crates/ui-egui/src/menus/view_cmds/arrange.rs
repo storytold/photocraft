@@ -285,9 +285,8 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     }
     // An n-up layout from panes split up already keeps those panes and joins or splits only what it needs (#19780). The
     // panes are read down each column of a grid, the docked ones before the floating windows, those back to front.
-    // 3-up Horizontal and 3-up Stacked were not measured from split panes and keep joining and cutting as before.
     let active = app.session.active().map(|st| st.doc.id);
-    if matches!(k, "twoUpVertical" | "twoUpHorizontal" | "threeUpVertical" | "fourUp" | "sixUp")
+    if N_UP.contains(&k)
         && joins_in_pane_order(&app.ui.document_windows, active)
         && command.arrangement().group_count(0).is_some_and(|panes| app.session.documents().len() >= panes)
     {
