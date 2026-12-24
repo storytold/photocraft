@@ -2154,3 +2154,7 @@ mod dock_close_bottom_row_tests;
 #[cfg(test)]
 #[path = "properties_panel_menu_in_box_tests.rs"]
 mod properties_panel_menu_in_box_tests;
+
+#[cfg(test)]
+#[path = "dock_bottom_rows_resize_tests.rs"]
+mod dock_bottom_rows_resize_tests;
