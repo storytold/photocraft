@@ -1239,7 +1239,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     // A full sheet continues on the next one; with `groupByFolder` each folder also starts one.
     for (page, chunk) in groups.iter().flat_map(|g| g.chunks(per_page)).enumerate() {
         let name = format!("ContactSheet-{:03}", page + 1);
-        s.execute("file.new", json!({"width": pw, "height": ph, "mode": mode, "depth": depth, "background": "white", "name": name}))?;
+        // Contact Sheet II creates an untagged sheet. Its thumbnails use the
+        // effective profile below, including the built-in CMYK fallback (#13703).
+        s.execute("file.new", json!({"width": pw, "height": ph, "mode": mode, "depth": depth, "background": "white", "name": name, "profile": "none"}))?;
         let idx = s.active_index().ok_or(EngineError::NoDocument)?;
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;

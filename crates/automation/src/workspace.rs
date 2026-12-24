@@ -831,9 +831,9 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 }
 
 /// Desktop sessions may already contain user-configured ambient colour-profile
-/// paths. Commands which implicitly resolve those settings are denied even
-/// when their request parameters contain no path. Fresh headless sessions
-/// cannot acquire such settings through the automation interface.
+/// paths. The engine checks the working profiles for `file.new` and permitted
+/// mode conversions before resolving them. Fresh headless sessions cannot
+/// acquire external working profiles through the automation interface.
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
@@ -910,8 +910,9 @@ fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
-    // New Document skips exact `working` and `none`; the other working aliases resolve
-    // the configured working space, which may be an .icc path.
+    // Fresh headless sessions can use their built-in `working` default or `none`;
+    // the engine checks the selected working profile on desktop. Keep other
+    // aliases denied here because they resolve a configured working space.
     if id == "file.new" {
         return params.get("profile").and_then(Value::as_str).is_some_and(|profile| {
             matches!(profile, "default" | "working-cmyk" | "workingCmyk" | "working-rgb" | "workingRgb" | "working-gray" | "workingGray")

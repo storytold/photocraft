@@ -6,7 +6,7 @@ use super::{Session, TipShape, json};
 fn untagged_green(working_rgb: &str) -> Session {
     let mut s = crate::session();
     s.execute("edit.colorSettings", json!({"workingRgb": working_rgb})).unwrap();
-    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "#ffffff"})).unwrap();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "#ffffff", "profile": "none"})).unwrap();
     assert!(s.active().unwrap().doc.icc_profile.is_none(), "the fixture must stay untagged");
     s.edit("Green square", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &[0.0, 1.0, 0.0, 1.0]);

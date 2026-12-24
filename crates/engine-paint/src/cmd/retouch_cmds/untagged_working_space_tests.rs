@@ -21,8 +21,8 @@ fn a_cloned_block_lands_in_the_working_space_of_the_untagged_destination() {
     })
     .unwrap();
     s.execute("cloneSource.set", json!({"source": [16, 16]})).unwrap();
-    // Opened under the default settings, so the document stays untagged.
-    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    // Leave the destination untagged so changing the working RGB space affects its display.
+    s.execute("file.new", json!({"width": 64, "height": 64, "profile": "none"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
     let dst = s.active().unwrap().doc.clone();

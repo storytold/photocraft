@@ -139,6 +139,7 @@ mod move_bounds_after_erase;
 mod multi_channel_editing;
 mod multichannel_all_inks_readers;
 mod multichannel_ink_rows_visible;
+mod new_document_profile;
 mod nonfinite_style;
 mod open_identity;
 mod paint_in_actions_cmds;
