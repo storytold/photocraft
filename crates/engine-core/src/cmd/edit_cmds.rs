@@ -1187,7 +1187,18 @@ fn transform_again(s: &mut Session) -> Result<Value> {
     let ids = s.active().map(crate::transform_cmds::selection_targets).unwrap_or_default();
     let mut p = transform_again_params(s, &ids)?;
     p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
-    s.execute("edit.transform", p)
+    repeat_transform(s, p)
+}
+
+/// Runs the `edit.transform` with `p` for Again. After a Rotate or Flip it is noted as one too, so it
+/// keeps to the same documents.
+fn repeat_transform(s: &mut Session, p: Value) -> Result<Value> {
+    let (_, of_preset) = last_transform(s)?;
+    let r = s.execute("edit.transform", p)?;
+    if of_preset && let Some((command, params)) = s.journal.last().filter(|(id, _)| id == "edit.transform").cloned() {
+        note_preset_transform(s, s.journal.len().saturating_sub(1), command, params);
+    }
+    Ok(r)
 }
 
 /// Transform Again on a copy (⌥⇧⌘T, no menu item): duplicates the active layer and repeats the
@@ -1195,14 +1206,13 @@ fn transform_again(s: &mut Session) -> Result<Value> {
 /// (#352). The transform is worked out before anything changes, so a refusal leaves no copy.
 fn transform_again_copy(s: &mut Session) -> Result<Value> {
     let id = active_id(s)?;
-    let mut p = transform_again_params(s, &[id])?;
-    p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
+    let p = transform_again_params(s, &[id])?;
     let journal = s.journal.len();
     // The steps are recorded (Again on a Copy is not replayable itself): with one layer selected,
     // "duplicate the current layer" plays back on any document, a layer id only on this one.
     let dup = if crate::layer_multi_cmds::multi(s, &Value::Null) { json!({"layer": id.0}) } else { json!({}) };
     s.execute("layer.duplicate", dup)?;
-    match s.execute("edit.transform", p) {
+    match repeat_transform(s, p) {
         Ok(r) => {
             let st = s.active_mut().ok_or(EngineError::NoDocument)?;
             st.history.purge_last();
@@ -1219,8 +1229,8 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
-/// The `edit.transform` that each Rotate or Flip of layers ran (#29730), the oldest first. Such a
-/// command journals its own id alone, so Again finds the matrix here.
+/// The `edit.transform` that each Rotate or Flip of layers ran (#29730), and each Again after one, the
+/// oldest first. The commands journal their own id alone, so Again finds the matrix here.
 #[derive(Default)]
 struct PresetTransforms(Vec<Preset>);
 
@@ -1246,25 +1256,32 @@ pub(crate) fn preset_transform_place(s: &mut Session) -> usize {
 /// `at` is its [`preset_transform_place`].
 pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String, params: Value) {
     let Some((doc, canvas)) = s.active().map(|d| (d.doc.id, d.doc.bounds())) else { return };
-    s.slot_or_default_mut::<PresetTransforms>().0.push(Preset { at, command, params, doc, canvas });
+    let presets = &mut s.slot_or_default_mut::<PresetTransforms>().0;
+    presets.retain(|preset| preset.at < at);
+    presets.push(Preset { at, command, params, doc, canvas });
 }
 
-/// The params of the newest transform of the session: a box's, or a Rotate's or Flip's. A document of
-/// another size than the one of the Rotate or Flip was not measured and does not take that one's point.
-/// What Again itself ran repeats an entry before it, which is the one to find.
-fn last_transform(s: &Session) -> Result<&Value> {
-    let journaled = |preset: &Preset| s.journal.get(preset.at).is_some_and(|(id, _)| *id == preset.command);
+/// The params of the newest transform of the session, a box's or a Rotate's or Flip's, and whether it
+/// was one of those. A document of another size than the one of the Rotate or Flip was not measured
+/// and does not take that one's point.
+fn last_transform(s: &Session) -> Result<(&Value, bool)> {
     let here = |preset: &Preset| s.active().is_some_and(|d| d.doc.id == preset.doc || d.doc.bounds() == preset.canvas);
-    let preset = s.slot_or_default::<PresetTransforms>().0.iter().rev().find(|preset| journaled(preset) && here(preset));
-    let newer = preset.map_or(0, |preset| preset.at + 1);
-    let again = |params: &Value| params.get("stepName").and_then(Value::as_str) == Some(crate::transform_cmds::TRANSFORM_AGAIN);
-    let boxed = s.journal.iter().skip(newer).rev().find(|(id, params)| id == "edit.transform" && !again(params)).map(|(_, params)| params);
-    boxed.or(preset.map(|preset| &preset.params)).ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
+    let mut presets = s.slot_or_default::<PresetTransforms>().0.iter().rev().peekable();
+    for (at, (id, params)) in s.journal.iter().enumerate().rev() {
+        while presets.next_if(|preset| preset.at > at).is_some() {}
+        let plain = id == "edit.transform";
+        match presets.next_if(|preset| preset.at == at && preset.command == *id && (!plain || preset.params == *params)) {
+            Some(preset) if here(preset) => return Ok((&preset.params, true)),
+            None if plain => return Ok((params, false)),
+            _ => {}
+        }
+    }
+    Err(EngineError::Other("there is no transform to repeat".into()))
 }
 
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    let last = last_transform(s).map_err(|error| error.to_string())?;
+    let (last, _) = last_transform(s).map_err(|error| error.to_string())?;
     if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
         && crate::channel_cmds::targeted_channel(s).is_none()
         && let Ok(h) = transform_again_homography(rect, quad)
@@ -1298,7 +1315,7 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
 /// together is the box it starts from).
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
-    let last = last_transform(s)?;
+    let (last, _) = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({});
     // A transform that named no method repeats without one, so it finds the same default.

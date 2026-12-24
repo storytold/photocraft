@@ -6,6 +6,7 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::Session;
+use crate::actions_cmds::ActionsExt;
 
 const AGAIN: &str = "edit.transform.again";
 const A: Rect = Rect { x0: 200, y0: 150, x1: 600, y1: 450 };
@@ -162,6 +163,29 @@ fn a_repeated_turn_stays_with_its_document_size() {
     s.execute(AGAIN, json!({})).unwrap();
     s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
     assert!(s.is_enabled(AGAIN));
+}
+
+/// An action holds what Again ran, not the turn it repeated: played, it is the newest transform.
+#[test]
+fn a_played_repeat_can_be_repeated() {
+    let (mut s, _, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.execute("actions.record", json!({"name": "Turn"})).unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.actions().list.actions()[0].clone();
+
+    for moved_before in [false, true] {
+        let (mut s, a, b) = session();
+        s.actions_mut().list.push(action.clone()).unwrap();
+        if moved_before {
+            s.execute("edit.transform", json!({"layer": b.0, "matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+        }
+        s.execute("actions.play", json!({"action": "Turn"})).unwrap();
+        assert_eq!(bounds(&s, a), Rect::new(250, 100, 550, 500), "played");
+        s.execute(AGAIN, json!({})).unwrap();
+        assert_eq!(bounds(&s, a), A, "and repeated, another layer moved before: {moved_before}");
+    }
 }
 
 #[test]
