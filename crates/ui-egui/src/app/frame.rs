@@ -415,6 +415,7 @@ impl PhotocraftApp {
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
+                transform_tool::apply_waiting_warp(app);
                 if !app.pending_splash_drops.is_empty() {
                     let ctx = ui.ctx().clone();
                     for files in std::mem::take(&mut app.pending_splash_drops) {
