@@ -358,7 +358,9 @@ struct LineSizeAlerts {
 /// (`shape.edit {transform}`, one "Scale Paths" step per gesture); the tool's own Weight and
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
 /// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
-/// becomes the closest end, and its range alert comes back for the bar to show. Text the fields cannot read
+/// becomes the closest end, and its range alert comes back for the bar to show. Enter over an emptied W takes the
+/// smallest length with no alert (#28401), which a line whose arrowheads need more refuses like a typed 1; an emptied H,
+/// not measured, keeps the thickness. Text the fields cannot read
 /// (`100.5` under a decimal comma, `50%`) keeps the number it begins with, or the old size, and comes back as an
 /// invalid entry (#28395). A length typed in another unit converts at `ppi`, and a live line's field shows that unit
 /// from then on when it is one of the bar's units and the line took the size (#28400).
@@ -373,19 +375,22 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
     Divider::vertical().show(ui);
     let unit = shown_in(ui, LineField::W);
     let edited = live.as_ref().map(|(doc, layer, _)| (*doc, *layer));
-    let (w_events, w_range, w_invalid, w_unit) = size_field(ui, "line-w", edited, tl!("W:"), w, unit, ppi);
+    let (w_events, w_range, w_invalid, w_unit, w_emptied) = size_field(ui, "line-w", edited, tl!("W:"), w, unit, ppi);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
     let unit = shown_in(ui, LineField::H);
-    let (h_events, h_range, h_invalid, h_unit) = size_field(ui, "line-h", edited, tl!("H:"), h, unit, ppi);
+    let (h_events, h_range, h_invalid, h_unit, _) = size_field(ui, "line-h", edited, tl!("H:"), h, unit, ppi);
     let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
     for (axis, events, which, typed_unit) in [("w", w_events, LineField::W, w_unit), ("h", h_events, LineField::H, h_unit)] {
         // A refused size leaves the field in the unit it had.
         let (mut refused, mut applied) = (false, false);
         for event in &events {
-            let Some(value) = number_proposal(event) else { continue };
+            let committed = matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. });
+            let smallest = (axis == "w" && w_emptied && committed).then_some(*LINE_SIZE_RANGE.start());
+            let Some(value) = number_proposal(event).or(smallest) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
-            // A cleared, zero, negative or non-finite value is not a size: no edit. A size under the
+            // A zero, negative or non-finite value is not a size: no edit, and neither is a cleared one, except for
+            // the smallest W above. A size under the
             // line's minimum is no edit either, and says why.
             let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else {
                 if let Some(message) = line_size_limit(&live, length, thickness) {
@@ -418,9 +423,12 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
     alerts
 }
 
+/// What a [`size_field`] returns: its events, range alert, invalid-entry alert, typed bar unit and whether it was emptied.
+type SizeFieldOut = (craft::behavior::EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>, Option<UnitKind>, bool);
+
 /// A W or H field of the options bar: `caption` with a scrubbing label, `value` in pixels, shown in `unit`, 1 to
 /// 300000 px. A value being typed is dropped when `edited`, the layer it is for, changes. Returns this pass's
-/// edits, the range alert of a value typed past the range, the alert of text it cannot read (#28395) and the bar unit typed into it (#28400).
+/// edits, the range alert of a value typed past the range, the alert of text it cannot read (#28395) and the bar unit typed into it (#28400), and whether Enter was pressed over an emptied field (#28401).
 fn size_field(
     ui: &mut egui::Ui,
     key: &str,
@@ -429,7 +437,7 @@ fn size_field(
     value: f64,
     unit: UnitKind,
     ppi: f64,
-) -> (craft::behavior::EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>, Option<UnitKind>) {
+) -> SizeFieldOut {
     use craft::ui::contract::SideLabel;
     use craft::ui::text::NumberField;
 
@@ -457,7 +465,9 @@ fn size_field(
                 .invalid_entries()
                 .edit_target(edited)
                 .show(ui);
-            (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
+            let emptied = shown.edit.submitted && shown.emptied.is_some();
+            let typed_unit = shown.typed_unit.filter(|typed| is_bar_unit(*typed));
+            (shown.edit.events, shown.out_of_range, shown.invalid_entry, typed_unit, emptied)
         })
         .inner
         .unwrap_or_default()
@@ -644,12 +654,12 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
     let edited = Some((target.doc, target.layer));
     let unit = LineField::PathW.unit(ui.ctx());
-    let (w_events, w_range, w_invalid, w_unit) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", edited, tl!("W:"), w, unit, ppi)).inner;
+    let (w_events, w_range, w_invalid, w_unit, _) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", edited, tl!("W:"), w, unit, ppi)).inner;
     ui.add_enabled_ui(w_on || h_on, |ui| {
         let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
     });
     let unit = LineField::PathH.unit(ui.ctx());
-    let (h_events, h_range, h_invalid, h_unit) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", edited, tl!("H:"), h, unit, ppi)).inner;
+    let (h_events, h_range, h_invalid, h_unit, _) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", edited, tl!("H:"), h, unit, ppi)).inner;
     if let Some(entry) = w_invalid.or(h_invalid) {
         crate::option_cells::invalid_entry_alert(app, ui, &entry);
     }
