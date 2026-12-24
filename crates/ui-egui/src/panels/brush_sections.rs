@@ -22,7 +22,7 @@ use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source};
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -75,8 +75,8 @@ const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure to
 /// What a pane reports for its pass.
 #[derive(Debug, Default)]
 pub(crate) struct SectionOut {
-    /// The name of the preset whose tip was picked in a tip grid, for `brush.presets.setCurrent`.
-    pub picked: Option<String>,
+    /// The preset whose tip was picked in a tip grid, for `brush.presets.setCurrent`.
+    pub picked: Option<BrushKey>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
 }
@@ -236,8 +236,8 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// name.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<String> {
+    /// key.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
         let source = brush_source(&self.app.session.tools.presets, parts);
         let mut state = PresetState::<BrushKey>::new();
@@ -250,14 +250,14 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key, .. } => key.preset_name().map(|(name, _)| name.to_string()),
+            PresetEvent::Select { key, .. } => key.preset_name().is_some().then_some(key),
             _ => None,
         })
     }
 
-    /// The tip of the preset called `name`.
-    fn preset_tip(&self, name: &str) -> Option<(TipShape, f32, f32, f32, f32, f32)> {
-        let p = self.app.session.tools.presets.iter().find(|p| p.name == name)?;
+    /// The tip of the preset `key`.
+    fn preset_tip(&self, key: &BrushKey) -> Option<(TipShape, f32, f32, f32, f32, f32)> {
+        let p = key.preset_in(&self.app.session.tools.presets)?;
         let (tip, size, hardness, angle, roundness, spacing) = preset_tip(p);
         Some((tip.clone(), size, hardness, angle, roundness, spacing))
     }
@@ -403,20 +403,13 @@ impl Pane<'_> {
     /// dynamics sections stay as they are, as in Photoshop) and reports the preset's name so the caller can mark it
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
-        let selected = {
-            let tools = &self.app.session.tools;
-            tools
-                .current_preset
-                .as_deref()
-                .and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
-                .map(|p| BrushKey::Preset(p.name.clone()))
-        };
-        if let Some(name) = self.tip_grid(ui, "brush-tip-grid", selected)
-            && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&name)
+        let selected = current_key(&self.app.session.tools);
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+            && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
-            let tip_name = self.app.session.tools.presets.iter().find(|p| p.name == name).and_then(|p| p.brush.tip_name.clone());
+            let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), tip_name, size, hardness, angle, roundness, spacing);
-            self.out.picked = Some(name);
+            self.out.picked = Some(key);
             return;
         }
         self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
@@ -536,8 +529,8 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(name) = self.tip_grid(ui, "brush-dual-grid", None)
-            && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&name)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+            && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
         }

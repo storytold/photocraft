@@ -73,7 +73,7 @@ fn edit_tolerance(layer: &Layer, step_px: f64) -> f32 {
 /// The box the Transform fields show and edit, [x0, y0, x1, y1]: the layer's pixel frame `px`,
 /// or for a shape its path's geometry, as Photoshop's Properties shows it, without the pixels its
 /// stroke adds around it; W/H then scale the path to exactly the typed size.
-fn frame(layer: &Layer, px: photocraft_geom::Rect) -> [f64; 4] {
+pub(crate) fn frame(layer: &Layer, px: photocraft_geom::Rect) -> [f64; 4] {
     let path = match &layer.content {
         LayerContent::Shape(sh) if !sh.path.inverted => sh.path.control_bounds().filter(|c| c.2 > c.0 && c.3 > c.1),
         _ => None,
@@ -245,6 +245,34 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
     }
 }
 
+/// Follows the Properties › Transform fields' hold on the keyboard while a transform box is open ([`follow_transform_hold`])
+/// and, while it lasts, takes Ctrl/Cmd+A, the digits and Tab for the panel (#25387): no widget has the focus after a click
+/// in the fields, so these keys would select all, set an opacity and hide the panels behind the box. Every other key keeps
+/// what it does.
+pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::keymap::{Chord, Key, Mods};
+    const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    follow_transform_hold(app, ctx);
+    let here = app.properties_transform_rect.is_some_and(|(viewport, ..)| viewport == ctx.viewport_id());
+    // A capture takes the key from every widget, so none is made while one has the focus or a dialog or popup is open.
+    // It lasts until the window's next input and is made again in each pass of the hold.
+    if !app.properties_transform_holds_enter || !here || app.dialog_open() || ctx.any_popup_open() || ctx.memory(|m| m.focused()).is_some() {
+        return;
+    }
+    let owner = egui::Id::unique("photocraft-properties-transform-keys");
+    for chord in [Chord::new(Mods::CMD, Key::A), Chord::plain(Key::Tab)].into_iter().chain(DIGITS.map(Chord::plain)) {
+        craft::ui::runtime::keys::capture(ctx, owner, chord);
+    }
+    // A key of this pass (Escape cancelling the box, Shift+Tab hiding the panels) can end the hold after the captures
+    // above were made, and a capture reaches the window's next input hook. One more pass, which makes none, lets the
+    // next key reach the document instead of being withheld by that one. It is asked for only after a key press, so an
+    // idle hold repaints nothing. The runtime's own record of the pass's keys is read, not egui's input: the runtime
+    // takes a bare Escape and Tab out of egui's input and answers them itself.
+    if craft::ui::runtime::keys::keyed(ctx) {
+        ctx.request_repaint();
+    }
+}
+
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
 /// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
@@ -253,7 +281,7 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
 /// viewport can land in it, and a press of any other viewport ends the hold.
-pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Shift+Tab and Tab hide the panel without a change of the layout.
     let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
     if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
@@ -824,14 +852,27 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 }
 
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
-/// enabled (Convert to Paragraph Text only for point type, and vice versa).
+/// enabled (Convert to Paragraph Text only for point type, and vice versa). Remove Background is not
+/// offered here on a layer with Lock all of its own, though the task bar and the command still run it, as in
+/// the reference application; a lock on its pixels alone or on its group keeps it (#23448). A video layer, a pixel
+/// layer inside, has none, as there.
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    if layer.is_some_and(|l| l.video.is_some()) {
+        return Vec::new();
+    }
+    let locked = layer.is_some_and(|l| l.locks.all);
     quick_actions(content)
         .iter()
         .copied()
-        .filter(|(_, id)| !(live_shape && *id == "shape.roundCorners") && crate::menus::is_live(id) && crate::menus::is_enabled(app, id))
+        .filter(|(_, id)| {
+            !(live_shape && *id == "shape.roundCorners")
+                && !(locked && *id == "layer.removeBackground")
+                && crate::menus::is_live(id)
+                && crate::menus::is_enabled(app, id)
+        })
         .collect()
 }
 
@@ -897,6 +938,42 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// The panel's Remove Background goes away with the layer's own Lock all only (#23448): not with a lock on its
+    /// pixels, nor with Lock all on its group.
+    #[test]
+    fn remove_background_is_not_offered_under_the_layers_own_lock_all() {
+        let (s, layers) = kinds();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let pixel = layers.iter().find(|(k, _)| *k == "pixel").unwrap().1;
+        let offered = |app: &PhotocraftApp| visible_quick_actions(app, &layer_of(app, pixel).content).iter().any(|(_, id)| *id == "layer.removeBackground");
+        app.run("layer.select", json!({"layer": pixel})).unwrap();
+        for (locks, expected) in [(json!({"pixels": true}), true), (json!({"all": true}), false), (json!({"all": false, "pixels": false}), true)] {
+            app.run("layer.setProps", json!({"layer": pixel, "locks": locks})).unwrap();
+            assert_eq!(offered(&app), expected, "{locks}");
+        }
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap().0;
+        assert_ne!(group, pixel);
+        app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+        app.run("layer.select", json!({"layer": pixel})).unwrap();
+        assert!(offered(&app), "Lock all on the group");
+    }
+
+    /// A video layer has no Quick Actions, unlocked or in a locked group (#23448).
+    #[test]
+    fn a_video_layer_has_no_quick_actions() {
+        let mut app = PhotocraftApp::new(kinds().0, crate::Services::default());
+        let video = app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let shown = |app: &PhotocraftApp| visible_quick_actions(app, &layer_of(app, video).content);
+        assert!(shown(&app).is_empty(), "{:?}", shown(&app));
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap().0;
+        assert_ne!(group, video);
+        app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+        app.run("layer.select", json!({"layer": video})).unwrap();
+        assert!(shown(&app).is_empty(), "in a locked group: {:?}", shown(&app));
     }
 
     /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live

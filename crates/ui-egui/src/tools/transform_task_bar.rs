@@ -131,7 +131,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             }
         }
         Some(Action::Cancel) => crate::transform_tool::cancel(app),
-        Some(Action::Done) => crate::transform_tool::commit(app),
+        Some(Action::Done) => crate::transform_tool::apply_box(app),
         None => {}
     }
     if open_box(app, hidden).is_some_and(|t| t.id == session) {

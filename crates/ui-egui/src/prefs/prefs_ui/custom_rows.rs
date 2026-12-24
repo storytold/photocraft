@@ -12,6 +12,7 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
@@ -31,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
+    choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -41,10 +43,13 @@ pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 
+/// File Handling › Recent File List Contains, the length of File › Open Recent.
+pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
 pub(super) const HISTORY_STATES: &str = "performance.historyStates";
 pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
+const CACHE_TILE_SIZE: &str = "performance.cacheTileSize";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -152,9 +157,15 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
-                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
-                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
-                }
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    // A browser tab closes without the exit hook that runs the reset.
+                    if !cfg!(target_arch = "wasm32") && Button::new(tl!("Reset Preferences On Quit")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_preferences_on_quit_id(), true));
+                    }
+                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
@@ -174,6 +185,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
             NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // Always shown, on every platform (#25897).
+            HAPTIC_REQUIREMENTS => {
+                help(ui, tl!("A haptics-supporting device, Windows 11 build 28000 or later, and the Windows setting for Haptic Signals must all be present."))
+            }
             // The System alerts row has no control, but the ticket asks for the info glyph beside its
             // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
             // so it never becomes a tab stop.
@@ -201,10 +216,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 });
             }
             RECENT_FONTS => recent_fonts_row(ui, draft),
+            RECENT_FILE_COUNT => recent_file_count_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
+            super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
@@ -259,6 +276,34 @@ fn type_engine_note(ui: &mut egui::Ui) {
             "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
         ))
         .show(ui);
+    });
+}
+
+/// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
+/// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
+/// focus, so a change is announced; a preset that is already set says nothing.
+fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let presets = [
+        (tl!("Web / UI Design"), 2_u32, "132K", tl!("Sets few cache levels and small tiles, for small images with many layers.")),
+        (tl!("Default / Photos"), 4, "1028K", tl!("Sets the cache levels and tile size of a new install, for images of ordinary size.")),
+        (tl!("Huge Pixel Dimensions"), 6, "1028K", tl!("Sets many cache levels and large tiles, for very large images.")),
+    ];
+    Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
+    Row::new().show(ui, |ui, _| {
+        for (label, levels, tile, tip) in presets {
+            let new_levels = draft.get::<u32>(CACHE_LEVELS) != Some(levels);
+            let new_tile = draft.get::<String>(CACHE_TILE_SIZE).as_deref() != Some(tile);
+            if Button::new(label).tooltip(tip).show(ui).clicked() && (new_levels || new_tile) {
+                draft.set(CACHE_LEVELS, &levels);
+                draft.set(CACHE_TILE_SIZE, &tile);
+                let note = match (new_levels, new_tile) {
+                    (true, false) => tl!("Cache Levels changed."),
+                    (false, _) => tl!("Cache Tile Size changed."),
+                    (true, true) => tl!("Cache Levels and Cache Tile Size changed."),
+                };
+                craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+            }
+        }
     });
 }
 
@@ -325,6 +370,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
+    egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
@@ -616,6 +665,47 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if shown.out_of_range.is_some() {
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
+}
+
+/// File Handling › Recent File List Contains (#25911): typing takes digits and a minus only. A number past the saved
+/// range keeps the closest end and leaves [`whole_range_alert`]'s message; an emptied field, or a minus alone, gets its
+/// previous value back and leaves the alert that says so.
+fn recent_file_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FILE_COUNT) else { return };
+    let stored: u32 = draft.get(RECENT_FILE_COUNT).unwrap_or_else(|| prefs::FileHandling::default().recent_file_count);
+    // Enter over text that is no number stays the field's, so the window waits under the alert below; over a number it
+    // commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::unique("photocraft.prefs.recent_file_count_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    // The value is a plain number, not an optional one: empty text is no value, so the field refuses it.
+    let label = Word::keyed("setting.fileHandling.recentFileCount", "Recent File List Contains");
+    let mut field = NumberField::named(label, Bind::given(f64::from(stored)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(true)
+        .numeric_only(true)
+        .refuse_typed_decimal(true)
+        .invalid_entries();
+    if holds_text {
+        field = field.submits();
+    }
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    if let Some(next) = shown.edit.events.landed() {
+        let next = next.round().clamp(lo, hi) as u32;
+        if next != stored {
+            draft.set(RECENT_FILE_COUNT, &next);
+        }
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    } else if shown.invalid_entry.is_some() {
+        let env = Env::of(ui);
+        let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+        let message = env.words::<TextWords>().invalid_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
         let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
     }
@@ -1823,6 +1913,10 @@ mod raw_resolution_alert_tests;
 #[cfg(test)]
 #[path = "recent_fonts_range_tests.rs"]
 mod recent_fonts_range_tests;
+
+#[cfg(test)]
+#[path = "recent_count_entry_tests.rs"]
+mod recent_count_entry_tests;
 
 #[cfg(test)]
 #[path = "type_page_labels_tests.rs"]
