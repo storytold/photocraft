@@ -246,6 +246,28 @@ fn is_canvas_key(event: &egui::Event) -> bool {
     matches!(event, egui::Event::Key { key: ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Escape, .. })
 }
 
+/// Keyboard input that must not overtake a held key: another key (F2 opens a name field, which would then take a held
+/// Escape as its cancel), typed text and clipboard keys.
+fn is_key_input(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))
+}
+
+/// Splits events into those held back and those that go on. The arrows and Escape are held; so is all keyboard input
+/// after the first of them (or all of it with `queued`, when keys are already held), so the held keys and the keys
+/// after them keep their order.
+fn split_held(events: Vec<egui::Event>, mut queued: bool) -> (Vec<egui::Event>, Vec<egui::Event>) {
+    let (mut held, mut rest) = (Vec::new(), Vec::new());
+    for event in events {
+        queued |= is_canvas_key(&event);
+        if queued && is_key_input(&event) {
+            held.push(event);
+        } else {
+            rest.push(event);
+        }
+    }
+    (held, rest)
+}
+
 /// Escape on rows a click focused goes to the canvas (#28386): the rows give up the key focus, where the list would
 /// clear its selection. In Quick Mask they keep it, as that case was not measured.
 fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
@@ -266,7 +288,8 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 /// canvas, and a nudge would move the layer outside the box. Arrows after a press on the panel in the same batch wait,
 /// in order, until the panel has taken the press: it may select another row, whose layers they then move. While the
 /// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
-/// Escape waits with them.
+/// Escape waits with them, and so does every key after a held one, so a later key (F2 opens a name field) cannot
+/// overtake the Escape and meet it as a cancel.
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     // Rows reached with Tab keep their keys, also from a field of the panel that a click focused. Ctrl+Tab (Next
     // Document) and F6 (Window > Color) are no focus moves here.
@@ -286,8 +309,8 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             (held.frames, held.settled) = (0, false);
             raw.events.splice(0..0, events);
         } else {
-            // Later arrows queue behind the held ones.
-            let (arrows, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut raw.events).into_iter().partition(is_canvas_key);
+            // Later keys queue behind the held ones, in order.
+            let (arrows, rest) = split_held(std::mem::take(&mut raw.events), true);
             raw.events = rest;
             held.events.extend(arrows);
             ctx.request_repaint();
@@ -296,7 +319,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     }
     let holds = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, pos, .. } if routed || held.panel.is_some_and(|r| r.contains(*pos)));
     if let Some(press) = raw.events.iter().position(holds) {
-        let (arrows, rest): (Vec<_>, Vec<_>) = raw.events.split_off(press + 1).into_iter().partition(is_canvas_key);
+        let (arrows, rest) = split_held(raw.events.split_off(press + 1), false);
         raw.events.extend(rest);
         if !arrows.is_empty() {
             held.events = arrows;

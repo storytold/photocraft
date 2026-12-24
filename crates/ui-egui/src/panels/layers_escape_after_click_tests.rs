@@ -158,6 +158,29 @@ fn escape_in_the_same_batch_as_the_row_click_keeps_the_row_it_selects() {
     escapes_keep(&mut h, &["A"], "one batch");
 }
 
+/// A key after a held Escape (F2 opens a name field, which would take the Escape as its cancel) waits behind it, in
+/// order; a key before the first held one and other events go on.
+#[test]
+fn a_key_after_a_held_escape_does_not_overtake_it() {
+    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let at = Pos2::new(5.0, 5.0);
+    let events = vec![
+        key(Key::F2, true),
+        key(Key::Escape, true),
+        key(Key::Escape, false),
+        Event::PointerMoved(at),
+        key(Key::F2, true),
+        Event::Text("x".into()),
+        key(Key::F2, false),
+    ];
+    let (held, rest) = super::split_held(events.clone(), false);
+    let expected_held = vec![events[1].clone(), events[2].clone(), events[4].clone(), events[5].clone(), events[6].clone()];
+    assert_eq!(held, expected_held, "the Escape and the keys after it, in order");
+    assert_eq!(rest, vec![events[0].clone(), events[3].clone()], "the key before it and the pointer go on");
+    let (held, rest) = super::split_held(vec![Event::PointerMoved(at), key(Key::F2, true)], true);
+    assert_eq!((held.len(), rest.len()), (1, 1), "behind held keys every key waits");
+}
+
 #[test]
 fn a_click_below_the_rows_still_deselects_all_layers() {
     let mut h = window();
