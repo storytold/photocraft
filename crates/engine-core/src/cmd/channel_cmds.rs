@@ -154,6 +154,9 @@ mod mode_change_view_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
 
+#[cfg(test)]
+mod duplicate_names_tests;
+
 use calc::{apply_image, calculations};
 pub(crate) use limit::{admit_command, admit_mode, admit_profile_mode, ink_count};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
