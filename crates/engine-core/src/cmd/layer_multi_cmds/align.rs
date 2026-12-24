@@ -229,7 +229,8 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let v = kind == "vertically";
                 let lo = |r: &Rect| if v { r.y0 } else { r.x0 } as i64;
                 let hi = |r: &Rect| if v { r.y1 } else { r.x1 } as i64;
-                items.sort_by_key(|(_, r)| (lo(r) + hi(r), lo(r)));
+                // Keep bottom-to-top stack order when leading edges coincide.
+                items.sort_by_key(|(_, r)| lo(r));
                 let span = hi(&items[n - 1].1) - lo(&items[0].1);
                 let total: i64 = items.iter().map(|(_, r)| hi(r) - lo(r)).sum();
                 let gap = (span - total) as f64 / (n - 1) as f64;
@@ -268,6 +269,10 @@ mod align_group_own_child_tests;
 #[cfg(test)]
 #[path = "align_history_names_tests.rs"]
 mod align_history_names_tests;
+
+#[cfg(test)]
+#[path = "distribute_spacing_order_tests.rs"]
+mod distribute_spacing_order_tests;
 
 #[cfg(test)]
 #[path = "align_group_locked_child_tests.rs"]
