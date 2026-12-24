@@ -488,6 +488,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
+    crate::filters_ext::displace_map_refusal(&fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and

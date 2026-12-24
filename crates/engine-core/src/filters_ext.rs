@@ -573,12 +573,7 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     }
     let layer = p.get("mapLayer").and_then(Value::as_u64);
     let img = if let Some(path) = map_path(p) {
-        let img = map_from_path(path, layer)?;
-        // Only here: a smart filter already in a document still renders its file (`resolve_map_path`).
-        if img.as_ref().is_some_and(|(_, eight_bit)| !eight_bit) {
-            return Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")));
-        }
-        img
+        map_from_path(path, layer)?
     } else if let Some(d) = map_document(p) {
         let docs = s.documents();
         let found = match d {
@@ -593,6 +588,18 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     let (img, levels) = img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?;
     (*map, *map_8bit) = (Some(Arc::new(img)), levels);
     Ok(())
+}
+
+/// Why running Displace with the map [`resolve`] read must stop before it edits anything: a map file
+/// has to be 8 bits per channel (#29512). Only a new run asks this: an open document as the map, and
+/// a smart filter already in a document (its edit and its re-render), take any depth.
+pub(crate) fn displace_map_refusal(fp: &FilterParams, p: &Value) -> Result<()> {
+    match (fp, map_path(p)) {
+        (FilterParams::Displace { map: Some(_), map_8bit: false, .. }, Some(path)) => {
+            Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Displace's params as a request for its map: a map named in them (`mapPath` or `mapDocument`)

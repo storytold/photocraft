@@ -59,6 +59,11 @@ fn displace_refuses_a_map_file_that_is_not_8_bit() {
         s.execute("filter.distort.displace", json!({"horizontal": 10, "vertical": 10, "mapPath": eight})).unwrap();
         s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"mapPath": deep[0]}})).unwrap();
         assert_ne!(pixels(&s), unfiltered, "a smart filter's 16-bit map on a {image_depth}-bit image");
+
+        // So does an edit that names an open document beside the file, as the dialog sends it when a
+        // document is picked for a filter that already has a map file.
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"horizontal": 5, "mapPath": deep[0], "mapDocument": 0}})).unwrap();
+        assert_ne!(pixels(&s), unfiltered, "a 16-bit map file beside a document on a {image_depth}-bit image");
     }
     std::fs::remove_dir_all(&dir).ok();
 }
