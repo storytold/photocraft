@@ -673,7 +673,8 @@ pub(crate) fn panel_row_key(row: &PanelRow) -> Option<String> {
 /// The Layers flyout keeps every row as it is.
 pub(crate) fn customized_rows(app: &PhotocraftApp, panel: &str) -> Vec<PanelRow> {
     let Some(entry) = registry::entry(panel) else { return Vec::new() };
-    let rows = (entry.rows)(app);
+    // Keyboard Shortcuts and Menus list `entry.rows`, whose labels don't follow the targeted channel.
+    let rows = if panel == "channels" { super::channels_panel::shown_panel_rows(app) } else { (entry.rows)(app) };
     if panel == MENUS_IGNORED_BY {
         return rows;
     }
