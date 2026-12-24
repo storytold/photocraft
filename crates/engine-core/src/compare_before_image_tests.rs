@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Color, Document, Layer, PixelFormat, Size};
+use photocraft_doc::{Color, Document, Fill, FillCache, Layer, LayerContent, PixelFormat, Size};
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -240,6 +241,7 @@ fn the_commands_describe_and_open_before() {
     let copy = s.active().unwrap();
     assert_ne!(copy.doc.id, source);
     assert_eq!(bounds(&copy.doc, RED), Rect::new(25, 10, 45, 30));
+    assert!(copy.is_dirty(), "never saved");
     // The copy is a document of its own: its before starts as it was made.
     assert_eq!(aligned(&s, "the copy"), Rect::new(25, 10, 45, 30));
     assert!(crate::session().execute("document.before", json!({})).is_err(), "no document");
@@ -288,4 +290,157 @@ fn before_takes_the_size_of_a_bitmap_conversion() {
     let was = before(&s);
     assert_eq!((was.size, was.resolution_dpi), (s.active().unwrap().doc.size, dpi * 2.0));
     assert_eq!(bounds(&was, RED), Rect::new(20, 30, 60, 70));
+}
+
+/// A canvas change that moves no pixel copies none, so a large solid Background stays one shared tile.
+#[test]
+fn a_change_without_moved_pixels_keeps_the_tiles_shared() {
+    for p in [json!({"resolution": 300}), json!({"resolution": 300, "resample": "none"})] {
+        let mut s = crate::session();
+        s.add_document(Document::with_background("wide", Size::new(1200, 1200), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+        run(&mut s, "image.imageSize", p);
+        let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
+        assert_eq!(was.resolution_dpi, 300.0);
+        let now: std::collections::HashMap<_, _> = now.layers[0].surface().unwrap().tiles().collect();
+        assert!(was.layers[0].surface().unwrap().tiles().any(|(c, t)| Arc::ptr_eq(t, now[c])));
+    }
+}
+
+/// A turned crop turns only the frame's pixels, and so does "before": the whole canvas would be past the pixel limit.
+#[test]
+fn a_small_turned_crop_of_a_huge_canvas_has_a_before() {
+    let mut s = crate::session();
+    let mut doc = Document::with_background("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers[0].surface_mut().unwrap().fill_rect(SQUARE, &RED);
+    s.add_document(doc, None);
+    run(&mut s, "image.crop", json!({"x": 0, "y": 0, "width": 60, "height": 50, "angle": 12}));
+    aligned(&s, "turned crop");
+}
+
+/// A fill layer has no edge of its own; in "before" it ends where the opened canvas did.
+#[test]
+fn a_fill_layer_leaves_the_added_area_transparent() {
+    let mut doc = picture();
+    doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE))));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    let was = before(&s);
+    assert_eq!((alpha(&was, 90, 10), alpha(&was, 79, 59)), (0.0, 1.0));
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    let was = before(&s);
+    assert_eq!((alpha(&was, 10, 90), alpha(&was, 10, 10)), (0.0, 1.0));
+}
+
+/// A file's own pixels of a fill layer stay in "before" while the canvas does not grow, as in the current image.
+#[test]
+fn a_smaller_canvas_keeps_the_stored_pixels_of_a_fill() {
+    let mut doc = picture();
+    let fill = Fill::Solid(Color::WHITE);
+    let mut layer = Layer::new("Fill", LayerContent::Fill(fill.clone()));
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(doc.bounds(), &GREEN);
+    layer.fill_cache = Some(FillCache { fill, surface });
+    doc.layers.push(layer);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 60, "height": 50, "anchor": "topLeft"}));
+    for doc in [&*before(&s), &*s.active().unwrap().doc] {
+        assert_eq!(bounds(doc, GREEN), doc.bounds());
+    }
+}
+
+/// The before image last made can be made again, so it takes no undo state out of a full history.
+#[test]
+fn making_before_costs_no_undo_state() {
+    let mut s = painted();
+    run(&mut s, "image.imageRotation.90cw", json!({}));
+    paint(&mut s);
+    let st = s.active_mut().unwrap();
+    let full = st.memory_bytes();
+    st.history.max_bytes = full;
+    assert_eq!(st.trim_history(), 0, "the states fit");
+    st.before_image().unwrap();
+    assert!(st.memory_bytes() > full, "before has pixels of its own");
+    assert_eq!(st.trim_history(), 0);
+}
+
+/// Reading "before" is no edit: a moved selection stays afloat in the document it belongs to.
+#[test]
+fn reading_before_leaves_a_floating_selection_afloat() {
+    let mut s = painted();
+    run(&mut s, "select.rect", json!({"x": 10, "y": 15, "width": 20, "height": 20}));
+    run(&mut s, "select.float", json!({"dx": 15, "dy": 0}));
+    let (index, steps) = (s.active_index(), s.active().unwrap().history.past_len());
+    run(&mut s, "document.before", json!({"x": 12, "y": 17}));
+    run(&mut s, "document.openBefore", json!({}));
+    let st = &s.documents()[index.unwrap()];
+    assert!(st.floating.is_some());
+    assert_eq!(st.history.past_len(), steps);
+}
+
+/// Purge Undo reports only what it gave back: the opened document's pixels stay for "before".
+#[test]
+fn purge_undo_does_not_count_the_pixels_before_keeps() {
+    let mut s = painted();
+    run(&mut s, "history.deleteSnapshot", json!({"snapshot": 0}));
+    assert_eq!(run(&mut s, "edit.purge.undo", json!({}))["bytes"], 0);
+    assert_eq!(aligned(&s, "purged"), SQUARE);
+}
+
+/// The Crop tool fits a canvas-sized artboard to its frame, so its white must not come back with a larger canvas.
+#[test]
+fn a_crop_cuts_the_canvas_artboard_of_before() {
+    let mut s = crate::session();
+    s.add_document(Document::new("board", Size::new(80, 60), ColorMode::Rgb, SampleType::U8), None);
+    run(&mut s, "layer.new.artboard", json!({"rect": [0, 0, 80, 60]}));
+    let doc = (*s.active().unwrap().doc).clone();
+    s.add_document(doc, None);
+    run(&mut s, "image.crop", json!({"x": 0, "y": 0, "width": 40, "height": 40}));
+    run(&mut s, "image.canvasSize", json!({"width": 80, "height": 60, "anchor": "topLeft"}));
+    let now = s.active().unwrap().doc.clone();
+    for doc in [&*before(&s), &*now] {
+        assert_eq!((alpha(doc, 20, 20), alpha(doc, 60, 20)), (1.0, 0.0));
+    }
+}
+
+/// The file a smart object links to can change after the document was opened; "before" shows it as it was.
+#[test]
+fn a_changed_linked_file_leaves_before_as_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.png").to_string_lossy().into_owned();
+    let write = |colour: Color| {
+        let doc = Document::with_background("linked", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, colour);
+        std::fs::write(&path, photocraft_io::export(&doc, "png", &Default::default()).unwrap().bytes).unwrap();
+    };
+    write(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    let mut s = crate::session();
+    s.add_document(Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8), None);
+    run(&mut s, "file.placeLinked", json!({"path": path}));
+    let doc = (*s.active().unwrap().doc).clone();
+    s.add_document(doc, None);
+    write(Color::rgba(0.0, 1.0, 0.0, 1.0));
+    run(&mut s, "image.imageSize", json!({"width": 160, "height": 120}));
+    assert_eq!(bounds(&s.active().unwrap().doc, GREEN), Rect::new(0, 0, 160, 120), "the document reads the file again");
+    assert_eq!(bounds(&before(&s), RED), Rect::new(0, 0, 160, 120));
+}
+
+/// A late font redraws the opened document's own type layers, not those it only shares an id with.
+#[test]
+fn a_late_font_redraws_before_only_where_it_was_picked() {
+    let mut s = crate::session();
+    s.add_document(Document::new("page", Size::new(200, 100), ColorMode::Rgb, SampleType::U8), None);
+    let id = photocraft_doc::LayerId(run(&mut s, "type.create", json!({"text": "Hello", "size": 24}))["layer"].as_u64().unwrap());
+    let mut doc = (*s.active().unwrap().doc).clone();
+    let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { panic!("no type layer") };
+    t.cache = None;
+    s.add_document(doc, None);
+    run(&mut s, "layer.new.layer", json!({}));
+    run(&mut s, "history.deleteSnapshot", json!({"snapshot": 0}));
+    let doc = s.active().unwrap().doc.id;
+    let drawn = |s: &Session| matches!(&before(s).layer(id).unwrap().content, LayerContent::Text(t) if t.cache.is_some());
+    s.refresh_type_layers(&[crate::TypeLayerRef { doc, layer: id, first_snapshot: false }]);
+    assert!(!drawn(&s));
+    s.refresh_type_layers(&[crate::TypeLayerRef { doc, layer: id, first_snapshot: true }]);
+    assert!(drawn(&s));
 }
