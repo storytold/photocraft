@@ -1391,6 +1391,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 mode: d.doc.mode,
                 patterns,
             };
+            // Only the session clipboard changes. Share the document across this history step
+            // so undo leaves the copied style available and preserves a clean file.
+            crate::actions_cmds::before_action_edit(s);
+            let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+            let from = st.history.row_id(st.history.past_len());
+            st.history.set_current_layers(st.layer_target());
+            st.history.record("Copy Style", st.doc.clone(), st.layer_target());
+            st.trim_history();
+            st.coalesce = None;
+            crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+            st.bump_view_revision(!st.is_dirty());
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
         }),
@@ -1432,7 +1443,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let mut fx = style.effects;
-                s.edit("Paste Layer Style", |doc, _| {
+                s.edit("Paste Style", |doc, _| {
                     // A style copied from a document in another mode takes this one's colours.
                     let mode = doc.mode;
                     fx.items = std::mem::take(&mut fx.items).into_iter().map(|e| e.in_mode(mode)).collect();
@@ -1603,3 +1614,7 @@ mod layer_from_background_dialog_tests;
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "copy_paste_style_history_tests.rs"]
+mod copy_paste_style_history_tests;
