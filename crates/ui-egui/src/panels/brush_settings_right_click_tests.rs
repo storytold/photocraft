@@ -1,0 +1,105 @@
+//! #27464: in Brush Settings a right-click acts as a left click on a section's label and on a tip of the Brush Tip
+//! Shape grid, and opens no menu.
+
+use egui::accesskit::{Role, Toggled};
+use egui::vec2;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+
+use crate::PhotocraftApp;
+use crate::theme::AppTheme;
+
+type Panel = Harness<'static, Box<PhotocraftApp>>;
+
+const TIP_SHAPE: usize = 0;
+const TEXTURE: usize = 3;
+const DUAL_BRUSH: usize = 4;
+
+/// The panel `id` as the dock draws it, with the Brush Settings page `section` open.
+fn panel(id: &'static str, section: usize) -> Panel {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.brush_section = section;
+    let mut ready = false;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 820.0)).build_ui_state(
+        move |ui, app| {
+            if !ready {
+                PhotocraftApp::setup_context(ui.ctx(), AppTheme::pro_medium());
+                ready = true;
+                return;
+            }
+            (crate::panels::registry::entry(id).expect("the panel").body)(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+fn menu_open(h: &Panel) -> bool {
+    h.query_all_by_role(Role::MenuItem).next().is_some()
+}
+
+/// A built-in preset whose name no other preset has and whose tip differs from the working brush, with its tip's size,
+/// hardness and spacing.
+fn other_preset(h: &Panel) -> (String, [f32; 3]) {
+    let tools = &h.state().session.tools;
+    let shown = |name: &str| h.query_all_by_label(name).count() == 1;
+    let preset = tools.presets.iter().find(|p| p.brush.size != tools.brush.size && shown(&p.name)).expect("another preset in view");
+    (preset.name.clone(), [preset.brush.size, preset.brush.hardness, preset.brush.spacing])
+}
+
+fn tip(h: &Panel) -> [f32; 3] {
+    let brush = &h.state().session.tools.brush;
+    [brush.size, brush.hardness, brush.spacing]
+}
+
+fn ticked(h: &Panel, section: &str) -> bool {
+    let label = format!("Enable {section}");
+    let node = h.query_all_by_role(Role::CheckBox).find(|node| node.accesskit_node().label().as_deref() == Some(label.as_str()));
+    node.expect("the section's box").accesskit_node().toggled() == Some(Toggled::True)
+}
+
+#[test]
+fn a_right_click_on_a_section_opens_its_page_and_turns_it_on() {
+    let mut h = panel("brushSettings", TIP_SHAPE);
+    assert!(!ticked(&h, "Texture"), "Texture starts off");
+    // The second click finds the section on, and leaves it on.
+    for _ in 0..2 {
+        h.get_by_label("Texture").click_secondary();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.brush_section, TEXTURE, "the page opens");
+        assert!(h.state().session.tools.brush.texture.enabled && ticked(&h, "Texture"), "the section is on");
+        assert!(!menu_open(&h), "no menu");
+    }
+}
+
+#[test]
+fn a_right_click_on_a_tip_loads_it_as_a_left_click_does() {
+    let mut left = panel("brushSettings", TIP_SHAPE);
+    let (name, expected) = other_preset(&left);
+    left.get_by_label(&name).click();
+    left.run_steps(3);
+    let mut right = panel("brushSettings", TIP_SHAPE);
+    right.get_by_label(&name).click_secondary();
+    right.run_steps(3);
+
+    assert_eq!(tip(&right), expected, "{name}: the tip's size, hardness and spacing");
+    assert!(!menu_open(&right), "no menu");
+    assert_eq!(right.state().session.tools.brush, left.state().session.tools.brush);
+    assert_eq!(right.state().session.tools.current_preset, left.state().session.tools.current_preset);
+}
+
+#[test]
+fn the_dual_brush_grid_and_the_brushes_panel_keep_their_right_click_menu() {
+    for (id, section) in [("brushSettings", DUAL_BRUSH), ("brushes", TIP_SHAPE)] {
+        let mut h = panel(id, section);
+        let (name, _) = other_preset(&h);
+        let before = h.state().session.tools.brush.clone();
+        h.get_by_label(&name).click_secondary();
+        h.run_steps(3);
+        assert!(menu_open(&h), "{id}: the menu opens");
+        assert_eq!(h.state().session.tools.brush, before, "{id}: the brush stays");
+    }
+}
