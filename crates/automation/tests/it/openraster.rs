@@ -136,9 +136,16 @@ fn a_save_without_the_location_leaves_the_document_its_own_file() {
     h.save_in_place(None, Some(std::path::Path::new(&own)), None, &without_location).unwrap();
     assert_ne!(std::fs::read(&own).unwrap(), before);
 
-    // Still its own file after another document was saved over it.
+    // Still its own file after another document was saved over it and closed.
     h.handle("doc.new", json!({"width": 4, "height": 4})).unwrap();
     h.handle("doc.save", json!({"path": own})).unwrap();
+    h.handle("doc.close", json!({})).unwrap();
     h.save(Some(0), Some(respelt.as_path()), None, &without_location).unwrap_err();
+
+    // The file of another open document would get its location back with that document's next save.
+    let other = dir.join("other.psd");
+    h.handle("doc.new", json!({"width": 4, "height": 4})).unwrap();
+    h.handle("doc.save", json!({"path": other})).unwrap();
+    h.save(Some(0), Some(other.as_path()), None, &without_location).unwrap_err();
     std::fs::remove_dir_all(dir).unwrap();
 }

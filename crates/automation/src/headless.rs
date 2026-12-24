@@ -305,6 +305,11 @@ impl Headless {
         own == Some(requested) || sources.iter().flatten().any(|source| self.replaces_source(requested, source))
     }
 
+    /// Whether a save to `requested` would replace the file of any open document.
+    fn is_an_open_file(&self, requested: &str) -> bool {
+        (0..self.session.documents().len()).any(|index| self.is_own_file(index, requested))
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -455,11 +460,11 @@ impl Headless {
     }
 
     /// Save (`.pcraft` or any export format by extension). With no path, saves to the document's own
-    /// path. A save without the location is a copy, so it needs another path.
+    /// path. A save without the location is a copy, so it needs a path that no open document saves to.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
-        if opts.remove_location && path.is_none_or(|p| self.is_own_file(i, &p.to_string_lossy())) {
-            return Err(AutomationError::BadRequest("a save without the location is a copy: pass another `path` than the document's own file".into()));
+        if opts.remove_location && path.is_none_or(|p| self.is_an_open_file(&p.to_string_lossy())) {
+            return Err(AutomationError::BadRequest("a save without the location is a copy: pass another `path` than the file of an open document".into()));
         }
         self.save_in_place(Some(i), path, format, opts)
     }
