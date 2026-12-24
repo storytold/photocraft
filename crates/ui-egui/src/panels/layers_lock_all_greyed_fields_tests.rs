@@ -49,12 +49,18 @@ fn lock_all_greys_the_fields_and_they_refuse_input() {
     assert_disabled(&h, true, "with Lock All on");
 
     let before = layer_and_history(&h);
-    // The percentages first: digits without a focused field are the Move tool's opacity keys, so only a click here.
     for name in ["Opacity", "Fill"] {
         let at = h.get_by_role_and_label(Role::SpinButton, name).rect().center();
         click(&mut h, at, Modifiers::NONE);
         click(&mut h, at, Modifiers::NONE);
-        assert!(!h.get_by_role_and_label(Role::SpinButton, name).is_focused(), "the greyed {name} takes no focus, so no typing");
+        assert!(!h.get_by_role_and_label(Role::SpinButton, name).is_focused(), "the greyed {name} takes no focus");
+        // Without a focused field the digits are the Move tool's opacity keys, which leave the locked layer alone too.
+        for (key, digit) in [(Key::Num4, "4"), (Key::Num0, "0")] {
+            h.key_press(key);
+            h.event(egui::Event::Text(digit.into()));
+            h.run_steps(2);
+        }
+        assert_eq!(layer_and_history(&h), before, "typing at the greyed {name} changes nothing");
     }
     let at = h.get_by_role_and_label(Role::ComboBox, "Blend Mode").rect().center();
     click(&mut h, at, Modifiers::NONE);

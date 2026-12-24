@@ -147,6 +147,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
             let params = match st.selected_layers() {
                 [] => return,
                 [id] if st.doc.is_background(*id) => return,
+                // Nor does a Lock All layer take one: its greyed Layers panel fields leave the digits to these keys (#31168).
+                [id] if st.doc.layer(*id).is_some_and(|l| l.locks.all) => return,
                 [id] => json!({ "layer": id.0, key: v }),
                 // Actions must resolve the selection on the document where the step plays.
                 _ => json!({ "layers": "selectedNonBackground", key: v }),
