@@ -1,6 +1,7 @@
 //! #27067: a layer that blends with what is under it keeps its place over a layer being transformed.
 //! Each case compares what the open box shows with the document after the commit.
 
+use craft::ui::canvas::PixelRect;
 use photocraft_color::BlendMode;
 use photocraft_doc::{Adjustment, BlendRange, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
@@ -10,6 +11,7 @@ use serde_json::json;
 use super::in_place_preview_tests::{add, compare, document, edit, pixels};
 use super::several_preview_stack_order_tests::{document_at, move_box, open_box, over, premultiplied, preview_points, rendered, straight};
 use crate::PhotocraftApp;
+use crate::tools::transform_tool::preview::StackSource;
 use crate::tools::transform_tool::warp::set_warp;
 use crate::tools::transform_tool::{follow_edits, navigator_shapes, styled_composite};
 
@@ -136,7 +138,7 @@ fn selected_pixels_move_under_a_blended_layer() {
 /// A box over several layers, whole or by their selected pixels, under the band.
 #[test]
 fn several_layers_move_under_a_blended_layer() {
-    for selection in [false, true] {
+    for (selection, zoom) in [(false, 1.0), (true, 1.0), (false, 0.5), (true, 0.5), (false, 0.25), (true, 0.25)] {
         let mut app = document();
         let a = add(&mut app, moving());
         let b = add(&mut app, pixels("second", Rect::new(60, 60, 100, 110), [0.9, 0.3, 0.3, 1.0]));
@@ -149,9 +151,36 @@ fn several_layers_move_under_a_blended_layer() {
         open_box(&mut app);
         assert_eq!(app.ui.transform.as_ref().unwrap().layers.len(), 2);
         move_box(&mut app, 40.0, 24.0);
-        assert!(styled_composite(&app, 1.0).is_some(), "selection: {selection}");
-        compare(&mut app, 1.0);
+        assert!(styled_composite(&app, zoom).is_some(), "selection: {selection} at {zoom}");
+        compare(&mut app, zoom);
     }
+}
+
+/// Each moving layer of a box over several is resampled at the size the composite is made at, not the document's:
+/// a drag within its time budget lowers that. An edit made while the box is open shows in the reduced copy.
+#[test]
+fn several_layers_are_resampled_at_the_scale_of_the_composite() {
+    let mut app = document();
+    let a = add(&mut app, moving());
+    let b = add(&mut app, pixels("second", Rect::new(60, 60, 100, 110), [0.9, 0.3, 0.3, 1.0]));
+    let above = add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    open_box(&mut app);
+    // The width of each moving layer's pixels in the composite of the whole document at `scale`.
+    let sampled = |app: &PhotocraftApp, scale: f64| {
+        let source = StackSource::new(app).expect("composited as a stack");
+        let side = |v: f64| (v * scale).ceil() as i32;
+        let (_, doc, _, _) = source.placed(scale, PixelRect::new(0, 0, side(200.0), side(160.0))).unwrap();
+        [a, b].map(|id| doc.layer(id).and_then(Layer::surface).unwrap().content_bounds().width())
+    };
+    let (full, quarter) = (sampled(&app, 1.0), sampled(&app, 0.25));
+    assert!(full.iter().zip(quarter).all(|(full, quarter)| quarter > 0 && quarter * 3 < *full), "full {full:?}, quarter {quarter:?}");
+    edit(&mut app, above, |l| l.visible = false);
+    follow_edits(&mut app);
+    let source = StackSource::new(&app).expect("composited as a stack");
+    let (_, doc, _, _) = source.placed(0.25, PixelRect::new(0, 0, 50, 40)).unwrap();
+    assert!(!doc.layer(above).unwrap().visible, "the copy follows the edit");
 }
 
 /// Warp mode shows the band over the warped layer too.

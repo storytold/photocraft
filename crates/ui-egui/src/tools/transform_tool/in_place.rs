@@ -323,7 +323,7 @@ impl<'a> InPlaceSource<'a> {
 
     /// The documents to composite at `scale` work pixels per document pixel.
     fn stack(&self, scale: f64) -> Arc<Stack> {
-        let k = if scale.is_finite() && scale > 0.0 { (1.0 / scale + 1e-6).floor().clamp(1.0, 4096.0) as u32 } else { 1 };
+        let k = reduction(scale);
         let mut stacks = self.kept.stacks.lock().unwrap_or_else(PoisonError::into_inner);
         stacks.retain(|s| s.revision == self.doc_revision);
         let kind = self.stack_kind();
@@ -350,7 +350,7 @@ impl<'a> InPlaceSource<'a> {
             }
         };
         // Reduced, shapes are drawn from their pixels: the path would draw them at full size.
-        let reducible = crate::canvas::channel_view::proxy_matches(&doc) && !has_path_drawn_shape(&doc.layers);
+        let reducible = reducible(&doc);
         let reduced = reducible && k > 1;
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
             super::preview::show_unfiltered(group, self.unfiltered);
@@ -429,19 +429,34 @@ impl StyledSource for InPlaceSource<'_> {
         let shown = plan.shown;
         let size = [u32::try_from(shown.width()).ok()?, u32::try_from(shown.height()).ok()?];
         let stack = self.stack(plan.scale);
-        // Work pixels per pixel of the reduced document.
-        let scale = plan.scale * f64::from(stack.k);
-        // A zoom of 1/3 is a rounding error off a whole step (it gives 1.00000003): full size.
-        let scale = if (scale - 1.0).abs() < 1e-6 { 1.0 } else { scale };
-        let edge = |v: i32, up: bool| {
-            let v = f64::from(v) / scale;
-            (if up { (v - 1e-6).ceil() } else { (v + 1e-6).floor() }) as i32
-        };
-        let r = Rect::new(edge(shown.x0, false), edge(shown.y0, false), edge(shown.x1, true), edge(shown.y1, true));
+        let (scale, r) = reduced_area(shown, plan.scale, stack.k);
         let full = composite_at(&self.changed(&stack, r), r, size, scale)?;
         let out = if full.px.iter().all(|p| p[3] >= 1.0) { full } else { over_under(full, &composite_at(&stack.under, r, size, scale)?) };
         Some(crate::transform_fx::image(&out))
     }
+}
+
+/// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.
+pub(super) fn reduction(scale: f64) -> u32 {
+    if scale.is_finite() && scale > 0.0 { (1.0 / scale + 1e-6).floor().clamp(1.0, 4096.0) as u32 } else { 1 }
+}
+
+/// For a composite of `scale` work pixels per document pixel made from a document reduced `k` times: the work
+/// pixels per pixel of that document, and its pixels that `shown` (work pixels) covers.
+pub(super) fn reduced_area(shown: PixelRect, scale: f64, k: u32) -> (f64, Rect) {
+    let scale = scale * f64::from(k);
+    // A zoom of 1/3 is a rounding error off a whole step (it gives 1.00000003): full size.
+    let scale = if (scale - 1.0).abs() < 1e-6 { 1.0 } else { scale };
+    let edge = |v: i32, up: bool| {
+        let v = f64::from(v) / scale;
+        (if up { (v - 1e-6).ceil() } else { (v + 1e-6).floor() }) as i32
+    };
+    (scale, Rect::new(edge(shown.x0, false), edge(shown.y0, false), edge(shown.x1, true), edge(shown.y1, true)))
+}
+
+/// Whether a reduced copy of `doc` composites as `doc` does.
+pub(super) fn reducible(doc: &Document) -> bool {
+    crate::canvas::channel_view::proxy_matches(doc) && !has_path_drawn_shape(&doc.layers)
 }
 
 /// Whether `layer` is a Pass Through group whose content composites differently over the layers

@@ -300,7 +300,9 @@ struct Several {
     /// stays lies between two of them in the stack (#17842) or blends over them (#27067): the
     /// preview then composites the stack with them where the box puts them
     /// ([`preview::StackSource`]), so that layer keeps its place. `None` otherwise: one texture moves over the layers it covers.
-    stack: Option<Vec<(LayerId, egui::ColorImage)>>,
+    stack: Option<Vec<(LayerId, PreviewTextures)>>,
+    /// The documents the stack is composited from, at the scales it was last asked for ([`preview::StackSource`]).
+    reduced: std::sync::Mutex<Vec<Arc<preview::Reduced>>>,
 }
 
 /// Preview preparation can outlive the automation request that opened the box. Respect the
@@ -377,7 +379,10 @@ impl Several {
                 .iter()
                 .map(|id| {
                     let lifted = self.lifted.iter().any(|(l, _)| l == id);
-                    (*id, composite_image(&preview::alone(&self.moving, *id, lifted), self.rect, self.max_side).0)
+                    let (image, uv) = composite_image(&preview::alone(&self.moving, *id, lifted), self.rect, self.max_side);
+                    // Never painted, only resampled from: its name and serial key no texture.
+                    let name = format!("{}-stack-{}", self.name, id.0);
+                    (*id, PreviewTextures::new(&mut Default::default(), name, PreviewPixels::new(image, uv)))
                 })
                 .collect();
             self.stack = Some(alone);
