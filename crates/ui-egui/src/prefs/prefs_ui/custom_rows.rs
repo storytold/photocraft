@@ -1527,7 +1527,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 let Some((i, disk)) = place.entry.and_then(|i| Some((i, disks.get(i)?))) else { continue };
                 let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
                 if place.drive.is_none() {
-                    scratch_folder_row(ui, draft, &places.entries(&disks), (i, disk), at, picked, &mut clicked);
+                    scratch_folder_row(ui, draft, (i, disk), at, picked, &mut clicked, &mut ticked);
                 }
                 // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
                 // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
@@ -1572,9 +1572,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
     set_scratch_disk_selection(ui, picked);
     if Button::new(tl!("Add disk")).show(ui).clicked() {
-        let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-        disks.push(json!({"enabled": true, "path": ""}));
-        draft.set(SCRATCH_DISKS, &disks);
+        places.write(ui, draft, |disks| disks.push(json!({"enabled": true, "path": ""})));
     }
     let scratch = photocraft_raster::spill::stats();
     if scratch.free_space_unmeasured {
@@ -1589,16 +1587,16 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-/// A scratch folder that is no drive: the stored entry `disk`, `at` in the order the disks are used in. `shown` are the
-/// stored disks on the page, of which one stays enabled.
+/// A scratch folder that is no drive: the stored entry `disk`, `at` in the order the disks are used in. A click on its
+/// Enabled box goes to `ticked`, as one in the table does.
 fn scratch_folder_row(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
-    shown: &[Value],
     (i, disk): (usize, &Value),
     at: usize,
     picked: Option<usize>,
     clicked: &mut Option<usize>,
+    ticked: &mut Option<(usize, bool)>,
 ) {
     let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
     let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1616,8 +1614,8 @@ fn scratch_folder_row(
         }
         let mut next = on;
         Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-        if next != on && (next || scratch_disk_may_untick(shown)) {
-            draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
+        if next != on {
+            *ticked = Some((at, next));
         }
         // The system's temporary folder is named, not browsed for.
         if path.trim() == SYSTEM_TEMP {

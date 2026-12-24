@@ -83,6 +83,8 @@ pub(super) struct Places {
     pub(super) shown: Vec<Place>,
     drives: Arc<[Drive]>,
     startup_active: bool,
+    /// Stored entries that name a drive another entry already stands for.
+    doubles: Vec<usize>,
     /// Stored entries on missing drives.
     missing: Vec<usize>,
 }
@@ -91,9 +93,11 @@ impl Places {
     /// The places of the stored `disks`, after reading the drives when the page is shown for the first time.
     pub(super) fn of(ui: &egui::Ui, disks: &[Value]) -> Self {
         let opened = ui.data(|data| data.get_temp::<Opened>(opened_id())).unwrap_or_else(|| {
-            let drives: Arc<[Drive]> = drives().into();
+            let stored: Vec<&str> = disks.iter().map(path_of).collect();
+            let (drives, missing) = survey(&stored);
+            let drives: Arc<[Drive]> = drives.into();
             let startup_active = drives.iter().any(|drive| drive.startup && disks.iter().any(|disk| is_on(disk) && drive.is_named(path_of(disk))));
-            let missing = if drives.is_empty() { Vec::new() } else { disks.iter().map(path_of).filter(|path| is_missing(path)).map(str::to_owned).collect() };
+            let missing = if drives.is_empty() { Vec::new() } else { missing };
             let opened = Opened { drives, startup_active, missing: missing.into(), park_inactive: true };
             ui.data_mut(|data| data.insert_temp(opened_id(), opened.clone()));
             opened
@@ -111,7 +115,7 @@ impl Places {
                 named().find(|(_, disk)| is_on(disk)).or_else(|| named().next()).map(|(i, _)| i)
             })
             .collect();
-        let (mut shown, mut missing) = (Vec::new(), Vec::new());
+        let (mut shown, mut doubles, mut missing) = (Vec::new(), Vec::new(), Vec::new());
         for (i, disk) in disks.iter().enumerate() {
             let drive = entries.iter().position(|entry| *entry == Some(i));
             if drive.is_some() {
@@ -120,7 +124,9 @@ impl Places {
                 }
             } else if opened.missing.iter().any(|path| path == path_of(disk)) {
                 missing.push(i);
-            } else if !opened.drives.iter().any(|drive| drive.is_named(path_of(disk))) {
+            } else if opened.drives.iter().any(|drive| drive.is_named(path_of(disk))) {
+                doubles.push(i);
+            } else {
                 shown.push(Place { entry: Some(i), drive: None });
             }
         }
@@ -129,7 +135,7 @@ impl Places {
                 shown.push(Place { entry: *entry, drive: Some(drive) });
             }
         }
-        Places { shown, drives: opened.drives.clone(), startup_active: opened.startup_active, missing }
+        Places { shown, drives: opened.drives.clone(), startup_active: opened.startup_active, doubles, missing }
     }
 
     pub(super) fn has_drives(&self) -> bool {
@@ -147,7 +153,8 @@ impl Places {
     }
 
     /// Writes the order shown to `draft`, after `edit`: a drive that wasn't stored gets an entry that is off, and disks on
-    /// missing drives go last, so none of them is tried before a drive that is there.
+    /// missing drives go last, so none of them is tried before a drive that is there. Entries that name a shown drive once
+    /// more go between, off when the drive is off.
     pub(super) fn write(&self, ui: &egui::Ui, draft: &mut SettingsDraft, edit: impl FnOnce(&mut Vec<Value>)) {
         // The list as the draft holds it now: a path or a tick written earlier in this pass stays.
         let current: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -160,6 +167,14 @@ impl Places {
             })
             .collect();
         edit(&mut disks);
+        for mut double in self.doubles.iter().filter_map(|entry| current.get(*entry).cloned()) {
+            let drive = self.drives.iter().find(|drive| drive.is_named(path_of(&double)));
+            let on = drive.is_some_and(|drive| disks.iter().any(|disk| is_on(disk) && drive.is_named(path_of(disk))));
+            if !on && let Some(double) = double.as_object_mut() {
+                double.insert("enabled".into(), json!(false));
+            }
+            disks.push(double);
+        }
         disks.extend(self.missing.iter().filter_map(|entry| current.get(*entry).cloned()));
         draft.set(SCRATCH_DISKS, &disks);
         ui.data_mut(|data| {
@@ -251,41 +266,31 @@ fn free_space(bytes: u64, decimal: char) -> String {
     if decimal == '.' { text } else { text.replace('.', &decimal.to_string()) }
 }
 
-/// The drives of this computer. A browser has none.
+/// The drives of this computer, and which `stored` paths are on drives it doesn't have. A browser has none.
 #[cfg(not(any(test, target_arch = "wasm32")))]
-fn drives() -> Vec<Drive> {
+fn survey(stored: &[&str]) -> (Vec<Drive>, Vec<String>) {
     let decimal = crate::i18n::decimal_separator().unwrap_or('.');
-    let temp = photocraft_engine::system_temp_dir();
-    let drives = photocraft_raster::drives::list();
-    drives.into_iter().map(|drive| drive_row(&drive, &temp, decimal)).collect()
+    let paths: Vec<std::path::PathBuf> = stored.iter().map(|path| path.trim().into()).collect();
+    let found = photocraft_raster::drives::survey(&photocraft_engine::system_temp_dir(), &paths);
+    let missing = stored.iter().zip(&paths).filter(|(_, path)| found.missing.contains(path)).map(|(stored, _)| (*stored).to_owned()).collect();
+    (found.drives.iter().map(|drive| drive_row(drive, decimal)).collect(), missing)
 }
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
-fn drives() -> Vec<Drive> {
-    Vec::new()
+fn survey(_stored: &[&str]) -> (Vec<Drive>, Vec<String>) {
+    Default::default()
 }
 
-/// The startup drive stores the system's temporary folder, unless that was moved to another drive.
 #[cfg(not(target_arch = "wasm32"))]
-fn drive_row(drive: &photocraft_raster::drives::Drive, temp: &std::path::Path, decimal: char) -> Drive {
+fn drive_row(drive: &photocraft_raster::drives::Drive, decimal: char) -> Drive {
     let root = drive.root.display().to_string();
     let folder = drive.root.join(photocraft_raster::drives::SCRATCH_FOLDER).display().to_string();
-    let (stored, mut aliases) = if drive.startup && temp.starts_with(&drive.root) { (SYSTEM_TEMP.to_owned(), vec![folder]) } else { (folder, Vec::new()) };
+    let (stored, mut aliases) = if drive.uses_temp { (SYSTEM_TEMP.to_owned(), vec![folder]) } else { (folder, Vec::new()) };
     aliases.push(root.clone());
     if drive.startup {
         aliases.push(SYSTEM_TEMP.to_owned());
     }
     Drive { root, stored, aliases, free: free_space(drive.free, decimal), startup: drive.startup }
-}
-
-#[cfg(not(any(test, target_arch = "wasm32")))]
-fn is_missing(path: &str) -> bool {
-    photocraft_raster::drives::is_missing(std::path::Path::new(path.trim()))
-}
-
-#[cfg(all(target_arch = "wasm32", not(test)))]
-fn is_missing(_path: &str) -> bool {
-    false
 }
 
 // Tests name their own drives, so that no test depends on the disks of the computer it runs on. Without any the page
@@ -295,24 +300,15 @@ thread_local! {
     static TEST_DRIVES: std::cell::RefCell<(Vec<Drive>, Vec<String>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
-/// The computer has `drives` (their roots, free bytes and which is the startup one), and `missing` names stored paths
-/// whose drives are gone.
+/// The computer has `drives`, each with the name the table shows for it, and `missing` names stored paths whose drives
+/// are gone.
 #[cfg(test)]
-pub(super) fn set_test_drives(drives: &[(&str, u64, bool)], missing: &[&str]) {
-    let rows = drives.iter().map(|(root, free, startup)| {
-        let drive = photocraft_raster::drives::Drive { root: root.into(), free: *free, startup: *startup };
-        let temp = if *startup { std::path::Path::new(root).join("temp") } else { std::path::PathBuf::from("elsewhere") };
-        drive_row(&drive, &temp, ',')
-    });
+pub(super) fn set_test_drives(drives: &[(&str, photocraft_raster::drives::Drive)], missing: &[&str]) {
+    let rows = drives.iter().map(|(name, drive)| Drive { root: (*name).to_owned(), ..drive_row(drive, ',') });
     TEST_DRIVES.set((rows.collect(), missing.iter().map(|path| (*path).to_owned()).collect()));
 }
 
 #[cfg(test)]
-fn drives() -> Vec<Drive> {
-    TEST_DRIVES.with_borrow(|(drives, _)| drives.clone())
-}
-
-#[cfg(test)]
-fn is_missing(path: &str) -> bool {
-    TEST_DRIVES.with_borrow(|(_, missing)| missing.iter().any(|known| known == path))
+fn survey(_stored: &[&str]) -> (Vec<Drive>, Vec<String>) {
+    TEST_DRIVES.with_borrow(Clone::clone)
 }
