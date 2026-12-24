@@ -165,6 +165,37 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
     assert_eq!(second_calls.load(Ordering::SeqCst), 0);
 }
 
+/// Entries another process held at launch are looked for again, but not after Cancel, which skips
+/// the rest of the launch's recovery.
+#[test]
+fn cancelling_recovery_also_stops_waiting_for_entries_held_elsewhere() {
+    for cancel in [false, true] {
+        let (pending, started, release, finished) = gated(document("First"));
+        let mut batches = vec![vec![entry("freed", document("Freed"))], vec![pending]];
+        let (mut services, log) = services(Vec::new());
+        services.recover = Some(Box::new(move || batches.pop().unwrap_or_default()));
+        services.recovery_elsewhere = Some(Box::new(|| true));
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let ctx = app.ctx().clone();
+        frame(&mut app, &ctx);
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(app.prefs_rt.recovery_retry.is_some());
+        if cancel {
+            let job = app.session.jobs()[0].id;
+            crate::jobs_ui::cancel(&mut app, job);
+            frame(&mut app, &ctx);
+        }
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The next look comes due by the clock passed in, not by waiting.
+        super::startup::recovery(&mut app, Instant::now() + Duration::from_secs(5));
+        settle(&mut app, &ctx);
+        let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
+        assert_eq!(names, if cancel { vec![] } else { vec!["First", "Freed"] });
+        assert_eq!(log.lock().unwrap().len(), names.len());
+    }
+}
+
 #[test]
 fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
     let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("corrupt tile".into())) };

@@ -156,17 +156,33 @@ fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionErro
 
 /// Discover recovery entries after construction, then decode one at a time without blocking
 /// the window. Only the completed job's apply step touches the session.
-pub(super) fn recovery(app: &mut PhotocraftApp) {
-    if !app.prefs_rt.recovery_started {
-        app.prefs_rt.recovery_started = true;
+///
+/// Documents another running PhotoCraft has open are not recovered. A PhotoCraft that just crashed
+/// can still be ending when the next one starts, so those are looked for again for a while.
+pub(super) fn recovery(app: &mut PhotocraftApp, now: web_time::Instant) {
+    let until = match app.prefs_rt.recovery_retry {
+        Some((next, until)) if now >= next => Some(until),
+        None if !app.prefs_rt.recovery_started => Some(now + RECOVERY_RETRY_FOR),
+        _ => None,
+    };
+    app.prefs_rt.recovery_started = true;
+    if let Some(until) = until {
+        app.prefs_rt.recovery_retry = None;
         if app.session.prefs().file_handling.recover_on_launch
             && let Some(recover) = app.services.recover.as_mut()
         {
             app.prefs_rt.recovery_queue.extend(recover());
+            if now < until && app.services.recovery_elsewhere.as_mut().is_some_and(|elsewhere| elsewhere()) {
+                app.prefs_rt.recovery_retry = Some((now + RECOVERY_RETRY_EVERY, until));
+            }
         }
     }
     start_next_recovery(app);
 }
+
+/// How often, and for how long after launch, [`recovery`] looks again for entries another process held.
+const RECOVERY_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const RECOVERY_RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn start_next_recovery(app: &mut PhotocraftApp) {
     while app.prefs_rt.recovery_pending.is_none() {
@@ -241,8 +257,10 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
         JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the
-            // batch so another large decoder isn't started while this worker finishes.
+            // batch so another large decoder isn't started while this worker finishes. The batch
+            // includes entries still waiting for another process to let go of them.
             app.prefs_rt.recovery_queue.clear();
+            app.prefs_rt.recovery_retry = None;
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!(&e.label))]);
             app.ui.status_error = false;
         }
