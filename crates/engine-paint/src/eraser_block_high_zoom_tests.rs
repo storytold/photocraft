@@ -130,7 +130,11 @@ fn erase_to_history_restores_with_the_same_square() {
         let mut s = doc();
         s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         let before = states(&s).len();
-        s.execute("paint.historyBrush", json!({"eraseToHistory": true, "block": true, "zoom": zoom, "state": 1, "points": [[20.5, y], [36.5, y]]})).unwrap();
+        s.execute(
+            "paint.historyBrush",
+            json!({"eraseToHistory": true, "block": true, "zoom": zoom, "state": 1, "smoothing": false, "points": [[20.5, y], [36.5, y]]}),
+        )
+        .unwrap();
         let layer = crate::active_layer_of(&s).unwrap();
         let surface = layer.surface().unwrap();
         let blue = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))).filter(|&(x, y)| surface.rgba(x, y)[2] > 0.5).count();

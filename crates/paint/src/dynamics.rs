@@ -1705,6 +1705,9 @@ impl DabGenerator {
         // itself and ends on its last point (#17667).
         if brush.aliased && brush.square {
             walker = walker.end_step();
+            if brush.block_below_a_pixel() {
+                walker.min_distance_step = MIN_BLOCK_STEP;
+            }
         } else if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
