@@ -855,6 +855,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let title = bar_title.shown(&Env::of(ui).words::<ShellWords>());
         let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            app.framework.windows.note_document(ui);
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
