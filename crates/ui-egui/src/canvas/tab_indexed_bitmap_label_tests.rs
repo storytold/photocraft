@@ -42,8 +42,9 @@ fn a_bitmap_document_names_its_mode_without_a_bit_depth() {
 
 /// The measured label is the mode alone; a tab that also shows the active layer keeps it in front.
 /// New Layer is not available in Indexed Color (#17370), so the layer comes from the conversion: a
-/// transparent document converted with Transparency on keeps one non-Background layer ("Index"),
-/// renamed here so the layer name and the mode label can't be mistaken for each other.
+/// transparent document converted with Transparency on keeps one layer ("Index"), which has the
+/// Background traits (#29076); an opacity below 1 makes it ordinary, and it is renamed here so the
+/// layer name and the mode label can't be mistaken for each other.
 #[test]
 fn the_layer_name_stays_in_front_of_the_indexed_label() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

@@ -16,7 +16,8 @@ fn indexed(app: &mut PhotocraftApp) {
 
 /// An Indexed document whose one layer is not a Background, named `name`. New Layer is not
 /// available in Indexed Color (#17370): a transparent document converted with Transparency on
-/// keeps one non-Background layer, which is renamed.
+/// keeps one layer, the Index layer, which has the Background traits (#29076). An opacity below 1
+/// makes it an ordinary layer, and it is then renamed.
 fn indexed_with_layer(name: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30, "name": "oracle", "depth": 8, "background": "transparent"})).unwrap();
