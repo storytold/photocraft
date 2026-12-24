@@ -109,6 +109,17 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
+/// The enabled check of `file.placeEmbedded` and `file.placeLinked`: native filesystem and an
+/// open document that is not in Bitmap or Indexed Color mode (#30968).
+fn can_place(s: &Session) -> std::result::Result<(), String> {
+    native_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
@@ -384,7 +395,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["File"],
             None,
             r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
-            native_doc,
+            can_place,
             |s, p| place(s, p, false)
         ),
         spec!(
@@ -393,7 +404,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["File"],
             None,
             r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
-            native_doc,
+            can_place,
             |s, p| place(s, p, true)
         ),
         spec!(
