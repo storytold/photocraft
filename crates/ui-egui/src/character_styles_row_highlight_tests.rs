@@ -150,23 +150,18 @@ fn a_click_applies_to_a_type_layer_and_only_selects_on_another() {
 fn deleting_a_style_selects_none() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layers) = harness("characterStyle");
-    click_row(&mut h, "Quiet");
-    delete(&mut h);
-    assert_eq!(names(&h), ["Loud"], "the unused style");
-    select(&mut h, layers.loud);
-    // The row the panel moved to is the one Delete takes.
-    for unused in [true, false] {
-        if unused {
-            select(&mut h, layers.pixels);
-            run(&mut h, "type.characterStyle.new", json!({"name": "Spare", "fromSelection": false}));
-            click_row(&mut h, "Spare");
-        } else {
-            select(&mut h, layers.loud);
+    // An unused style first, then the one the active layer uses.
+    for (layer, row) in [(layers.pixels, Some("Quiet")), (layers.loud, None)] {
+        select(&mut h, layer);
+        if let Some(row) = row {
+            click_row(&mut h, row);
         }
+        let before = names(&h).len();
         delete(&mut h);
-        assert_eq!(picked(&h), ["None"], "unused {unused}");
+        assert_eq!(names(&h).len() + 1, before);
+        assert_eq!(picked(&h), ["None"], "clicked {row:?}");
         for button in [DELETE, OPTIONS, DUPLICATE] {
-            assert!(!enabled(&h, button), "{button}, unused {unused}");
+            assert!(!enabled(&h, button), "{button}, clicked {row:?}");
         }
     }
     assert!(names(&h).is_empty());
@@ -201,7 +196,7 @@ fn another_document_never_takes_over_the_row() {
     assert!(!enabled(&h, DELETE));
     click_row(&mut h, "Two");
     run(&mut h, "document.activate", json!({"document": 0}));
-    assert!(!picked(&h).contains(&"Quiet".to_owned()), "the second row again");
+    assert!(picked(&h).is_empty(), "{:?}", picked(&h));
     assert!(!enabled(&h, DELETE));
 }
 
@@ -210,9 +205,9 @@ fn several_type_layers_keep_the_row_clicked_last() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layers) = harness("characterStyle");
     click_row(&mut h, "Quiet");
-    let doc = &mut h.state_mut().session;
-    doc.execute("layer.select", json!({"layer": layers.bare})).unwrap();
-    doc.execute("layer.select", json!({"layer": layers.loud, "mode": "add"})).unwrap();
+    let session = &mut h.state_mut().session;
+    session.execute("layer.select", json!({"layer": layers.bare})).unwrap();
+    session.execute("layer.select", json!({"layer": layers.loud, "mode": "add"})).unwrap();
     h.run_steps(6);
     assert_eq!(picked(&h), ["Quiet"]);
 }
