@@ -272,6 +272,9 @@ mod proof_keys_in_dialog_tests;
 mod wia_no_device_tests;
 
 #[cfg(test)]
+mod workspace_alternate_shortcuts_tests;
+
+#[cfg(test)]
 mod open_recent_tests {
     use super::*;
     use serde_json::json;
