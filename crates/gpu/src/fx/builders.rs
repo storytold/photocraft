@@ -144,10 +144,10 @@ impl B {
         // bevel_maps: a height map, then highlight and shadow shading.
         let g = fx::bevel_geom(bv);
         let mut h = self.bevel_height(bv, &g);
-        if let Some(c) = &bv.contour {
+        if let Some(lut) = fx::bevel_contour_lut(bv) {
             // Contour element: the height through `bevel_contour_lut`.
             let mut st = stage(Kernel::MFinish, Some(h), None, [0.0, 0.0, 1.0, 0.0], 0);
-            st.lut = Some(Arc::new(fx::bevel_contour_lut(c)));
+            st.lut = Some(Arc::new(lut));
             h = self.push(st);
         }
         if let Some(t) = &bv.texture

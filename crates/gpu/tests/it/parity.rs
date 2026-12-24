@@ -2361,6 +2361,22 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
                 ..bevel(BevelStyle::Emboss, true, 9.0, 1.0)
             })],
         ),
+        (
+            // #25685: Range places the contour differently on an outer chisel and an inner smooth bevel.
+            "bevel contour range, outer chisel",
+            vec![Effect::BevelEmboss(Bevel {
+                technique: BevelTechnique::ChiselHard,
+                contour: Some(photocraft_doc::BevelContour { contour: contour(), range: 0.5, anti_alias: false }),
+                ..bevel(BevelStyle::OuterBevel, true, 8.0, 0.0)
+            })],
+        ),
+        (
+            "bevel contour range, inner smooth",
+            vec![Effect::BevelEmboss(Bevel {
+                contour: Some(photocraft_doc::BevelContour { contour: contour(), range: 0.5, anti_alias: false }),
+                ..bevel(BevelStyle::InnerBevel, true, 9.0, 0.0)
+            })],
+        ),
         ("bevel contour own light", vec![Effect::BevelEmboss(bevel_contour)]),
         ("bevel gloss starting high", vec![Effect::BevelEmboss(bevel_gloss_high)]),
         ("bevel gloss starting high, high light", vec![Effect::BevelEmboss(bevel_gloss_high_alt)]),

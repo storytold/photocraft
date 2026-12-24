@@ -86,9 +86,7 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
         h
     };
     // Contour element: the height profile through the contour.
-    if let Some(c) = &b.contour {
-        h = apply_lut(h, Some(bevel_contour_lut(c)));
-    }
+    h = apply_lut(h, bevel_contour_lut(b));
     // Texture element: the pattern's luminance as extra height, scaled so a full-contrast step
     // at 100 % depth slopes like the bevel at its depth.
     if let Some(t) = &b.texture

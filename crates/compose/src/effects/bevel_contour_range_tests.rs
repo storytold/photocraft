@@ -208,10 +208,57 @@ fn half_round_range_0_saturates_band_to_measured_wall() {
     assert_band(&buf, 218, &bot, 2, "Half Round 0% bottom");
 }
 
+/// The same document with other styles and techniques, highlight Screen 50 % white, measured on the
+/// reference application: x 200, y 65..80 (the layer's edge is at y 75). An Outer Bevel takes the
+/// contour from the lower half of the height profile, a chisel climbs only its own half (also at
+/// Range 100 %), and an Emboss draws the same at every Range.
+#[test]
+fn range_follows_the_style_and_technique() {
+    const G: [u8; 3] = [128; 3];
+    const O: [u8; 3] = [255, 128, 0];
+    const S: [u8; 3] = [127, 64, 0];
+    let grey = |v: u8| [v; 3];
+    let cone = || custom_contour("Cone", CONE);
+    let cases = [
+        (
+            "inner chisel, Cone 50 %",
+            (BevelStyle::InnerBevel, BevelTechnique::ChiselHard, cone(), 0.5, 2),
+            [G, G, G, G, G, G, G, G, G, G, [255, 177, 98], [255, 178, 101], [255, 178, 100], [254, 127, 0], S, S],
+        ),
+        (
+            "outer chisel, Cone 50 %",
+            (BevelStyle::OuterBevel, BevelTechnique::ChiselHard, cone(), 0.5, 5),
+            [G, grey(179), grey(177), grey(178), grey(178), grey(131), grey(64), grey(64), grey(64), grey(64), O, O, O, O, O, O],
+        ),
+        (
+            "outer chisel, Cone 100 %",
+            (BevelStyle::OuterBevel, BevelTechnique::ChiselHard, cone(), 1.0, 6),
+            [G, grey(170), grey(179), grey(178), grey(178), grey(177), grey(174), grey(167), grey(153), grey(129), O, O, O, O, O, O],
+        ),
+        (
+            "emboss, Linear 20 %",
+            (BevelStyle::Emboss, BevelTechnique::Smooth, Contour::Linear, 0.2, 2),
+            [G, G, G, G, G, G, grey(139), grey(157), grey(169), grey(175), [255, 175, 95], [255, 169, 82], [255, 157, 59], [255, 139, 23], O, O],
+        ),
+    ];
+    for (case, (style, technique, contour, range, tol), want) in cases {
+        let mut doc = measured_doc(contour, range);
+        let Effect::BevelEmboss(b) = &mut doc.layers[1].effects.items[0] else { panic!("no bevel") };
+        (b.style, b.technique) = (style, technique);
+        let buf = crate::render(&doc, doc.bounds());
+        for (y, want) in (65..).zip(want) {
+            let got = rgb_at(&buf, 200, y);
+            assert!((0..3).all(|k| got[k].abs_diff(want[k]) <= tol), "{case}, y {y}: {got:?}, measured {want:?}");
+        }
+    }
+}
+
 #[test]
 fn bevel_contour_lut_handles_extreme_and_non_finite_ranges() {
     for range in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, 0.5, 1.0, 2.0] {
-        let lut = bevel_contour_lut(&BevelContour { contour: custom_contour("Half Round", HALF_ROUND), range, anti_alias: false });
+        let doc = measured_doc(custom_contour("Half Round", HALF_ROUND), range);
+        let Effect::BevelEmboss(b) = &doc.layers[1].effects.items[0] else { panic!("no bevel") };
+        let lut = bevel_contour_lut(b).unwrap();
         assert_eq!(lut.len(), 4096);
         assert!(lut.iter().all(|v| v.is_finite()), "non-finite LUT value at range {range}");
     }
