@@ -264,7 +264,11 @@ pub fn commit(app: &mut PhotocraftApp) {
         app.session.committing_warp_box = false;
         warped
     } else {
-        let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
+        let mut p = json!({"rect": rect, "quad": quad});
+        // A lone smart object's bar has no Interpolation menu: the preference decides, not the last pick (#28338).
+        if !super::options_bar::transforms_smart_object(app, &t) {
+            p["interpolation"] = json!(interpolation);
+        }
         if t.layers.is_empty() {
             p["layer"] = json!(t.layer);
         } else {

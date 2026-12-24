@@ -963,9 +963,9 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
-        // the imported cache when we can resample the source. Missing links still need that cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
+        // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
+        // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {
             None

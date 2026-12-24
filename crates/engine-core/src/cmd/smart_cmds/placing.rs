@@ -1,4 +1,4 @@
-use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
+use super::rendering::{preview_frame_box, refresh_layer, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
@@ -109,6 +109,32 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
     match sm.perspective {
         None => sm.transform = snap_affine(a.mul(&sm.transform)),
         Some(_) => set_placement(sm, affine_homography(a).mul(&placement(sm))),
+    }
+}
+
+/// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
+/// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
+/// the pixels. So do an object with a method of its own, and one that can't be re-rendered.
+pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) {
+    let mut stale = Vec::new();
+    let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
+    while let Some(l) = pending.pop() {
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && sm.sampling() != preference) {
+            stale.push(l.id);
+        }
+        pending.extend(l.children().into_iter().flatten());
+    }
+    for id in stale {
+        let Some(mut l) = doc.layer(id).cloned() else { continue };
+        if let LayerContent::Smart(sm) = &mut l.content {
+            sm.drawn_interpolation = Some(preference);
+        }
+        // An unreadable source or a filter that can't be applied: the moved pixels stay, as after a transform.
+        if matches!(refresh_layer(doc, &mut l), Ok(true))
+            && let Some(dst) = doc.layer_mut(id)
+        {
+            *dst = l;
+        }
     }
 }
 

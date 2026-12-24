@@ -284,6 +284,10 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
         ("linked", "file.placeLinked", true, "nearest"),
     ] {
         let mut s = crate::session();
+        // The preference is what a smart object is drawn with; the raster control follows the named method.
+        s.edit_prefs(|p| {
+            p.general.image_interpolation = if interpolation == "nearest" { crate::prefs::Interpolation::Nearest } else { crate::prefs::Interpolation::Bicubic }
+        });
         s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
         let mut place = json!({"path": path, "scale": 100, "center": [32, 24]});
         if command == "file.placeEmbedded" {
@@ -294,7 +298,7 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
         s.execute("edit.transform", json!({"scaleX": 400, "scaleY": 400, "interpolation": interpolation})).unwrap();
         let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
         if interpolation == "bicubic" {
-            assert_eq!(active_smart(&s).interpolation, Some(photocraft_geom::Interpolation::Bicubic));
+            assert_eq!(active_smart(&s).interpolation, None, "a transform sets no method of the object's own");
             assert!(result[3] > 0. && result[3] < result[4] && result[4] < 1., "{label}: {result:?}");
             continue;
         }
@@ -310,8 +314,7 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
         }
         if command == "file.placeLinked" {
             std::fs::remove_file(&path).unwrap();
-            // No new interpolation is requested. The missing link forces a warp of the saved
-            // appearance, which must retain the placement's Nearest sampler.
+            // The missing link forces a warp of the saved appearance, which must use the placement's Nearest sampler.
             s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
             let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
             assert_eq!(result, hard, "missing linked source keeps the edge sharp");

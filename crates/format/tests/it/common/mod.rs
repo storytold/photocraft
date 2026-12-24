@@ -208,6 +208,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             warp: Some(photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 48.0, 24.0], 2, 1), [0.0, 0.0, 48.0, 24.0])),
             stack_mode: Some(photocraft_doc::StackMode::Median),
             interpolation: Some(photocraft_geom::Interpolation::Nearest),
+            drawn_interpolation: Some(photocraft_geom::Interpolation::Bilinear),
             // Distort / Perspective placement, so the round trip covers it.
             perspective: Some([1.0, 0.1, 2.0, 0.05, 1.0, 3.0, 0.001, 0.0005, 1.0]),
         }),
@@ -229,6 +230,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             warp: None,
             stack_mode: None,
             interpolation: Default::default(),
+            drawn_interpolation: None,
             perspective: None,
         }),
     );

@@ -225,6 +225,9 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let carry = flag("selection")?;
     let nest = flag("nest")?;
+    // The Move tool's drags and arrow keys name `nest`, on or off. They keep a smart object's pixels after a change of the
+    // Image Interpolation preference; a move by command draws it anew, as in the reference application (#28338).
+    let redraw = p.get("nest").is_none_or(Value::is_null);
     let wrap = flag("wrap")?;
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
@@ -260,6 +263,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
+    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
     let nested = s.edit("Move", |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
@@ -267,6 +271,9 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let moves: Vec<_> = ids.iter().map(|&id| (id, dx, dy)).collect();
         move_layers_wrapped(doc, &before, &moves, tile)?;
+        if redraw {
+            crate::smart_cmds::redraw_moved(doc, &ids, preference);
+        }
         // In the same step, so Undo takes the move and the change of board back together.
         let nested = if nest { auto_nest(doc, &ids) } else { Vec::new() };
         // The layers whose pixels moved: a mask moved alone leaves its layer's pixels where they are.
