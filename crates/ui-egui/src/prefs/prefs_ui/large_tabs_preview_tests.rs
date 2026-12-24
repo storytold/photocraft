@@ -1,6 +1,7 @@
 //! #26017: toggling Preferences › Workspace › Large Tabs resizes document tabs on the next frame
 //! (tab bar, arranged panes and floating document windows); Cancel / Escape / Close restores them
 //! without saving; Apply commits and saves; other Workspace options still wait for Apply.
+//! Large Tabs is on by default (#26016), so the tests that tick it start from a saved off.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +40,7 @@ fn harness_with_docs(files: &Arc<MemoryFiles>, names: &[&str]) -> Harness<'stati
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&files));
         app.background_jobs = false;
+        app.run("prefs.set", json!({"path": "workspace.largeTabs", "value": false})).unwrap();
         for name in &names {
             app.run("file.new", json!({"width": 320, "height": 240, "name": name})).unwrap();
         }
@@ -167,6 +169,7 @@ fn large_tabs_previews_live_on_arranged_panes_and_floating_document_windows() {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store_f));
         app.background_jobs = false;
+        app.run("prefs.set", json!({"path": "workspace.largeTabs", "value": false})).unwrap();
         app.run("file.new", json!({"width": 500, "height": 300, "name": "FloatA"})).unwrap();
         app.sync_views();
         let ctx = app.ctx().clone();
@@ -196,12 +199,15 @@ fn large_tabs_previews_live_on_arranged_panes_and_floating_document_windows() {
 fn unticking_saved_large_tabs_shrinks_immediately_and_cancel_restores_large() {
     let store = Arc::new(MemoryFiles::new());
     let mut h = harness_with_docs(&store, &["DocSaved"]);
-    let small_h = doc_tab_rect(&h, "DocSaved").height();
+    let small = doc_tab_rect(&h, "DocSaved");
+    let small_h = small.height();
 
     h.state_mut().run("prefs.set", json!({"path": "workspace.largeTabs", "value": true})).unwrap();
     h.run_steps(3);
-    let large_h = doc_tab_rect(&h, "DocSaved").height();
+    let large = doc_tab_rect(&h, "DocSaved");
+    let large_h = large.height();
     assert!(large_h > small_h + 2.0, "saved large_tabs starts tall");
+    assert!((large.width() - small.width()).abs() <= 0.5, "Large Tabs changes only the height: {small:?} -> {large:?}");
 
     super::open_preferences(h.state_mut(), "workspace");
     h.run_steps(3);
