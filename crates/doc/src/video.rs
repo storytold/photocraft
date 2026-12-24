@@ -137,9 +137,11 @@ pub fn layer_tracks(doc: &Document) -> Vec<VideoTrack> {
                 rec(children, duration, background, out);
             } else if Some(l.id) != background {
                 // A clip starts past the end once the timeline was made shorter than its start.
-                let clip_start = l.video.as_ref().map_or(0, |v| v.start);
-                let room = duration.saturating_sub(clip_start).max(1);
+                let start = l.video.as_ref().map_or(0, |v| v.start);
+                let room = duration.saturating_sub(start).max(1);
                 let clip_len = l.video.as_ref().map_or(duration, |v| v.len().clamp(1, room));
+                // A damaged file can store any start: the clip's end stays a frame number.
+                let clip_start = start.min(usize::MAX - clip_len);
                 out.push(VideoTrack { layer: l.id, name: l.name.clone(), clip_start, clip_len });
             }
         }
@@ -158,6 +160,8 @@ fn valid_fps(fps: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use photocraft_color::PixelFormat;
+
     use super::*;
 
     #[test]
@@ -200,5 +204,21 @@ mod tests {
         let t = Timeline::new(48, 25.0);
         let j = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Timeline>(&j).unwrap(), t);
+    }
+
+    /// Whatever start a file stores, the end of the clip can be counted.
+    #[test]
+    fn the_end_of_a_clip_with_any_stored_start_is_a_frame_number() {
+        for (stored, duration, listed) in [(3, 10, 3), (25, 10, 25), (usize::MAX - 1, 10, usize::MAX - 1), (usize::MAX, 10, usize::MAX - 1), (4, usize::MAX, 4)]
+        {
+            let mut doc = Document::new("video", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+            doc.timeline = Some(Timeline::new(duration, 24.0));
+            let mut layer = Layer::raster("clip", PixelFormat::RGBA8);
+            layer.video = Some(VideoData { start: stored, ..VideoData::new(vec![Surface::new(PixelFormat::RGBA8)], 24.0) });
+            doc.layers.push(layer);
+            let track = layer_tracks(&doc).pop().unwrap();
+            assert_eq!(track.clip_start, listed);
+            assert!(track.clip_start.checked_add(track.clip_len).is_some(), "stored start {stored}");
+        }
     }
 }
