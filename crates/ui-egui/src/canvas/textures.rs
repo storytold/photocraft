@@ -404,7 +404,11 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     // Sizing them counts every tile History holds, so frames the GPU draws skip it while
     // none of this document's are held.
     let prefix = gpu.cpu_prefix();
-    let prefix_budget = || crate::background_redraw::prefix_budget(app, id);
+    let sized = std::cell::Cell::new(false);
+    let prefix_budget = || {
+        sized.set(true);
+        crate::background_redraw::prefix_budget(app, id)
+    };
     let held = prefix.owner() == Some(id);
     if held {
         prefix.set_budget(id, prefix_budget());
@@ -431,7 +435,12 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         let region = if partial { damage.unwrap_or(doc.bounds()) } else { doc.bounds() };
         crate::background_redraw::start(app, ctx, &gpu, doc.clone(), display.clone(), visible, scale, region, r.fallback.clone(), r.gpu_attempt_ms);
     } else if partial {
-        // The edit drew its damage; blocks of a running redraw still to come follow the edit.
+        // The edit drew its damage; blocks of a running redraw still to come follow the edit. The GPU
+        // drawing the damage skips sizing the cache, and Memory Usage or History may have moved
+        // since the redraw started: the restarted worker stores composites only under the current cap.
+        if !sized.get() && r.kind != "gpu-full" && app.redraws.contains_key(&id) {
+            prefix.set_budget(id, crate::background_redraw::prefix_budget(app, id));
+        }
         crate::background_redraw::restart(app, ctx, &gpu, doc.clone(), display.clone(), visible);
     } else {
         crate::background_redraw::cancel(app, id);
