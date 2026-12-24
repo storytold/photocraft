@@ -65,18 +65,23 @@ fn the_median_keeps_a_whole_halo_at_the_limit_of_the_coordinates() {
     use crate::artistic_fx::run;
     use crate::{Ctx, Image};
 
-    let area = Rect::new(0, i32::MAX - 16, 16, i32::MAX);
-    let mut src = Image::new(area, 4);
-    for (i, p) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let v = if (4..12).contains(&(i % 16)) && (4..12).contains(&(i / 16)) { 0.25 } else { 0.0 };
-        p.copy_from_slice(&[v, v, v, 1.0]);
-    }
-    let mut e = GalleryEffect::new(GalleryFilter::GlowingEdges);
-    e.set("smoothness", 5.0);
-    let ctx = Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
-    let out = run(&[e], &src, area, &ctx);
-    assert_eq!(out.len(), 16 * 16 * 4);
-    assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
+    // The same 16 x 16 picture, once at the origin and once at the limit of the coordinates.
+    let glow_at = |area: Rect| {
+        let mut src = Image::new(area, 4);
+        for (i, p) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = if (4..12).contains(&(i % 16)) && (4..12).contains(&(i / 16)) { 0.25 } else { 0.0 };
+            p.copy_from_slice(&[v, v, v, 1.0]);
+        }
+        let mut e = GalleryEffect::new(GalleryFilter::GlowingEdges);
+        e.set("smoothness", 5.0);
+        let ctx = Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
+        run(&[e], &src, area, &ctx)
+    };
+    let want = glow_at(Rect::new(0, 0, 16, 16));
+    let got = glow_at(Rect::new(0, i32::MAX - 16, 16, i32::MAX));
+    assert_eq!(got.len(), 16 * 16 * 4);
+    assert!(got.as_chunks::<4>().0.iter().any(|p| p[0] > 0.1), "the shape makes no edge");
+    assert_eq!(got, want);
 }
 
 #[test]
