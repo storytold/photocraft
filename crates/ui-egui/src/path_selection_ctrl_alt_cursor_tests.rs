@@ -2,12 +2,14 @@
 //! input on the real canvas; the assertions read the cursor the tool asked the tool host for.
 
 use craft::behavior::{Cursor, CursorBadge, PaintedCursor};
+use craft::keymap::Mods;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::cursor_policy::path_selection_cursor;
 use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
@@ -36,6 +38,10 @@ fn ctrl_alt_adds_the_plus_and_the_other_keys_do_not() {
     assert_eq!(pointer(&mut h, Modifiers::COMMAND), LIGHT, "Ctrl alone");
     assert_eq!(pointer(&mut h, Modifiers::ALT), LIGHT, "Alt alone");
     assert_eq!(pointer(&mut h, ctrl_alt() | Modifiers::SHIFT), LIGHT, "with Shift too it was not measured");
+    // Only the Mac has a Control key beside ⌘, so ask the policy itself.
+    let mac_control = Mods { cmd: true, ctrl: true, alt: true, shift: false };
+    let cursor = path_selection_cursor(h.state(), mac_control, None, false);
+    assert_eq!(Some(cursor), LIGHT, "with the Mac's Control too it was not measured");
     assert_eq!(pointer(&mut h, Modifiers::NONE), LIGHT, "the keys let go");
     // The Path Selection a shape tool lends keeps its own solid arrow.
     h.state_mut().ui.tool = Tool::Rectangle;
