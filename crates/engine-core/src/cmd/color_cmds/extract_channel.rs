@@ -93,8 +93,9 @@ fn take_plane(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, 
 /// tile.
 fn background_surface(doc: &Document, plane: &Surface, ink: bool) -> Result<Surface> {
     let bounds = doc.bounds();
-    crate::allocation::check_layer(bounds, 2 * doc.depth.bytes() as u64, "extracting a channel")?;
-    let mut out = Surface::new(PixelFormat::new(ColorMode::Grayscale, doc.depth, true));
+    let format = PixelFormat::new(ColorMode::Grayscale, doc.depth, true);
+    crate::allocation::check_layer_tiles(bounds, &format, "extracting a channel")?;
+    let mut out = Surface::new(format);
     let step = plane.channels().max(1);
     for coord in bounds.tiles() {
         let area = coord.rect().intersect(&bounds);
