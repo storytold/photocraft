@@ -155,8 +155,9 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// box open; a group and several layers are #28346. An artboard does count: its start box is the board's rectangle, and
 /// the start boxes of its layers are no targets (#28348). With View › Snap off (`snap_on` false) the marks are those
 /// measured for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background. A
-/// board's are measured under the same conditions only, with Snap on as well.
-pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
+/// board's are measured under the same conditions only, with Snap on as well. `zoom` is the zoom of the canvas the drag
+/// runs on, in the unit of [`PhotocraftApp::current_zoom`] (1 is 100 %): a second window of the document has its own.
+pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool, zoom: f32) -> Option<SnapTargets> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
     }
@@ -173,7 +174,7 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
         && layer.effects.items.is_empty()
         && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
         && !st.doc.is_background(*only);
-    if (board || !snap_on) && !(plain && app.current_zoom() == 1.0) {
+    if (board || !snap_on) && !(plain && zoom == 1.0) {
         return None;
     }
     let [x0, y0, x1, y1] = rect;
