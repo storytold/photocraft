@@ -344,7 +344,11 @@ pub(crate) fn changes_only_the_view(app: &PhotocraftApp, id: &str) -> bool {
 /// set it without a command), the tool and the preferences (Preferences' Apply and OK and other writers change them
 /// through the engine or `prefs.edit`, not as a counted command: units, the language, toolbar slots).
 fn version(app: &PhotocraftApp, extra: impl Hash) -> u64 {
-    let edits = shown_edits(app);
+    version_at(app, shown_edits(app), extra)
+}
+
+/// [`version`] with the document at `edits`.
+fn version_at(app: &PhotocraftApp, edits: Edits, extra: impl Hash) -> u64 {
     chrome(app, (edits.commands, edits.revision, extra))
 }
 
@@ -390,6 +394,13 @@ fn shown_edits(app: &PhotocraftApp) -> Edits {
     let until = if time < wait.rested { wait.rested.min(wait.end) } else { wait.end };
     app.ctx().request_repaint_after(std::time::Duration::from_secs_f64(until - time));
     wait.shown
+}
+
+/// A stroke begins. Once the brush rested the panels show the last strokes and the wait is over: kept, it would bring
+/// their older picture back for this stroke and run them in its first frame.
+pub(crate) fn stroke_begins(app: &mut PhotocraftApp) {
+    let time = app.ctx().input(|i| i.time);
+    app.waiting_edit = app.waiting_edit.filter(|w| time < w.rested);
 }
 
 /// Ends `stroke` as [`strokes::finish`](crate::canvas::strokes::finish) does. The panels show a live-drawn stroke only
@@ -659,8 +670,10 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
     // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
     let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
-    version(
+    // The canvas shows a stroke at once, so its version never waits with the panels' (`finish_stroke`).
+    version_at(
         app,
+        edits(app),
         (
             documents,
             views,

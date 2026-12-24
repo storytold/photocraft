@@ -572,11 +572,15 @@ fn the_panels_wait_until_the_brush_rests() {
     let mut h = harness();
     h.key_press(Key::B);
     h.run_steps(8);
+    let before = h.state().session.active().unwrap().revision;
     assert!(!stroke_runs_layers(&mut h, 4), "the Layers panel ran right after a stroke");
-    assert!(h.state().session.active().unwrap().revision > 0, "the stroke was painted");
+    assert!(h.state().session.active().unwrap().revision > before, "the stroke was painted");
+    let canvas = crate::panels::region_versions::canvas(h.state());
     h.run_steps(30);
+    assert_eq!(crate::panels::region_versions::canvas(h.state()), canvas, "the canvas showed the stroke at once and has nothing new");
     let ran = crate::panels::region_versions::take_panel_runs();
     assert!(ran.iter().any(|id| id == "layers"), "the brush rests: the Layers panel shows the stroke: {ran:?}");
+    assert!(!stroke_runs_layers(&mut h, 4), "a stroke after a short rest does not bring the older picture back");
 
     let ran: Vec<bool> = (0..20).map(|_| stroke_runs_layers(&mut h, 4)).collect();
     let runs = ran.iter().filter(|ran| **ran).count();
