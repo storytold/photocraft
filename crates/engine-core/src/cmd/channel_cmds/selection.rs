@@ -409,6 +409,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // consumed a saved ink keeps its view for undo even when the ink is gone.
         if multichannel || ink.is_some() {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
+        } else {
+            super::keep_inactive_row_for_undo(s, before);
         }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));

@@ -588,6 +588,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
+    let view_before = crate::channel_cmds::view_before_step(s);
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
@@ -636,6 +637,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         doc.color_indices = doc.layers.first().and_then(|l| ColorIndices::new(l.id, l.surface()?, bounds, &indices));
         Ok((pal.len(), transparent))
     })?;
+    crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
     Ok(json!({"colors": pal_len, "transparentIndex": transparent}))
 }
 
@@ -891,6 +893,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    let view_before = crate::channel_cmds::view_before_step(s);
     s.edit("Bitmap", |doc, active| {
         if (nw, nh) != (doc.size.width, doc.size.height) {
             crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Bicubic)?;
@@ -925,6 +928,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         single_layer_surface(doc, active, ColorMode::Bitmap, out, "Background", true);
         Ok(())
     })?;
+    crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     Ok(json!({"width": size.width, "height": size.height, "resolution": dpi}))
 }

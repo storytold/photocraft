@@ -186,13 +186,32 @@ fn naming_the_quick_mask_makes_its_row_active_again() {
 }
 
 #[test]
-fn undoing_the_exit_keeps_the_colours_active() {
+fn undoing_a_step_that_ended_quick_mask_keeps_the_colours_active() {
+    for (command, params) in
+        [("select.editInQuickMaskMode", json!({"on": false})), ("image.mode.indexedColor", json!({"palette": "web"})), ("image.mode.multichannel", json!({}))]
+    {
+        let mut h = in_quick_mask();
+        tap(&mut h, Key::Delete, Modifiers::NONE);
+        h.state_mut().run(command, params).unwrap();
+        assert!(doc(&h).quick_mask.is_none(), "{command}");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite)), ((false, false), (true, true)), "{command}");
+        assert!(!fill_changes_mask(&mut h), "the layer is still what a fill edits: {command}");
+    }
+}
+
+#[test]
+fn undo_and_redo_over_a_second_entry_keep_each_active_row() {
     let mut h = in_quick_mask();
     tap(&mut h, Key::Delete, Modifiers::NONE);
     tap(&mut h, Key::Q, Modifiers::NONE);
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite)), ((false, false), (true, true)));
-    assert!(!fill_changes_mask(&mut h), "the layer is still what a fill edits");
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    for (step, active) in [("edit.undo", false), ("edit.redo", true)] {
+        h.state_mut().run(step, json!({})).unwrap();
+        h.state_mut().run(step, json!({})).unwrap();
+        assert_eq!(row(&h, Row::QuickMask), (active, active), "{step}");
+        assert_eq!(row(&h, Row::Composite).0, !active, "{step}");
+    }
 }
 
 #[test]
@@ -248,11 +267,17 @@ fn a_history_jump_over_the_deletion_moves_the_active_row() {
     let mut h = in_quick_mask();
     let before = history(&h).len() - 1;
     tap(&mut h, Key::Delete, Modifiers::NONE);
-    tap(&mut h, Key::Q, Modifiers::NONE);
     let jump = |h: &mut AppHarness, state: usize| {
         h.state_mut().run("history.selectState", json!({"state": state})).unwrap();
         (row(h, Row::QuickMask), row(h, Row::Composite).0)
     };
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
     assert_eq!(jump(&mut h, before), ((true, true), false));
     assert_eq!(jump(&mut h, before + 1), ((false, false), true));
+    // Out of Quick Mask and in again: the steps between them pass too.
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(jump(&mut h, before + 1), ((false, false), true));
+    assert_eq!(jump(&mut h, before + 3), ((true, true), false));
+    assert_eq!(jump(&mut h, before), ((true, true), false));
 }
