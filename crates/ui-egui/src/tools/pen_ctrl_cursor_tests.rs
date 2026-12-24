@@ -73,6 +73,7 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
         h.state_mut().run("path.set", json!({"name": "Cursor path", "path": {"subpaths": [{"closed": false, "knots": knots}]}})).unwrap();
         h.state_mut().ui.selected_path = Some("Cursor path".into());
         h.run_steps(3);
+        let nib = cursor(&mut h, EMPTY, Modifiers::NONE);
         for part in [[160.0, 60.0], [60.0, 60.0], [110.0, 60.0]] {
             assert_eq!(cursor(&mut h, part, Modifiers::COMMAND), None, "{tool:?}, {part:?}: the default arrow");
         }
@@ -81,7 +82,7 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
         let to = [160.0, 180.0];
         assert_eq!(cursor(&mut h, to, Modifiers::COMMAND), HOLLOW, "{tool:?}: dragging");
         button(&mut h, to, false, Modifiers::COMMAND);
-        assert_ne!(cursor(&mut h, EMPTY, Modifiers::NONE), HOLLOW, "{tool:?}: released");
+        assert_eq!(cursor(&mut h, EMPTY, Modifiers::NONE), nib, "{tool:?}: released");
     }
 }
 
