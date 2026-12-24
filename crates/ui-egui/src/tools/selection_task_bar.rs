@@ -94,6 +94,13 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)>
     (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
 }
 
+/// Whether the layer selection lets Create mask from selection be live, on top of the command's own state: at most one
+/// layer selected, with no Lock all of its own or of a group around it, which the command would refuse (#29093). The
+/// Layer menu's row keeps its own rule, live while any selected layer can take a mask.
+fn one_unlocked_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.selected_layers().len() < 2 && !st.active_layer.is_some_and(|l| st.doc.effective_locks(l).all))
+}
+
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
 /// showed, so the image layer bar steps aside.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
@@ -117,6 +124,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         .collect();
     let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
     let mut place = app.ui.panels.task_bar;
+    let mask = mask && one_unlocked_layer(app);
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
         let mut picked = None;
         let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);

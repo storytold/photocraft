@@ -1654,6 +1654,8 @@ mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod task_bar_more_menu_tests;
 #[cfg(test)]
+mod task_bar_selection_mask_icon_tests;
+#[cfg(test)]
 mod wand_tolerance_field_tests;
 #[cfg(test)]
 mod web_clock_tests;
