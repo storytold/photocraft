@@ -74,7 +74,8 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         (tl!("Duplicate Layer"), Some(st.doc.copy_name(&layer.name)))
     };
     let mut options: Vec<(String, Label)> = destinations(app).into_iter().map(|(key, name)| (key, Label::from(name))).collect();
-    let boards = artboards(app, source);
+    // Several layers, a group or an artboard were not measured for another artboard of their own document (#27140).
+    let boards = artboards(app, (selected.len() > 1 || layer.is_group()).then_some(source));
     // The document the Artboard row was last filled for: picking another one shows its artboards and preselection.
     let boards_for = std::sync::Mutex::new(String::new());
     options.push(("new".to_string(), Label::from(tl!("New"))));
@@ -151,16 +152,16 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 /// The value of the Artboard row that puts the copy on the canvas.
 const CANVAS: &str = "canvas";
 
-/// Each other document's artboards, bottom to top as (layer id, name), and the one its active layer is on: what the
-/// Artboard row lists and preselects for it (#14613). The source document and New have none here: a copy within the
-/// source stays a plain duplicate.
+/// Each document's artboards, bottom to top as (layer id, name), and the one its active layer is on: what the Artboard
+/// row lists and preselects for it (#14613, the source document's own: #27140). New has none here.
 type Boards = std::collections::HashMap<String, (Vec<(String, String)>, Option<String>)>;
 
-fn artboards(app: &PhotocraftApp, source: u64) -> Boards {
+/// The [`Boards`] of the open documents but `without`, whose copies stay plain duplicates.
+fn artboards(app: &PhotocraftApp, without: Option<u64>) -> Boards {
     app.session
         .documents()
         .iter()
-        .filter(|d| d.doc.id.0 != source)
+        .filter(|d| Some(d.doc.id.0) != without)
         .map(|d| {
             let list: Vec<(String, String)> = d.doc.artboards().into_iter().map(|(id, name, _)| (id.0.to_string(), name.to_owned())).collect();
             let on = d.active_layer.and_then(|id| d.doc.artboard_of(id)).map(|id| id.0.to_string());
@@ -170,7 +171,7 @@ fn artboards(app: &PhotocraftApp, source: u64) -> Boards {
 }
 
 /// Destination › Artboard (#14613): Canvas, then the chosen document's artboards bottom to top, preselecting the one
-/// its active layer is on. Greyed on Canvas when the chosen document has none (also the source and New).
+/// its active layer is on. Greyed on Canvas when the chosen document has none (also New).
 fn artboard_row(fields: &mut DialogFields, boards: &Boards, shown_for: &std::sync::Mutex<String>) -> Param {
     let chosen = fields.text("document").unwrap_or_default().to_owned();
     let (list, preselect) = boards.get(&chosen).map(|(list, on)| (list.as_slice(), on.clone())).unwrap_or_default();
@@ -235,8 +236,8 @@ fn set_document_name(fields: &mut DialogFields, key: &str, value: Value) -> Resu
 
 /// The Destination › Document entries before New: the open documents in tab order, keyed by
 /// their document id, without those `layer.copyToDocument` refuses (Indexed Color and the other modes
-/// outside `layered`), as Photoshop leaves them out (#14612). The source stays: copying within it
-/// is a plain duplicate.
+/// outside `layered`), as the reference application leaves them out (#14612). The source stays: a copy
+/// within it is a duplicate, into another of its artboards for one layer that is not a group (#27140).
 pub(crate) fn destinations(app: &PhotocraftApp) -> Vec<(String, String)> {
     let source = app.session.active_index();
     app.session
@@ -263,6 +264,11 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let outcome = duplicate(app, &result.fields);
     super::alerts::report(app, outcome);
+}
+
+/// The artboard picked in the Artboard row (#14613), by id: several can have the same name. `None` for Canvas.
+fn picked_board(fields: &DialogFields) -> Option<photocraft_doc::LayerId> {
+    fields.text("artboard").filter(|id| *id != CANVAS).and_then(|id| id.parse::<u64>().ok()).map(photocraft_doc::LayerId)
 }
 
 fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, String> {
@@ -296,19 +302,23 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
             params.insert("document".into(), json!("new"));
             app.run_command("layer.duplicate", Value::Object(params))
         }
-        Destination::Document(destination) if destination == index => app.run_command("layer.duplicate", Value::Object(params)),
+        Destination::Document(destination) if destination == index => {
+            // Canvas, or the artboard the layer is on, is a plain duplicate beside the original (#27140).
+            let own = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.artboard_of(id)));
+            if let Some(board) = picked_board(fields).filter(|board| Some(*board) != own) {
+                params.insert("artboardId".into(), json!(board.0));
+            }
+            app.run_command("layer.duplicate", Value::Object(params))
+        }
         Destination::Document(destination) => {
             params.insert("document".into(), json!(destination));
             // A copy that would land off the other document's canvas is centred on it (#14606).
             params.insert("centerOutside".into(), json!(true));
             // The dialog keeps the source active; a tab drop still shows the destination.
             params.insert("activate".into(), json!(false));
-            // An artboard picked in the Artboard row (#14613), by id: several can have the same name.
-            let board = fields.text("artboard").filter(|id| *id != CANVAS).and_then(|id| id.parse::<u64>().ok());
-            if let Some(id) =
-                board.filter(|id| app.session.documents()[destination].doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|l| l.artboard().is_some()))
-            {
-                params.insert("artboardId".into(), json!(id));
+            let target = &app.session.documents()[destination].doc;
+            if let Some(board) = picked_board(fields).filter(|id| target.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+                params.insert("artboardId".into(), json!(board.0));
             }
             app.run_command("layer.copyToDocument", Value::Object(params))
         }

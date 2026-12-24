@@ -978,6 +978,9 @@ mod move_quick_mask_cursor_tests;
 #[path = "../snap_distance_tests.rs"]
 mod snap_distance_tests;
 #[cfg(test)]
+#[path = "../snap_equal_spacing_run_tests.rs"]
+mod snap_equal_spacing_run_tests;
+#[cfg(test)]
 #[path = "../snap_equal_spacing_tests.rs"]
 mod snap_equal_spacing_tests;
 #[cfg(test)]
