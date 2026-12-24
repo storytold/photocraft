@@ -165,6 +165,38 @@ fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
 }
 
 #[test]
+fn a_deleted_style_is_no_longer_the_selected_row() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    assert!(enabled(&h, Role::Button, "Duplicate style"));
+    delete(&mut h, false);
+    assert_eq!(names(&h), ["Quiet", "Plain"]);
+    assert!(!enabled(&h, Role::Button, "Duplicate style"), "the deleted style is not the footer's target");
+}
+
+#[test]
+fn a_selection_does_not_carry_over_to_another_document() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    click_row(&mut h, "Plain", Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["Loud", "Plain"]);
+    let ids = |h: &AppHarness| h.state().session.active().unwrap().doc.text_styles.character.iter().map(|d| d.id).collect::<Vec<_>>();
+    let first = ids(&h);
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    for name in ["One", "Two", "Three"] {
+        app.run("type.characterStyle.new", json!({"name": name, "attrs": {"size": 20}, "fromSelection": false})).unwrap();
+    }
+    h.run_steps(8);
+    assert_eq!(ids(&h), first, "both documents use the same style ids");
+    assert!(picked(&h).is_empty(), "{:?}", picked(&h));
+    delete(&mut h, true);
+    assert_eq!(names(&h), ["One", "Two", "Three"], "nothing was selected here");
+}
+
+#[test]
 fn shift_click_selects_no_range() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, _) = harness("characterStyles");
