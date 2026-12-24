@@ -1515,8 +1515,8 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon. The options bar's tool preset picker
-/// shows the same rows.
-pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
+/// and the Preset Manager show the same rows.
+pub(crate) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
     presets
         .iter()
         .map(|(name, tool)| {
