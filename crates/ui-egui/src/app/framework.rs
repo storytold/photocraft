@@ -387,7 +387,7 @@ fn base_root() -> RootEnv {
     // whose controls all turned grey at once, which read as a blink (#26844).
     root.values.set(craft::ui::style::ModalBackdrop::Clear);
     // Short of room, the document tabs behind the shown one shorten their titles before any goes to the overflow menu
-    // (#27806).
+    // (#27806). A floating window's tab row keeps whole titles (`canvas::document_windows`).
     root.values.set(craft::ui::tabs::DocumentTabLook::Fitting);
     root
 }

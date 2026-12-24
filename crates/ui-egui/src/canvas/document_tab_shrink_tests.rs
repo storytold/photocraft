@@ -1,6 +1,6 @@
 //! #27806: short of room, inactive document tabs shorten their titles and keep their close button, the active tab keeps
 //! its whole title, and the overflow button shows only once the shortened tabs do not fit; the same in the window's
-//! tab bar and in the bar of an arranged pane (real app).
+//! tab bar and in the bar of an arranged pane, while a floating window's tab row keeps whole titles (real app).
 
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -11,8 +11,6 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::theme::AppTheme;
-
-use super::tab_title_at;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -129,9 +127,29 @@ fn a_shortened_tab_keeps_its_close_button() {
     assert!(!open.contains(&name.as_str()), "the one of the shortened tab: {open:?}");
 }
 
+/// The shortening is for the window's tab bar and the panes' bars: a floating window's tab row keeps whole titles.
+#[test]
+fn a_floating_windows_tabs_keep_whole_titles() {
+    let mut h = harness(1400.0, 1, 0);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    // New documents join the floating window the active one is in.
+    for n in 2..=10 {
+        h.state_mut().run("file.new", json!({"width": 64, "height": 48, "name": format!("Doc{n:02}")})).unwrap();
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 1, "one window holds every document");
+    // Wide enough for several whole titles, so shortened ones would let more tabs into the row.
+    h.state_mut().ui.document_windows.floating[0].1 = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(700.0, 400.0));
+    h.run_steps(6);
+    let tabs = doc_tabs(&h);
+    assert!(tabs.len() > 1 && tabs.len() < 10, "the window's row shows several tabs, not all: {tabs:?}");
+    assert!(cut_tabs(&h).is_empty(), "none is shortened");
+}
+
 #[test]
 fn a_pane_of_an_arranged_layout_shortens_its_tabs_the_same_way() {
-    let mut h = harness(1400.0, 10, 0);
+    let mut h = harness(1400.0, 5, 0);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
     h.run_steps(4);
@@ -145,7 +163,10 @@ fn a_pane_of_an_arranged_layout_shortens_its_tabs_the_same_way() {
         crowded.documents.iter().filter_map(|key| super::document_index(app, key.doc)).map(|i| app.session.documents()[i].doc.name.as_str()).collect();
     let tabs: Vec<(String, Rect)> = doc_tabs(&h).into_iter().filter(|(name, _)| names.contains(&name.as_str())).collect();
     let front = app.session.documents()[shown].doc.name.clone();
-    assert!(tabs.len() > 2, "the pane's bar shows its tabs: {tabs:?} for {}", tab_title_at(app, shown, 100.0));
+    // Too many for whole titles, few enough for the shortened ones: none may go to the overflow list.
+    assert!(names.len() > 2, "the pane holds several documents: {names:?}");
+    assert_eq!(tabs.len(), names.len(), "every document of the pane has a tab in its bar: {tabs:?}");
+    assert_eq!(overflow_buttons(&h), 0, "no overflow button while the shortened tabs fit");
     for (name, tab) in &tabs {
         assert_eq!(is_cut(&h, *tab), *name != front, "only {front}, which the pane shows, keeps its whole title: {name}");
     }
