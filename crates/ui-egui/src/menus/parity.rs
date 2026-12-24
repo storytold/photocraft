@@ -21,6 +21,7 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("type.dynamicText.arch", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
     ("type.dynamicText.bow", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
     ("view.compareWithOriginal", "no", "window", "a view mode of the desktop canvas"),
+    ("edit.transform.toggleWarpGuides", "no", "window", "switches the guide lines the open Warp grid draws"),
     ("edit.generativeFill", "no", "engine-gap", "no AI Fill command yet; the rows are greyed (#41)"),
 ];
 
