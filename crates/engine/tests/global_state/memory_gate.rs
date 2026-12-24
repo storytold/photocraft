@@ -271,7 +271,7 @@ fn make_selection_that_does_not_fit_leaves_the_selection_and_history() {
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     let selected = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|selection| selection.content_bounds());
     let (before, selection) = (state(&s), selected(&s));
-    let room_for_one = headroom::RESERVE + 2200 * 2100 * 4 + MIB;
+    let room_for_one = headroom::RESERVE + 2200 * 2100 * 5 + MIB;
     for (available, feather, fits) in [(SMALL, 0, false), (room_for_one, 5, false), (room_for_one, 0, true)] {
         room.set(Some(available));
         let made = s.execute("path.toSelection", json!({"feather": feather}));
@@ -281,6 +281,25 @@ fn make_selection_that_does_not_fit_leaves_the_selection_and_history() {
             assert_eq!(state(&s), before);
             assert_eq!(selected(&s), selection, "the selection is kept");
         }
+    }
+}
+
+/// The moved piece drops before the command runs, so the refusal takes the drop back.
+#[test]
+fn make_selection_that_does_not_fit_leaves_a_floating_piece_floating() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let far = json!({"closed": true, "knots": [[-900, -900], [1300, -900], [1300, 1200], [-900, 1200]]});
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [far]}})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let before = state(&s);
+    for id in ["path.toSelection", "path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        room.set(Some(SMALL));
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("Not enough memory to make the selection"), "{id}: {err}");
+        assert!(s.active().unwrap().floating.is_some(), "{id}: the piece still floats");
+        assert_eq!(state(&s), before, "{id}");
     }
 }
 

@@ -625,7 +625,7 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = s.edit("Make Selection", |doc, _| {
         let alone = mode == SelectionMode::Replace || doc.selection.is_none();
         // A path that covers no pixel of the canvas selects nothing by itself (#29268).
-        doc.selection = if alone && !made.on_canvas { None } else { selection_cmds::combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode) };
+        doc.selection = if alone && !made.on_canvas { None } else { sel::try_combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode)? };
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
@@ -659,10 +659,12 @@ impl PathMask {
     }
 }
 
-/// Bytes the mask over `area` takes at its peak: a feather also holds a pass and the result.
+/// Bytes the mask over `area` takes at its peak: a feather also holds a pass and the result. Without one, the 8-bit
+/// selection built from the mask comes on top.
 fn mask_need(area: Rect, feather: f32) -> u64 {
-    let copies = if feather > 0.0 { 3 } else { 1 };
-    copies * u64::from(area.width()) * u64::from(area.height()) * size_of::<f32>() as u64
+    let sample = size_of::<f32>() as u64;
+    let bytes_per_pixel = if feather > 0.0 { 3 * sample } else { sample + 1 };
+    bytes_per_pixel * u64::from(area.width()) * u64::from(area.height())
 }
 
 /// Whether the mask `coverage` over `area` selects any pixel of `canvas`.

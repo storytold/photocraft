@@ -53,6 +53,9 @@ fn has_selection(s: &Session) -> std::result::Result<(), String> {
 // Specs
 // ---------------------------------------------------------------------------
 
+/// The commands that turn a path into a selection.
+pub(crate) const MAKE_SELECTION_IDS: [&str; 4] = ["path.toSelection", "path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"];
+
 /// Params of the Layer › Combine Shapes operations.
 const COMBINE_PARAMS: &str = r##"{"layer":id?,"subpath":index? (default all but the first)} (no layer/subpath and two or more shape layers selected: merges them into the top-most, whose components above the bottom layer's take the operation)"##;
 
