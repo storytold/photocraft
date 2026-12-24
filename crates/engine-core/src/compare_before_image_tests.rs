@@ -216,6 +216,28 @@ fn saving_leaves_before_and_the_file_holds_none() {
     assert!(!bounds(&was, GREEN).is_empty());
 }
 
+/// The turn keeps the canvas size, so nothing but the saved canvas state tells the two files apart.
+#[test]
+fn a_copy_over_the_own_file_changes_the_canvas_revert_goes_back_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let mut s = painted();
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    std::fs::write(path("own.pcraft"), &bytes).unwrap();
+    s.saved_to(path("own.pcraft"));
+    let opened = aligned(&s, "saved");
+    run(&mut s, "image.imageRotation.180", json!({}));
+    let turned = aligned(&s, "turned");
+    run(&mut s, "file.saveACopy", json!({"path": path("other.pcraft")}));
+    run(&mut s, "file.revert", json!({}));
+    assert_eq!(aligned(&s, "a copy elsewhere changes nothing"), opened);
+    run(&mut s, "image.imageRotation.180", json!({}));
+    run(&mut s, "file.saveACopy", json!({"path": path("own.pcraft"), "overwrite": true}));
+    assert!(s.active().unwrap().is_dirty(), "a copy does not count as saving");
+    run(&mut s, "file.revert", json!({}));
+    assert_eq!(aligned(&s, "the copy over the own file"), turned);
+}
+
 #[test]
 fn before_shares_the_unchanged_tiles() {
     let mut s = crate::session();

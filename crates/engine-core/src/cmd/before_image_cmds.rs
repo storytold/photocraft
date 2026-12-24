@@ -293,7 +293,8 @@ impl CanvasStep {
                     });
                 }
                 if let Some((size, f)) = resample {
-                    let f = filter(doc, *f);
+                    // The Crop tool resamples a Bitmap document with its own filter.
+                    let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
                     image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
                     image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
                 }

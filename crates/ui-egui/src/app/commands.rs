@@ -579,6 +579,10 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
                 self.sync_views();
+                if id == "document.activate" {
+                    // Switching back before the next frame must not bring the comparison back.
+                    crate::canvas::compare_split::settle(self);
+                }
                 self.tell_side_results(id, reply);
             }
             Err(error) => {

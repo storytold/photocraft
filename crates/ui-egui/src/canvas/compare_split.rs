@@ -24,7 +24,7 @@ use craft::ui::display::Divider;
 use craft::ui::primitives::{PaintShape, Revision, StrokeWidth};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::focus::KeyUse;
+use craft::ui::runtime::focus::{self, KeyUse};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
@@ -39,6 +39,9 @@ use crate::view_cmds::DocInstance;
 
 /// The View menu's entry, which starts and ends the mode.
 pub(crate) const COMMAND: &str = "view.compareWithOriginal";
+
+/// Where egui's memory keeps the widget id of the line, for [`control_focused`].
+const LINE_ID: &str = "pc-compare-line-widget";
 
 /// How far to each side of the line a press takes it, in points.
 const REACH: f32 = 8.0;
@@ -156,6 +159,9 @@ pub(crate) fn end(app: &mut PhotocraftApp) {
     } else if let Some(spring) = app.ui.spring.as_mut().filter(|spring| matches!(spring.previous, Tool::Hand | Tool::Zoom)) {
         // A held letter ended the mode: its release gives back the tool from before the mode.
         spring.previous = compare.tool_before;
+    } else if let Some(tool) = app.stylus.tool_before_eraser.as_mut().filter(|tool| matches!(tool, Tool::Hand | Tool::Zoom)) {
+        // The pen's eraser end did: its tip gives back that tool.
+        *tool = compare.tool_before;
     }
     changed(app, tl!("Comparison closed."));
 }
@@ -222,7 +228,8 @@ fn runs_while_on(id: &str) -> bool {
                     || matches!(name, "list" | "info" | "get" | "inspect" | "fonts" | "hitTest" | "profileInfo" | "installedProfiles" | "revealInFinder")
                     || matches!(id, "view.moveGuide" | "view.editGuide" | "view.deleteGuide")
             } else {
-                !matches!(group, "edit" | "image" | "layer" | "type" | "select" | "filter" | "history" | "actions" | "paint" | "path" | "shape")
+                id != "ui.symmetryTransform"
+                    && !matches!(group, "edit" | "image" | "layer" | "type" | "select" | "filter" | "history" | "actions" | "paint" | "path" | "shape")
             }
         }
     }
@@ -254,9 +261,9 @@ pub(crate) fn holds_panel(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
     true
 }
 
-/// Enter ends the mode, unless a field, a popup, a dialog or a focused button has the key.
+/// Enter ends the mode, unless a popup, a dialog or a focused control other than the line has the key.
 pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if on(app) && idle(app, ctx) && !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    if on(app) && idle(app, ctx) && !control_focused(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
         end(app);
     }
 }
@@ -268,6 +275,12 @@ pub(crate) fn escape_key(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
         end(app);
     }
     ends
+}
+
+/// Whether a control other than the canvas and the comparison's line has the keyboard: Enter is its key.
+fn control_focused(ctx: &egui::Context) -> bool {
+    let line = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(LINE_ID)));
+    ctx.memory(|memory| memory.focused()).is_some() && !focus::document_focused(ctx) && !line.is_some_and(|line| focus::has(ctx, line))
 }
 
 /// No dialog, menu, picker or search waits for the key.
@@ -375,7 +388,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
         frame(picture).show_at(ui, canvas.rect);
     });
     let mut next = position;
-    CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).show_at(ui, canvas.rect);
+    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).show_at(ui, canvas.rect);
+    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(LINE_ID), line.response.id));
     if compare.position != Some(next)
         && let Some(compare) = app.ui.compare_split.as_mut()
     {
