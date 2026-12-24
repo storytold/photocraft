@@ -163,6 +163,95 @@ fn reconstructed_flat_edge_keeps_opacity_selection_and_one_undoable_write() {
     }
 }
 
+/// What a stroke samples from the active layer, assembled the way `spot_heal_surface` does it.
+struct Sampled {
+    original: super::Surface,
+    bounds: Rect,
+    img: super::Region,
+    stroke_cov: Vec<f32>,
+    hole: Vec<bool>,
+    domain: Vec<bool>,
+    opacity: f32,
+}
+
+impl Sampled {
+    fn new(s: &Session, params: &serde_json::Value) -> Self {
+        let (stroke, _) = super::parse_brush(s, params, "paint.spotHealing").unwrap();
+        let (bounds, cov) = super::coverage("paint.spotHealing", &stroke).unwrap();
+        let state = s.active().unwrap();
+        let original = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let region = crate::content_sampling::sampling_window(bounds, state.doc.bounds());
+        let img = super::Region::read(&original, region);
+        let (w, h) = (img.width(), img.height());
+        let mut stroke_cov = vec![0.0; w * h];
+        let bw = bounds.width() as usize;
+        for (index, &coverage) in cov.iter().enumerate() {
+            let (x, y) = (bounds.x0 + (index % bw) as i32, bounds.y0 + (index / bw) as i32);
+            if region.contains(x, y) {
+                stroke_cov[img.index(x, y)] = coverage;
+            }
+        }
+        let hole: Vec<_> = stroke_cov.iter().map(|coverage| *coverage > 0.0).collect();
+        let domain = super::dilate(w, h, &hole, 2);
+        Self { original, bounds, img, stroke_cov, hole, domain, opacity: stroke.brush.opacity }
+    }
+
+    fn input(&self) -> super::inpaint::FlatEdgeInput<'_> {
+        let region = self.img.rect;
+        let area = self.bounds.inflate(2).intersect(&region);
+        super::inpaint::FlatEdgeInput {
+            width: self.img.width(),
+            height: self.img.height(),
+            channels: self.img.ch,
+            pixels: &self.img.data,
+            mask: &self.domain,
+            bounds: Rect::new(area.x0 - region.x0, area.y0 - region.y0, area.x1 - region.x0, area.y1 - region.y0),
+            alpha: photocraft_paint::retouch::alpha_index(&self.original.format()),
+        }
+    }
+
+    /// Oracle: patch completion, membrane and brush coverage, with no flat-edge step.
+    /// This uses actual sampled pixels and coverage, not fitted output values.
+    fn legacy(&self) -> super::Surface {
+        let (w, h, ch, img) = (self.img.width(), self.img.height(), self.img.ch, &self.img);
+        let filled = super::inpaint::complete(w, h, ch, &img.data, &self.domain, &super::CompleteParams::default())
+            .unwrap_or_else(|| super::poisson::membrane_fill(w, h, ch, &img.data, &self.domain));
+        let filled = super::Region { rect: img.rect, ch, data: filled };
+        let healed = super::heal_region(&self.original.format(), &filled, img, &super::dilate(w, h, &self.hole, 1));
+        let dmg = self.bounds.intersect(&img.rect);
+        let dmg_cov: Vec<_> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| self.stroke_cov[img.index(x, y)]).collect();
+        let mut expected = self.original.clone();
+        let _ = super::apply_coverage(&mut expected, dmg, &dmg_cov, self.opacity, None, false, &healed, super::BlendMode::Normal);
+        expected
+    }
+}
+
+#[test]
+fn strokes_without_two_flat_sides_keep_the_legacy_healing_pipeline() {
+    let halves = |x: i32| if x < 64 { GRAY } else { GREEN };
+    let dither = |c: [u8; 3], x: i32, y: i32| c.map(|v| v + ((x * 7 + y * 3) % 5 == 0) as u8);
+    for kind in ["textured halves", "gradient", "one flat colour"] {
+        let mut s = fixture(128, 112, 8, |x, y| {
+            if (62..66).contains(&x) && (40..70).contains(&y) {
+                return RED;
+            }
+            match kind {
+                "textured halves" => dither(halves(x), x, y),
+                "gradient" => [x as u8, y as u8, 96],
+                _ => GRAY,
+            }
+        })
+        .unwrap();
+        let params = json!({"points":[[64,28],[64,84]],"size":20,"hardness":100,"type":"contentAware"});
+        let sampled = Sampled::new(&s, &params);
+        let expected = sampled.legacy();
+        assert!(expected != sampled.original, "{kind}: the stroke heals something");
+        s.execute("paint.spotHealing", params).unwrap();
+        let state = s.active().unwrap();
+        assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap() == &expected, "{kind}: exact legacy pixels");
+    }
+}
+
 #[test]
 fn sparse_dabs_joined_only_by_dilation_keep_the_legacy_healing_pipeline() {
     for (spacing, sparse) in [(250, true), (25, false)] {
@@ -182,57 +271,24 @@ fn sparse_dabs_joined_only_by_dilation_keep_the_legacy_healing_pipeline() {
         let params = json!({"points":[[64,30],[64,90]],"size":4,"hardness":100,"spacing":spacing,"type":"contentAware"});
         let (stroke, _) = super::parse_brush(&s, &params, "paint.spotHealing").unwrap();
         assert_eq!(stroke.brush.spacing, if sparse { 2.5 } else { 0.25 });
-        let (bounds, cov) = super::coverage("paint.spotHealing", &stroke).unwrap();
-        let state = s.active().unwrap();
-        let original = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().clone();
-        let fmt = original.format();
-        let region = crate::content_sampling::sampling_window(bounds, state.doc.bounds());
-        let img = super::Region::read(&original, region);
-        let (w, h, ch) = (img.width(), img.height(), img.ch);
-        let mut stroke_cov = vec![0.0; w * h];
-        let bw = bounds.width() as usize;
-        for (index, &coverage) in cov.iter().enumerate() {
-            let (x, y) = (bounds.x0 + (index % bw) as i32, bounds.y0 + (index / bw) as i32);
-            if region.contains(x, y) {
-                stroke_cov[img.index(x, y)] = coverage;
-            }
-        }
-        let hole: Vec<_> = stroke_cov.iter().map(|coverage| *coverage > 0.0).collect();
-        let domain = super::dilate(w, h, &hole, 2);
-        let area = bounds.inflate(2).intersect(&region);
-        let local = Rect::new(area.x0 - region.x0, area.y0 - region.y0, area.x1 - region.x0, area.y1 - region.y0);
-        assert_eq!(super::inpaint::flat_edge_mask_supported(w, h, &hole, local), !sparse);
-        assert!(super::inpaint::flat_edge_mask_supported(w, h, &domain, local), "the halo joins these dabs");
-        let input = super::inpaint::FlatEdgeInput {
-            width: w,
-            height: h,
-            channels: ch,
-            pixels: &img.data,
-            mask: &domain,
-            bounds: local,
-            alpha: photocraft_paint::retouch::alpha_index(&fmt),
-        };
+        let sampled = Sampled::new(&s, &params);
+        let input = sampled.input();
+        let (w, h, local) = (input.width, input.height, input.bounds);
+        assert_eq!(super::inpaint::flat_edge_mask_supported(w, h, &sampled.hole, local), !sparse);
+        assert!(super::inpaint::flat_edge_mask_supported(w, h, &sampled.domain, local), "the halo joins these dabs");
         assert!(
             super::inpaint::flat_edge_fill(&input, &photocraft_raster::Interrupt::NONE).unwrap().is_some(),
             "the dilated domain alone admits reconstruction"
         );
-        let reconstructed = super::flat_spot_region(&input, &hole);
+        let reconstructed = super::flat_spot_region(&input, &sampled.hole);
         if !sparse {
             assert!(reconstructed.is_some(), "continuous original support still opts in");
             continue;
         }
 
-        // Oracle: the unchanged pre-reconstruction completion + membrane + brush-coverage route.
-        // This uses actual sampled pixels and coverage, not fitted output values.
-        let filled = super::inpaint::complete(w, h, ch, &img.data, &domain, &super::CompleteParams::default())
-            .unwrap_or_else(|| super::poisson::membrane_fill(w, h, ch, &img.data, &domain));
-        let filled = super::Region { rect: region, ch, data: filled };
-        let healed = super::heal_region(&fmt, &filled, &img, &super::dilate(w, h, &hole, 1));
-        let dmg = bounds.intersect(&region);
-        let dmg_cov: Vec<_> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
-        let mut expected = original.clone();
-        let _ = super::apply_coverage(&mut expected, dmg, &dmg_cov, stroke.brush.opacity, None, false, &healed, super::BlendMode::Normal);
-        let gap = (31..90).find(|&y| stroke_cov[img.index(64, y)] == 0.0).expect("actual uncovered inter-dab gap");
+        let expected = sampled.legacy();
+        let gap = (31..90).find(|&y| sampled.stroke_cov[sampled.img.index(64, y)] == 0.0).expect("actual uncovered inter-dab gap");
+        let state = s.active().unwrap();
         let before = state.doc.clone();
         let count = state.history.past_len();
         s.execute("paint.spotHealing", params).unwrap();
