@@ -59,10 +59,11 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
-    /// the warp, since a preset style is defined over its box and has no place of its own.
+    /// How far the arrow keys (#27831) and drags inside a preset (#29968) moved the whole warp, as shown and committed:
+    /// whole pixels over type. Kept beside the warp, since a preset style is defined over its box and has no place of its
+    /// own.
     pub moved: Vec2,
-    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// The exact sum of those moves, which [`moved`](Self::moved) is made from: over type the sum is rounded,
     /// not each step, so in a turned view the warp keeps to the arrow's direction.
     pub nudged: Vec2,
     /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than

@@ -110,3 +110,74 @@ fn a_preset_shows_its_bend_handle_and_no_corners() {
     h.run_steps(3);
     assert!(corners(&h).iter().all(|&corner| square_at(&h, corner)), "the Default grid keeps its corners");
 }
+
+/// Whether `mesh` is `from` with every point moved by `by`.
+fn is_moved(mesh: &WarpMesh, from: &WarpMesh, by: Vec2) -> bool {
+    mesh.points.len() == from.points.len() && mesh.points.iter().zip(&from.points).all(|(p, q)| (*p - *q - by).hypot() < 1e-3)
+}
+
+/// The document move of a pointer move on the canvas.
+fn in_doc(h: &Harness, by: egui::Vec2) -> Vec2 {
+    let view = active_view(h.state()).unwrap();
+    view.to_doc(egui::Pos2::ZERO + by) - view.to_doc(egui::Pos2::ZERO)
+}
+
+/// #29968: a drag inside a preset pulled its surface and turned the style Custom.
+#[test]
+fn a_drag_inside_a_preset_moves_the_whole_warp_and_keeps_the_style() {
+    for (style, vertical) in [(WarpStyle::Arc, false), (WarpStyle::Flag, true)] {
+        let mut h = preset_harness(style, vertical);
+        let b = session_warp(h.state()).warp.bounds;
+        set_warp(h.state_mut(), Warp { vertical, h_distort: 20.0, v_distort: -10.0, ..Warp::preset(style, 50.0, b) });
+        h.run_steps(3);
+        let before = session_warp(h.state()).clone();
+        let mut total = Vec2::ZERO;
+        // The second drag starts from the moved warp.
+        for by in [egui::vec2(0.0, 60.0), egui::vec2(-25.0, 10.0)] {
+            let inside = session_warp(h.state()).mesh.eval(0.5, 0.5);
+            total += in_doc(&h, by);
+            drag_from(&mut h, inside, by);
+            let after = session_warp(h.state());
+            assert_eq!(after.warp, before.warp, "style, Bend and the distortions stay");
+            assert!(is_moved(&after.mesh, &before.mesh, total), "{style:?}: moved by {:?}, not {total:?}", after.moved);
+        }
+
+        // Escape during a drag puts the warp back where that drag began.
+        let start = session_warp(h.state()).clone();
+        let p = active_view(h.state()).unwrap().to_screen(start.mesh.eval(0.5, 0.5));
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        for x in [20.0, 40.0] {
+            h.hover_at(p + egui::vec2(x, 0.0));
+            h.run_steps(1);
+        }
+        assert!(!is_moved(&session_warp(h.state()).mesh, &start.mesh, Vec2::ZERO), "the warp follows the pointer");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.drop_at(p + egui::vec2(40.0, 0.0));
+        h.run_steps(2);
+        let after = session_warp(h.state());
+        assert_eq!(after.warp, start.warp, "a cancelled drag keeps the style");
+        assert!(is_moved(&after.mesh, &start.mesh, Vec2::ZERO), "and the place");
+    }
+}
+
+#[test]
+fn a_drag_inside_the_default_grid_or_a_custom_warp_pulls_the_surface() {
+    let mut h = preset_harness(WarpStyle::Arc, false);
+    let arc = session_warp(h.state()).warp.clone();
+    for warp in [Warp::none(arc.bounds), Warp::custom(arc.to_mesh(1, 1), arc.bounds)] {
+        set_warp(h.state_mut(), warp);
+        h.run_steps(3);
+        let before = session_warp(h.state()).mesh.clone();
+        let (inside, by) = (before.eval(0.5, 0.5), egui::vec2(0.0, 40.0));
+        let to = inside + in_doc(&h, by);
+        drag_from(&mut h, inside, by);
+        let after = session_warp(h.state());
+        assert_eq!(after.warp.style, WarpStyle::Custom);
+        assert!(after.mesh.eval(0.5, 0.5).distance(to) < 0.5, "the surface follows the pointer");
+        assert!(after.mesh.points[0].distance(before.points[0]) < in_doc(&h, by).hypot() / 2.0, "and the corner stays behind");
+    }
+}

@@ -1,7 +1,7 @@
 use craft::behavior::EditEvents;
 use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
-use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
+use craft::imaging::ui::warp::{CylinderValues, WarpEdit, WarpMesh};
 
 use super::begin::warps_type;
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
@@ -81,7 +81,8 @@ pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
     write_warp(app, warp, Vec2::ZERO, true, flat);
 }
 
-/// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys.
+/// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys and of drags
+/// inside a preset.
 fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, flat: Option<BezierMesh>) {
     let now = app.nudge_bundle.now;
     let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
@@ -110,9 +111,34 @@ fn bezier_of(mesh: &WarpMesh, moved: Vec2) -> BezierMesh {
     BezierMesh { us: mesh.us.clone(), vs: mesh.vs.clone(), points: mesh.points.iter().map(|p| [p.x - moved.x, p.y - moved.y]).collect() }
 }
 
+/// The mesh `edit` makes of the grid's `mesh`: the framework's own rule, but a drag inside a preset style moves the whole
+/// mesh, as in the reference application, where the framework pulls the surface under the pointer (#29968).
+pub(super) fn edited_mesh(warp: &Warp, mesh: &WarpMesh, edit: &WarpEdit) -> WarpMesh {
+    if let WarpEdit::Surface { by, .. } = *edit
+        && warp.style.is_preset()
+    {
+        let mut out = mesh.clone();
+        out.points.iter_mut().for_each(|p| *p += by);
+        return out;
+    }
+    mesh.edited(edit)
+}
+
+/// How far `mesh` is from where `warp` puts its own, when `warp` is a preset style and every point is moved alike: a
+/// drag inside it, which is no edit of its shape.
+fn preset_move(warp: &Warp, mesh: &WarpMesh) -> Option<Vec2> {
+    const TOLERANCE: f64 = 1e-6;
+    let own = warp.style.is_preset().then(|| SessionWarp::new(warp.clone(), false).mesh)?;
+    if own.us != mesh.us || own.vs != mesh.vs || own.points.len() != mesh.points.len() {
+        return None;
+    }
+    let by = *mesh.points.first()? - *own.points.first()?;
+    mesh.points.iter().zip(&own.points).all(|(p, q)| (*p - *q - by).hypot() <= TOLERANCE).then_some(by)
+}
+
 /// Applies the warp grid's edits of this pass: every value it reports becomes a Custom warp over
-/// the box (a preset warp's first edit turns it Custom), and a cancelled drag puts back the mesh it
-/// began on. `split` is whether the pass placed a split line
+/// the box (the first edit of a preset warp's points turns it Custom; a move of all of it keeps the style, #29968), and
+/// a cancelled drag puts back the mesh it began on. `split` is whether the pass placed a split line
 /// (`matches!(out.edit, Some(WarpEdit::Split { .. }))`): the armed Split tool is one-shot, so it
 /// disarms. A pass with no events changes nothing, and a second pass of a frame has none, so it
 /// applies nothing twice.
@@ -122,6 +148,11 @@ pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, 
     for event in events.iter() {
         // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before` (as a Custom warp over the same mesh).
         let Some(mesh) = event.landed() else { continue };
+        let preset = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone());
+        if let Some((warp, by)) = preset.and_then(|warp| preset_move(&warp, mesh).map(|by| (warp, by))) {
+            write_warp(app, warp, by, false, None);
+            continue;
+        }
         let moved = moved(app);
         set_warp(app, Warp::custom(bezier_of(mesh, moved), b));
         applied = true;
