@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::*;
 use crate::Services;
 use crate::dialogs::alerts;
-use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion};
+use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion, last_read};
 
 fn mine() -> Vec<ToolPreset> {
     [("Mine brush", "brush"), ("Mine crop", "crop")]
@@ -229,7 +229,8 @@ fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
 }
 
 /// #28404: the menu lists the set files in the tool presets folder, also one another program wrote, and drops a deleted
-/// one while the app runs.
+/// one while the app runs. The app gets no input and draws only the frames it asks for itself; with the panel closed it
+/// reads nothing.
 #[test]
 fn the_menu_follows_the_files_in_the_tool_presets_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -237,6 +238,13 @@ fn the_menu_follows_the_files_in_the_tool_presets_folder() {
     let mut app = app(&files);
     app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    assert_eq!(last_read(&h.ctx), None, "a closed panel reads no disk");
+    for (command, params) in [("window.panel.toolPresets", json!({"show": true})), ("window.panel.dock", json!({"panel": TOOL_PRESETS.id, "side": "start"}))] {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, command, params).unwrap();
+    }
+    h.run_steps(8);
+    assert_eq!(last_read(&h.ctx), Some(Vec::new()), "a shown panel reads the folder");
     let last_rows = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
         let rows = row_labels(h.state());
         rows[rows.len() - 2..].to_vec()
@@ -245,17 +253,26 @@ fn the_menu_follows_the_files_in_the_tool_presets_folder() {
 
     let copied = dir.path().join("Copied in.pcpresets");
     std::fs::write(&copied, "a set another program wrote").unwrap();
-    let later = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
-        let start = h.ctx.input(|i| i.time);
-        while h.ctx.input(|i| i.time) < start + 2.0 {
+    // Draws the frames the app asks for, each at its time, until the panel has read `names`.
+    let follow = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, names: &[&str]| {
+        for _ in 0..1000 {
+            if last_read(&h.ctx).is_some_and(|read| read == names) {
+                return;
+            }
+            let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(wait < std::time::Duration::MAX, "an idle app with the panel open asks for its next frame");
+            let time = h.ctx.input(|i| i.time) + wait.as_secs_f64().max(1.0 / 60.0);
+            h.input_mut().time = Some(time);
             h.step();
+            h.input_mut().time = None;
         }
+        panic!("the panel never read {names:?}");
     };
-    later(&mut h);
+    follow(&mut h, &["Copied in"]);
     assert_eq!(last_rows(&h), ["-", "Copied in"]);
 
     std::fs::remove_file(&copied).unwrap();
-    later(&mut h);
+    follow(&mut h, &[]);
     assert_eq!(last_rows(&h), ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
 }
 

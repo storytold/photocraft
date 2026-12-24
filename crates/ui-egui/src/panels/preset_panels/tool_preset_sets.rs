@@ -46,25 +46,38 @@ fn reading_id() -> egui::Id {
 }
 
 /// The saved sets the panel menu lists, as (name, path), by name: `tool.presets.list`'s sets, read again when the last
-/// reading is over.
+/// reading is over. Asks for a frame at that time, so a shown panel follows the files without any input.
 pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Vec<(String, String)>> {
     let presets = app.session.presets();
     let ctx = app.ctx();
     let now = ctx.input(|i| i.time);
     let kept = ctx.data(|data| data.get_temp::<Reading>(reading_id()));
     if let Some(kept) = kept.filter(|r| now < r.until && r.folder == presets.tool_presets_folder && r.remembered == presets.tool_preset_sets) {
+        ask_for_frame(ctx, kept.until - now);
         return kept.sets;
     }
     let started = web_time::Instant::now();
     let sets = Arc::new(saved_sets(&app.session));
-    let reading = Reading {
-        until: now + READING_LASTS.max(started.elapsed().as_secs_f64() * SLOW_READING_LASTS),
-        folder: presets.tool_presets_folder.clone(),
-        remembered: presets.tool_preset_sets.clone(),
-        sets: Arc::clone(&sets),
-    };
+    let lasts = READING_LASTS.max(started.elapsed().as_secs_f64() * SLOW_READING_LASTS);
+    let reading =
+        Reading { until: now + lasts, folder: presets.tool_presets_folder.clone(), remembered: presets.tool_preset_sets.clone(), sets: Arc::clone(&sets) };
     ctx.data_mut(|data| data.insert_temp(reading_id(), reading));
+    ask_for_frame(ctx, lasts);
     sets
+}
+
+/// Asks for a frame in `seconds`. A frame drawn earlier can drop the request, so every use of a reading asks again.
+fn ask_for_frame(ctx: &egui::Context, seconds: f64) {
+    if let Ok(wait) = std::time::Duration::try_from_secs_f64(seconds) {
+        ctx.request_repaint_after(wait);
+    }
+}
+
+/// The names of the last reading, without reading the disk; `None` when nothing was read yet.
+#[cfg(test)]
+pub(crate) fn last_read(ctx: &egui::Context) -> Option<Vec<String>> {
+    let kept = ctx.data(|data| data.get_temp::<Reading>(reading_id()))?;
+    Some(kept.sets.iter().map(|(name, _)| name.clone()).collect())
 }
 
 /// What a Replace / Append question puts into the list.

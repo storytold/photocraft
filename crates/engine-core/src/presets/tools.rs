@@ -336,13 +336,10 @@ pub const MAX_FOLDER_SETS: usize = 1000;
 /// presets alone.
 pub const SET_EXTENSION: &str = "pcpresets";
 
-/// The name a saved set is listed under: its file name without the extension.
+/// The name a saved set is listed under: its file name without the extension. The system's own path rules apply: a
+/// backslash is part of a file name where it separates no folders.
 pub fn saved_set_name(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    match file.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => file.to_string(),
-    }
+    Path::new(path).file_stem().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 /// The user's tool preset sets, as (name, path), by name: every set file in the tool presets folder, whoever wrote it,
@@ -350,16 +347,16 @@ pub fn saved_set_name(path: &str) -> String {
 pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
     let presets = s.presets();
     let folder = presets.tool_presets_folder.as_deref();
-    let mut sets = folder.map(folder_sets).unwrap_or_default();
+    let mut sets = folder.map(|folder| folder_sets(folder, MAX_FOLDER_SETS)).unwrap_or_default();
     let elsewhere = presets.tool_preset_sets.iter().filter(|path| !in_folder(folder, path) && still_there(path));
     sets.extend(elsewhere.map(|path| (saved_set_name(path), path.clone())));
-    sort_sets(&mut sets);
+    sets.sort_by_cached_key(|(name, path)| set_order(name, path));
     sets
 }
 
-/// Alphabetical, upper and lower case alike.
-fn sort_sets(sets: &mut [(String, String)]) {
-    sets.sort_by_cached_key(|(name, path)| (name.to_lowercase(), name.clone(), path.clone()));
+/// The key sets are sorted by: the name, upper and lower case alike.
+fn set_order(name: &str, path: &str) -> (String, String, String) {
+    (name.to_lowercase(), name.to_owned(), path.to_owned())
 }
 
 /// Whether `path` has a set file's extension, in upper or lower case.
@@ -367,19 +364,24 @@ fn is_set_file(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SET_EXTENSION))
 }
 
-/// The set files directly in `folder`; none when it can't be read (it is made by the first save). A file whose path is
-/// not Unicode is left out: no command could name it.
-fn folder_sets(folder: &Path) -> Vec<(String, String)> {
+/// The set files directly in `folder`, the first `most` by name; none when it can't be read (it is made by the first
+/// save). A file whose path is not Unicode is left out: no command could name it. However many files there are, only
+/// `most` are kept in memory, and only one that would be among them is looked at.
+fn folder_sets(folder: &Path, most: usize) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    let mut sets: Vec<(String, String)> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_set_file(path) && path.is_file())
-        .filter_map(|path| path.to_str().map(|path| (saved_set_name(path), path.to_owned())))
-        .collect();
-    sort_sets(&mut sets);
-    sets.truncate(MAX_FOLDER_SETS);
-    sets
+    let mut first = std::collections::BTreeSet::new();
+    for path in entries.flatten().map(|entry| entry.path()).filter(|path| is_set_file(path)) {
+        let Some(text) = path.to_str() else { continue };
+        let key = set_order(&saved_set_name(text), text);
+        let listed = first.len() < most || first.last().is_some_and(|last| key < *last);
+        if listed && path.is_file() {
+            first.insert(key);
+            if first.len() > most {
+                first.pop_last();
+            }
+        }
+    }
+    first.into_iter().map(|(_, name, path)| (name, path)).collect()
 }
 
 /// Whether reading `folder` lists the set file `path`, also when the two spell the folder differently.

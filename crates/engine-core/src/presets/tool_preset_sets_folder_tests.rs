@@ -48,6 +48,28 @@ fn every_set_file_in_the_folder_is_listed_by_name_until_it_is_deleted() {
     assert_eq!(names(&mut s), ["A v1.2 set", "Mine"], "a deleted file has no entry");
 }
 
+/// A folder with more set files than are listed gives the first by name, and a folder named like a set takes no place.
+#[test]
+fn an_overfull_folder_lists_the_first_sets_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["d", "B", "a", "C"] {
+        write(&dir.path().join(format!("{name}.pcpresets")));
+    }
+    std::fs::create_dir(dir.path().join("0.pcpresets")).unwrap();
+    let names: Vec<String> = super::folder_sets(dir.path(), 3).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["a", "B", "C"]);
+}
+
+/// A backslash is an ordinary letter in a file name outside Windows.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_file_name_stays_in_the_set_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session_in(dir.path());
+    write(&dir.path().join("weird\\name.pcpresets"));
+    assert_eq!(names(&mut s), ["weird\\name"]);
+}
+
 #[test]
 fn a_set_saved_elsewhere_stays_listed_while_its_file_exists() {
     let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -1694,7 +1694,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The rows of [`tool_presets_rows`] that are there whatever sets the user saved.
-fn tool_presets_fixed_rows() -> Vec<PanelRow> {
+pub(crate) fn tool_presets_fixed_rows() -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
     let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
