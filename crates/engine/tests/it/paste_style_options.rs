@@ -35,6 +35,7 @@ fn fixture() -> Scene {
     let mut source = Layer::raster("Source", doc.pixel_format());
     source.effects.items.push(Effect::default_drop_shadow());
     source.blend = BlendMode::Multiply;
+    source.opacity = 0.45;
     source.fill_opacity = 0.6;
     source.advanced.blend_interior = true;
     source.blend_if.set(0, [BlendRange::from_bytes([12, 24, 230, 240]), BlendRange::FULL]);
@@ -65,6 +66,7 @@ fn layer(s: &Session, id: LayerId) -> &Layer {
 fn assert_style(actual: &Layer, source: &Layer) {
     assert_eq!(actual.effects, source.effects);
     assert_eq!(actual.blend, source.blend);
+    assert_eq!(actual.opacity, source.opacity);
     assert_eq!(actual.fill_opacity, source.fill_opacity);
     assert_eq!(actual.advanced, source.advanced);
     assert_eq!(actual.blend_if, source.blend_if);

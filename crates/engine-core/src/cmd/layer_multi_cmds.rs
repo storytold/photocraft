@@ -6,7 +6,7 @@
 //! changing it never adds a history step. Every structural change below is one history step.
 
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -18,25 +18,38 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
-use align::{align, distribute};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
+use align::{align, distribute, position_locked};
 use moves::link_groups;
-pub(crate) use moves::shift_surface;
+pub use moves::position_locked as locked_for_move;
+pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
-pub use moves::{move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
-pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
+pub use moves::{
+    MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
+    preview_move, set_position, split_move, translate, wrapped_delta,
+};
+pub(crate) use moves::{mockup_dependency_order, move_layer_fitting, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub use selection::targets;
+pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
-pub(crate) use selection::{mask_targets, recorded_step, reselect, targets, top_level};
+pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
-pub(crate) use structure::{check_group_depth, deletion_neighbours, relink_copies};
-pub use structure::{delete_selected, duplicate_selected, group_layers, set_visible_selected};
+pub use structure::layers_top_down;
+pub(crate) use structure::rename_name_index;
+pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
+pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
+pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 
 // ---------- enabled predicates ----------
 
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     if selected(s).is_empty() { Err("no layer selected".into()) } else { Ok(()) }
+}
+fn can_lock(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    crate::cmd::table::model::layer_menu::locks_available(s)
 }
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     doc_state(s).map(|_| ())
@@ -46,11 +59,28 @@ fn two_plus(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_align(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
-    match d.selected_layers().len() {
-        0 => Err("no layer selected".into()),
-        // Photoshop aligns to an active selection however many layers are selected; without one,
-        // a single layer aligns to the canvas and 2+ align to each other.
-        _ => Ok(()),
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    // A selected layer with Lock Position greys the entries (#18443); so does a linked layer that joins the
+    // alignment, and one layer plus such a partner counts as two layers (#18445).
+    let partners = align::joining_partners(&d.doc, sel);
+    let held: Vec<LayerId> = sel.iter().chain(&partners).copied().collect();
+    if let Some(refusal) = position_locked(&d.doc, &held, false) {
+        return Err(refusal);
+    }
+    match held.len() {
+        n if n >= 2 => Ok(()),
+        _ => {
+            // One layer (or one group, or the Background): a pixel selection, an artboard to
+            // align to (#7945), or being an artboard itself (which aligns to the canvas) is
+            // needed (#18442).
+            let has_selection = d.doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
+            let in_artboard = d.doc.artboard_of(sel[0]).is_some_and(|b| b != sel[0]);
+            let is_artboard = d.doc.layer(sel[0]).is_some_and(|l| l.artboard().is_some());
+            if has_selection || in_artboard || is_artboard { Ok(()) } else { Err("select two or more layers or make a selection".into()) }
+        }
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
@@ -154,9 +184,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group from Layers…",
             &["Layer", "New"],
             None,
-            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
-            has_layer,
-            group_layers
+            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts expanded with one target and collapsed with multiple targets)"##,
+            structure::can_group_from_layers,
+            structure::group_from_layers
         ),
         spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
         spec!(
@@ -164,11 +194,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "Lock Layers…",
             &["Layer"],
             Some("Cmd+/"),
-            r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (none given: toggle lock all)"##,
-            has_layer,
+            r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (selected layers; none given: toggle lock all)"##,
+            can_lock,
             lock_layers
         ),
-        spec!("layer.renameLayer", "Rename Layer", &["Layer"], None, r##"{"layer":id?,"name":str}"##, has_layer, rename_layer),
+        spec!(
+            "layer.renameLayer",
+            "Rename Layer",
+            &["Layer"],
+            None,
+            r##"{"layer":id?,"layers":json?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: a list of ids, unique names, or {name, occurrence} references; use "selected" for the selection top to bottom; occurrence is zero-based in document order; number appends a zero-padded count)"##,
+            has_layer,
+            rename_layer
+        ),
     ]
 }
 
@@ -176,7 +214,46 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod group_from_layers_history_tests;
+
+#[cfg(test)]
 mod layers_panel_parity_tests;
 
 #[cfg(test)]
 mod tile_damage_tests;
+
+#[cfg(test)]
+mod group_from_layers_background_tests;
+
+#[cfg(test)]
+mod group_from_layers_clipping_tests;
+
+#[cfg(test)]
+mod merge_layers_history_match_tests;
+
+#[cfg(test)]
+mod group_from_layers_one_layer_expanded_tests;
+
+#[cfg(test)]
+mod move_board_test_util;
+
+#[cfg(test)]
+mod move_artboard_overlap_tests;
+
+#[cfg(test)]
+mod move_join_board_by_area_tests;
+
+#[cfg(test)]
+mod move_leave_board_top_tests;
+
+#[cfg(test)]
+mod move_nest_locked_target_tests;
+
+#[cfg(test)]
+mod move_board_position_lock_tests;
+
+#[cfg(test)]
+mod move_board_takes_layers_tests;
+
+#[cfg(test)]
+mod align_one_layer_enabled_tests;

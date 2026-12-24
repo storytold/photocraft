@@ -64,6 +64,7 @@ fn read(d: &Descriptor) -> Option<Map<String, Value>> {
 /// (in its set when the step names one), Override Action "Open" only when on, the destination
 /// folder and Override Action "Save As" on. Any other setting refuses the step.
 pub(super) fn droplet_to(_: &str, p: &Value) -> Option<Descriptor> {
+    let p = &super::steps_batch::without_deleted_marker(p)?;
     let allowed = ["path", "action", "set", "output", "overrideOpen"];
     if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !allowed.contains(&k.as_str())) {
         return None;

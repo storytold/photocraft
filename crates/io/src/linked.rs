@@ -1,15 +1,17 @@
-//! Embedded smart-object files from the PSD global `lnk2`/`lnk3`/`lnkD` blocks.
+//! Smart-object files and library links from the PSD global `lnk2`/`lnk3`/`lnkD`/`lnkE` blocks.
 //!
 //! PSD import keeps a placed layer's source as `SmartSource::Linked { path: <Idnt uuid> }` and the
 //! file bytes stay inside the preserved global block (so PSD export stays byte-stable). This module
-//! finds the bytes for a uuid when the engine needs to re-render the smart object from its source.
+//! finds the bytes for a uuid when the engine needs to re-render the smart object from its source,
+//! and reads the library link of an external (`liFE`) item placed from a cloud library
+//! ([`library_link`]), which the preserved item keeps unchanged on save.
 //!
 //! Layout (Adobe PSD spec, "Linked Layer"): a sequence of items, each `u64 length` + item data,
 //! padded to 4 bytes. Item: type (`liFD` data / `liFE` external / `liFA` alias), version (1–7),
 //! Pascal uuid, Unicode file name, file type, creator, `u64` data length, open-descriptor flag (+
 //! versioned descriptor), then for `liFD` the raw file bytes.
 
-use photocraft_doc::Metadata;
+use photocraft_doc::{Metadata, SmartSource};
 
 /// An embedded file found in a linked-layer block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +40,164 @@ pub fn embedded_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .filter_map(|record| craft_psd::smart::embedded_file_header(record.item()?).ok())
         .find(|header| header.uuid == uuid)
         .map(|header| header.name)
+}
+
+/// Whether a smart object's file is kept inside the document: embedded bytes, or the uuid of an
+/// embedded (`liFD`) file in the PSD's linked-layer blocks, which PSD import keeps as
+/// `Linked { path: <uuid> }`. A path on disk, or the uuid of an external (`liFE`) or alias item, is
+/// linked. Only the item headers are read.
+pub fn is_embedded(meta: &Metadata, source: &SmartSource) -> bool {
+    match source {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => embedded_file_name(meta, path).is_some(),
+    }
+}
+
+/// The uuids of the embedded (`liFD`) files in the document's PSD linked-layer blocks: the
+/// `Linked` paths [`is_embedded`] counts as embedded, read once for a whole document.
+pub fn embedded_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD"))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| craft_psd::smart::embedded_file_header(record.item()?).ok())
+        .map(|header| header.uuid)
+        .filter(|uuid| !uuid.is_empty())
+        .collect()
+}
+
+/// A smart object's link to a graphic in a cloud library, as an external (`liFE`) item of an opened
+/// PSD names it in its linked-file descriptor (#18654). PhotoCraft has no library service: the item
+/// stays raw in the preserved block (so saving writes it back unchanged), and the layer renders from
+/// the pixels stored in the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryLink {
+    /// The asset's address in its library (`elementReference`); never empty.
+    pub element_reference: String,
+    /// The graphic's name in the library (`name`).
+    pub name: String,
+    /// The library's name (`libraryName`).
+    pub library_name: String,
+    /// When the asset last changed, in milliseconds since 1970 (`dateModified`), when stored.
+    pub date_modified: Option<f64>,
+}
+
+/// The big-endian `u32` at `at` of `data`.
+fn be_u32(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..)?.first_chunk::<4>().map(|b| u32::from_be_bytes(*b))
+}
+
+/// The library link of one linked-layer item (the record without its length field): `None` for an
+/// embedded or alias item, an external item linked to a file (no `elementReference`), or an item
+/// cut before its linked-file descriptor ends. Layout as `craft_psd::smart` reads an external item:
+/// kind, version, Pascal id, Unicode file name, type, creator, `u64` data length, open-descriptor
+/// flag (+ `u32` version and descriptor), then the `u32` version and the linked-file descriptor.
+fn library_link_in_item(item: &[u8]) -> Option<LibraryLink> {
+    use craft_psd::descriptor::Descriptor;
+    if item.get(..4)? != b"liFE" {
+        return None;
+    }
+    let id_len = usize::from(*item.get(8)?);
+    let mut at = 9usize.checked_add(id_len)?;
+    let name_units = usize::try_from(be_u32(item, at)?).ok()?;
+    at = at.checked_add(4)?.checked_add(name_units.checked_mul(2)?)?;
+    // File type, creator and data length.
+    at = at.checked_add(4 + 4 + 8)?;
+    let open = *item.get(at)?;
+    at = at.checked_add(1)?;
+    if open != 0 {
+        let (_, used) = Descriptor::parse_prefix(item.get(at.checked_add(4)?..)?).ok()?;
+        at = at.checked_add(4)?.checked_add(used)?;
+    }
+    let (link, _) = Descriptor::parse_prefix(item.get(at.checked_add(4)?..)?).ok()?;
+    let element_reference = link.get_text("elementReference").filter(|r| !r.is_empty())?;
+    Some(LibraryLink {
+        element_reference,
+        name: link.get_text("name").unwrap_or_default(),
+        library_name: link.get_text("libraryName").unwrap_or_default(),
+        date_modified: link.get_number("dateModified"),
+    })
+}
+
+/// The `(uuid, library link)` of every library-linked item in the document's PSD linked-layer blocks.
+fn library_items(meta: &Metadata) -> impl Iterator<Item = (String, LibraryLink)> + '_ {
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE"))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| {
+            let uuid = String::from_utf8_lossy(record.uuid.filter(|u| !u.is_empty())?).into_owned();
+            Some((uuid, library_link_in_item(record.item()?)?))
+        })
+}
+
+/// The library link of smart-object source `uuid` (the `Linked` path PSD import keeps), when its
+/// item in the PSD's linked-layer blocks is linked to a library graphic rather than a file.
+pub fn library_link(meta: &Metadata, uuid: &str) -> Option<LibraryLink> {
+    if uuid.is_empty() {
+        return None;
+    }
+    library_items(meta).find(|(id, _)| id == uuid).map(|(_, link)| link)
+}
+
+/// Whether `source` is linked to a library graphic ([`library_link`]).
+pub fn is_library_linked(meta: &Metadata, source: &SmartSource) -> bool {
+    match source {
+        SmartSource::Linked { path } => library_link(meta, path).is_some(),
+        SmartSource::Embedded { .. } => false,
+    }
+}
+
+/// The uuids of the library-linked items in the document's PSD linked-layer blocks, read once for
+/// a whole document: `Linked` paths that are neither a file on disk nor embedded.
+pub fn library_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
+    library_items(meta).map(|(uuid, _)| uuid).collect()
+}
+
+/// One external (`liFE`, version 7) linked-layer record that links `uuid` to a library graphic,
+/// with its length field and padding, ready to append to a linked layer block's data. Test data:
+/// the layout of [`library_link_in_item`], with no cached file data.
+#[cfg(any(test, feature = "testgen"))]
+pub fn encode_library_linked_file(uuid: &str, file_name: &str, link: &LibraryLink) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+    let mut descriptor = Descriptor::new("ExternalFileLink")
+        .with("descVersion", Value::Integer(2))
+        .with("elementReference", text(&link.element_reference))
+        .with("name", text(&link.name))
+        .with("libraryName", text(&link.library_name));
+    if let Some(ms) = link.date_modified {
+        descriptor = descriptor.with("dateModified", Value::Double(ms));
+    }
+    descriptor = descriptor.with("fileReference", text(file_name));
+    let mut item = b"liFE".to_vec();
+    item.extend(7u32.to_be_bytes());
+    let id = uuid.as_bytes().get(..uuid.len().min(255)).unwrap_or_default();
+    item.push(id.len() as u8);
+    item.extend(id);
+    let name: Vec<u16> = file_name.encode_utf16().chain([0]).collect();
+    item.extend((name.len() as u32).to_be_bytes());
+    for unit in name {
+        item.extend(unit.to_be_bytes());
+    }
+    item.extend(b"PNGf");
+    item.extend(b"    ");
+    item.extend(0u64.to_be_bytes()); // no cached file data
+    item.push(0); // no open descriptor
+    item.extend(16u32.to_be_bytes());
+    item.extend(descriptor.to_bytes());
+    // Version 4: the file's date (year, month, day, hour, minute, seconds).
+    item.extend(2026u32.to_be_bytes());
+    item.extend([12u8, 1, 0, 0]);
+    item.extend(0f64.to_be_bytes());
+    item.extend(0u64.to_be_bytes()); // file size
+    item.extend(0u32.to_be_bytes()); // child document id (version 5)
+    item.extend(0f64.to_be_bytes()); // asset modification time (version 6)
+    item.push(0); // asset locked (version 7)
+    let mut out = (item.len() as u64).to_be_bytes().to_vec();
+    out.extend(item);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out
 }
 
 /// Every complete embedded file; malformed inner headers do not hide later records.
@@ -142,9 +302,27 @@ fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
         match code {
             // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC).
             0xC0..=0xCF if !matches!(code, 0xC4 | 0xC8 | 0xCC) => {
-                let h = bytes.get(at + 5..at + 7)?;
-                let w = bytes.get(at + 7..at + 9)?;
-                return Some((f64::from(u16::from_be_bytes([w[0], w[1]])), f64::from(u16::from_be_bytes([h[0], h[1]]))));
+                // The SOF segment length includes its two length bytes. Do not
+                // read dimensions outside a malformed or truncated segment.
+                let len = bytes.get(at + 2..at + 4).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))?;
+                if len < 8 {
+                    return None;
+                }
+                let frame = bytes.get(at..at.checked_add(2)?.checked_add(len)?)?;
+                let components = usize::from(*frame.get(9)?);
+                if components == 0 || len < 8 + 3 * components {
+                    return None;
+                }
+                let h = frame.get(5..7)?;
+                let w = frame.get(7..9)?;
+                let height = u16::from_be_bytes([h[0], h[1]]);
+                let width = u16::from_be_bytes([w[0], w[1]]);
+                // A zero height may require a later DNL marker; this header-only
+                // reader cannot determine the geometry in that case.
+                if width == 0 || height == 0 {
+                    return None;
+                }
+                return Some((f64::from(width), f64::from(height)));
             }
             // Standalone markers have no length.
             0x01 | 0xD0..=0xD7 => at = at.checked_add(2)?,
@@ -259,16 +437,27 @@ mod tests {
     /// Malformed JPEG marker walks end without a size and without panicking or looping.
     #[test]
     fn jpeg_size_rejects_malformed_marker_walks() {
-        let sof = [0xFF, 0xC0, 0, 17, 8, 0, 5, 0, 7];
+        // A complete 3-component SOF0 segment (length 17, including its length field).
+        let sof = [0xFF, 0xC0, 0, 17, 8, 0, 5, 0, 7, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
         let ok: Vec<u8> = [&[0xFF, 0xD8][..], &[0xFF, 0xE0, 0, 4, 1, 2], &[0xFF, 0xFF, 0xD0], &sof].concat();
         assert_eq!(jpeg_size(&ok), Some((7.0, 5.0)), "APP0, a fill byte and a standalone marker are skipped");
+        let mut progressive = ok.clone();
+        let frame_start = progressive.len() - sof.len();
+        progressive[frame_start + 1] = 0xC2;
+        assert_eq!(jpeg_size(&progressive), Some((7.0, 5.0)));
         for bad in [
             vec![0xFF, 0xD8],
-            vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 1],       // length below 2
-            vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF], // length past the end
-            vec![0xFF, 0xD8, 0x00, 0x00],             // not a marker
-            vec![0xFF, 0xD8, 0xFF, 0xDA, 0, 2],       // scan before any frame header
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8],   // truncated frame header
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 1],                                // length below 2
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF],                          // length past the end
+            vec![0xFF, 0xD8, 0x00, 0x00],                                      // not a marker
+            vec![0xFF, 0xD8, 0xFF, 0xDA, 0, 2],                                // scan before any frame header
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8],                            // truncated frame header
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 5, 0, 7, 3],              // SOF length cannot contain dimensions
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 5, 0, 7, 3],             // dimensions present, but SOF is truncated
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 3],              // missing component records
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 0],              // no components
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 5, 0, 0, 1, 1, 0x11, 0], // zero width
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 0, 0, 7, 1, 1, 0x11, 0], // unresolved height
             [&[0xFF, 0xD8][..], &[0xFF; 64]].concat(),
         ] {
             assert_eq!(jpeg_size(&bad), None, "{bad:?}");

@@ -35,6 +35,34 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
+/// Clouds and Difference Clouds with no `seed`, or seed 0, draw a new pattern on every run, as
+/// Photoshop's do (#11338): this puts a fresh seed into the run's params. The menu item, Last
+/// Filter and a played action step all run with seed 0 (the journal keeps the step as it was
+/// called, so a recorded step stays random and saves as Photoshop's empty `Clds`), while a smart
+/// filter keeps the drawn seed in its params and re-renders the same clouds. An explicit seed is
+/// kept, so it stays reproducible. Other seeded filters keep seed 0 as a seed.
+pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
+    if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+        && seed(p) == 0
+        && let Value::Object(m) = p
+    {
+        m.insert("seed".into(), json!(fresh_seed()));
+    }
+}
+
+/// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
+/// the wall clock and a call counter (so two calls in the same instant still differ).
+fn fresh_seed() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(DRAWS.fetch_add(1, Ordering::Relaxed));
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    h.write_u64(now);
+    let v = h.finish();
+    ((v >> 32) as u32 ^ v as u32).max(1)
+}
 /// Straight RGBA colour from `[r, g, b(, a)]` (0–1) or `#rrggbb`.
 fn colour(p: &Value, k: &str, d: [f32; 4]) -> [f32; 4] {
     match p.get(k) {
@@ -291,8 +319,10 @@ fn displace(p: &Value) -> FilterParams {
         vertical: f(p, "vertical", 10.0).clamp(-999.0, 999.0),
         stretch: s(p, "fit", "stretch") != "tile",
         undefined: undefined(p, "repeat"),
-        // PSD imports carry the map, and `mapPath` or `mapDocument` resolve later.
+        // PSD imports carry the map, and `mapPath` or `mapDocument` resolve later. An embedded map
+        // is 8-bit.
         map: photocraft_io::smart_map::displace_embedded_map(p),
+        map_8bit: true,
     }
 }
 
@@ -510,16 +540,17 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) as an RGBA map image.
-fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<algo::Image> {
+/// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
+fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => photocraft_compose::render_layer(l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
         return None;
     }
-    Some(algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() })
+    let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
+    Some((img, doc.depth == photocraft_color::SampleType::U8))
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or
@@ -536,7 +567,7 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
         *depth_map = Some(Arc::new(algo::Image::read(surface, doc.bounds())));
         return Ok(());
     }
-    let FilterParams::Displace { map, .. } = fp else { return Ok(()) };
+    let FilterParams::Displace { map, map_8bit, .. } = fp else { return Ok(()) };
     if map.is_some() {
         return Ok(());
     }
@@ -554,7 +585,8 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     } else {
         return Err(EngineError::Other("Displace needs a displacement map: pass `mapPath` or `mapDocument`".into()));
     };
-    *map = Some(Arc::new(img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?));
+    let (img, levels) = img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?;
+    (*map, *map_8bit) = (Some(Arc::new(img)), levels);
     Ok(())
 }
 
@@ -578,8 +610,8 @@ pub(crate) fn map_document(p: &Value) -> Option<&Value> {
 /// Largest displacement-map file read (the same cap as imported presets).
 const MAX_MAP_FILE_BYTES: u64 = 512 << 20;
 
-/// Displace's map read from a file (flattened, or its `mapLayer`).
-fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<algo::Image>> {
+/// Displace's map read from a file (flattened, or its `mapLayer`), and whether it is 8-bit.
+fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
     let bytes =
         crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read displacement map `{path}`: {e}")))?;
     let imported = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open displacement map `{path}`: {e}")))?;
@@ -592,12 +624,14 @@ fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<algo::Image>> 
 /// [`crate::doc_path::resolve`] allows. `mapDocument` needs the session and is left unresolved.
 pub(crate) fn resolve_map_path(fp: &mut FilterParams, p: &Value, ctl: &photocraft_raster::Interrupt) -> Result<()> {
     resolve_shape_kernel(fp, p, ctl)?;
-    if let FilterParams::Displace { map, .. } = fp
+    if let FilterParams::Displace { map, map_8bit, .. } = fp
         && map.is_none()
         && let Some(path) = map_path(p)
     {
         let file = crate::doc_path::resolve(path).map_err(|why| crate::doc_path::refusal("the displacement map", path, why))?;
-        *map = map_from_path(&file.to_string_lossy(), p.get("mapLayer").and_then(Value::as_u64))?.map(Arc::new);
+        if let Some((img, levels)) = map_from_path(&file.to_string_lossy(), p.get("mapLayer").and_then(Value::as_u64))? {
+            (*map, *map_8bit) = (Some(Arc::new(img)), levels);
+        }
     }
     Ok(())
 }
@@ -727,7 +761,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.pixelate.colorHalftone",
             "Color Halftone…",
             ["Filter", "Pixelate"],
-            r##"{"maxRadius":4..127=8,"channel1":-360..360=108,"channel2":-360..360=162,"channel3":-360..360=90,"channel4":-360..360=45}"##
+            r##"{"maxRadius":4..127=8,"channel1":-10000..10000=108,"channel2":-10000..10000=162,"channel3":-10000..10000=90,"channel4":-10000..10000=45}"##
         ),
         cmd!("filter.pixelate.crystallize", "Crystallize…", ["Filter", "Pixelate"], r##"{"cellSize":3..300=10,"seed":u32=0}"##),
         cmd!("filter.pixelate.facet", "Facet", ["Filter", "Pixelate"], "{}"),
@@ -776,13 +810,23 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"amount":-100..100=10,"ridges":0..20=5,"style":"pondRipples|outFromCenter|aroundCenter"}"##
         ),
         // Render
-        cmd!("filter.render.clouds", "Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
-        cmd!("filter.render.differenceClouds", "Difference Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
+        cmd!(
+            "filter.render.clouds",
+            "Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
+        cmd!(
+            "filter.render.differenceClouds",
+            "Difference Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
         cmd!(
             "filter.render.fibers",
             "Fibers…",
             ["Filter", "Render"],
-            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32=0,"foreground":json,"background":json}"##
+            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32|i32=0 (a negative seed is its 32-bit pattern, as actions record it),"foreground":json,"background":json}"##
         ),
         cmd!(
             "filter.render.lensFlare",
@@ -794,7 +838,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.render.lightingEffects",
             "Lighting Effects…",
             ["Filter", "Render"],
-            r##"{"lightType":"spot|point|infinite","intensity":-100..100=75,"lightX":0..1=0.25,"lightY":0..1=0.2,"lightZ":0..2=0.6,"targetX":0..1=0.5,"targetY":0..1=0.55,"cone":1..89=45,"hotspot":0..100=50,"angle":-180..180=135,"elevation":0..90=45,"gloss":-100..100=0,"metallic":-100..100=0,"exposure":-100..100=0,"ambience":-100..100=8,"texture":"none|red|green|blue|alpha|luminance","height":0..100=50,"whiteIsHigh":bool=true,"lights":json}"##
+            r##"{"lightType":"spot|point|infinite","intensity":-100..100=75,"lightX":0..1=0.25,"lightY":0..1=0.2,"lightZ":0..2=0.6,"targetX":0..1=0.5,"targetY":0..1=0.55,"cone":1..89=45,"hotspot":0..100=50,"angle":-180..180=135,"elevation":0..90=45,"gloss":-100..100=0,"metallic":-100..100=0,"exposure":-100..100=0,"ambience":-100..100=8,"texture":"none|red|green|blue|alpha|luminance","height":0..100=50,"whiteIsHigh":bool=true,"radius":0.01..10=0.8,"color":color,"lights":json}"##
         ),
         CommandSpec {
             id: "filter.render.relight",
@@ -837,31 +881,31 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.tiltShift",
             "Tilt-Shift…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.irisBlur",
             "Iris Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.fieldBlur",
             "Field Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.spinBlur",
             "Spin Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json}"##
+            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),

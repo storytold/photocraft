@@ -1,11 +1,15 @@
 use super::convert::clip_name;
 use super::descriptors::{
-    PCT, PT, PX, Target, ang, class, color_desc, color_hex, desc, enm, get_bool, get_enum, get_num, get_obj, get_ref, get_text, jbool, jnum, jstr, long,
-    path_text, path_value, pct, px, target, target_ref, text, trimmed,
+    PCT, PT, PX, Target, ang, boolean, class, color_desc, color_hex, desc, enm, enumerated, get_bool, get_enum, get_num, get_obj, get_ref, get_text, jbool,
+    jnum, jstr, long, path_text, path_value, pct, px, target, target_ref, text, trimmed,
 };
 use super::fields::{Mapped, none, step, steps};
 use super::tables::{ALIGN, EXTENSION, INTENT, INTERPOLATION, MODES, PROFILES, PURGE, SAVE_FORMATS, lookup, lookup_back};
 use super::{D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, UnicodeString, Value, json};
+
+#[cfg(test)]
+#[path = "crop_angle_sign_tests.rs"]
+mod crop_angle_sign_tests;
 
 /// `placeEvent`: File › Place Embedded / Linked, with the file and the recorded scale.
 pub(super) fn place_from(d: &Descriptor) -> Mapped {
@@ -25,9 +29,10 @@ pub(super) fn place_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(d.with("Lnkd", D::Boolean(id == "file.placeLinked")).with("Antl", D::Boolean(true)))
 }
 
-/// `open`: File › Open of a recorded path.
+/// `open`: File › Open of a recorded path. Photoshop CS6 gives the descriptor the event's class
+/// (`Opn `) and a localised name (#17196); neither carries a setting.
 pub(super) fn open_from(d: &Descriptor) -> Mapped {
-    if d.items.len() != 1 || !d.class_id.is("null") || !d.name.to_string_lossy().is_empty() {
+    if d.items.len() != 1 || !(d.class_id.is("null") || d.class_id.is("Opn ")) {
         return Mapped::Unsupported { harmless: false };
     }
     match d.get("null").and_then(path_text) {
@@ -53,7 +58,8 @@ fn path_extension(path: &str) -> Option<String> {
 /// `save`: a plain Save, or a Save As (`As` format, `In` destination, `Cpy` As a Copy).
 /// A destination that is a file of the recorded format imports with its path. "Save in
 /// directory" (`DIDr`, recorded when the suggested name was kept) imports as a folder step, so
-/// playback saves each document under its own name in that folder (#5305). Anything else (a
+/// playback saves each document under its own name in that folder (#5305). Photoshop CS6 writes
+/// no `DIDr` there: its `In` is the folder ending with a path separator (#17197). Anything else (a
 /// missing or unknown format, a mismatched extension, a copy into a folder) stays a kept
 /// Photoshop step, so playback stops before writing rather than saving over the played file
 /// (#7102).
@@ -67,13 +73,11 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(format) = get_obj(d, "As  ") else { return unsupported };
     let Some(path) = d.get("In  ").and_then(path_text) else { return unsupported };
     let class = trimmed(&format.class_id);
-    if get_bool(d, "DIDr") == Some(true) {
-        // `In` is the folder alone. Save a Copy has no folder step: it stays kept.
+    if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
+        // `In` is the folder alone; a Save a Copy keeps its folder form too (#17197).
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
-        if get_bool(d, "Cpy ") == Some(true) {
-            return unsupported;
-        }
-        return step("file.saveAs", json!({"folder": path, "extension": ext}));
+        let id = if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" };
+        return step(id, json!({"folder": path, "extension": ext}));
     }
     let Some(ext) = path_extension(&path) else { return unsupported };
     let Some((_, exts)) = SAVE_FORMATS.iter().find(|(c, _)| *c == class) else { return unsupported };
@@ -90,11 +94,23 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
     let Some(path) = jstr(p, "path").filter(|v| !v.is_empty()) else {
         // A Save As recorded with the document's own name: "save in directory" (#5305).
         let (folder, ext) = (jstr(p, "folder")?, jstr(p, "extension")?.to_ascii_lowercase());
-        if id != "file.saveAs" {
+        if id != "file.saveAs" && id != "file.saveACopy" {
             return None;
         }
-        let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
-        return Some(desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true)));
+        // A Save a Copy's descriptor holds the folder and the format only: a copy with any other save option (a layered
+        // TIFF, a quality) would play back without it, so it is not exported rather than exported wrong. Save As keeps
+        // exporting as it did, with the options dropped like its path form (#17197).
+        if id == "file.saveACopy" && p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
+            return None;
+        }
+        let (class, exts) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        // The folder form's descriptor holds the format, not the suffix: it plays back with the format's first
+        // extension, so a copy recorded with another (`tiff`, `JPG`) is not exported to come back changed.
+        if id == "file.saveACopy" && jstr(p, "extension") != exts.first().copied() {
+            return None;
+        }
+        let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
+        return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });
     };
     let ext = path_extension(path)?;
     let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
@@ -127,9 +143,12 @@ pub(super) fn conditional_to(_: &str, p: &Value) -> Option<Descriptor> {
     for key in ["then", "else"] {
         if let Some(name) = jstr(p, key) {
             let mut items = vec![ReferenceItem::Name { class: class("Actn"), name: UnicodeString::new_nul(name) }];
-            let scope = if key == "then" { "thenSet" } else { "elseSet" };
-            if let Some(set) = jstr(p, scope).or_else(|| jstr(p, "set")) {
-                items.push(ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) });
+            if let Some(scope) = crate::actions_edit_cmds::conditional_scope(p, key) {
+                items.push(match scope {
+                    Value::String(set) => ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) },
+                    Value::Number(index) => ReferenceItem::Index { class: class("ASet"), index: u32::try_from(index.as_u64()?).ok()? },
+                    _ => return None,
+                });
             }
             d = d.with(key, D::Reference(items));
         }
@@ -235,15 +254,20 @@ pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("Usng", D::Descriptor(u)).with("In  ", path_value(path)))
 }
 
-/// Import layer-retaining conversions; keep unsupported destructive choices verbatim.
+/// Import layer-retaining conversions and Grayscale's Flatten; keep other destructive choices verbatim.
 pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     let layer_options = d.get("Fltt").is_some() || d.get("Rstr").is_some();
+    // Flatten on is checked once the mode is known: only Grayscale's command takes `flatten`.
+    let flatten = matches!(d.get("Fltt"), Some(D::Boolean(true)));
     for key in ["Fltt", "Rstr"] {
-        if !matches!(d.get(key), None | Some(D::Boolean(false))) {
+        if !(matches!(d.get(key), None | Some(D::Boolean(false))) || (key == "Fltt" && flatten)) {
             return Mapped::Unsupported { harmless: false };
         }
     }
     if let Some(depth) = get_num(d, "Dpth") {
+        if flatten {
+            return Mapped::Unsupported { harmless: false };
+        }
         return match depth as i64 {
             8 => none("image.mode.bits8"),
             16 => none("image.mode.bits16"),
@@ -273,6 +297,8 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     match lookup(MODES, &mode) {
+        Some("grayscale") if flatten => step("image.mode.grayscale", json!({"flatten": true})),
+        Some(_) if flatten => Mapped::Unsupported { harmless: false },
         Some(m) => none(&format!("image.mode.{m}")),
         None => Mapped::Unsupported { harmless: false },
     }
@@ -304,7 +330,8 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
-/// Write mode classes and the native CMS conversion's explicit layer-retaining policy.
+/// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
+/// Grayscale step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
@@ -315,7 +342,8 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
             let mode = id.strip_prefix("image.mode.")?;
             let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
             if mode != "multichannel" {
-                d = d.with("Fltt", D::Boolean(false)).with("Rstr", D::Boolean(false));
+                let flatten = mode == "grayscale" && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+                d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));
             }
             d
         }
@@ -326,10 +354,12 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
 pub(super) fn canvas_size_from(d: &Descriptor) -> Mapped {
     let mut p = Map::new();
     let mut units = None;
+    // A relative percentage is a change, so zero and below (a shrink) are valid there.
+    let relative = matches!(d.get("Rltv"), Some(D::Boolean(true)));
     for (k, param) in [("Wdth", "width"), ("Hght", "height")] {
         match d.get(k) {
             Some(D::UnitFloat { unit, value }) if (*unit == PX || *unit == PCT) && value.is_finite() => {
-                if units.is_some_and(|previous| previous != *unit) || (*unit == PCT && *value <= 0.0) {
+                if units.is_some_and(|previous| previous != *unit) || (*unit == PCT && !relative && *value <= 0.0) {
                     return Mapped::Unsupported { harmless: false };
                 }
                 units = Some(*unit);
@@ -340,7 +370,7 @@ pub(super) fn canvas_size_from(d: &Descriptor) -> Mapped {
         }
     }
     if units == Some(PCT) {
-        if !matches!(d.get("Rltv"), None | Some(D::Boolean(false))) {
+        if !matches!(d.get("Rltv"), None | Some(D::Boolean(_))) {
             return Mapped::Unsupported { harmless: false };
         }
         p.insert("units".into(), "percent".into());
@@ -389,12 +419,14 @@ pub(super) fn canvas_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let units = match p.get("units") {
         None => PX,
         Some(Value::String(unit)) if unit == "px" => PX,
-        Some(Value::String(unit)) if unit == "percent" && jbool(p, "relative") != Some(true) => PCT,
+        Some(Value::String(unit)) if unit == "percent" => PCT,
         _ => return None,
     };
+    // A relative percentage may be zero or negative (a shrink); an absolute one is a size.
+    let relative = jbool(p, "relative") == Some(true);
     if units == PCT {
         for key in ["width", "height"] {
-            if p.get(key).is_some_and(|value| !value.is_null() && value.as_f64().is_none_or(|number| !number.is_finite() || number <= 0.0)) {
+            if p.get(key).is_some_and(|value| !value.is_null() && value.as_f64().is_none_or(|number| !number.is_finite() || (!relative && number <= 0.0))) {
                 return None;
             }
         }
@@ -422,13 +454,13 @@ pub(super) fn canvas_size_to(_: &str, p: &Value) -> Option<Descriptor> {
         d = d.with("Rltv", D::Boolean(r));
     }
     if let Some(w) = jnum(p, "width") {
-        if units == PCT && w <= 0.0 {
+        if units == PCT && !relative && w <= 0.0 {
             return None;
         }
         d = d.with("Wdth", D::UnitFloat { unit: units, value: w });
     }
     if let Some(hh) = jnum(p, "height") {
-        if units == PCT && hh <= 0.0 {
+        if units == PCT && !relative && hh <= 0.0 {
             return None;
         }
         d = d.with("Hght", D::UnitFloat { unit: units, value: hh });
@@ -532,14 +564,10 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if p.get("percent").is_some_and(|value| !value.is_null() && value.as_f64().is_none_or(|pc| !pc.is_finite() || pc <= 0.0)) {
         return None;
     }
+    // A resolution and nothing else: the one size change the descriptor cannot state on its own.
+    let only_resolution = jnum(p, "resolution").is_some() && jnum(p, "width").is_none() && jnum(p, "height").is_none() && jnum(p, "percent").is_none();
     // Resolution only with Resample on imports as keep-print-size; a command without it cannot be told apart.
-    if jnum(p, "resolution").is_some()
-        && jnum(p, "width").is_none()
-        && jnum(p, "height").is_none()
-        && jnum(p, "percent").is_none()
-        && jstr(p, "resample").is_some_and(|r| r != "none")
-        && jbool(p, "keepPrintSize") != Some(true)
-    {
+    if only_resolution && jstr(p, "resample").is_some_and(|r| r != "none") && jbool(p, "keepPrintSize") != Some(true) {
         return None;
     }
     let mut d = desc("null");
@@ -596,8 +624,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if let Some(r) = jnum(p, "resolution") {
         d = d.with("Rslt", D::UnitFloat { unit: *b"#Rsl", value: r });
     }
-    // Point sizes need an interpolation entry; omission uses the native bicubic default.
-    let resample = jstr(p, "resample").or_else(|| (unit == PT).then_some("bicubic"));
+    // Point sizes need an interpolation entry, and so does a resolution change that keeps the print
+    // size: the descriptor has no keep-print-size flag, so a step carrying only `Rslt` reads back as
+    // Resample off and silently loses the resize (#11515). Bicubic is the command's own default.
+    let keep_print_size = only_resolution && jbool(p, "keepPrintSize") == Some(true);
+    let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
     }
@@ -627,7 +658,8 @@ pub(super) fn crop_from(d: &Descriptor) -> Mapped {
         p.insert("height".into(), (bottom - top).round().into());
     }
     if let Some(a) = get_num(d, "Angl") {
-        p.insert("angle".into(), a.into());
+        // ATN records the canvas turn. PhotoCraft's Crop angle describes the frame's turn.
+        p.insert("angle".into(), (-a).into());
     }
     if let Some(del) = get_bool(d, "Dlt ") {
         p.insert("deleteCroppedPixels".into(), del.into());
@@ -646,7 +678,7 @@ pub(super) fn crop_to(_: &str, p: &Value) -> Option<Descriptor> {
         d = d.with("To  ", D::Descriptor(desc("Rctn").with("Top ", px(y)).with("Left", px(x)).with("Btom", px(y + h)).with("Rght", px(x + w))));
     }
     if let Some(a) = jnum(p, "angle") {
-        d = d.with("Angl", ang(a));
+        d = d.with("Angl", ang(-a));
     }
     if let Some(del) = jbool(p, "deleteCroppedPixels") {
         d = d.with("Dlt ", D::Boolean(del));
@@ -722,14 +754,83 @@ pub(super) fn merge_visible_to(id: &str, _: &Value) -> Option<Descriptor> {
     Some(if id == "layer.stampVisible" { desc("null").with("Dplc", D::Boolean(true)) } else { desc("null") })
 }
 
+/// The `Algn` step's `using` value for Edit › Auto-Align Layers (#14201).
+const AUTO_ALIGN: &str = "ADSContent";
+
+/// Auto-Align's `apply` (`projection` enum) ↔ `edit.autoAlignLayers` `projection`.
+const PROJECTIONS: &[(&str, &str)] = &[
+    ("auto", "auto"),
+    ("perspective", "perspective"),
+    ("sceneCollage", "collage"),
+    ("cylindrical", "cylindrical"),
+    ("spherical", "spherical"),
+    ("translation", "reposition"),
+];
+
 pub(super) fn align_from(d: &Descriptor) -> Mapped {
-    match get_enum(d, "Usng").and_then(|u| lookup(ALIGN, &u)) {
+    let using = get_enum(d, "Usng");
+    if using.as_deref() == Some(AUTO_ALIGN) {
+        return auto_align_from(d);
+    }
+    match using.and_then(|u| lookup(ALIGN, &u)) {
         Some(a) => step(&format!("layer.align.{a}"), if get_bool(d, "alignToCanvas") == Some(true) { json!({"to": "canvas"}) } else { json!({}) }),
         None => Mapped::Unsupported { harmless: false },
     }
 }
 
+/// An Auto-Align step: `apply` names the projection (Auto when absent), `radialDistort` is
+/// Geometric Distortion and `vignette` Vignette Removal, both off when absent. PhotoCraft has no
+/// Vignette Removal yet (#14197), so a step that turns it on is unsupported rather than played
+/// without it; an unknown projection or a wrong-typed key is unsupported too. The command aligns
+/// the selected layers, so a step that targets any other layers is unsupported.
+fn auto_align_from(d: &Descriptor) -> Mapped {
+    if d.get("null").is_some_and(|t| *t != target_ref("Lyr ")) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    let projection = match d.get("apply") {
+        None => Some("auto"),
+        Some(v) => enumerated(v).and_then(|a| lookup(PROJECTIONS, &a)),
+    };
+    let flag = |key: &str| match d.get(key) {
+        None => Some(false),
+        Some(v) => boolean(v),
+    };
+    match (projection, flag("radialDistort"), flag("vignette")) {
+        (Some(projection), Some(geometric), Some(false)) => step("edit.autoAlignLayers", json!({"projection": projection, "geometricCorrection": geometric})),
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
+/// The `Algn` / `ADSContent` step of an Auto-Align run. `None` when the run used what the step
+/// cannot hold: a chosen reference layer, or an interpolation or registration other than the
+/// dialog's defaults.
+fn auto_align_to(p: &Value) -> Option<Descriptor> {
+    let default_or = |key: &str, default: &str| p.get(key).is_none_or(|v| v.is_null() || v.as_str() == Some(default));
+    if !p.get("reference").is_none_or(Value::is_null) || !default_or("interpolation", "bicubic") || !default_or("registration", "auto") {
+        return None;
+    }
+    let projection = match p.get("projection") {
+        None | Some(Value::Null) => "auto",
+        Some(v) => v.as_str()?,
+    };
+    let geometric = match p.get("geometricCorrection") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool()?,
+    };
+    Some(
+        desc("null")
+            .with("null", target_ref("Lyr "))
+            .with("Usng", enm("ADSt", AUTO_ALIGN))
+            .with("apply", enm("projection", lookup_back(PROJECTIONS, projection)?))
+            .with("vignette", D::Boolean(false))
+            .with("radialDistort", D::Boolean(geometric)),
+    )
+}
+
 pub(super) fn align_to(id: &str, p: &Value) -> Option<Descriptor> {
+    if id == "edit.autoAlignLayers" {
+        return auto_align_to(p);
+    }
     let a = lookup_back(ALIGN, id.strip_prefix("layer.align.")?)?;
     Some(desc("null").with("null", target_ref("Lyr ")).with("Usng", enm("ADSt", a)).with("alignToCanvas", D::Boolean(jstr(p, "to") == Some("canvas"))))
 }
@@ -814,3 +915,7 @@ pub(super) fn profile_to(id: &str, p: &Value) -> Option<Descriptor> {
     }
     Some(d)
 }
+
+#[cfg(test)]
+#[path = "auto_align_step_tests.rs"]
+mod auto_align_step_tests;

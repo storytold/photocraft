@@ -5,14 +5,18 @@
 //! "Scripts" are PhotoCraft action scripts: JSON (`[[id, params], …]`, `{"steps": …}` or a
 //! droplet) or a plain-text list with one `command.id {json params}` per line (`#` comments).
 //! Droplets are JSON files (`.pcdroplet`) holding an action plus batch options; `photocraft-cli
-//! droplet <file> <inputs…>` runs one, and on Unix a `.command` shim makes it
-//! double-clickable / drop-target-able from the shell.
+//! droplet <file> <inputs…>` runs one, and on macOS a `.command` shim makes it
+//! double-clickable / drop-target-able from the shell. On Linux a `.desktop` entry beside the
+//! droplet takes file manager drops (#25039). On Windows a `.lnk` shortcut to the CLI
+//! beside the droplet takes File Explorer drops and runs them through the CLI (#13718).
 //!
 //! Script events (Start Application, New / Open / Save / Close Document, Print, Export) are
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
-use crate::actions_cmds::ActionsExt;
+use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::color_cmds::ColorExt;
+use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
 
@@ -78,6 +82,16 @@ pub fn parse_action(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
         _ => return Err(bad(cmd, "an action must be an array of steps or an object")),
     };
     parse_steps(steps, cmd)
+}
+
+/// Read a droplet's optional action dependencies in their stored order. An empty array is an
+/// explicit empty scope. A missing or null value has no stored scope.
+pub fn parse_called_actions(value: Option<&Value>, cmd: &str) -> Result<Option<Vec<Action>>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
+    if value.as_array().is_some_and(|actions| actions.len() > 4096) {
+        return Err(bad(cmd, "\"calledActions\" holds more than 4096 actions"));
+    }
+    serde_json::from_value(value.clone()).map(Some).map_err(|e| bad(cmd, format!("\"calledActions\": {e}")))
 }
 
 fn parse_steps(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
@@ -163,7 +177,19 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         s.recording.script_steps = 0;
     }
     s.recording.script_depth += 1;
+    // A script file run while an action records is one Browse… step naming the file (#13849): what its commands
+    // journal is no step of the action, so playback runs the file once. Recording itself stays on, so an action the
+    // script moves is still the one recorded into. A script given as text or steps keeps recording the commands it
+    // runs (#3057).
+    let file_run = (p.get("path").and_then(Value::as_str).is_some() && s.recording.target.is_some()).then(|| {
+        s.recording.script_files.push((s.journal.len(), None));
+        s.recording.script_files.len() - 1
+    });
     let results = run_steps(s, &steps);
+    // A recording the script stopped (or started over) has emptied the list.
+    if let Some(range) = file_run.and_then(|at| s.recording.script_files.get_mut(at)) {
+        range.1 = Some(s.journal.len());
+    }
     s.recording.script_depth -= 1;
     let ok = results.iter().all(|r| r.get("error").is_none());
     Ok(json!({"steps": steps.len(), "ok": ok, "results": results}))
@@ -277,6 +303,8 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
 pub(crate) fn after_command(s: &mut Session, id: &str) {
     crate::slice_cmds::refresh(s);
     let event = match id {
+        // A document a script makes is not the user's New Document.
+        "file.new" if s.recording.script_depth > 0 => return,
         "file.new" => "newDocument",
         "file.close" | "file.closeAll" | "file.closeOthers" => "closeDocument",
         _ => return,
@@ -304,6 +332,7 @@ pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId) -> Option<Val
 /// Resolve the enabled steps of the saved action chosen for a droplet: by name, refused when a
 /// given `set` does not hold it, else by name or index.
 pub(crate) fn named_action_steps(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
+    crate::actions_cmds::refuse_deleted(p, "action", cmd)?;
     let index = match p.get("set").filter(|v| !v.is_null()) {
         Some(set) => {
             let set = set.as_str().ok_or_else(|| bad(cmd, "\"set\" must be a string"))?;
@@ -321,6 +350,10 @@ pub(crate) fn named_action_steps(s: &Session, p: &Value, cmd: &str) -> Result<Ve
     Ok(action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect())
 }
 
+/// The Play options of Create Droplet, in the dialog's order: Override Action "Open" Commands,
+/// Include All Subfolders, Suppress File Open Options Dialogs, Suppress Color Profile Warnings.
+const DROPLET_PLAY_OPTIONS: [&str; 4] = ["overrideOpen", "includeSubfolders", "suppressOpenOptions", "suppressWarnings"];
+
 /// Save the chosen action's enabled steps and dependencies as a runnable droplet.
 fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.createDroplet";
@@ -337,13 +370,82 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
     // `actions`: the CLI reads that key as an action set.
     let called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
-    let path = if path.ends_with(".pcdroplet") || path.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
+    // The extension is taken as it is spelled: Browse can pick an existing `Photo.PCDROPLET`.
+    let lower = path.to_ascii_lowercase();
+    let path = if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
     let name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&path));
     let steps_json: Vec<Value> = steps.iter().map(|(id, pr)| json!([id, pr])).collect();
     let mut options = serde_json::Map::new();
-    for k in ["output", "format", "quality", "suffix", "overrideOpen"] {
+    // The Create Droplet Destination (#13711): the form's choice rides with the droplet and
+    // `run_droplet` acts on it. A call that names no destination stores no key, so droplets
+    // written by earlier builds, and by API calls without the choice, keep running as Folder.
+    let dest_choice = match p.get("destination").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(value)) if matches!(value.as_str(), "none" | "folder" | "saveAndClose") => {
+            options.insert("destination".into(), json!(value.as_str()));
+            Some(value.as_str())
+        }
+        Some(_) => return Err(bad(cmd, "\"destination\" must be \"none\", \"folder\" or \"saveAndClose\"")),
+    };
+    // `overrideSaveAs` is the form's Override Action "Save As" Commands tick, stored as the issue
+    // asks. The hosted form answers the untouched box with false, so only a ticked box is stored:
+    // an off box must mean exactly today's run, which stored no such key. `run_droplet` does not
+    // act on either state (not measured for droplet runs, see #13711).
+    if p.get("overrideSaveAs").and_then(Value::as_bool) == Some(true) {
+        options.insert("overrideSaveAs".into(), json!(true));
+    }
+    for k in ["output", "format", "quality", "suffix"] {
+        // "output" rides only with a folder droplet (#13711 review): neither a none nor a
+        // saveAndClose run ever reads a folder, and a stored destination of none or saveAndClose
+        // only exists in droplets written by this code, so leaving the key out keeps behaviour.
+        if k == "output" && matches!(dest_choice, Some("none" | "saveAndClose")) {
+            continue;
+        }
         if let Some(v) = p.get(k) {
             options.insert(k.into(), v.clone());
+        }
+    }
+    // The launcher choice travels with the droplet. A run has to know whether the `.command` name
+    // next to this file belongs to the droplet before it may write its error log there, and the file
+    // itself cannot say: the droplet's own earlier log can be sitting at that very path (#15869
+    // review). Only a choice that was given is stored, so a droplet saved without the key keeps the
+    // options it had before and takes this command's own default.
+    if let Some(shim @ Value::Bool(_)) = p.get("shim") {
+        options.insert("shim".into(), shim.clone());
+    }
+    // The Errors dropdown (#13713): the choice becomes the policy Batch already reads, so a droplet
+    // saved without it keeps today's behaviour (go on after a failure, write no log).
+    match p.get("errors") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(mode)) => match mode.as_str() {
+            "stop" => {
+                options.insert("stopOnError".into(), json!(true));
+            }
+            "log" => {
+                options.insert("stopOnError".into(), json!(false));
+                // Type-checked where it is stored, the way Batch's own policy parse reads it: a run
+                // takes the saved value with `as_str`, so a number saved here would later write no
+                // log and report no error. `null` stays "not given", as elsewhere in this command.
+                match p.get("errorLog") {
+                    None | Some(Value::Null) => {}
+                    Some(path @ Value::String(_)) => {
+                        options.insert("errorLog".into(), path.clone());
+                    }
+                    Some(_) => return Err(bad(cmd, "\"errorLog\" must be a file path string")),
+                }
+            }
+            other => return Err(bad(cmd, format!("\"errors\" is \"stop\" or \"log\", not `{other}`"))),
+        },
+        Some(_) => return Err(bad(cmd, "\"errors\" must be \"stop\" or \"log\"")),
+    }
+    // The dialog's Play checkboxes are saved with the droplet, which hands them to each run.
+    for k in DROPLET_PLAY_OPTIONS {
+        match p.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(on)) => {
+                options.insert(k.into(), json!(on));
+            }
+            Some(_) => return Err(bad(cmd, format!("\"{k}\" must be true or false"))),
         }
     }
     let mut droplet = json!({"photocraftDroplet": 1, "name": name, "action": {"name": name, "steps": steps_json}, "options": options});
@@ -352,23 +454,142 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let text = serde_json::to_string_pretty(&droplet).unwrap_or_default();
     write_file(&path, text.as_bytes())?;
-    let shim = p.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix));
-    let shim_path = if shim { Some(write_shim(&path)?) } else { None };
-    Ok(json!({"path": path, "shim": shim_path, "steps": steps.len()}))
+    // A none droplet writes no shim (#13711 review): its shim calls `photocraft-cli droplet`, and
+    // a headless run of a none droplet is always refused - a launcher built from it could only
+    // ever print that refusal.
+    let asked = p.get("shim").and_then(Value::as_bool);
+    let shim = dest_choice != Some("none") && asked.unwrap_or(cfg!(unix) || cfg!(windows));
+    let mut out = json!({"path": path, "shim": null, "steps": steps.len()});
+    if shim {
+        match write_shim(&path) {
+            Ok((shim_path, warning)) => {
+                out["shim"] = json!(shim_path);
+                // Written, but for a CLI that was not found (#25039): the launcher works only once one
+                // is installed, and the answer says so.
+                if let Some(warning) = warning {
+                    out["shimWarning"] = json!(warning);
+                }
+            }
+            Err(e) if asked.is_none() => {
+                // The droplet itself is saved; a launcher nobody asked for by name that could not
+                // be written (no photocraft-cli.exe found on Windows) is reported, not failed on.
+                out["shimWarning"] = json!(format!("the droplet was saved, but no drop launcher was written: {e}"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// The droplet path as the launcher names it: canonicalised, so a droplet reached through two
+/// spellings gets one launcher.
+#[cfg(not(windows))]
+fn canonical_droplet(droplet: &str) -> String {
+    std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string())
+}
+
+/// The launcher that belongs to a canonicalised droplet path, next to it: the `.command` script on
+/// macOS, the `.desktop` entry on other Unix systems (#25039). `create_droplet` writes it
+/// (`write_shim`); a run needs the same name to keep its error log off it.
+#[cfg(not(windows))]
+fn launcher_for(canonical_droplet: &str) -> String {
+    format!("{}.{LAUNCHER_SUFFIX}", canonical_droplet.trim_end_matches(".pcdroplet").trim_end_matches(".json"))
+}
+
+/// The suffix of [`launcher_for`]'s name.
+#[cfg(not(windows))]
+const LAUNCHER_SUFFIX: &str = if cfg!(target_os = "macos") { "command" } else { "desktop" };
+
+/// The launcher name `create_droplet` gives the droplet at `droplet`: the `.command` script on
+/// macOS, the `.desktop` entry on other Unix systems.
+#[cfg(not(windows))]
+fn droplet_launcher(droplet: &str) -> String {
+    launcher_for(&canonical_droplet(droplet))
+}
+
+/// The launcher name `create_droplet` gives the droplet at `droplet`: on Windows the `.lnk` shortcut
+/// named after the droplet's full file name (`write_windows_shortcut`).
+#[cfg(windows)]
+fn droplet_launcher(droplet: &str) -> String {
+    let abs = std::path::absolute(droplet).map_or_else(|_| droplet.to_string(), |abs| abs.to_string_lossy().into_owned());
+    format!("{abs}.lnk")
+}
+
+/// Does this droplet have a launcher of its own, by its own record: the `"shim"` choice saved with it,
+/// or `create_droplet`'s default where the key is absent (written on Unix and Windows). A file at
+/// the launcher path proves nothing - it may be the log an earlier run of this very droplet left there
+/// (#15869 review).
+fn launcher_expected(options: &Value) -> bool {
+    options.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix) || cfg!(windows))
+}
+
+/// The launchers of a droplet that is about to run, when the droplet's record says it has one AND the
+/// file at a launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
+/// to generate a launcher keeps the `.command` name free for the log its Errors row chose, and a
+/// droplet whose launcher was deleted can log there too: the protection is for the launcher, not for
+/// whatever file happens to carry the name - once a run has logged there, the next run of the same
+/// droplet has to update that log rather than read it as a launcher (#15869 review, third round).
+/// On Linux this also covers the `.command` script that builds before #25039 wrote there, so a droplet
+/// made by one of them keeps that launcher too.
+fn launchers_of_droplet(droplet: &str, options: &Value) -> Vec<String> {
+    if !launcher_expected(options) {
+        return Vec::new();
+    }
+    std::iter::once(droplet_launcher(droplet)).chain(legacy_launcher(droplet)).filter(|name| is_a_launcher(name)).collect()
+}
+
+/// The `.command` script that builds before #25039 wrote beside a Linux droplet.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn legacy_launcher(droplet: &str) -> Option<String> {
+    Some(format!("{}.command", canonical_droplet(droplet).trim_end_matches(".pcdroplet").trim_end_matches(".json")))
+}
+
+/// Elsewhere the launcher kept its name.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn legacy_launcher(_: &str) -> Option<String> {
+    None
+}
+
+/// The first 20 bytes of every Shell Link (`.lnk`): its header size, then LinkCLSID
+/// 00021401-0000-0000-C000-000000000046 (`shell_link` writes them).
+const SHELL_LINK_HEADER: [u8; 20] = [0x4C, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+
+/// What `write_shim` puts on the second line of every launcher it writes, and what a run looks for
+/// before it protects a `.command` name. The writer and the reader name the same line so they cannot
+/// drift apart.
+const SHIM_MARKER: &str = "# PhotoCraft droplet: runs the action on the files given (or dropped).";
+
+/// Is the file at this path a launcher? A launcher announces itself: `write_shim`'s marker line, or the
+/// `#!` first line that a launcher from an earlier build, or one a person wrote by hand, always
+/// carries, or on Windows the Shell Link header `write_windows_shortcut` starts with. A droplet's own
+/// log at that name announces nothing of the kind - it is UTF-16 big-endian
+/// with a `FE FF` BOM (see `file_cmds::encode_droplet_error_log`) - so a run reading its own earlier
+/// log updates it instead of protecting it. A missing file, or one that cannot be read, is no launcher
+/// either.
+fn is_a_launcher(path: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    // Only the head of the file matters: a launcher announces itself on its first two lines, and a
+    // log of an earlier run can be long.
+    let mut head = [0u8; 512];
+    let Ok(kept) = std::io::Read::read(&mut file, &mut head) else { return false };
+    if head[..kept].starts_with(&SHELL_LINK_HEADER) {
+        return true;
+    }
+    let head = String::from_utf8_lossy(&head[..kept]);
+    head.contains(SHIM_MARKER) || head.lines().next().is_some_and(|line| line.starts_with("#!"))
 }
 
 /// A tiny shell script next to the droplet: drop files on it (or pass them) to run the droplet.
-#[cfg(not(target_arch = "wasm32"))]
-fn write_shim(droplet: &str) -> Result<String> {
-    let abs = std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string());
-    let base = abs.trim_end_matches(".pcdroplet").trim_end_matches(".json");
-    let shim = format!("{base}.command");
+#[cfg(target_os = "macos")]
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
+    let abs = canonical_droplet(droplet);
+    let shim = launcher_for(&abs);
     // Single quotes keep shell expansions inert; embedded quotes need to end the
     // quoted segment, emit a literal quote, then resume it.
     let quoted_abs = format!("'{}'", abs.replace('\'', "'\\''"));
     let body = format!(
         r#"#!/bin/sh
-# PhotoCraft droplet: runs the action on the files given (or dropped).
+{SHIM_MARKER}
 if [ -n "${{PHOTOCRAFT_CLI:-}}" ]; then
   cli="$PHOTOCRAFT_CLI"
 elif [ -x /Applications/PhotoCraft.app/Contents/MacOS/photocraft-cli ]; then
@@ -389,11 +610,242 @@ exec "$cli" droplet {quoted_abs} "$@"
         // local account read and execute it.
         let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
     }
+    Ok((shim, None))
+}
+
+/// Linux (and other Unix desktops) launcher for the droplet (#25039): a desktop entry
+/// `<name>.desktop` beside it. File managers start an application entry with the files dropped on it
+/// in place of its `%F`, which a plain shell script never received. The entry calls the CLI that
+/// [`unix_cli`] finds when the droplet is written; with none found it calls `photocraft-cli` from
+/// PATH and the answer warns that the launcher needs one installed. Executable, so file managers
+/// that ask before starting an entry from an ordinary folder can treat it as a trusted launcher.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
+    let var = |key: &str| std::env::var_os(key);
+    let exe = std::env::current_exe().ok();
+    let (cli, warning) = match unix_cli(&var, exe.as_deref().and_then(std::path::Path::parent)) {
+        Some(cli) => (cli, None),
+        None => (
+            UnixCli { argv: vec!["photocraft-cli".into()], forward_files: false },
+            Some("the drop launcher was written, but photocraft-cli was not found beside this program or on PATH; the launcher works once photocraft-cli is on PATH, or set PHOTOCRAFT_CLI to its path and create the droplet again".to_string()),
+        ),
+    };
+    let shim = write_desktop_launcher(droplet, &cli)?;
+    Ok((shim, warning))
+}
+
+/// The command line a Linux droplet launcher starts: `argv`, then `droplet <droplet>` and the dropped
+/// files. `forward_files` puts the files between `@@` marks, so `flatpak run --file-forwarding`
+/// hands the dropped files into the sandbox.
+#[cfg(all(unix, not(target_os = "macos")))]
+struct UnixCli {
+    argv: Vec<String>,
+    forward_files: bool,
+}
+
+/// The CLI a Linux droplet launcher starts, the first that exists of: `PHOTOCRAFT_CLI`; inside a
+/// Flatpak, this app's own `photocraft-cli` through `flatpak run` (a path inside the sandbox means
+/// nothing to the file manager); the running AppImage, whose `--cli` starts the CLI it carries (the
+/// program's own folder is a mount that ends with the app); `photocraft-cli` beside the running
+/// program `beside` (the deb and rpm packages and the release archive have both); then PATH. The
+/// nightly archive carries only the app, so it finds none of these. A candidate counts only when it is
+/// an executable file, and it is kept as an absolute path: the file manager starts the entry from a
+/// folder of its own, where a relative PATH entry names another file or none (#25039 review).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unix_cli(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, beside: Option<&std::path::Path>) -> Option<UnixCli> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    const EXE: &str = "photocraft-cli";
+    let set = |key: &str| var(key).filter(|value| !value.is_empty());
+    let file = |path: PathBuf| {
+        let runs = std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        runs.then(|| std::path::absolute(&path).ok()).flatten().map(|abs| abs.to_string_lossy().into_owned())
+    };
+    let plain = |path: String| UnixCli { argv: vec![path], forward_files: false };
+    if let Some(cli) = set("PHOTOCRAFT_CLI").map(PathBuf::from).and_then(file) {
+        return Some(plain(cli));
+    }
+    if let Some(id) = set("FLATPAK_ID") {
+        let mut argv: Vec<String> = ["flatpak", "run", "--command=photocraft-cli", "--file-forwarding"].map(String::from).into();
+        argv.push(id.to_string_lossy().into_owned());
+        return Some(UnixCli { argv, forward_files: true });
+    }
+    if let Some(image) = set("APPIMAGE").map(PathBuf::from).and_then(file) {
+        return Some(UnixCli { argv: vec![image, "--cli".into()], forward_files: false });
+    }
+    let path = set("PATH");
+    let mut candidates: Vec<PathBuf> = beside.map(|dir| dir.join(EXE)).into_iter().collect();
+    candidates.extend(path.iter().flat_map(std::env::split_paths).map(|dir| dir.join(EXE)));
+    candidates.into_iter().find_map(file).map(plain)
+}
+
+/// Writes the desktop entry of [`write_shim`] for `cli` and answers its path. The marker line comes
+/// first, before the group (a comment is allowed there), so a run knows the file as a launcher.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_desktop_launcher(droplet: &str, cli: &UnixCli) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let abs = canonical_droplet(droplet);
+    let shim = launcher_for(&abs);
+    let name = stem(&abs);
+    let mut exec: Vec<String> = cli.argv.iter().map(|arg| exec_arg(arg)).collect();
+    exec.push("droplet".into());
+    exec.push(exec_arg(&abs));
+    if cli.forward_files {
+        exec.extend(["@@".into(), "%F".into(), "@@".into()]);
+    } else {
+        exec.push("%F".into());
+    }
+    let body = format!(
+        "{SHIM_MARKER}\n[Desktop Entry]\nType=Application\nName={}\nIcon=ai.storyteller.photocraft\nExec={}\nTerminal=false\n",
+        desktop_value(&name),
+        exec.join(" ")
+    );
+    crate::file_cmds::write_file(&shim, body.as_bytes())?;
+    // Only the user who created it has to start it; 0o755 would also let every other local account
+    // read and execute it.
+    let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
     Ok(shim)
 }
+
+/// One argument of a desktop entry's `Exec` key, by the Desktop Entry specification: in double
+/// quotes, with `"`, `` ` ``, `$` and `\` escaped by a backslash and `%` doubled, then written as a
+/// string value (see [`desktop_value`]). The file manager hands the program the argument unchanged.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn exec_arg(arg: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    desktop_value(&quoted)
+}
+
+/// A desktop entry string value: a backslash doubled and the line breaks and tab escaped, so the
+/// value stays on its one line.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn desktop_value(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+}
+
+/// Windows launcher for the droplet (#13718): a shortcut `<droplet file name>.lnk` beside it that
+/// starts `photocraft-cli.exe droplet "<droplet>"`. File Explorer hands the files and folders
+/// dropped on a shortcut to the program it points at, after the shortcut's own arguments, with no
+/// cmd.exe in between. Explorer quotes only the dropped paths that hold a space, so a `.cmd`
+/// launcher let cmd.exe split a dropped `a&calc&b.png` and run `calc`, and eat the `^` of `x^y.png`;
+/// through the shortcut both reach the CLI unchanged. The full droplet file name in the shortcut's
+/// name keeps `a.json` and `a.pcdroplet` in one folder apart. The CLI is the one [`windows_cli`]
+/// finds when the droplet is written; with none found no shortcut is written and the answer says
+/// so.
+#[cfg(windows)]
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
+    let var = |key: &str| std::env::var_os(key);
+    let exe = std::env::current_exe().ok();
+    let cli = windows_cli(&var, exe.as_deref().and_then(std::path::Path::parent)).ok_or_else(|| {
+        EngineError::Other("photocraft-cli.exe was not found beside this program, in the install folders or on PATH; set PHOTOCRAFT_CLI to its path".into())
+    })?;
+    write_windows_shortcut(droplet, &cli).map(|link| (link, None))
+}
+
+/// Writes the shortcut of [`write_shim`] for the CLI at `cli` and answers its path.
+#[cfg(windows)]
+fn write_windows_shortcut(droplet: &str, cli: &std::path::Path) -> Result<String> {
+    // `absolute`, not `canonicalize`: the shortcut's arguments carry the plain `C:\…` form, never
+    // the `\?\` one. A Windows path holds no `"`, so the quoted argument cannot be ended early.
+    let abs = std::path::absolute(droplet).map_err(|e| EngineError::Other(format!("{droplet}: {e}")))?;
+    let abs = abs.to_string_lossy();
+    let link = format!("{abs}.lnk");
+    let bytes = shell_link(&cli.to_string_lossy(), &format!("droplet \"{abs}\""))
+        .ok_or_else(|| EngineError::Other(format!("the path of photocraft-cli.exe is too long for a shortcut: {}", cli.display())))?;
+    write_file(&link, &bytes)?;
+    Ok(link)
+}
+
+/// The `photocraft-cli.exe` a droplet shortcut starts, the first that exists of: `PHOTOCRAFT_CLI`,
+/// the folder of the running program `beside` (an installed app has both exes side by side), the
+/// per-user install folder (`%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`), the per-machine ones
+/// (`%ProgramFiles%` and `%ProgramFiles(x86)%`, each with `ArtCraft\PhotoCraft`; the 64-bit MSI's
+/// default machine folder is the x86 one, `packaging/windows/install-policy.wxi`), then PATH. The
+/// installer does not add its folder to PATH, so PATH alone misses a default install.
+#[cfg(windows)]
+fn windows_cli(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, beside: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    const EXE: &str = "photocraft-cli.exe";
+    let set = |key: &str| var(key).filter(|value| !value.is_empty());
+    let install = |key: &str, sub: &str| set(key).map(|root| PathBuf::from(root).join(sub).join(EXE));
+    let path = set("PATH");
+    let mut candidates: Vec<PathBuf> = set("PHOTOCRAFT_CLI").map(PathBuf::from).into_iter().collect();
+    candidates.extend(beside.map(|dir| dir.join(EXE)));
+    candidates.extend(install("LOCALAPPDATA", r"Programs\ArtCraft\PhotoCraft"));
+    candidates.extend(install("ProgramFiles", r"ArtCraft\PhotoCraft"));
+    candidates.extend(install("ProgramFiles(x86)", r"ArtCraft\PhotoCraft"));
+    candidates.extend(path.iter().flat_map(std::env::split_paths).map(|dir| dir.join(EXE)));
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// A Shell Link (`.lnk`, the MS-SHLLINK format) that starts `target` with `args`: the header, the
+/// arguments as UTF-16 string data and the target in an environment-variable block, a form the
+/// shell resolves without an item-id list or link info. `None` when `target` does not fit the
+/// block's 260 UTF-16 units or `args` the string data's count.
+#[cfg(windows)]
+fn shell_link(target: &str, args: &str) -> Option<Vec<u8>> {
+    const HAS_ARGUMENTS: u32 = 0x20;
+    const IS_UNICODE: u32 = 0x80;
+    const HAS_EXP_STRING: u32 = 0x200;
+    const SHOW_NORMAL: u32 = 1;
+    const TARGET_UNITS: usize = 260;
+    let target_units: Vec<u16> = target.encode_utf16().collect();
+    let arg_units: Vec<u16> = args.encode_utf16().collect();
+    if target_units.len() >= TARGET_UNITS {
+        return None;
+    }
+    let arg_count = u16::try_from(arg_units.len()).ok()?;
+    let mut out = Vec::with_capacity(0x4C + 2 + 2 * arg_units.len() + 0x314 + 4);
+    // ShellLinkHeader: its size, LinkCLSID 00021401-0000-0000-C000-000000000046, the flags, then
+    // file attributes, three file times, file size and icon index (all zero), the show command,
+    // and hot key and reserved fields (zero).
+    out.extend(0x4Cu32.to_le_bytes());
+    out.extend([0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    out.extend((HAS_ARGUMENTS | IS_UNICODE | HAS_EXP_STRING).to_le_bytes());
+    out.extend([0u8; 4 + 3 * 8 + 4 + 4]);
+    out.extend(SHOW_NORMAL.to_le_bytes());
+    out.extend([0u8; 2 + 2 + 4 + 4]);
+    // COMMAND_LINE_ARGUMENTS: a count of UTF-16 units, then the units.
+    out.extend(arg_count.to_le_bytes());
+    out.extend(arg_units.iter().flat_map(|unit| unit.to_le_bytes()));
+    // EnvironmentVariableDataBlock: size, signature, the target in 260 ANSI bytes (ASCII here, any
+    // other character as `?`; the shell reads the UTF-16 copy) and in 260 UTF-16 units.
+    out.extend(0x314u32.to_le_bytes());
+    out.extend(0xA000_0001u32.to_le_bytes());
+    let mut ansi = [0u8; TARGET_UNITS];
+    for (slot, c) in ansi.iter_mut().zip(target.chars()) {
+        *slot = if c.is_ascii() { u8::try_from(c).unwrap_or(b'?') } else { b'?' };
+    }
+    out.extend(ansi);
+    let mut wide = [0u16; TARGET_UNITS];
+    wide[..target_units.len()].copy_from_slice(&target_units);
+    out.extend(wide.iter().flat_map(|unit| unit.to_le_bytes()));
+    // TerminalBlock.
+    out.extend(0u32.to_le_bytes());
+    Some(out)
+}
 #[cfg(target_arch = "wasm32")]
-fn write_shim(_: &str) -> Result<String> {
+fn write_shim(_: &str) -> Result<(String, Option<String>)> {
     Err(EngineError::Other("no file system on the web".into()))
+}
+
+#[derive(Default)]
+struct DropletExportNoticeSources(bool);
+
+/// The Batch invocation made by a Folder droplet can add source paths to its export notices.
+pub(crate) fn take_droplet_export_notice_sources(s: &mut Session) -> bool {
+    s.slot_mut::<DropletExportNoticeSources>().is_ok_and(|slot| std::mem::take(&mut slot.0))
 }
 
 /// Runs a droplet file on inputs (files and/or folders).
@@ -408,6 +860,29 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let steps = v.get("action").and_then(|a| a.get("steps")).cloned().ok_or_else(|| bad(cmd, "droplet has no action"))?;
     let opts = v.get("options").cloned().unwrap_or(json!({}));
+    // Where the run writes (the Create Droplet Destination dropdown, #13711), stored with the
+    // droplet. A droplet written before the change names no destination: it runs as Folder, which
+    // is exactly what it does today.
+    let destination = match opts.get("destination") {
+        None | Some(Value::Null) => "folder",
+        Some(Value::String(value)) if matches!(value.as_str(), "none" | "folder" | "saveAndClose") => value.as_str(),
+        Some(_) => return Err(bad(cmd, "the droplet's \"destination\" must be \"none\", \"folder\" or \"saveAndClose\"")),
+    };
+    if destination == "saveAndClose" && p.get("output").is_some_and(|value| !value.is_null()) {
+        return Err(bad(cmd, "Save and Close writes to the input files. Omit the output folder (--out in the CLI)."));
+    }
+    // A droplet saved before Include All Subfolders existed has no key and lists a folder's own images.
+    let include_subfolders = match opts.get("includeSubfolders") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, format!("{path}: \"includeSubfolders\" must be true or false"))),
+    };
+    let mut output = p.get("output").or_else(|| opts.get("output")).and_then(Value::as_str).map(str::to_string);
+    // Without a chosen output the results go next to the first input.
+    let default_output = |first: &str| {
+        let first = std::path::Path::new(first);
+        join(&first.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), "droplet-output")
+    };
     let mut inputs: Vec<String> = Vec::new();
     let raw: Vec<String> = match p.get("input").or_else(|| p.get("files")) {
         Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
@@ -416,7 +891,17 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     };
     for i in raw {
         if std::path::Path::new(&i).is_dir() {
-            inputs.extend(list_images(&i)?)
+            // The subfolder walk doesn't go into the output folder below a dropped one, so a rerun
+            // doesn't take its results as inputs: the chosen one, else the first input's default,
+            // else this folder's own `droplet-output`, which then becomes the output. A dropped
+            // folder is taken as given, as without the walk (and as Batch takes an input folder
+            // that is also its output).
+            let skip = output.clone().or_else(|| inputs.first().map(|first| default_output(first))).unwrap_or_else(|| join(&i, "droplet-output"));
+            let found = folder_images(&i, include_subfolders, &skip, cmd)?;
+            if include_subfolders && output.is_none() && !found.is_empty() {
+                output = Some(skip);
+            }
+            inputs.extend(found)
         } else if crate::file_cmds::openable_name(&i) {
             inputs.push(i)
         }
@@ -424,16 +909,43 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if inputs.is_empty() {
         return Err(bad(cmd, "no input images"));
     }
-    let output = p.get("output").or_else(|| opts.get("output")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
-        let first = std::path::Path::new(&inputs[0]);
-        join(&first.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), "droplet-output")
-    });
-    let mut bp = json!({"steps": steps, "input": inputs, "output": output, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
+    // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
+    // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
+    let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
+    // Destination None never reaches Batch (#13711): it keeps the opened documents here and writes
+    // nothing but the error log, and a headless run of it is refused - see `run_droplet_open`. The
+    // Errors choice applies to it as to the other destinations.
+    if destination == "none" {
+        let stop_on_error = opts.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
+        let mut result = run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"), stop_on_error)?;
+        if let Some(log) = error_log {
+            write_droplet_log(&mut result, &log, &inputs, &[], path, &opts);
+        }
+        return Ok(result);
+    }
+    let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
+    let output = if destination == "saveAndClose" {
+        // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
+        // folder has no effect, and an explicit output folder was refused before finding inputs.
+        bp["destination"] = json!("saveAndClose");
+        Value::Null
+    } else {
+        // The folder the call or the droplet chose, else the one the Include All Subfolders walk
+        // settled on above, else next to the first input.
+        let output = output.unwrap_or_else(|| default_output(&inputs[0]));
+        bp["output"] = json!(&output);
+        json!(output)
+    };
     if let Some(name) = v.get("action").and_then(|action| action.get("name")).or_else(|| v.get("name")) {
         bp["action"] = name.clone();
     }
-    // Override Open is saved with the droplet: a recorded Open then reads each dropped input.
-    for key in ["quality", "overrideOpen"] {
+    // Override Open is saved with the droplet: a recorded Open then reads each dropped input, and the
+    // two Suppress options open the inputs as Batch does with them; Include All Subfolders was applied
+    // above, where the dropped folders became files. The Errors dropdown's stopOnError goes with them,
+    // so a droplet stops or goes on as saved (#13713). The stored Override "Save As" tick is not passed
+    // on: its effect during a droplet run is not measured (#13711), so the run keeps today's Batch
+    // behaviour exactly.
+    for key in ["quality", "overrideOpen", "stopOnError", "suppressOpenOptions", "suppressWarnings"] {
         if let Some(value) = opts.get(key) {
             bp[key] = value.clone();
         }
@@ -441,8 +953,162 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
-    let r = s.execute("file.automate.batch", bp)?;
-    Ok(json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]}))
+    let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
+    let batch = s.execute("file.automate.batch", bp);
+    s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    let r = batch?;
+    let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
+    for key in ["stopped", "skipped"] {
+        if let Some(value) = r.get(key) {
+            result[key] = value.clone();
+        }
+    }
+    if let Some(notices) = r.get("notices") {
+        result["notices"] = notices.clone();
+    }
+    if let Some(log) = error_log {
+        let names = |key: &str| -> Vec<String> {
+            r.get(key).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+        };
+        // The results the run returned in `files` are not enough: an entry that failed has a
+        // planned output Batch still protected its log against, and Batch reports that plan in
+        // `plannedOutputs` so the guard can use it too (#13713 review).
+        let outputs: Vec<String> = names("files").into_iter().chain(names("plannedOutputs")).collect();
+        write_droplet_log(&mut result, &log, &inputs, &outputs, path, &opts);
+    }
+    Ok(result)
+}
+
+/// Writes a droplet's own error log (#13713) from the run's `errors`, or says in `errorLogError` why
+/// it could not. The log may never replace a file of its own run: the same rule Batch applies to its
+/// log (#13665), checked against the dropped inputs, the run's outputs (written or planned) and the
+/// droplet being run. The droplet file is in neither of the first two lists: a dropped folder only
+/// contributes images and Batch never writes a result under the droplet's name, so a droplet saved
+/// with its log aimed at its own file replaced its definition and the next run of it could no
+/// longer be read (#13713 review).
+/// The `.command` launcher saved next to the droplet is protected too: it is no image, no result and
+/// not the definition, so a log aimed at it wrote UTF-16 log bytes over the shell script and the next
+/// launch had no script to run (#15869 review). Whether the droplet has one comes from its own record
+/// and the file's own first lines, see [`launchers_of_droplet`].
+fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: &[String], droplet: &str, options: &Value) {
+    let none = Vec::new();
+    let entries = crate::file_cmds::error_log_entries(result.get("errors").and_then(Value::as_array).unwrap_or(&none));
+    let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
+    let launchers = launchers_of_droplet(droplet, options);
+    let mut protected = inputs.iter().chain(outputs).chain(&launchers).map(String::as_str).chain(std::iter::once(droplet));
+    if protected.any(|file| crate::file_cmds::same_destination(log, file)) {
+        result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
+    } else if let Err(error) = write_file(log, &bytes) {
+        result["errorLogError"] = json!(error.to_string());
+    }
+}
+
+/// Destination None of the Create Droplet dialog (#13711), run in the app: each input opens as a
+/// document of this session, the action's steps play on it, and nothing is written - the tab stays
+/// open and changed, its last History state the action's step. Only the running app can keep those
+/// tabs: the desktop and web shells attach a preset store to their session once it loads
+/// (`crate::preset_store`), the headless sessions (`photocraft-cli droplet`, MCP, tests) never do,
+/// and there the run is refused with an error naming the app instead of opening documents nobody
+/// will see. (The shells attach the store a few frames into startup; a droplet drop or a menu run
+/// is a user action after that, and an early refusal says so rather than guessing.)
+fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>, stop_on_error: bool) -> Result<Value> {
+    if s.preset_store().is_none() {
+        return Err(EngineError::Other(format!(
+            "{cmd}: this droplet's Destination is None, which leaves the opened documents in the app: run it in the app, or give the droplet a Folder or Save and Close"
+        )));
+    }
+    // The steps are parsed and filtered first, before any of the caller's state changes: a stored
+    // droplet whose steps do not parse is refused here, and the run has installed nothing and
+    // raised nothing yet (#13711 review, automate_cmds.rs:573). The steps are exactly the ones
+    // Batch's folder run keeps (its retained-steps rule, quickExport included): view steps go,
+    // recorded saves are skipped - they mark a destination None has none of, write nothing, and
+    // leave the document changed, as Batch with no destination does.
+    let steps: Vec<(String, Value)> =
+        parse_steps(steps, cmd)?.into_iter().filter(|(id, _)| crate::file_cmds::batch_keeps_step(id) && id != "file.export.quickExport").collect();
+    // The droplet plays from the actions it captured (#2794's rule): install them for this run, as
+    // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
+    // - or play a wrong same-named action of - the app's live list.
+    let embedded = parse_called_actions(called, cmd)?.map(|actions| ActionList::from_file(ActionsFile::new(actions, Vec::new())));
+    let previous_called = std::mem::replace(&mut s.actions_mut().called, embedded);
+    // The folder run nests through Batch's own scratch sessions, each raised `batch_depth`; this
+    // run plays in the caller's session, so it raises the depth itself and hands it back - a
+    // droplet that runs droplets stops at `MAX_BATCH_DEPTH` with the shared error text instead of
+    // opening one document per level until the stack or memory runs out (#13711 review HIGH-1).
+    let previous_depth = s.recording.batch_depth;
+    s.recording.batch_depth = previous_depth.saturating_add(1);
+    let mut errors = Vec::new();
+    let mut stopped = None;
+    for (index, input) in inputs.iter().enumerate() {
+        let ran = (|| -> Result<()> {
+            // The shared open core, as File > Open and Batch's scratch run use it: import options,
+            // Raw Defaults resolution, the Color Settings policy and the read-only source mark -
+            // not a bare import (#13711 review MEDIUM-3).
+            crate::file_cmds::open_bytes_as(s, &file_name(input), &read_file(input)?, None, Some(input.clone()))?;
+            for (id, params) in &steps {
+                if crate::file_cmds::batch_save_point(id) {
+                    continue;
+                }
+                // A droplet run inside a script charges each step to the script's total, as Batch does.
+                if s.recording.script_depth > 0 {
+                    if s.recording.script_steps >= MAX_SCRIPT_STEPS {
+                        return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
+                    }
+                    s.recording.script_steps += 1;
+                }
+                let params = crate::actions_cmds::playback_params(s, id, params)?;
+                let response = s.execute(id, params)?;
+                // A nested batch, droplet or played action that hit the nesting or shared playback
+                // limit fails this input too, instead of letting it pass as processed - Batch's own
+                // step-loop promotion, mirrored so the stop reaches the outermost answer.
+                if let Some(limit) = crate::actions_cmds::limit_stop(&response) {
+                    return Err(EngineError::BatchLimit(limit));
+                }
+                if let Some(error) = crate::actions_cmds::nested_failure(id, &response) {
+                    return Err(EngineError::Other(error));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = ran {
+            errors.push(open_run_failure(input, &error));
+            // Stop for Errors (#13713): the run ends at the first failing input, and the inputs
+            // not reached are reported as Batch reports them.
+            if stop_on_error {
+                stopped = Some((input.clone(), inputs.get(index + 1..).unwrap_or_default().to_vec()));
+                break;
+            }
+        }
+    }
+    s.recording.batch_depth = previous_depth;
+    s.actions_mut().called = previous_called;
+    let mut result = json!({"droplet": path, "output": null, "files": [], "errors": errors});
+    if let Some((at, skipped)) = stopped {
+        result["stopped"] = json!(at);
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
+}
+
+/// The `errors` entry of a Destination None input that failed. A limit stop carries the mark
+/// Batch's FileFailure puts on it, so the next enclosing run (and its parent through `limit_stop`)
+/// promotes it instead of swallowing it.
+fn open_run_failure(input: &str, error: &EngineError) -> Value {
+    let mut entry = json!({"file": input, "error": error.to_string()});
+    if matches!(error, EngineError::BatchLimit(_)) {
+        entry["limit"] = json!(true);
+    }
+    entry
+}
+
+/// The images a dropped folder contributes: its own, sorted by name, or with Include All
+/// Subfolders also every subfolder's, depth first as Batch walks them, without going into the
+/// subfolder `skip` (the output). Results land flat in the output folder, so a later image
+/// replaces an earlier one of the same name.
+fn folder_images(dir: &str, include_subfolders: bool, skip: &str, cmd: &str) -> Result<Vec<String>> {
+    if !include_subfolders {
+        return list_images(dir);
+    }
+    Ok(crate::file_cmds::list_images_tree(dir, skip, cmd)?.into_iter().map(|input| input.path).collect())
 }
 
 // ---------- Statistics ----------
@@ -502,35 +1168,70 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     }
 }
 
+/// Contact Sheet II's page width and height in pixels, as the reference holds them (#13691).
+pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.0;
+/// Contact Sheet II's resolution in pixels/inch (#13691).
+pub const CONTACT_SHEET_PPI: std::ops::RangeInclusive<f64> = 35.0..=1_200.0;
+/// Contact Sheet II's columns and rows (#13691).
+pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+/// Contact Sheet II's caption size in points (#13690).
+pub const CONTACT_SHEET_FONT_PT: std::ops::RangeInclusive<f64> = 4.0..=72.0;
+
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
     let groups = contact_sheet_sources(p, cmd)?;
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
-    let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
-    let res = f("resolution", 300.0).clamp(1.0, 10_000.0);
-    let pw = units_px(f("width", 8.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let ph = units_px(f("height", 10.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let cols = f("columns", 5.0).round().clamp(1.0, 100.0) as u32;
-    let rows = f("rows", 6.0).round().clamp(1.0, 100.0) as u32;
+    // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
+    // missing or non-finite one the default.
+    let finite = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(d);
+    let [(size_lo, size_hi), (ppi_lo, ppi_hi), (grid_lo, grid_hi)] = [CONTACT_SHEET_SIZE_PX, CONTACT_SHEET_PPI, CONTACT_SHEET_GRID].map(|r| r.into_inner());
+    let res = finite("resolution", 300.0).clamp(ppi_lo, ppi_hi);
+    let pw = units_px(finite("width", 8.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let ph = units_px(finite("height", 10.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let cols = finite("columns", 5.0).round().clamp(grid_lo, grid_hi) as u32;
+    let rows = finite("rows", 6.0).round().clamp(grid_lo, grid_hi) as u32;
     let auto = p.get("autoSpacing").and_then(Value::as_bool).unwrap_or(true);
-    let gap = (f64::from(pw.min(ph)) * 0.014).max(2.0);
-    let hs = if auto { gap } else { p.get("horizontal").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
-    let vs = if auto { gap } else { p.get("vertical").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
     let across = p.get("placeAcrossFirst").and_then(Value::as_bool).unwrap_or(true);
     let rotate = p.get("rotateForBestFit").and_then(Value::as_bool).unwrap_or(false);
     let caption = p.get("caption").and_then(Value::as_bool).unwrap_or(true);
     let font = p.get("font").and_then(Value::as_str).unwrap_or(photocraft_text::fonts::DEFAULT_FAMILY).to_string();
-    let font_pt = f("fontSize", 12.0);
-    let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+    // The caption size is held to 4..72 pt as the reference's field holds it (#13690), zero and negative sizes
+    // included; a fraction stays as typed.
+    let (pt_lo, pt_hi) = CONTACT_SHEET_FONT_PT.into_inner();
+    let font_pt = finite("fontSize", 12.0).clamp(pt_lo, pt_hi);
+    let font_style = match p.get("fontStyle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(style)) => Some(style.clone()),
+        Some(_) => return Err(bad(cmd, "\"fontStyle\" must be a style name")),
+    };
+    let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(true);
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
-    let caption_px = if caption { font_pt * res / 72.0 * 1.5 } else { 0.0 };
-    let cell_w = ((f64::from(pw) - f64::from(cols + 1) * hs) / f64::from(cols)).max(1.0);
-    let cell_h = ((f64::from(ph) - f64::from(rows + 1) * vs) / f64::from(rows)).max(1.0);
-    let box_h = (cell_h - caption_px).max(1.0);
+    let caption_px = if caption { font_pt * res / 72.0 * 1.1 } else { 0.0 };
+    // Cells split the page with no outer margin, in whole points: the reference's 2400 px / 5 columns
+    // at 300 ppi (115.2 pt) is measured as a 479 px (115 pt) pitch (#13699). Exact cells are used
+    // when whole points would drift the last image box's centre out of its exact page / n cell; the
+    // box is centred in the cell above `below` (the caption strip).
+    let pt = res / 72.0;
+    let cell = |len: u32, n: u32, below: f64| {
+        let exact = f64::from(len) / f64::from(n);
+        let whole = (exact / pt + 1e-6).floor() * pt;
+        (if f64::from(n - 1) * (exact - whole) < (whole - below) / 2.0 { whole } else { exact }).max(1.0)
+    };
+    let (cell_w, cell_h) = (cell(pw, cols, 0.0), cell(ph, rows, caption_px));
+    // Each image box is inset by half the spacing on every side; auto-spacing uses 1 % of the shorter cell side.
+    let auto_inset = cell_w.min(cell_h) * 0.01;
+    // The inset leaves the box at least 1 px above `below`, so a wide spacing cannot push the caption out of the cell.
+    let inset = |key: &str, cell: f64, below: f64| {
+        let manual = if auto { None } else { p.get(key).and_then(Value::as_f64).map(|v| units_px(v, unit, res) / 2.0) };
+        manual.unwrap_or(auto_inset).clamp(0.0, ((cell - below - 1.0) / 2.0).max(0.0))
+    };
+    let (ix, iy) = (inset("horizontal", cell_w, 0.0), inset("vertical", cell_h, caption_px));
+    let box_w = (cell_w - 2.0 * ix).max(1.0);
+    let box_h = (cell_h - 2.0 * iy - caption_px).max(1.0);
     let per_page = (cols * rows) as usize;
     let mut docs = Vec::new();
     let mut placed = 0usize;
@@ -543,35 +1244,76 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
         }
-        let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let fmt = sheet.pixel_format();
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
+        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
-            let x0 = hs + f64::from(c) * (cell_w + hs);
-            let y0 = vs + f64::from(r) * (cell_h + vs);
+            let x0 = f64::from(c) * cell_w + ix;
+            let y0 = f64::from(r) * cell_h + iy;
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
-                let src = import(&file_name(path), &bytes)?;
+                let mut src = import(&file_name(path), &bytes)?;
+                crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
+                // As File › Open: an untagged file is in the working space of its mode. The
+                // built-in profile is the fallback when the file's own profile cannot be linked.
+                let embedded = src.icc_profile.take();
+                let builtin = crate::color_cmds::composite_profile(&src);
+                src.icc_profile = embedded;
+                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                // unless Ignore EXIF Profile Tag is set.
+                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                    && !s.prefs().file_handling.ignore_exif_profile_tag
+                    && src.icc_profile.is_none()
+                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                if exif_srgb {
+                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+                }
+                let own = src
+                    .icc_profile
+                    .as_ref()
+                    .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
+                    .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
+                let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                let working = s.color().working(src.mode);
+                match own {
+                    // Off discards a profile other than the working one; 32-bit linear files keep theirs.
+                    Some(own) if off && !own.same_colors(&working) => {
+                        let linear = src.depth == photocraft_color::SampleType::F32
+                            && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
+                        if !linear {
+                            src.icc_profile = None;
+                        }
+                    }
+                    None if !off => src.icc_profile = Some(working.to_bytes()),
+                    _ => {}
+                }
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
-                let fit = |w: f64, h: f64| (cell_w / w).min(box_h / h);
+                let fit = |w: f64, h: f64| (box_w / w).min(box_h / h);
                 if rotate && fit(h, w) > fit(w, h) * 1.001 {
                     t.execute("image.imageRotation.90cw", json!({}))?;
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+                let (tw, th) = ((w * k).round().min(box_w.floor()).max(1.0), (h * k).round().min(box_h.floor()).max(1.0));
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
-                let ox = (x0 + (cell_w - tw) / 2.0).round() as i32;
+                let ox = (x0 + (box_w - tw) / 2.0).round() as i32;
                 let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    photocraft_raster::from_rgba_into(&fmt, *px, out);
-                }
+                let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
+                    let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
+                    let mut data = vec![0.0f32; buf.px.len() * n];
+                    t.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
+                    Ok(data)
+                };
+                let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)
@@ -585,7 +1327,18 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
-                let l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                let mut l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                if !flatten {
+                    // Black outside this image's existing cell. Round outward so fractional
+                    // placement never clips a thumbnail's edge; store only the clipped cell,
+                    // not a full-sheet mask allocation for every image (#13701).
+                    let cell = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + cell_w).ceil() as i32, (y0 + box_h).ceil() as i32)
+                        .intersect(&doc.bounds());
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface = photocraft_doc::Surface::new(photocraft_color::PixelFormat::GRAY8.with_sample(fmt.sample));
+                    mask.surface.fill_rect(cell, &[1.0]);
+                    l.mask = Some(mask);
+                }
                 *active = Some(l.id);
                 doc.layers.push(l);
                 Ok(())
@@ -594,7 +1347,23 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             if caption {
                 let size_pt = font_pt;
                 let baseline = y0 + box_h + caption_px * 0.72;
-                s.execute("type.create", json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label}))?;
+                let filename = file_name(path);
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": filename, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                // Only the default 12 pt, single-line case was measured (#13700). Other sizes
+                // and names that would wrap keep the existing point anchor and layout.
+                if size_pt == 12.0 {
+                    let mut paragraph = text.clone();
+                    paragraph["box"] = json!([x0, y0 + box_h, box_w, 16.0 * res / 72.0]);
+                    let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
+                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
+                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w) {
+                        text = paragraph;
+                    }
+                }
+                s.execute("type.create", text)?;
             }
         }
         if flatten {
@@ -625,7 +1394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontSize":pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
@@ -633,7 +1402,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.createDroplet",
             "Create Droplet…",
             &["File", "Automate"],
-            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"output":folder?,"format":"same|png|jpg|…"?,"quality":0..12?,"shim":bool=true on Unix (writes <name>.command calling `photocraft-cli droplet`)} → {path, shim} (the actions its Play Action and Conditional steps call are saved in the droplet)"##,
+            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (macOS writes <name>.command, Linux a <name>.desktop entry that takes dropped files, Windows a <droplet file name>.lnk shortcut, all calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found, or a Linux launcher was written but found no photocraft-cli to call; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
             native,
             create_droplet
         ),
@@ -641,7 +1410,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.runDroplet",
             "Run Droplet",
             &[],
-            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors} (an input whose output name was already written in the run goes to errors)"##,
+            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors, notices?, stopped?, skipped? (with the droplet's stopOnError), errorLogError?} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name; a droplet saved with errorLog writes its own log with Start Droplet / End Droplet, with every destination, refused through errorLogError when the path names a dropped input, the droplet file, the .command launcher saved with it or any output this run planned, including one whose entry failed)"##,
             native,
             run_droplet
         ),
@@ -649,7 +1418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.scripts.statistics",
             "Statistics…",
             &["File", "Scripts"],
-            r##"{"mode":"mean|median|maximum|minimum|range|summation|variance|standardDeviation|skewness|kurtosis|entropy"="median","input":folder|[paths],"align":bool=false (Auto-Align first)} → new document with one stack-mode smart object"##,
+            r##"{"mode":"mean|median|maximum|minimum|range|summation|variance|standardDeviation|skewness|kurtosis|entropy"="median","input":folder|[paths],"paths":folder|[paths]? (older name for input),"align":bool=false (Auto-Align first)} → new document with one stack-mode smart object"##,
             native,
             statistics
         ),
@@ -673,16 +1442,63 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "droplet_destination_tests.rs"]
+mod droplet_destination_tests;
+#[cfg(test)]
+#[path = "droplet_errors_tests.rs"]
+mod droplet_errors_tests;
+#[cfg(test)]
+#[path = "droplet_linux_launcher_tests.rs"]
+mod droplet_linux_launcher_tests;
+#[cfg(test)]
+#[path = "droplet_play_options_tests.rs"]
+mod droplet_play_options_tests;
+#[cfg(test)]
 #[path = "droplet_skip_non_images_tests.rs"]
 mod droplet_skip_non_images_tests;
 #[cfg(test)]
+#[path = "droplet_windows_shim_tests.rs"]
+mod droplet_windows_shim_tests;
+#[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_tests.rs"]
+mod contact_sheet_caption_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]
 mod contact_sheet_subfolders_tests;
 
 #[cfg(test)]
+#[path = "automate_cmds/contact_sheet_masks_tests.rs"]
+mod contact_sheet_masks_tests;
+
+#[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
 mod contact_sheet_flatten_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_geometry_tests.rs"]
+mod contact_sheet_geometry_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
+mod contact_sheet_ranges_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]
+mod contact_sheet_caption_font_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/browse_record_step_tests.rs"]
+mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/script_made_doc_tests.rs"]
+mod script_made_doc_tests;

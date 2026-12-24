@@ -4,8 +4,29 @@ use crate::tile::GrayTile;
 use crate::{soft_exp, tip_reach, tip_shape};
 use photocraft_geom::Point;
 
+/// Independent scalar form of the corrected hard-ellipse distance.
+fn hard_ellipse_reference_coverage(u: f32, v: f32, ro: f32, rm: f32, distance: f32) -> f32 {
+    if !distance.is_finite() {
+        return 0.0;
+    }
+    let normal = (u * ro * ro).hypot(v);
+    if normal > 0.0 { (0.5 + (rm - distance) * distance / normal).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+// The frozen oracle keeps each computed-tip coverage rule separate from row traversal.
+fn reference_computed_coverage(point: (f32, f32, f32), ro: f32, rm: f32, hardness: f32, aliased: bool, hard_ellipse: bool) -> f32 {
+    let (u, v, distance) = point;
+    if aliased {
+        if distance <= rm { 1.0 } else { 0.0 }
+    } else if hard_ellipse {
+        hard_ellipse_reference_coverage(u, v, ro, rm, distance)
+    } else {
+        dab_coverage(distance, rm, hardness)
+    }
+}
+
 impl BrushContext {
-    fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
+    pub(super) fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
         let (w, h) = (rect.width() as usize, rect.height() as usize);
         out.clear();
         out.resize(w * h, 0.0);
@@ -17,6 +38,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
+        let wet_measured = wet && self.wet_hardness().is_some();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -29,8 +51,7 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let rm = (r * ro).max(0.5);
+        let (ro, rm) = dab_axes(d, aliased, mips.is_some());
         let reach = if aliased || mips.is_some() { rm } else { crate::tip_reach(rm, hardness).max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
@@ -42,6 +63,7 @@ impl BrushContext {
             }
             None => (0, 1.0, 1.0, 1.0),
         };
+        let (hot_x, hot_y) = reference_hotspot(tw, th, mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)));
         // A pixel offset from the dab centre in tip space: to y-up, project, rotate by -angle, flip.
         let to_tip = |dx: f32, dy: f32| {
             let (mut ux, mut uy) = (dx, -dy);
@@ -56,6 +78,7 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        let hard_ellipse = !dual && hardness >= 1.0 && ro < 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
         for yy in 0..h {
             let y = rect.y0 + yy as i32;
@@ -67,7 +90,9 @@ impl BrushContext {
                 let (mut val, rn) = match mips {
                     // Block: the whole-pixel square, hard (the Eraser's Block mode).
                     _ if aliased && b.square => {
-                        if dx.abs() >= r || dy.abs() >= r {
+                        let [bx0, by0, bx1, by1] = block_square(d.center.x, d.center.y, 2.0 * d.radius);
+                        let (px, py) = (f64::from(x), f64::from(y));
+                        if px < bx0 || px >= bx1 || py < by0 || py >= by1 {
                             continue;
                         }
                         (1.0, 0.0)
@@ -93,11 +118,11 @@ impl BrushContext {
                             continue;
                         }
                         let dd = d2.sqrt();
-                        let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { dab_coverage(dd, rm, hardness) };
+                        let val = reference_computed_coverage((u, v, dd), ro, rm, hardness, aliased, hard_ellipse);
                         (val, dd / rm)
                     }
                     Some(m) => {
-                        let (px, py) = (u * inv_scale + tw / 2.0, -(v / ro) * inv_scale + th / 2.0);
+                        let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
                         if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                             continue;
                         }
@@ -110,15 +135,15 @@ impl BrushContext {
                     continue;
                 }
                 if noise && val < 1.0 {
-                    let n = hash2(x, y, NOISE_SALT);
+                    let n = hash2(x, y, NOISE_SALT ^ b.seed);
                     let hard = if n < val { 1.0 } else { 0.0 };
-                    val += (hard - val) * 0.7;
+                    val += (hard - val) * 0.15;
                 }
                 if tex_tip {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val *= wet_factor(rn);
+                    val = wet_coverage(val, rn, wet_measured);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -129,7 +154,12 @@ impl BrushContext {
     }
 }
 
-fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {
+// Keep the scalar oracle's calculation independent and use its mapping dimensions unchanged.
+fn reference_hotspot(tw: f32, th: f32, pixel_hotspot: bool) -> (f32, f32) {
+    if pixel_hotspot { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) }
+}
+
+pub(super) fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {
     // Reused, dirty buffers also check clearing and resizing.
     let (mut actual, mut expected) = (vec![0.75; 19], vec![0.75; 19]);
     let (mut actual_depth, mut expected_depth) = (vec![0.25; 23], vec![0.25; 23]);

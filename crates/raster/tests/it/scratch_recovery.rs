@@ -42,6 +42,13 @@ fn check(s: &Surface, seed: u32, n: i32) {
     }
 }
 
+/// The backoff, in seconds, a pause message announces (`... retrying in N s`).
+fn retry_seconds(st: &spill::SpillStats) -> u64 {
+    let e = st.last_error.as_deref().unwrap_or_default();
+    let n = e.rsplit_once("retrying in ").and_then(|(_, rest)| rest.strip_suffix(" s"));
+    n.and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no retry backoff in {st:?}"))
+}
+
 #[test]
 fn full_or_missing_scratch_disk_pauses_and_recovers() {
     let _scratch = crate::lock(&crate::SCRATCH);
@@ -63,7 +70,11 @@ fn full_or_missing_scratch_disk_pauses_and_recovers() {
     assert_ne!(spill::epoch(), epoch, "pausing must tell owners to re-apply their caps");
     assert!(st.resident_bytes > budget, "tiles must stay in memory while paused: {st:?}");
     assert!(st.scratch_bytes < cap + 2 * TILE_BYTES as u64, "the file grew past its limit: {st:?}");
-    assert!(st.last_error.as_deref().is_some_and(|e| e.contains("paused") && e.contains("retrying in 1 s")), "{st:?}");
+    // The first pause waits a second; on a slow machine that second can pass while the tiles are
+    // still being written, and the pause's own retry finds the disk still full and doubles it
+    // (run 46778374176). Either way it is paused with a backoff.
+    assert!(st.last_error.as_deref().is_some_and(|e| e.contains("paused")), "{st:?}");
+    let first = retry_seconds(&st);
     check(&a, 1, 64);
 
     // 2. A retry while the disk is still full pauses again, with a longer backoff; a budget
@@ -72,7 +83,7 @@ fn full_or_missing_scratch_disk_pauses_and_recovers() {
     spill::maintain_budget();
     let st = spill::stats();
     assert!(st.paused && !spill::enabled(), "{st:?}");
-    assert!(st.last_error.as_deref().is_some_and(|e| e.contains("retrying in 2 s")), "{st:?}");
+    assert!(retry_seconds(&st) > first, "a failed retry must wait longer than the pause before it: {st:?}");
     spill::set_budget(budget);
     assert!(!spill::enabled(), "set_budget must not bypass the pause");
 

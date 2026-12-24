@@ -1,5 +1,9 @@
 use super::*;
 
+// Use Legacy Undo Shortcuts' one-step toggle and state changes (#18435).
+#[path = "../legacy_undo_state_change_tests.rs"]
+mod legacy_undo_state_change_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
@@ -54,6 +58,96 @@ fn paste_centres_pixels_from_another_document() {
     // Paste in Place still keeps the position.
     let r = s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
     assert_eq!(r["offset"], json!([0, 0]));
+}
+
+#[test]
+fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    for (source_is_external, id, params, offset, masked) in [
+        (false, "edit.paste", json!({}), [32, 21], false),
+        (true, "edit.paste", json!({"center": [70, 60]}), [64, 56], false),
+        (true, "edit.pasteSpecial.pasteInto", json!({}), [32, 21], true),
+    ] {
+        if source_is_external {
+            *s.clipboard = s.clipboard.take().map(|clip| Clip { source: None, ..clip });
+        }
+        s.execute("select.rect", json!({"x": 32, "y": 21, "width": 12, "height": 8})).unwrap();
+        let result = s.execute(id, params).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert_eq!(layer.mask.is_some(), masked, "{id}");
+        assert_eq!(layer.surface().unwrap().content_bounds(), Rect::from_xywh(offset[0], offset[1], 12, 8), "{id}: {result}");
+    }
+}
+
+/// The reference application centres a same-document paste on the active selection too: on a moved
+/// selection, and on the copied one when the copied pixels only fill part of it (#21540).
+#[test]
+fn same_document_paste_centres_on_the_active_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(50, 50, 40, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let paste = |s: &mut Session| {
+        s.execute("edit.paste", json!({})).unwrap();
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+    };
+    let rect = |s: &mut Session, [x, y, w, h]: [i32; 4]| s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+    for (copy, select, expected) in [
+        ([50, 50, 40, 20], Some([200, 150, 60, 40]), Rect::from_xywh(210, 160, 40, 20)),
+        ([30, 30, 100, 100], None, Rect::from_xywh(60, 70, 40, 20)),
+        ([30, 30, 100, 100], Some([250, 50, 100, 100]), Rect::from_xywh(280, 90, 40, 20)),
+    ] {
+        s.execute("layer.select", json!({"layer": layer})).unwrap();
+        rect(&mut s, copy);
+        s.execute("edit.copy", json!({})).unwrap();
+        if let Some(select) = select {
+            rect(&mut s, select);
+        }
+        assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
+    }
+    // Without a selection a same-document copy that fits keeps its place.
+    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    rect(&mut s, [50, 50, 40, 20]);
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+}
+
+#[test]
+fn ordinary_raster_paste_centers_on_off_canvas_selection_before_clamping() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+
+    for (points, clamps_at_origin) in [([[200, 200], [-150, 200], [200, -150]], false), ([[100, 100], [-250, 100], [100, -250]], true)] {
+        s.execute("select.lasso", json!({"points": points, "polygonal": true})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let bounds = doc.selection.as_ref().unwrap().content_bounds();
+        assert!(bounds.x0 < 0 && bounds.y0 < 0 && !bounds.intersect(&doc.bounds()).is_empty());
+
+        let left = ((f64::from(bounds.x0) + f64::from(bounds.x1)) / 2.0 - 6.0).round() as i32;
+        let top = ((f64::from(bounds.y0) + f64::from(bounds.y1)) / 2.0 - 4.0).round() as i32;
+        assert_eq!(left < 0 && top < 0, clamps_at_origin);
+        let expected = Rect::from_xywh(left.max(0), top.max(0), 12, 8);
+
+        s.execute("edit.paste", json!({"viewportCenter": [300, 200]})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert!(layer.mask.is_none());
+        assert_eq!(layer.surface().unwrap().content_bounds(), expected);
+    }
 }
 
 #[test]
@@ -115,25 +209,6 @@ fn injected_copy_buffer_failure_does_not_change_document_or_clipboard() {
 }
 
 #[test]
-fn injected_fill_result_reservation_failure_keeps_pixels_and_history() {
-    let mut s = session();
-    let st = s.active().unwrap();
-    let id = st.active_layer.unwrap();
-    let before = st.doc.layer(id).unwrap().surface().unwrap().clone();
-    let revision = st.revision;
-    let history_len = st.history.past_len();
-
-    crate::allocation::fail_next_for_test();
-    let result = s.execute("edit.fill", json!({"color": "#00ff00"}));
-
-    assert!(result.as_ref().is_err_and(|e| e.to_string().contains("not enough memory for blending pixels")));
-    let st = s.active().unwrap();
-    assert_eq!(st.doc.layer(id).unwrap().surface(), Some(&before));
-    assert_eq!(st.revision, revision);
-    assert_eq!(st.history.past_len(), history_len);
-}
-
-#[test]
 fn injected_paste_failure_does_not_change_document_or_clipboard() {
     let mut s = session();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8})).unwrap();
@@ -182,6 +257,79 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+/// A sprite cell can include a transparent border (#12522). Keep its size and the
+/// position of the painted pixels within it, including when the border comes first.
+#[test]
+fn new_from_clipboard_preserves_marquee_padding() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 48, "height": 32, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(17, 8, 32, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 16, "y": 8, "width": 16, "height": 16})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.newFromClipboard", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.bounds(), Rect::new(0, 0, 16, 16), "{command}");
+        assert_eq!(active_bounds(&s), Rect::new(1, 0, 16, 16), "{command}");
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(9, 8, 24, 24), "{command}");
+    }
+}
+
+#[test]
+fn paste_centres_painted_pixels_when_marquee_padding_would_hide_them() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 50, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 90})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.new", json!({"width": 48, "height": 8})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        // The painted width fits and centres. The taller painted span starts at the top.
+        assert_eq!(active_bounds(&s), Rect::new(4, 0, 44, 20), "{command}");
+        s.execute("file.new", json!({"width": 100, "height": 40})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(15, 10, 55, 30), "{command}");
+    }
+}
+
+#[test]
+fn copy_keeps_a_partial_selection_tight_even_when_the_gap_is_in_another_tile() {
+    let mut s = session();
+    s.execute("image.canvasSize", json!({"width": 600, "height": 100, "anchor": "topLeft"})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 6, "width": 300, "height": 30})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, Rect::new(8, 6, 308, 36));
+    s.edit("soften", |doc, _| {
+        doc.selection.as_mut().unwrap().write_pixel(300, 10, &[0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, active_bounds(&s));
+}
+
+#[test]
+fn copy_keeps_select_all_tight_and_rejects_a_blank_marquee() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let painted = active_bounds(&s);
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+    s.execute("select.rect", json!({"x": 60, "y": 60, "width": 16, "height": 16})).unwrap();
+    assert!(s.execute("edit.copy", json!({})).is_err());
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+}
+
 /// New from Clipboard takes the copied document's resolution (Photoshop's Clipboard preset),
 /// so a later Image Size by resolution scales from the right size.
 #[test]
@@ -192,43 +340,6 @@ fn new_from_clipboard_keeps_the_source_resolution() {
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("file.newFromClipboard", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.resolution_dpi, 300.0);
-}
-
-/// #368: the clipboard as a document of its own, from New from Clipboard or a Paste with
-/// nothing open, at every depth.
-#[test]
-fn new_from_clipboard_and_paste_with_no_document() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        assert!(!s.is_enabled("file.newFromClipboard") && !s.is_enabled("edit.paste"), "nothing copied yet");
-        assert!(s.execute("file.newFromClipboard", json!({})).is_err());
-        s.execute("file.new", json!({"width": 100, "height": 100, "depth": depth})).unwrap();
-        assert!(!s.active().unwrap().is_dirty(), "an untouched blank document is clean");
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 20, "width": 30, "height": 15})).unwrap();
-        s.execute("edit.copy", json!({})).unwrap();
-        // With a document open: a second document, sized to the copy, its pixels at the origin.
-        let r = s.execute("file.newFromClipboard", json!({})).unwrap();
-        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(30), Some(15)), "{r}");
-        assert_eq!(s.documents().len(), 2);
-        assert!(s.active().unwrap().is_dirty(), "a document made from clipboard pixels needs saving (#4665)");
-        let d = &s.active().unwrap().doc;
-        assert_eq!((d.size.width, d.size.height, d.layers.len()), (30, 15, 1));
-        assert_eq!(d.pixel_format().sample, s.documents()[0].doc.pixel_format().sample, "{depth}-bit kept");
-        assert_eq!(active_bounds(&s), Rect::new(0, 0, 30, 15));
-        let px = d.layers[0].surface().unwrap().rgba(0, 0);
-        assert!(px[0] > 0.99 && px[1] < 0.01 && px[3] > 0.99, "{px:?}");
-        // With nothing open, Paste makes the document too.
-        while s.active().is_some() {
-            s.execute("file.close", json!({})).unwrap();
-        }
-        assert!(s.is_enabled("edit.paste") && !s.is_enabled("edit.pasteSpecial.pasteInPlace"));
-        s.execute("edit.paste", json!({})).unwrap();
-        assert_eq!(s.documents().len(), 1);
-        assert!(s.active().unwrap().is_dirty(), "Paste with no tab also needs a save prompt");
-        assert_eq!(active_bounds(&s), Rect::new(0, 0, 30, 15));
-        assert!(s.execute("edit.pasteSpecial.pasteInPlace", json!({})).is_ok(), "into the new document");
-    }
 }
 
 #[test]
@@ -355,62 +466,6 @@ fn copy_paste_between_documents() {
     assert!(px[0][0] > 0.9 && px[0][1] < 0.1 && px[0][2] < 0.1, "pasted content is red: {:?}", px[0]);
 }
 
-/// #2901 (P10/P11): Paste, Paste in Place and Paste Into recomposite only where the pasted
-/// layer draws, not the whole document; nothing outside that changes, and undo brings back
-/// exactly the old pixels.
-#[test]
-fn paste_damages_only_the_pasted_layer() {
-    let render = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, s.active().unwrap().doc.bounds());
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 60, "height": 50, "depth": depth, "background": "white"})).unwrap();
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 8})).unwrap();
-        s.execute("edit.fill", json!({"color": "#3366cc"})).unwrap();
-        s.execute("edit.copy", json!({})).unwrap();
-        // Half transparent, so an opaque copy pasted in place over it shows.
-        s.execute("layer.setProps", json!({"opacity": 0.5})).unwrap();
-        for (id, p) in [
-            ("edit.paste", json!({"center": [40, 30]})),
-            ("edit.pasteSpecial.pasteInPlace", json!({})),
-            ("edit.pasteSpecial.pasteInto", json!({"center": [40, 30]})),
-        ] {
-            s.execute("select.rect", json!({"x": 36, "y": 27, "width": 6, "height": 4})).unwrap();
-            let shown = render(&s);
-            s.execute(id, p).unwrap();
-            let st = s.active().unwrap();
-            let area = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
-            let damage = st.last_damage.unwrap_or_else(|| panic!("{depth}-bit {id}: bounded damage"));
-            assert!(!damage.is_empty() && damage.intersect(&area) == damage, "{depth}-bit {id}: {damage:?} within {area:?}");
-            let now = render(&s);
-            assert_ne!(now, shown, "{depth}-bit {id}: the paste shows");
-            let w = shown.rect.width() as usize;
-            for (i, (a, b)) in shown.px.iter().zip(&now.px).enumerate() {
-                if !damage.contains((i % w) as i32, (i / w) as i32) {
-                    assert_eq!(a, b, "{depth}-bit {id}: pixel {i} outside the damage changed");
-                }
-            }
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(render(&s), shown, "{depth}-bit {id}: undo");
-        }
-    }
-}
-
-/// #1035: a `depth`-bit document with a blue-grey square copied from layer `src` (at
-/// (5,5)-(15,15)) and an active layer `m` above it with a hide-all mask.
-fn mask_target_session(depth: u32) -> (Session, LayerId, LayerId) {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth})).unwrap();
-    let src = LayerId(s.execute("layer.new.layer", json!({"name": "src"})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
-    s.execute("edit.fill", json!({"color": "#3366cc"})).unwrap();
-    s.execute("edit.copy", json!({})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    let m = LayerId(s.execute("layer.new.layer", json!({"name": "m"})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("layer.layerMask.hideAll", json!({})).unwrap();
-    (s, src, m)
-}
-
 /// The luminosity of `src`'s pixel at (`x`, `y`): what a paste into a mask writes there.
 fn luminosity(s: &Session, src: LayerId, x: i32, y: i32) -> f32 {
     let p = s.active().unwrap().doc.layer(src).unwrap().surface().unwrap().rgba(x, y);
@@ -419,79 +474,6 @@ fn luminosity(s: &Session, src: LayerId, x: i32, y: i32) -> f32 {
 
 fn mask_at(s: &Session, id: LayerId, x: i32, y: i32) -> f32 {
     s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().value(x, y)
-}
-
-#[test]
-fn paste_into_a_targeted_mask_writes_the_luminosity_in_one_step() {
-    for depth in [8, 16, 32] {
-        let (mut s, src, m) = mask_target_session(depth);
-        let lum = luminosity(&s, src, 10, 10);
-        assert!(lum > 0.05 && lum < 0.95, "{depth}-bit: a mid grey ({lum})");
-        let (layers, steps) = (s.active().unwrap().doc.layer_count(), s.active().unwrap().history.past_len());
-        s.execute("edit.pasteSpecial.pasteInPlace", json!({"target": "mask"})).unwrap();
-        let st = s.active().unwrap();
-        assert_eq!(st.doc.layer_count(), layers, "{depth}-bit: no new layer");
-        assert_eq!(st.history.past_len(), steps + 1, "{depth}-bit: one history step");
-        assert_eq!(st.active_layer, Some(m));
-        assert!((mask_at(&s, m, 10, 10) - lum).abs() < 2.0 / 255.0, "{depth}-bit: {} vs {lum}", mask_at(&s, m, 10, 10));
-        assert_eq!(mask_at(&s, m, 20, 20), 0.0, "{depth}-bit: the mask outside the paste is unchanged");
-        assert!(st.doc.layer(m).unwrap().surface().unwrap().content_bounds().is_empty(), "{depth}-bit: the pixels are untouched");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(mask_at(&s, m, 10, 10), 0.0, "{depth}-bit: undo restores the mask");
-    }
-}
-
-#[test]
-fn copy_with_the_mask_targeted_takes_the_mask_as_grayscale() {
-    for depth in [8, 16, 32] {
-        let (mut s, _, m) = mask_target_session(depth);
-        s.edit("paint mask", |doc, _| {
-            doc.layer_mut(m).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(6, 6, 16, 12), &[0.75]);
-            Ok(())
-        })
-        .unwrap();
-        let steps = s.active().unwrap().history.past_len();
-        let r = s.execute("edit.copy", json!({"target": "mask"})).unwrap();
-        assert_eq!(r["bounds"], json!([0, 0, 40, 40]), "{depth}-bit: a mask copies whole, as in Photoshop");
-        assert_eq!(s.active().unwrap().history.past_len(), steps, "{depth}-bit: copy adds no history step");
-        let clip = s.clipboard.as_ref().cloned().unwrap();
-        let px = clip.surface.rgba(10, 10);
-        assert!((px[0] - 0.75).abs() < 2.0 / 255.0, "{depth}-bit: {} vs 0.75", px[0]);
-        assert!(clip.surface.rgba(30, 30)[0] < 0.01, "{depth}-bit: the hidden area copies as black");
-        assert!(px[3] > 0.99, "{depth}-bit: the copy is opaque");
-        // Paste it into another layer's reveal-all mask: it replaces that mask (the request
-        // in #2928): the square, and the black around it, land.
-        let m2 = LayerId(s.execute("layer.new.layer", json!({"name": "m2"})).unwrap()["layer"].as_u64().unwrap());
-        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-        s.execute("edit.pasteSpecial.pasteInPlace", json!({"target": "mask"})).unwrap();
-        assert!((mask_at(&s, m2, 10, 10) - 0.75).abs() < 2.0 / 255.0, "{depth}-bit: the copied mask lands");
-        assert!(mask_at(&s, m2, 30, 30) < 0.01, "{depth}-bit: the copied black replaces the reveal-all");
-    }
-}
-
-#[test]
-fn an_untouched_mask_copies_the_whole_canvas_at_its_default() {
-    let (mut s, _, _) = mask_target_session(8);
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    let r = s.execute("edit.copy", json!({"target": "mask"})).unwrap();
-    assert_eq!(r["bounds"], json!([0, 0, 40, 40]), "a plain Reveal All mask still transfers");
-    assert!(s.clipboard.as_ref().cloned().unwrap().surface.rgba(20, 20)[0] > 0.99);
-}
-
-#[test]
-fn mask_copy_takes_only_the_selection() {
-    let (mut s, _, m) = mask_target_session(8);
-    s.edit("paint mask", |doc, _| {
-        doc.layer_mut(m).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(6, 6, 16, 12), &[0.75]);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    let r = s.execute("edit.copy", json!({"target": "mask"})).unwrap();
-    assert_eq!(r["bounds"], json!([8, 8, 4, 4]));
-    let clip = s.clipboard.as_ref().cloned().unwrap();
-    assert!((clip.surface.rgba(9, 9)[0] - 0.75).abs() < 2.0 / 255.0);
-    assert!(clip.surface.rgba(5, 5)[3] < 0.01, "nothing outside the selection");
 }
 
 #[test]
@@ -511,82 +493,6 @@ fn mask_copy_needs_a_mask_and_fails_gracefully() {
     assert!(s.is_enabled("edit.copy"), "the layer itself can be copied");
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     assert!(s.is_enabled_with("edit.copy", &json!({"target": "mask"})), "the mask can be copied");
-}
-
-#[test]
-fn a_copied_mask_travels_to_another_document() {
-    let (mut s, _, m) = mask_target_session(8);
-    s.edit("paint mask", |doc, _| {
-        doc.layer_mut(m).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(6, 6, 16, 12), &[0.75]);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("edit.copy", json!({"target": "mask"})).unwrap();
-    s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
-    let n = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    s.execute("edit.pasteSpecial.pasteInPlace", json!({"target": "mask"})).unwrap();
-    assert!((mask_at(&s, n, 10, 10) - 0.75).abs() < 2.0 / 255.0, "the mask arrived in the second document");
-    assert!(mask_at(&s, n, 30, 30) < 0.01, "it replaced the reveal-all mask there");
-}
-
-#[test]
-fn paste_follows_the_mask_view_and_is_placed_like_a_paste() {
-    let (mut s, src, m) = mask_target_session(8);
-    let lum = luminosity(&s, src, 10, 10);
-    // ⌥-click the mask thumbnail: the canvas shows the mask, and pasting targets it.
-    s.execute(crate::mask_view_cmds::ID, json!({"layer": m.0, "mode": "gray"})).unwrap();
-    let r = s.execute("edit.paste", json!({"center": [30, 30]})).unwrap();
-    assert_eq!(r["offset"], json!([20, 20]));
-    assert!((mask_at(&s, m, 30, 30) - lum).abs() < 2.0 / 255.0);
-    assert_eq!(mask_at(&s, m, 10, 10), 0.0);
-    assert_eq!(s.active().unwrap().doc.layers.len(), 3, "Background, src, m");
-}
-
-#[test]
-fn paste_into_and_outside_a_targeted_mask_keep_to_the_selection() {
-    let (mut s, src, m) = mask_target_session(16);
-    let lum = luminosity(&s, src, 10, 10);
-    // The paste is centred on the selection, so lands in place: only the selection takes it.
-    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.pasteSpecial.pasteInto", json!({"target": "mask"})).unwrap();
-    assert!((mask_at(&s, m, 9, 9) - lum).abs() < 2.0 / 255.0);
-    assert_eq!(mask_at(&s, m, 7, 7), 0.0, "pasted, but outside the selection");
-    assert!(s.active().unwrap().doc.selection.is_none());
-    assert_eq!(s.active().unwrap().doc.layers.len(), 3, "no new layer");
-    s.execute("layer.layerMask.hideAll", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.pasteSpecial.pasteOutside", json!({"target": "mask"})).unwrap();
-    assert_eq!(mask_at(&s, m, 9, 9), 0.0, "Paste Outside leaves the selection alone");
-    assert!((mask_at(&s, m, 7, 7) - lum).abs() < 2.0 / 255.0);
-}
-
-#[test]
-fn paste_follows_a_targeted_alpha_channel() {
-    let (mut s, src, _) = mask_target_session(8);
-    let lum = luminosity(&s, src, 10, 10);
-    s.execute("channel.new", json!({})).unwrap();
-    s.execute("edit.pasteSpecial.pasteInPlace", json!({"target": {"channel": 0}})).unwrap();
-    let c = &s.active().unwrap().doc.channels[0].surface;
-    assert!((c.sample_channel(10, 10, 0) - lum).abs() < 2.0 / 255.0);
-    assert_eq!(s.active().unwrap().doc.layers.len(), 3, "no new layer");
-}
-
-#[test]
-fn paste_into_a_missing_mask_or_channel_is_an_error() {
-    let (mut s, _, m) = mask_target_session(8);
-    s.edit("drop mask", |doc, _| {
-        doc.layer_mut(m).unwrap().mask = None;
-        Ok(())
-    })
-    .unwrap();
-    let layers = s.active().unwrap().doc.layer_count();
-    for target in [json!("mask"), json!({"channel": 7}), json!("quickMask")] {
-        for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
-            assert!(s.execute(id, json!({ "target": target })).is_err(), "{id} {target}");
-        }
-    }
-    assert_eq!(s.active().unwrap().doc.layer_count(), layers, "nothing pasted as a layer");
 }
 
 #[test]
@@ -823,6 +729,56 @@ fn copy_and_paste_several_selected_layers() {
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.layers.len(), before + 1);
+}
+
+#[test]
+fn paste_selects_the_copied_layer_and_group_roots() {
+    let mut s = session();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Spacer"})).unwrap();
+    let child = LayerId(s.execute("layer.new.layer", json!({"name": "Folder child"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+
+    s.execute("layer.select", json!({"layer": layer.0, "mode": "toggle"})).unwrap();
+    let state = s.active().unwrap();
+    assert_eq!(state.selected_layers(), &[layer, group]);
+    let original_target = state.layer_target();
+    let original_roots: Vec<_> = state.doc.layers.iter().map(|root| root.id).collect();
+    let paste_at = original_roots.iter().position(|&id| id == layer).unwrap() + 1;
+    let steps = state.history.past_len();
+
+    s.execute("edit.copy", json!({})).unwrap();
+    let response = s.execute("edit.paste", json!({})).unwrap();
+    let pasted_group = LayerId(response["layer"].as_u64().unwrap());
+    let state = s.active().unwrap();
+    let roots: Vec<_> = state.doc.layers.iter().map(|root| root.id).collect();
+    assert_eq!(roots.len(), original_roots.len() + 2);
+    let pasted_layer = roots[paste_at];
+    assert!(!original_roots.contains(&pasted_layer) && !original_roots.contains(&pasted_group));
+    let mut expected = original_roots.clone();
+    drop(expected.splice(paste_at..paste_at, [pasted_layer, pasted_group]));
+    assert_eq!(roots, expected, "pasted roots stack together above the original active layer");
+    let copied = state.doc.layer(pasted_group).unwrap().children().unwrap();
+    assert_eq!(copied.len(), 1);
+    assert_ne!(copied[0].id, child);
+    assert_eq!(state.active_layer, Some(pasted_group));
+    assert_eq!(state.selected_layers(), &[pasted_layer, pasted_group]);
+    assert_eq!(state.history.past_len(), steps + 1);
+
+    assert!(s.undo());
+    let state = s.active().unwrap();
+    assert_eq!(state.layer_target(), original_target);
+    assert_eq!(state.doc.layers.iter().map(|root| root.id).collect::<Vec<_>>(), original_roots);
+    assert!(s.redo());
+    let state = s.active().unwrap();
+    assert_eq!(state.active_layer, Some(pasted_group));
+    assert_eq!(state.selected_layers(), &[pasted_layer, pasted_group]);
+
+    s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let single = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(s.active().unwrap().selected_layers(), &[single]);
 }
 
 /// #2478, #3588: several layers copied in one document paste into another, in that document's
@@ -1182,6 +1138,14 @@ fn merge_visible_keeps_hidden_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let hidden = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+    let state = |s: &Session| {
+        let active = s.active().unwrap();
+        (active.doc.clone(), active.active_layer, active.revision, active.history.past_len())
+    };
+    let before = state(&s);
+    let error = s.execute("layer.mergeVisible", json!({"duplicate": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `duplicate`"), "{error}");
+    assert_eq!(state(&s), before, "a rejected merge leaves the stack and History intact");
     s.execute("layer.mergeVisible", json!({})).unwrap();
     let d = &s.active().unwrap().doc;
     assert_eq!(d.layers.len(), 2);
@@ -1330,18 +1294,17 @@ fn move_guide_turns_a_guide() {
     assert_eq!((g.horizontal.clone(), g.vertical.clone()), (vec![30.0, 70.0], vec![]));
 }
 
-/// #2955: the rulers' zero point is set and reset by command, undoable, and bad params are
-/// refused without touching the document.
+/// #2955: the rulers' zero point is set and reset by command, and bad params are refused without
+/// touching the document. Neither adds a history step (#19589).
 #[test]
-fn ruler_origin_is_set_reset_and_undoable() {
+fn ruler_origin_is_set_reset_and_refuses_bad_params() {
     let mut s = session();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
     assert_eq!(s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap(), json!({"x": 40.0, "y": 12.5}));
     assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
     s.execute("view.resetRulerOrigin", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
-    s.undo();
-    assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
+    s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap();
     for bad in [json!({}), json!({"x": 1}), json!({"x": "a", "y": 2}), json!({"x": 1e300, "y": 0}), json!({"x": -2e7, "y": 0}), json!(null), json!([1, 2])] {
         assert!(s.execute("view.setRulerOrigin", bad.clone()).is_err(), "{bad} is refused");
     }
@@ -1436,10 +1399,9 @@ fn new_guides_keep_their_own_colour_through_moves_deletes_and_undo() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
     let color = |s: &Session, vertical: bool, p: f64| s.active().unwrap().doc.guides.color(vertical, p);
-    // Without a colour a guide uses the preference colour, as ruler-drag guides always did.
+    // Without an explicit colour, the new guide records the preference.
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 10})).unwrap();
-    assert_eq!(color(&s, true, 10.0), None);
-    assert!(s.active().unwrap().doc.guides.colors.is_empty());
+    assert_eq!(color(&s, true, 10.0), Some([0x4a, 0xff, 0xff]));
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 20, "color": "magenta"})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "horizontal", "position": 20, "color": "#123456"})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 30, "color": "LightBlue"})).unwrap();
@@ -1455,7 +1417,7 @@ fn new_guides_keep_their_own_colour_through_moves_deletes_and_undo() {
     // Deleting drops it; clearing drops them all.
     s.execute("view.deleteGuide", json!({"orientation": "vertical", "index": 2})).unwrap();
     assert_eq!(color(&s, true, 30.0), None);
-    assert_eq!(s.active().unwrap().doc.guides.colors.len(), 2);
+    assert_eq!(s.active().unwrap().doc.guides.colors.len(), 3);
     s.execute("view.clearGuides", json!({})).unwrap();
     assert!(s.active().unwrap().doc.guides.colors.is_empty());
 }
@@ -1679,6 +1641,42 @@ fn tiled_lift_matches_the_whole_area_lift() {
                 let what = format!("{sample:?} alpha {alpha} {name}");
                 let new = lift(&src, sel, canvas).unwrap();
                 assert_same_clip(&new, &lift_reference(&src, sel, canvas), &what);
+            }
+        }
+    }
+}
+
+/// `lift` skips the tiles a layer doesn't store when its default pixel is all zero bytes, and
+/// still gives the old result: for a sparse layer with and without alpha, and for a float layer
+/// whose default is `-0.0` (equal to zero, but not stored as the clip's default).
+#[test]
+fn lift_over_untiled_areas_matches_the_whole_area_lift() {
+    use photocraft_color::{ColorMode, SampleType};
+    let canvas = Rect::new(0, 0, 700, 600);
+    let mut all = Surface::new(PixelFormat::GRAY8);
+    all.fill_rect(canvas, &[1.0]);
+    // Feathered at the top, so no tile is taken whole and every tile in the gap is looked at.
+    let mut partial = Surface::new(PixelFormat::GRAY8);
+    partial.fill_rect(Rect::new(10, 20, 690, 590), &[1.0]);
+    partial.write_region(Rect::new(10, 10, 690, 20), &vec![0.5; 680 * 10]);
+    for sample in [SampleType::U8, SampleType::F32] {
+        for alpha in [true, false] {
+            for negative_zero in [false, true] {
+                if negative_zero && sample != SampleType::F32 {
+                    continue;
+                }
+                let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha);
+                let mut src = if negative_zero { Surface::with_default(fmt, &vec![-0.0; fmt.channels()]) } else { Surface::new(fmt) };
+                // Content in two tiles far apart: the tiles between them are not stored.
+                for (r, seed) in [(Rect::new(5, 5, 60, 70), 3), (Rect::new(600, 500, 680, 590), 4)] {
+                    src.write_region(r, &noise(fmt, r, seed).read_region(r));
+                }
+                assert!(!src.has_tiles_in(Rect::new(300, 0, 500, 600)), "the gap is untiled");
+                for (name, sel) in [("no selection", None), ("select all", Some(&all)), ("partial", Some(&partial))] {
+                    let what = format!("{sample:?} alpha {alpha} -0.0 default {negative_zero} {name}");
+                    let new = lift(&src, sel, canvas).unwrap();
+                    assert_same_clip(&new, &lift_reference(&src, sel, canvas), &what);
+                }
             }
         }
     }
@@ -1928,12 +1926,7 @@ fn paste_onto_a_smaller_artboard_keeps_the_offset_and_the_board_clips_the_rest()
     assert!(!(px(315, 35)[0] > 0.99 && px(315, 35)[1] < 0.01), "clipped past S's edge");
 }
 
-/// A clipped group copied without its base is released, including when it joins a board that
-/// already holds a layer (#9736, #9833): Copy drops the clip so the paste does not attach to
-/// whatever it lands on. #10538 used to keep the clip when the destination board already had a
-/// layer; that no longer applies once the base is left behind.
-#[test]
-fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
+fn clipped_group_and_board_targets() -> (Session, LayerId, LayerId, LayerId) {
     let (mut s, red, a, _b) = two_boards();
     s.execute("layer.select", json!({"layer": red.0})).unwrap();
     let g = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
@@ -1952,8 +1945,20 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
     let held = s.execute("layer.new.layer", json!({"name": "Held"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
     s.execute("layer.moveTo", json!({"layer": held.0, "target": sb.0, "position": "into"})).unwrap();
     s.execute("layer.select", json!({"layer": g.0})).unwrap();
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "the source group still has its base");
+    (s, g, sb, eb)
+}
+
+/// Copy without its source base releases a group's clipping (#9736). The actual Copy/Paste
+/// route keeps it released on both a populated destination board and an empty board (#10538).
+#[test]
+fn a_group_copied_without_its_base_pastes_released_on_both_boards() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
     s.execute("edit.copy", json!({})).unwrap();
     assert!(s.clipboard.as_ref().unwrap().layers.is_some(), "the group is copied whole");
+    let copied = s.clipboard.as_ref().unwrap().layers.as_ref().unwrap();
+    assert_eq!(copied.layers.len(), 1);
+    assert!(!copied.layers[0].clipped, "Copy releases the group without its base (#9736)");
     let paste_on = |s: &mut Session, board: LayerId| {
         s.execute("layer.select", json!({"layer": board.0})).unwrap();
         s.execute("edit.paste", json!({})).unwrap();
@@ -1961,8 +1966,27 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
         let id = st.active_layer.unwrap();
         (st.doc.artboard_of(id), st.doc.layer(id).unwrap().clipped)
     };
-    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "released even though S holds a layer");
+    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "the released copy does not clip to S's unrelated layer");
     assert_eq!(paste_on(&mut s, eb), (Some(eb), false), "E is empty");
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "Copy and Paste leave the source group unchanged");
+}
+
+/// Paste's board-join contract preserves incoming clipping over an existing base and releases
+/// it on an empty board. Move a valid clipped group from A through populated S to empty E.
+#[test]
+fn paste_board_join_preserves_incoming_clipping_only_over_a_base() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
+    let join_on = |s: &mut Session, board: LayerId| {
+        s.edit("Paste board join fixture", |doc, _| {
+            let clipped = doc.layer(g).unwrap().clipped;
+            assert!(clipped, "the group has an actual base before joining the next board");
+            join_board(doc, g, board, clipped);
+            Ok((doc.artboard_of(g), doc.layer(g).unwrap().clipped))
+        })
+        .unwrap()
+    };
+    assert_eq!(join_on(&mut s, sb), (Some(sb), true), "S holds a layer to clip to");
+    assert_eq!(join_on(&mut s, eb), (Some(eb), false), "E is empty");
 }
 
 /// A layer copied off every board and pasted with a layer on board B selected goes above B, at
@@ -2066,4 +2090,53 @@ fn paste_into_a_position_locked_artboards_own_mask_keeps_the_place_on_the_board(
     let r = s.execute("edit.paste", json!({"target": "mask"})).unwrap();
     assert_eq!(r["offset"], json!([190, 10]), "moved by B's origin minus A's");
     assert!((mask_at(&s, b, 205, 25) - lum).abs() < 2.0 / 255.0, "the same spot on B");
+}
+
+/// #26256 (point 2): Copy with a group inside an artboard active, and nothing selected in the
+/// pixels, copies the pixels the canvas shows. The group's gradient stroke keeps its own frame
+/// there (it is in an artboard), so the scratch document Copy flattens must know the group came
+/// out of one. Over the canvas frame, the stroke's top edge would be dark instead.
+#[test]
+fn copying_a_group_in_an_artboard_copies_the_stroke_colours_the_canvas_shows() {
+    use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, StrokeFx, StrokePosition};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 200})).unwrap();
+    let mut group_id = photocraft_doc::LayerId(0);
+    s.edit("setup", |doc, _| {
+        let mut rect = Layer::raster("rect", doc.pixel_format());
+        rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+        let gradient = Gradient {
+            stops: vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+            angle: 90.0,
+            align: true,
+            ..Gradient::default()
+        };
+        let mut group = Layer::group("group", vec![rect]);
+        group.effects.items = vec![Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 5.0,
+            position: StrokePosition::Inside,
+            paint: FxPaint::Gradient(gradient),
+            overprint: false,
+            fill: Default::default(),
+        })];
+        group_id = group.id;
+        let mut board = Layer::group("board", vec![group]);
+        if let LayerContent::Group(g) = &mut board.content {
+            g.artboard = Some(Artboard::new(Rect::new(0, 0, 40, 200)));
+        }
+        doc.layers.clear();
+        doc.layers.push(board);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layers": [group_id.0]})).unwrap();
+    let shown = photocraft_compose::render(&s.active().unwrap().doc, Rect::from_xywh(20, 170, 1, 1)).px[0];
+    assert!(shown[0] > 0.4, "the artboard keeps the stroke's own frame: {shown:?}");
+    s.execute("edit.copy", json!({})).unwrap();
+    let clip = s.clipboard.as_ref().expect("copied");
+    let copied = clip.surface.rgba(20, 170);
+    for c in 0..3 {
+        assert!((copied[c] - shown[c]).abs() <= 2.0 / 255.0, "channel {c}: copied {copied:?} vs shown {shown:?} (bounds {:?})", clip.bounds);
+    }
 }

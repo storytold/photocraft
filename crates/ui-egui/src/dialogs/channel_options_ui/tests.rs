@@ -158,3 +158,34 @@ fn new_spot_channel_dialog_creates_the_ink_from_the_selection_and_remembers_it()
     assert_eq!(f.text("name"), Some("Spot Color 1"));
     assert_eq!(hex(f.color("color").unwrap()), "#0050ff");
 }
+
+/// #12512: New Channel with Color Indicates Selected Areas made an all-black alpha, so painting
+/// black on it selected nothing visible. It now starts white, and a black fill under a selection
+/// blackens only the selected pixels (fixed by #21568).
+#[test]
+fn new_selected_areas_channel_starts_white_and_a_black_fill_blackens_only_the_selection() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let before = app.session.active().unwrap().doc.channels.len();
+    let id = open_new_channel(&mut app).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    set(&mut app, id, "indicates", json!("selected"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.framework.dialogs.is_empty());
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.channels.len(), before + 1);
+    let ch = doc.channels.last().unwrap();
+    assert_eq!(ch.indicates, ColorIndicates::SelectedAreas);
+    for (x, y) in [(0, 0), (4, 4), (15, 15)] {
+        assert!(ch.surface.rgba(x, y)[0] > 0.99, "({x}, {y}) starts white, not black");
+    }
+
+    // The new channel is targeted; fill the selection (2,2 8x8) with black.
+    app.run("select.rect", json!({"x": 2, "y": 2, "width": 8, "height": 8, "antiAlias": false})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    let ch = app.session.active().unwrap().doc.channels.last().unwrap().clone();
+    for (x, y, black) in [(2, 2, true), (4, 4, true), (9, 9, true), (0, 0, false), (10, 10, false), (15, 15, false), (1, 5, false)] {
+        let v = ch.surface.rgba(x, y)[0];
+        assert!(if black { v < 0.01 } else { v > 0.99 }, "({x}, {y}) is {v}, expected {}", if black { "black" } else { "white" });
+    }
+}

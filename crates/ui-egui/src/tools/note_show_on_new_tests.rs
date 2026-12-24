@@ -78,7 +78,7 @@ fn refused_creation_changes_nothing() {
     app.services.automation_command = Some(Box::new(move |id, _| {
         if id == "notes.add" {
             observed_denials.set(observed_denials.get() + 1);
-            return Err("note creation denied".into());
+            return Err(photocraft_engine::EngineError::Other("note creation denied".into()));
         }
         Ok(())
     }));

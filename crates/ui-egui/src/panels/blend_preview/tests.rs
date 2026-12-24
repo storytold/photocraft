@@ -5,7 +5,7 @@ use photocraft_color::BlendMode;
 use photocraft_doc::LayerId;
 use serde_json::json;
 
-use super::{damage, display_doc, hover};
+use super::{canvas_key, damage, display_doc, hover};
 use crate::PhotocraftApp;
 
 /// Background and a filled layer `top` (active).
@@ -53,7 +53,13 @@ fn a_hovered_mode_shows_on_the_canvas_until_the_pointer_leaves() {
     assert!(damage(&app, doc, revision, screen, 0).is_some(), "back to the document: the layer's area");
     hover(&mut app, &[top], Some(BlendMode::Multiply));
     app.frame += 2;
-    assert!(display_doc(&mut app, 0).is_none(), "a stale hover previews nothing");
+    assert!(display_doc(&mut app, 0).is_some(), "the list reports a mode once: it keeps showing in later frames");
+    assert!(canvas_key(&app).is_some(), "canvas version reflects an active preview");
+    crate::panel_docking::show_panel(&mut app, "layers", Some(false)).unwrap();
+    assert!(canvas_key(&app).is_none(), "hiding the Layers panel drops the canvas version key");
+    assert!(display_doc(&mut app, 0).is_none(), "a list whose panel no longer shows previews nothing");
+    crate::panel_docking::show_panel(&mut app, "layers", Some(true)).unwrap();
+    assert!(display_doc(&mut app, 0).is_none(), "reopening the panel does not resurrect the cleared preview");
 }
 
 #[test]

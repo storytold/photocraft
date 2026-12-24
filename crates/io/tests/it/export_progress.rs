@@ -52,9 +52,9 @@ fn export_reports_monotonic_progress_and_writes_the_same_bytes() {
                 continue;
             }
             let (bytes, seen) = export_recorded(&doc, name, opts);
-            let plain = photocraft_io::export(&doc, name, opts).unwrap().bytes;
             // .pcraft bundles carry a save time, so only the formats without one compare exactly.
             if !name.ends_with(".pcraft") {
+                let plain = photocraft_io::export(&doc, name, opts).unwrap().bytes;
                 assert!(bytes == plain, "{name} {depth:?}: progress reporting changed the bytes");
             }
             assert!(seen.len() >= *min_reports, "{name} {depth:?}: only {} reports: {seen:?}", seen.len());

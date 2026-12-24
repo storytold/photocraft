@@ -197,6 +197,58 @@ fn close(a: (f64, f64), b: (f64, f64), eps: f64) -> bool {
     (a.0 - b.0).abs() < eps && (a.1 - b.1).abs() < eps
 }
 
+/// #9701: a click on warped type finds the glyph drawn under it, so `unapply` takes a drawn point back to the
+/// point of the box drawn there.
+#[test]
+fn unapply_takes_a_warped_point_back_to_where_it_came_from() {
+    for (style, bend) in [(WarpStyle::Arc, 100.0), (WarpStyle::Arc, -60.0), (WarpStyle::Flag, 50.0), (WarpStyle::Bulge, 40.0)] {
+        let w = StyleWarp::new(style, bend, 0.0, 0.0, false, B).unwrap();
+        for p in [(15.0, 25.0), (60.0, 45.0), (105.0, 30.0), (95.0, 65.0)] {
+            let (x, y) = w.apply(p.0, p.1);
+            assert!(close(w.unapply(x, y), p, 1e-3), "{style:?} {bend}: {p:?} came back as {:?}", w.unapply(x, y));
+        }
+    }
+}
+
+/// The same with vertical distortion, where a root search that clamps loses the point.
+#[test]
+fn unapply_inverts_warps_with_distortion() {
+    for style in WarpStyle::PRESETS {
+        for (bend, vd) in [(-50.0, -60.0), (30.0, -60.0), (100.0, -60.0), (100.0, 0.0), (30.0, 0.0)] {
+            let Some(w) = StyleWarp::new(style, bend, 0.0, vd, false, B) else { continue };
+            for i in 0..=8 {
+                for j in 0..=4 {
+                    let p = (B[0] + (B[2] - B[0]) * f64::from(i) / 8.0, B[1] + (B[3] - B[1]) * f64::from(j) / 4.0);
+                    let drawn = w.apply(p.0, p.1);
+                    let back = w.unapply(drawn.0, drawn.1);
+                    let again = w.apply(back.0, back.1);
+                    let off = (again.0 - drawn.0).hypot(again.1 - drawn.1);
+                    assert!(off < 0.05, "{style:?} {bend} {vd}: {p:?} drawn at {drawn:?} is {off} off after unapply");
+                }
+            }
+        }
+    }
+}
+
+/// A point off the warped box maps to a point of the box no farther than any other the warp draws.
+#[test]
+fn unapply_finds_the_nearest_point_off_the_box() {
+    let w = StyleWarp::new(WarpStyle::Flag, 50.0, 0.0, 0.0, false, B).unwrap();
+    for p in [(170.0, -20.0), (-30.0, 90.0), (60.0, -40.0), (60.0, 120.0), (140.0, 45.0)] {
+        let back = w.unapply(p.0, p.1);
+        let got = w.apply(back.0, back.1);
+        let dist = |q: (f64, f64)| (q.0 - p.0).hypot(q.1 - p.1);
+        let mut brute = f64::MAX;
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let q = w.apply(B[0] + (B[2] - B[0]) * f64::from(i) / 100.0, B[1] + (B[3] - B[1]) * f64::from(j) / 100.0);
+                brute = brute.min(dist(q));
+            }
+        }
+        assert!(dist(got) < brute + 0.5, "{p:?}: unapply reaches {} away, the nearest point of the surface is {brute}", dist(got));
+    }
+}
+
 #[test]
 fn styles_parse_and_round_trip_names() {
     for s in WarpStyle::all() {
@@ -456,4 +508,289 @@ fn locate_binary_search_matches_linear_scan() {
         assert_eq!(BezierMesh::locate(&knots, s), linear(s), "knot={s}");
     }
     assert_eq!(BezierMesh::locate(&knots, f64::NAN), linear(f64::NAN));
+}
+
+#[test]
+fn split_edits_reject_incomplete_mesh_without_changes() {
+    for vertical in [false, true] {
+        for remove in [false, true] {
+            let mut mesh = BezierMesh::identity(B, 2, 2);
+            mesh.points.pop();
+            let before = mesh.clone();
+            let accepted = match (vertical, remove) {
+                (false, false) => mesh.split_u(0.25),
+                (true, false) => mesh.split_v(0.25),
+                (false, true) => mesh.remove_split_u(1),
+                (true, true) => mesh.remove_split_v(1),
+            };
+            assert!(!accepted);
+            assert_eq!(mesh, before);
+        }
+    }
+}
+
+#[test]
+fn pulling_malformed_mesh_leaves_it_unchanged() {
+    let empty = BezierMesh { us: Vec::new(), vs: Vec::new(), points: Vec::new() };
+    let mut incomplete = BezierMesh::identity(B, 2, 2);
+    incomplete.points.truncate(1);
+    for mut mesh in [empty, incomplete] {
+        let before = mesh.clone();
+        mesh.pull(&before.points, 0.5, 0.5, [5.0, -3.0]);
+        assert_eq!(mesh, before);
+    }
+}
+
+#[test]
+fn dragging_point_on_incomplete_mesh_leaves_it_unchanged() {
+    let mut mesh = BezierMesh::identity(B, 2, 2);
+    mesh.points.truncate(1);
+    let before = mesh.clone();
+    mesh.drag_point(&before.points, 0, [5.0, -3.0]);
+    assert_eq!(mesh, before);
+}
+
+#[test]
+fn split_rejects_patch_limit_without_invalidating_mesh() {
+    for vertical in [false, true] {
+        let mut mesh = if vertical { BezierMesh::identity(B, 1, 64) } else { BezierMesh::identity(B, 64, 1) };
+        assert!(mesh.is_valid());
+        let before = mesh.clone();
+        let accepted = if vertical { mesh.split_v(0.5 / 64.0) } else { mesh.split_u(0.5 / 64.0) };
+        assert!(!accepted, "must reject a 65th patch on axis {vertical}");
+        assert!(mesh.is_valid());
+        assert_eq!(mesh, before);
+    }
+}
+
+#[test]
+fn split_can_reach_patch_limit_and_still_edit_other_axis() {
+    let mut mesh = BezierMesh::identity(B, 63, 63);
+    assert!(mesh.split_u(0.5 / 63.0));
+    assert!(mesh.is_valid());
+    assert!(mesh.split_v(0.5 / 63.0));
+    assert!(mesh.is_valid());
+    assert_eq!((mesh.us.len(), mesh.vs.len()), (65, 65));
+    assert!(mesh.remove_split_u(1));
+    assert!(mesh.split_u(0.5 / 63.0));
+    assert!(mesh.is_valid());
+}
+
+#[test]
+fn pulling_with_non_finite_coordinates_preserves_mesh() {
+    let before = BezierMesh::identity(B, 2, 2);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (s, t) in [(bad, 0.5), (0.5, bad)] {
+            let mut mesh = before.clone();
+            mesh.pull(&before.points, s, t, [5.0, -3.0]);
+            assert!(mesh.is_valid(), "coordinates ({s}, {t}) corrupted the mesh");
+            assert_eq!(mesh, before);
+        }
+    }
+}
+
+#[test]
+fn dragging_with_non_finite_base_points_preserves_mesh() {
+    let before = BezierMesh::identity(B, 2, 2);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for component in 0..2 {
+            let mut base = before.points.clone();
+            base[0][component] = bad;
+            for surface in [false, true] {
+                let mut mesh = before.clone();
+                if surface {
+                    mesh.pull(&base, 0.5, 0.5, [5.0, -3.0]);
+                } else {
+                    mesh.drag_point(&base, 0, [5.0, -3.0]);
+                }
+                assert!(mesh.is_valid(), "base {bad}, component {component}, surface {surface} corrupted the mesh");
+                assert_eq!(mesh, before);
+            }
+        }
+    }
+}
+
+#[test]
+fn overflowing_point_drag_preserves_previous_state_and_allows_next_drag() {
+    let mut base = BezierMesh::identity(B, 2, 2);
+    base.points[0][0] = f64::MAX;
+    assert!(base.is_valid());
+    let mut mesh = base.clone();
+    mesh.drag_point(&base.points, 0, [0.0, 2.0]);
+    let before_overflow = mesh.clone();
+    mesh.drag_point(&base.points, 0, [f64::MAX, 0.0]);
+    assert!(mesh.is_valid(), "a finite displacement overflowed a control point");
+    assert_eq!(mesh, before_overflow);
+    mesh.drag_point(&base.points, 0, [0.0, 0.0]);
+    assert_eq!(mesh, base);
+}
+
+#[test]
+fn overflowing_surface_drag_preserves_previous_state_and_allows_next_drag() {
+    let base = BezierMesh::identity(B, 2, 2);
+    let mut mesh = base.clone();
+    mesh.pull(&base.points, 0.3, 0.4, [2.0, -1.0]);
+    let before_overflow = mesh.clone();
+    mesh.pull(&base.points, 0.3, 0.4, [f64::MAX, f64::MAX]);
+    assert!(mesh.is_valid(), "finite displacement overflowed surface fitting");
+    assert_eq!(mesh, before_overflow);
+    mesh.pull(&base.points, 0.3, 0.4, [2.0, -1.0]);
+    assert_eq!(mesh, before_overflow);
+}
+
+#[test]
+fn splitting_extreme_finite_control_points_keeps_mesh_valid_and_shape() {
+    for vertical in [false, true] {
+        for split in [0.25, 0.5, 0.75] {
+            let mut mesh = BezierMesh::identity(B, 1, 1);
+            for j in 0..4 {
+                for i in 0..4 {
+                    let k = if vertical { j } else { i };
+                    mesh.points[j * 4 + i][usize::from(vertical)] = if k == 0 || k == 3 { -f64::MAX } else { f64::MAX };
+                }
+            }
+            assert!(mesh.is_valid());
+            let before = mesh.clone();
+            assert!(if vertical { mesh.split_v(split) } else { mesh.split_u(split) });
+            assert!(mesh.is_valid(), "split {split} on axis {vertical} produced non-finite points");
+            for (s, t) in [(0.1, 0.3), (0.5, 0.5), (0.8, 0.9)] {
+                let a = before.eval(s, t);
+                let b = mesh.eval(s, t);
+                for component in 0..2 {
+                    let scale = if component == usize::from(vertical) { f64::MAX } else { 1.0 };
+                    assert!((a[component] / scale - b[component] / scale).abs() < 1e-12);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_split_with_unrepresentable_handles_preserves_mesh() {
+    for vertical in [false, true] {
+        let mut mesh = BezierMesh::identity(B, 2, 2);
+        let nx = mesh.nx();
+        for j in 0..mesh.ny() {
+            for i in 0..nx {
+                let k = if vertical { j } else { i };
+                mesh.points[j * nx + i][usize::from(vertical)] = match k {
+                    0 => f64::MAX,
+                    1 => -f64::MAX,
+                    _ => 0.0,
+                };
+            }
+        }
+        assert!(mesh.is_valid());
+        let before = mesh.clone();
+        let accepted = if vertical { mesh.remove_split_v(1) } else { mesh.remove_split_u(1) };
+        assert!(!accepted, "axis {vertical} accepted non-finite extrapolated handles");
+        assert!(mesh.is_valid());
+        assert_eq!(mesh, before);
+    }
+}
+
+#[test]
+fn removing_tiny_split_preserves_mesh_when_extrapolation_overflows() {
+    for vertical in [false, true] {
+        let mut mesh = if vertical { BezierMesh::identity(B, 1, 3) } else { BezierMesh::identity(B, 3, 1) };
+        let knots = if vertical { &mut mesh.vs } else { &mut mesh.us };
+        *knots = vec![0.0, f64::MIN_POSITIVE / 16.0, 0.5, 1.0];
+        assert!(mesh.is_valid());
+        let before = mesh.clone();
+        let accepted = if vertical { mesh.remove_split_v(1) } else { mesh.remove_split_u(1) };
+        assert!(!accepted);
+        assert!(mesh.is_valid());
+        assert_eq!(mesh, before);
+    }
+}
+
+#[test]
+fn inverse_mapping_refines_points_near_right_and_bottom_edges() {
+    let mesh = BezierMesh::identity(B, 1, 1);
+    for (s, t) in [(0.99, 0.347), (0.382, 0.99), (0.999, 0.999), (1.0, 0.347), (0.382, 1.0), (0.001, 0.001)] {
+        let (u, v) = mesh.param_at(mesh.eval(s, t));
+        assert!((u - s).abs() < 1e-8 && (v - t).abs() < 1e-8, "({s}, {t}) mapped back to ({u}, {v})");
+    }
+}
+
+#[test]
+fn inverse_mapping_refines_curved_mesh_near_edges() {
+    let mut mesh = BezierMesh::identity(B, 1, 1);
+    mesh.points[5] = [25.0, 28.0];
+    mesh.points[6] = [95.0, 32.0];
+    for (s, t) in [(0.999, 0.347), (0.382, 0.999), (0.999, 0.999), (1.0, 0.347), (0.382, 1.0)] {
+        let (u, v) = mesh.param_at(mesh.eval(s, t));
+        assert!((u - s).abs() < 1e-7 && (v - t).abs() < 1e-7, "({s}, {t}) mapped back to ({u}, {v})");
+    }
+}
+
+#[test]
+fn clicked_split_near_edge_does_not_snap_to_boundary() {
+    let mut mesh = BezierMesh::identity(B, 2, 2);
+    let (u, v) = mesh.param_at(mesh.eval(0.99, 0.99));
+    assert!(mesh.split_u(u));
+    assert!(mesh.split_v(v));
+    assert!(mesh.is_valid());
+}
+
+/// #22370: every preset's bend handle is a point a drag can bring back: the bend found for the handle's own place is
+/// the bend it was drawn at, on a wide and a tall box, both orientations, either sign.
+#[test]
+fn every_presets_bend_handle_leads_back_to_its_bend() {
+    for bounds in [[200.0, 150.0, 600.0, 450.0], [10.0, 20.0, 106.0, 276.0]] {
+        for style in WarpStyle::PRESETS {
+            for vertical in [false, true] {
+                for bend in [-70.0, -20.0, 35.0, 80.0] {
+                    let w = Warp { vertical, ..Warp::preset(style, bend, bounds) };
+                    let at = w.bend_handle().expect("a preset has a bend handle");
+                    let found = w.bend_for_handle(at);
+                    let back = Warp { bend: found, ..w.clone() }.bend_handle().unwrap();
+                    assert!((back[0] - at[0]).hypot(back[1] - at[1]) < 1e-6, "{style:?} vertical {vertical} at {bend}: {found}");
+                }
+            }
+        }
+    }
+    assert_eq!(Warp::none([0.0, 0.0, 10.0, 10.0]).bend_handle(), None, "no warp, no handle");
+}
+
+/// #22370, measured on the reference application over a 400 x 300 box at (200, 150): Arch 50's handle sits on the
+/// lifted top centre, Flag 50's a quarter of the way along the top, a vertical Flag's a quarter of the way down the
+/// left side; dragged up, Arch's handle at (400, 35) read Bend 66.2 and Flag's at (300, 34) read 68.4.
+#[test]
+fn the_bend_handle_sits_and_follows_as_the_reference_measured() {
+    let b = [200.0, 150.0, 600.0, 450.0];
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1.5;
+    let arch = Warp::preset(WarpStyle::Arch, 50.0, b);
+    let at = arch.bend_handle().unwrap();
+    assert!(near(at, [400.0, 66.5]), "Arch 50: {at:?}");
+    assert!((arch.bend_for_handle([400.0, 35.0]) - 66.2).abs() < 0.5, "{}", arch.bend_for_handle([400.0, 35.0]));
+    let flag = Warp::preset(WarpStyle::Flag, 50.0, b);
+    let at = flag.bend_handle().unwrap();
+    assert!(near(at, [300.0, 65.0]), "Flag 50: {at:?}");
+    assert!((flag.bend_for_handle([300.0, 34.0]) - 68.4).abs() < 0.5, "{}", flag.bend_for_handle([300.0, 34.0]));
+    let upright = Warp { vertical: true, ..Warp::preset(WarpStyle::Flag, 68.4, b) }.bend_handle().unwrap();
+    assert!(near(upright, [45.5, 224.5]), "vertical Flag 68.4: {upright:?}");
+    for (style, want) in [
+        (WarpStyle::ArcLower, [400.0, 532.5]),
+        (WarpStyle::Wave, [300.0, 341.5]),
+        (WarpStyle::Rise, [200.0, 449.5]),
+        (WarpStyle::Fisheye, [400.0, 233.0]),
+        (WarpStyle::Twist, [350.0, 287.0]),
+        (WarpStyle::Inflate, [400.0, 112.0]),
+    ] {
+        let at = Warp::preset(style, 50.0, b).bend_handle().unwrap();
+        assert!(near(at, want), "{style:?} 50: {at:?} against {want:?}");
+    }
+}
+
+/// #22370: where the handle sits still for every bend (Arch with V 100 folds its top edge to one point), a drag keeps
+/// the current bend instead of jumping to an end of the range.
+#[test]
+fn a_handle_that_does_not_move_keeps_the_bend() {
+    let w = Warp { v_distort: 100.0, ..Warp::preset(WarpStyle::Arch, 50.0, [200.0, 150.0, 600.0, 450.0]) };
+    let at = w.bend_handle().unwrap();
+    assert_eq!(Warp { bend: -80.0, ..w.clone() }.bend_handle(), Some(at), "the handle sits still for every bend");
+    for target in [at, [at[0], at[1] - 40.0], [at[0] + 25.0, at[1] + 10.0]] {
+        assert_eq!(w.bend_for_handle(target), 50.0, "a drag to {target:?} keeps Bend 50");
+    }
 }

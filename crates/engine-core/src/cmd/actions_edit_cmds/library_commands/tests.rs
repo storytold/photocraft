@@ -75,6 +75,31 @@ fn any_later_edit_ends_the_library_undo() {
     assert!(s.execute("actions.undoLibrary", json!({})).is_err());
 }
 
+/// Reset (OK) leaves exactly the default library; Append adds the same library after the sets
+/// already there, and every default action has steps of its own.
+#[test]
+fn reset_restores_the_default_library_in_both_modes() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("Mine".into()), ..Action::new("Mine", Vec::new()) }).unwrap();
+    let reply = s.execute("actions.reset", json!({"confirm":true,"mode":"replace"})).unwrap();
+    assert_eq!(reply["sets"].as_array().unwrap().len(), 6);
+    assert_eq!(s.actions().list.sets().len(), 6);
+    assert_eq!(s.actions().list.actions().len(), 36);
+    assert!(!names(&s).contains(&"Mine"), "OK replaces what was there");
+    assert!(s.actions().list.actions().iter().all(|action| !action.steps.is_empty() && action.set.is_some()));
+    let mut unique = names(&s);
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 36, "action names are distinct");
+
+    s.execute("actions.clearAll", json!({"confirm":true})).unwrap();
+    s.actions_mut().list.push(Action { set: Some("Mine".into()), ..Action::new("Mine", Vec::new()) }).unwrap();
+    s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap();
+    assert_eq!(s.actions().list.sets().len(), 1 + 6);
+    assert_eq!(s.actions().list.actions().len(), 1 + 36);
+    assert_eq!(s.actions().list.sets()[0], "Mine");
+}
+
 #[test]
 fn reset_appends_a_numbered_set_and_persists_it() {
     let store = MemBackend::default();
@@ -84,8 +109,12 @@ fn reset_appends_a_numbered_set_and_persists_it() {
     assert!(s.execute("actions.reset", json!({"confirm":true,"mode":"bad"})).is_err());
     assert_eq!(s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap()["set"], "PhotoCraft Basics");
     assert_eq!(s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap()["set"], "PhotoCraft Basics 2");
-    assert_eq!(s.actions().list.sets(), ["PhotoCraft Basics", "PhotoCraft Basics 2", "Existing"]);
-    assert_eq!(names(&s), ["Invert Colors", "Desaturate", "Invert Colors 2", "Desaturate 2"]);
+    let sets = s.actions().list.sets();
+    assert_eq!(sets.len(), 1 + 2 * 6, "{sets:?}");
+    assert_eq!(&sets[..3], ["Existing", "PhotoCraft Basics", "Flips and Canvas"], "sets in the order they were made");
+    assert!(sets.contains(&"PhotoCraft Basics 2") && sets.contains(&"Looks 2"), "{sets:?}");
+    assert_eq!(names(&s).len(), 2 * 36);
+    assert_eq!(&names(&s)[..2], ["Invert Colors", "Desaturate"]);
     assert_eq!(s.actions().list.actions()[0].steps[0].command, "image.adjustments.invert");
     assert_eq!(s.actions().list.actions()[1].steps[0].command, "image.adjustments.desaturate");
     s.sync_preset_store();
@@ -94,7 +123,7 @@ fn reset_appends_a_numbered_set_and_persists_it() {
     assert_eq!(reopened.actions().list.actions(), s.actions().list.actions());
     assert_eq!(reopened.actions().list.sets(), s.actions().list.sets());
     s.execute("actions.reset", json!({"confirm":true,"mode":"replace"})).unwrap();
-    assert_eq!(s.actions().list.sets(), ["PhotoCraft Basics"]);
+    assert_eq!(s.actions().list.sets().len(), 6);
     s.execute("actions.undoLibrary", json!({})).unwrap();
     assert_eq!(s.actions().list.sets(), reopened.actions().list.sets());
     assert!(s.execute("actions.undoLibrary", json!({})).is_err());
@@ -116,11 +145,13 @@ fn whole_replace_validates_the_tail_and_keeps_every_set_in_order() {
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
     assert_eq!(result["sets"], json!(["Repeated", "Empty", "Repeated 2"]));
     assert_eq!(s.actions().list.sets(), ["Repeated", "Repeated 2", "Empty"]);
-    assert_eq!(names(&s), ["Action", "Action 2"]);
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Action")], "F2");
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Action 2")], "F3");
+    assert_eq!(names(&s), ["Action", "Action"]);
+    let id = |row: usize| crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row).unwrap();
+    assert_eq!(id(0), format!("{PLAY_SHORTCUT_PREFIX}Action"), "the first of a name keeps the plain id");
+    assert_eq!(s.prefs().shortcuts[&id(0)], "F2");
+    assert_eq!(s.prefs().shortcuts[&id(1)], "F3", "the second Action has its own key");
     let saved = s.execute("actions.save", json!({"set":"Repeated 2"})).unwrap();
-    assert_eq!(saved["actions"], json!(["Action 2"]));
+    assert_eq!(saved["actions"], json!(["Action"]));
     let empty = s.execute("actions.save", json!({"set":"Empty"})).unwrap();
     assert!(empty["actions"].as_array().unwrap().is_empty());
     assert_eq!(crate::actions_edit_cmds::undo_library_label(&s), Some("Undo Replace Actions"));
@@ -133,9 +164,11 @@ fn whole_replace_validates_the_tail_and_keeps_every_set_in_order() {
 fn atn_load_keeps_function_keys_of_repeated_names_separate() {
     let mut s = crate::session();
     let result = s.execute("actions.load", json!({"data":b64(&set_of("Keys", &[("Same", 2), ("Same", 3)]))})).unwrap();
-    assert_eq!(result["functionKeys"], json!([{"action":"Same","key":"F2"},{"action":"Same 2","key":"F3"}]));
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Same")], "F2");
-    assert_eq!(s.prefs().shortcuts[&format!("{PLAY_SHORTCUT_PREFIX}Same 2")], "F3");
+    assert_eq!(result["functionKeys"], json!([{"action":"Same","key":"F2"},{"action":"Same","key":"F3"}]));
+    let id = |row: usize| crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row).unwrap();
+    assert_ne!(id(0), id(1));
+    assert_eq!(s.prefs().shortcuts[&id(0)], "F2");
+    assert_eq!(s.prefs().shortcuts[&id(1)], "F3");
 }
 
 /// Imported calls look in their own set before falling back to the first archive name.
@@ -148,8 +181,9 @@ fn whole_replace_resolves_unqualified_calls_in_their_own_set() {
     let (second, _) = crate::atn_cmds::export("Repeated", &[&child, &parent], &[], false).unwrap();
     archive.extend_from_slice(&second[4..]);
     s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(names(&s), ["Child", "Child 2", "Parent"]);
-    assert_eq!(s.actions().list.actions()[2].steps[0].params["action"], "Child 2");
+    assert_eq!(names(&s), ["Child", "Child", "Parent"]);
+    let call = &s.actions().list.actions()[2].steps[0].params;
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), call, "t").unwrap(), 1, "the Child of its own set: {call}");
 }
 
 // A call that names its action's set reaches that set's action, renamed or not, and names the set
@@ -170,13 +204,14 @@ fn whole_replace_follows_explicit_atn_set_scopes() {
     archive.extend_from_slice(&tail[4..]);
     let mut s = crate::session();
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(result["actions"], json!(["Target", "Target 2", "Caller"]));
+    assert_eq!(result["actions"], json!(["Target", "Target", "Caller"]));
     let list = s.actions().list.actions();
     let calls: Vec<&serde_json::Value> = list[2].steps.iter().map(|step| &step.params).collect();
-    assert_eq!((calls[0]["action"].as_str(), calls[0]["set"].as_str()), (Some("Target 2"), Some("Second")));
+    assert_eq!((calls[0]["action"].as_str(), calls[0]["set"].as_str()), (Some("Target"), Some("Second")));
     assert_eq!(crate::file_cmds::batch_action(list, calls[0]).unwrap(), 1);
-    assert_eq!((calls[1]["then"].as_str(), calls[1]["else"].as_str()), (Some("Target 2"), Some("Target")));
-    assert_eq!(calls[2]["action"], "Target 2");
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, calls[1], "then"), Some(1), "{}", calls[1]);
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, calls[1], "else"), Some(0), "{}", calls[1]);
+    assert_eq!(crate::actions_cmds::resolve_call(list, calls[2], "t").unwrap(), 1, "a bare call reaches its own set's Target: {}", calls[2]);
 }
 
 #[test]
@@ -191,10 +226,11 @@ fn whole_replace_keeps_diagnostics_on_their_archive_actions() {
     archive.extend_from_slice(&tail[4..]);
     let mut s = crate::session();
     let result = s.execute("actions.replace", json!({"confirm":true,"data":b64(&archive)})).unwrap();
-    assert_eq!(result["actions"], json!(["Target", "Target 2", "Target 3"]));
+    assert_eq!(result["actions"], json!(["Target", "Target", "Target"]));
     assert_eq!(result["unsupported"].as_array().unwrap().len(), 1);
     let diagnostic = &result["unsupported"][0];
-    assert_eq!(diagnostic["action"], "Target 3");
+    assert_eq!(diagnostic["action"], "Target");
+    assert_eq!(s.actions().list.actions()[2].steps.len(), 1, "the step is the third Target's");
     assert_eq!(diagnostic["step"], 0);
     assert_eq!(diagnostic["event"], "unknownReplacementEvent");
 }
@@ -236,8 +272,8 @@ fn pre_attachment_replacement_persists_without_reloading_disk_and_keeps_undo() {
             continue;
         }
 
-        assert_eq!(s.actions().list.sets(), ["PhotoCraft Basics"]);
-        assert_eq!(names(&s), ["Invert Colors", "Desaturate"]);
+        assert_eq!(s.actions().list.sets().len(), 6);
+        assert_eq!(names(&s).len(), 36);
         let mut reopened = crate::session();
         assert!(reopened.attach_preset_store(open(Box::new(store.clone()))).is_empty());
         assert_eq!(reopened.actions().list.actions(), s.actions().list.actions());

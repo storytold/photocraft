@@ -1,14 +1,19 @@
 //! The crate's integration tests, linked into one test binary.
 
+#[path = "../../src/paint_test_support.rs"]
+mod paint_test_support;
+
 mod actions_duplicate;
 mod actions_panel_menu;
 mod apply_data_set_dialog;
 mod apply_data_set_preview;
 mod batch_export_options;
+mod brush_plain_tips;
 mod brush_reset_defaults;
 mod camera_raw_histogram;
 mod camera_raw_scope;
 mod clipboard_svg;
+mod color_replacement_reset_tip;
 mod crop_ctrl_straighten;
 mod crop_defaults;
 mod crop_options_bar_chrome;
@@ -29,8 +34,11 @@ mod magnetic_lasso_right_click;
 mod mixer_reset_defaults;
 mod paint_bucket_all_layers;
 mod pending_remove_pointer;
+mod print_scale_range;
+mod print_size_link;
 mod radial_blur_center;
 mod save_memory_gate;
+mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
 mod variables_data_sets;
@@ -56,7 +64,6 @@ mod gpu_tests {
     mod color_managed_canvas;
     mod display_shadows;
     mod drag_preview_canvas;
-    mod full_res_preview;
     mod live_stroke_canvas;
     mod pattern_preview_canvas;
     mod ui_scale_canvas;

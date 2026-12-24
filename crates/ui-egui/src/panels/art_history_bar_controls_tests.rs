@@ -1,7 +1,8 @@
 //! #12629: the Art History Brush's options bar has a Pressure for Opacity toggle right after
 //! Opacity, and an Angle field and a Pressure for Size toggle after Tolerance, with the reference
-//! application's tooltips, off / 0° by default and after Reset Tool. They edit the tool's own
-//! brush, not the History Brush's or the Brush's, and the bar has no Flow and no Airbrush.
+//! application's tooltips. The toggles start off and keep their state after Reset Tool (#18335),
+//! which restores the angle to 0°. The controls belong to the Art History Brush, and the bar has
+//! no Flow or Airbrush.
 
 use egui::accesskit::Role;
 use egui::{Modifiers, Rect, vec2};
@@ -99,7 +100,7 @@ fn the_controls_carry_the_reference_tooltips() {
 }
 
 #[test]
-fn the_controls_are_off_and_0_by_default_and_after_reset_tool() {
+fn reset_tool_restores_the_angle_and_keeps_pressure_toggles() {
     let mut h = bar(Tool::ArtHistoryBrush);
     assert_eq!(controls(h.state()), (false, 0.0, false));
     assert!(angle_field(&h).and_then(|n| n.accesskit_node().numeric_value()) == Some(0.0), "the field shows 0°");
@@ -112,7 +113,7 @@ fn the_controls_are_off_and_0_by_default_and_after_reset_tool() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
     h.run_steps(3);
-    assert_eq!(controls(h.state()), (false, 0.0, false));
+    assert_eq!(controls(h.state()), (true, 0.0, true));
 }
 
 #[test]

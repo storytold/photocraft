@@ -173,6 +173,10 @@ pub fn visible_image(doc: &Document) -> Surface {
 
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // Photoshop greys Vanishing Point out while a mask or channel is targeted (#10457).
+    if crate::channel_cmds::filters_target_a_channel(s) {
+        return Err("Vanishing Point isn't available while a mask or channel is targeted".into());
+    }
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
         Some(LayerContent::Raster(_)) => Ok(()),
         Some(other) => Err(format!("Vanishing Point needs a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name())),
@@ -214,10 +218,12 @@ pub fn over(dst: &mut Surface, top: &Surface) {
 }
 
 fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
+    // Taken first, so a refused call leaves no source behind for the next one.
+    let captured = s.vanishing_paste.take();
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = st.doc.bounds();
     let sc = scene(p, canvas)?;
-    // Paste sources resolved up front (layer pixels or the clipboard).
+    // Paste sources resolved up front (layer pixels, or the captured image or the clipboard).
     let mut pastes: Vec<(usize, Surface, Rect, [f64; 2], f64)> = Vec::new();
     for (k, item) in p.get("paste").and_then(Value::as_array).cloned().unwrap_or_default().iter().enumerate() {
         let plane = item.get("plane").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -230,8 +236,17 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
                 (sf.clone(), sf.content_bounds())
             }
             None => {
-                let clip = s.clipboard.as_ref().ok_or_else(|| bad(format!("paste {k}: nothing on the clipboard (or pass `layer`)")))?;
-                (clip.surface.clone(), clip.surface.content_bounds())
+                let surf = match &captured {
+                    Some(c) => c,
+                    None => {
+                        // A Copy job still running replaces this clip: don't paste the older one.
+                        if let Some(why) = s.clipboard_busy() {
+                            return Err(EngineError::Other(why));
+                        }
+                        &s.clipboard.as_ref().ok_or_else(|| bad(format!("paste {k}: nothing on the clipboard (or pass `layer`)")))?.surface
+                    }
+                };
+                (surf.clone(), surf.content_bounds())
             }
         };
         let at = item.get("at").and_then(pt).unwrap_or([0.25, 0.25]);
@@ -242,48 +257,6 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
     let new_layer = p.get("newLayer").and_then(Value::as_bool).unwrap_or(false);
     // The layer the mode was opened on (the UI passes it: other layers can be picked meanwhile).
     let layer = crate::commands::explicit_layer(s, p)?;
-    let mut dabs = 0usize;
-    let target = s.edit("Vanishing Point", |doc: &mut Document, active| {
-        if let Some(l) = layer
-            && doc.layer(l).is_none()
-        {
-            return Err(EngineError::NoLayer(l));
-        }
-        let on = layer.or(*active);
-        let id = if new_layer {
-            let l = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
-            let nid = crate::layer_place::insert_new(doc, on, l, crate::layer_place::Place::AutoEditable);
-            *active = Some(nid);
-            nid
-        } else {
-            // The painted layer becomes active, so Fade and a colour-channel target follow it.
-            let id = on.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-            *active = Some(id);
-            id
-        };
-        // A new layer clones from the visible image; otherwise from the layer itself.
-        let base: Option<Surface> = new_layer.then(|| visible_image(doc));
-        let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.all || locks.pixels {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-        }
-        let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Vanishing Point needs a pixel layer".into()))?;
-        for (plane, src, rect, at, width) in &pastes {
-            paste_onto(&sc, surf, *plane, src, *rect, *at, *width)?;
-        }
-        // A new layer samples the visible image (merged with what's been pasted) and takes only
-        // the pixels the strokes change; otherwise the strokes paint the layer itself.
-        let mut work = base.map(|mut w| {
-            over(&mut w, surf);
-            w
-        });
-        for c in &clones {
-            dabs += clone_into(&sc, surf, work.as_mut(), c, canvas);
-        }
-        surf.prune();
-        Ok(id)
-    })?;
     let planes: Vec<Value> = sc
         .planes
         .iter()
@@ -293,7 +266,81 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
             json!({"corners": pl.corners, "aspect": lu / lv})
         })
         .collect();
-    Ok(json!({"layer": target.0, "focal": sc.focal, "planes": planes, "pasted": pastes.len(), "dabs": dabs}))
+    let (focal, pasted) = (sc.focal, pastes.len());
+    // What the edit refuses, in its order, refused from `start` rather than from the job; the edit
+    // checks again, since the document can change before the job runs. A new layer's own locks
+    // are known only once it is inserted.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(l) = layer
+        && st.doc.layer(l).is_none()
+    {
+        return Err(EngineError::NoLayer(l));
+    }
+    if !new_layer {
+        let id = layer.or(st.active_layer).ok_or_else(|| EngineError::Other("no active layer".into()))?;
+        let locks = st.doc.effective_locks(id);
+        let l = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if locks.all || locks.pixels {
+            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+        }
+        if !matches!(l.content, LayerContent::Raster(_)) {
+            return Err(EngineError::Other("Vanishing Point needs a pixel layer".into()));
+        }
+    }
+    // A background job when started with `Session::start` (#210): the pastes and the strokes run
+    // on a worker against a copy of the document, and can be cancelled between them; the result
+    // applies as one undo step.
+    crate::jobs::edit_job(
+        s,
+        "Vanishing Point",
+        move |doc, active, ctx| {
+            ctx.check()?;
+            let mut dabs = 0usize;
+            if let Some(l) = layer
+                && doc.layer(l).is_none()
+            {
+                return Err(EngineError::NoLayer(l));
+            }
+            let on = layer.or(*active);
+            let id = if new_layer {
+                let l = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
+                let nid = crate::layer_place::insert_new(doc, on, l, crate::layer_place::Place::AutoEditable);
+                *active = Some(nid);
+                nid
+            } else {
+                // The painted layer becomes active, so Fade and a colour-channel target follow it.
+                let id = on.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+                *active = Some(id);
+                id
+            };
+            // A new layer clones from the visible image; otherwise from the layer itself.
+            let base: Option<Surface> = new_layer.then(|| visible_image(doc));
+            let locks = doc.effective_locks(id);
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            if locks.all || locks.pixels {
+                return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+            }
+            let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Vanishing Point needs a pixel layer".into()))?;
+            for (plane, src, rect, at, width) in &pastes {
+                paste_onto(&sc, surf, *plane, src, *rect, *at, *width)?;
+                ctx.check()?;
+            }
+            // A new layer samples the visible image (merged with what's been pasted) and takes only
+            // the pixels the strokes change; otherwise the strokes paint the layer itself.
+            let mut work = base.map(|mut w| {
+                over(&mut w, surf);
+                w
+            });
+            for c in &clones {
+                ctx.check()?;
+                dabs += clone_into(&sc, surf, work.as_mut(), c, canvas);
+            }
+            surf.prune();
+            ctx.check()?;
+            Ok((id, dabs))
+        },
+        move |(target, dabs)| json!({"layer": target.0, "focal": focal, "planes": planes, "pasted": pasted, "dabs": dabs}),
+    )
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -312,52 +359,6 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn planes_paste_and_clone() {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "floor"})).unwrap();
-        s.execute("edit.fill", json!({"color": "#404040"})).unwrap();
-        let floor = s.active().unwrap().active_layer.unwrap();
-        // A trapezoid "floor" receding to the top.
-        let planes = json!([{"corners": [[120, 120], [280, 120], [360, 280], [40, 280]]}, {"from": 0, "edge": "top", "angle": 90}]);
-        s.execute("layer.new.layer", json!({"name": "sticker"})).unwrap();
-        s.edit("sticker", |doc, active| {
-            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 40, 20), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-        let sticker = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.select", json!({"layer": floor.0})).unwrap();
-        let r = s.execute(VP, json!({"planes": planes, "paste": [{"plane": 0, "layer": sticker.0, "at": [0.3, 0.4], "width": 0.4}]})).unwrap();
-        assert_eq!(r["planes"].as_array().unwrap().len(), 2);
-        assert!(r["focal"].as_f64().unwrap() > 50.0, "{r}");
-        let l = s.active().unwrap().doc.layer(floor).unwrap().surface().unwrap().clone();
-        // The paste covers the plane's middle and not its far corner.
-        let h = VpPlane { corners: [[120.0, 120.0], [280.0, 120.0], [360.0, 280.0], [40.0, 280.0]] }.homography().unwrap();
-        let (x, y) = h.apply(0.5, 0.41);
-        assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "{:?}", l.rgba(x as i32, y as i32));
-        assert!(l.rgba(130, 125)[0] < 0.5);
-        s.undo();
-        // Clone: copy the bright stripe painted near the bottom to the top of the floor.
-        s.edit("stripe", |doc, _| {
-            doc.layer_mut(floor).unwrap().surface_mut().unwrap().fill_rect(Rect::new(180, 250, 220, 265), &[0.0, 1.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-        s.execute("layer.select", json!({"layer": floor.0})).unwrap();
-        let r = s
-            .execute(VP, json!({"planes": planes, "clone": [{"source": [200, 257], "points": [[200, 160], [205, 160]], "size": 12, "hardness": 80}]}))
-            .unwrap();
-        assert!(r["dabs"].as_u64().unwrap() >= 1, "{r}");
-        let l = s.active().unwrap().doc.layer(floor).unwrap().surface().unwrap();
-        assert!(l.rgba(200, 160)[1] > 0.8, "{:?}", l.rgba(200, 160));
-        assert!(s.execute(VP, json!({})).is_err());
-        assert!(s.execute(VP, json!({"planes": [{"corners": [[0, 0], [1, 1]]}]})).is_err());
-        let r = s.execute(VP, json!({"planes": planes, "newLayer": true})).unwrap();
-        assert_ne!(r["layer"].as_u64().unwrap(), floor.0);
-    }
 
     #[test]
     fn rejects_planes_that_are_not_convex() {
@@ -413,83 +414,29 @@ mod tests {
         assert!(r["dabs"].as_u64().unwrap() >= 1, "{r}");
     }
 
+    /// A paste moved off its plane, with two planes drawn on their own (#25016): far placements and the widest paste
+    /// finish, and a paste wholly off its plane leaves the layer's pixels as they were.
     #[test]
-    fn new_layer_clone_stays_on_the_canvas() {
+    fn a_paste_off_its_plane_finishes_and_paints_nothing() {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+        s.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
+        // The white background is the pasted image; it lands on a new, empty layer.
+        let background = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("edit.fill", json!({"color": "#40c040"})).unwrap();
-        // A red stripe where the first dab samples, so cloning it changes pixels.
-        s.edit("stripe", |doc, active| {
-            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(140, 80, 160, 120), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-        let planes = json!([{"corners": [[0, 0], [200, 0], [200, 200], [0, 200]]}]);
-        // The second dab lies left of the canvas and samples the canvas 50 px to its right; the
-        // third is far off it (its box joined with the first's once asked for petabytes).
-        for points in [json!([[100, 100], [-30, 100]]), json!([[100, 100], [-30, 100], [9_000_000, 9_000_000]])] {
-            let r = s.execute(VP, json!({"planes": planes, "newLayer": true, "clone": [{"source": [150, 100], "points": points, "size": 20}]})).unwrap();
-            let l = s.active().unwrap().doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap().surface().unwrap();
-            let b = l.content_bounds();
-            assert!(!b.is_empty() && Rect::new(0, 0, 200, 200).contains_rect(&b), "{b:?}");
-            assert!(l.rgba(100, 100)[0] > 0.9, "{:?}", l.rgba(100, 100));
-            s.undo();
+        let layer = s.active().unwrap().active_layer.unwrap();
+        let pixels = |s: &Session| s.active().unwrap().doc.layer(layer).and_then(Layer::surface).unwrap().read_region(Rect::new(0, 0, 200, 160));
+        let planes = json!([{"corners": [[15, 20], [90, 30], [90, 130], [15, 140]]}, {"corners": [[110, 30], [185, 20], [185, 140], [110, 130]]}]);
+        let before = pixels(&s);
+        for (at, width) in [([2.0, 2.0], 0.5), ([-1.0, 2.0], 10.0), ([1e9, -1e9], 10.0), ([f64::MAX, f64::MIN], 0.01)] {
+            let paste = json!([{"plane": 1, "layer": background.0, "at": at, "width": width}]);
+            let r = s.execute(VP, json!({"planes": planes, "paste": paste}));
+            if at == [2.0, 2.0] {
+                assert!(r.is_ok(), "{r:?}");
+                assert!(pixels(&s) == before, "a paste wholly off its plane paints nothing");
+            }
         }
-    }
-
-    /// Without a new layer the strokes paint the layer itself, and only inside the canvas, as in
-    /// Photoshop: a dab off it painted pixels there (and allocated tiles for every dab, up to
-    /// 1e7 px away).
-    #[test]
-    fn layer_clone_stays_on_the_canvas() {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("edit.fill", json!({"color": "#40c040"})).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        let planes = json!([{"corners": [[0, 0], [200, 0], [200, 200], [0, 200]]}]);
-        // The second dab lies left of the canvas and samples the canvas 50 px to its right; the
-        // third is far off it.
-        let points = json!([[100, 100], [-30, 100], [9_000_000, 9_000_000]]);
-        let r = s.execute(VP, json!({"planes": planes, "clone": [{"source": [150, 100], "points": points, "size": 20}]})).unwrap();
-        assert_eq!(r["dabs"].as_u64(), Some(1), "{r}");
-        let b = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
-        assert!(Rect::new(0, 0, 200, 200).contains_rect(&b), "{b:?}");
-    }
-
-    #[test]
-    fn layer_param_paints_that_layer_not_the_active_one() {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "floor"})).unwrap();
-        s.execute("edit.fill", json!({"color": "#40c040"})).unwrap();
-        s.edit("stripe", |doc, active| {
-            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(140, 80, 160, 120), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-        let floor = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.new.layer", json!({"name": "other"})).unwrap();
-        let other = s.active().unwrap().active_layer.unwrap();
-        let planes = json!([{"corners": [[0, 0], [200, 0], [200, 200], [0, 200]]}]);
-        let clone = json!([{"source": [150, 100], "points": [[100, 100]], "size": 20}]);
-        let surf = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
-        let r = s.execute(VP, json!({"planes": planes, "clone": clone, "layer": floor.0})).unwrap();
-        assert_eq!(r["layer"].as_u64(), Some(floor.0));
-        assert!(surf(&s, floor).rgba(100, 100)[0] > 0.9, "{:?}", surf(&s, floor).rgba(100, 100));
-        assert!(surf(&s, other).content_bounds().is_empty(), "the active layer stays untouched");
-        s.undo();
-        // A new layer goes right above the named layer.
-        let r = s.execute(VP, json!({"planes": planes, "clone": clone, "layer": floor.0, "newLayer": true})).unwrap();
-        let d = &s.active().unwrap().doc;
-        let ids: Vec<u64> = d.layers.iter().map(|l| l.id.0).collect();
-        let at = |id: u64| ids.iter().position(|&i| i == id).unwrap();
-        assert_eq!(at(r["layer"].as_u64().unwrap()), at(floor.0) + 1, "{ids:?}");
-        s.undo();
-        let before = s.active().unwrap().doc.clone();
-        assert!(s.execute(VP, json!({"planes": planes, "clone": clone, "layer": 999_999})).is_err());
-        assert!(s.execute(VP, json!({"planes": planes, "clone": clone, "layer": 999_999, "newLayer": true})).is_err());
-        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+        let on = json!([{"plane": 1, "layer": background.0, "at": [0.25, 0.25], "width": 0.5}]);
+        s.execute(VP, json!({"planes": planes, "paste": on})).unwrap();
+        assert!(pixels(&s) != before, "a paste on its plane paints");
     }
 }

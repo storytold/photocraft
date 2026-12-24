@@ -94,6 +94,29 @@ fn translate_in_points_follows_the_resolution() {
     }
 }
 
+#[test]
+fn layer_select_rejects_misspelled_keys_without_changing_the_selection() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    let a_name = doc(&s).layer(a).unwrap().name.clone();
+    let b = rect_layer(&mut s, Rect::new(30, 10, 40, 20));
+    let id = "layer.select";
+    let error = s.execute(id, json!({"layer": a.0, "mdoe": "add"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `mdoe`"), "{error}");
+    assert_eq!(sel(&s), vec![b]);
+    assert_eq!(s.active().unwrap().active_layer, Some(b));
+
+    s.execute(id, json!({"name": a_name, "occurrence": 0, "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(a));
+    assert!(sel(&s).contains(&b));
+
+    s.execute(id, json!({"layer": {"ordinal": "Frnt"}})).unwrap();
+    assert_eq!(sel(&s), vec![b]);
+    s.execute(id, json!({"layers": [b.0, a.0]})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(a));
+    assert_eq!(sel(&s).len(), 2);
+}
+
 /// `remove` deselects a selected layer, leaves an unselected one alone and never empties the
 /// selection.
 #[test]
@@ -163,6 +186,24 @@ fn translate_with_the_mask_targeted_moves_an_unlinked_mask_alone() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(mval(&s, 44, 14) > 0.9, "undo puts the mask back");
     }
+}
+
+/// A whole-canvas wrap leaves a mask moved alone where it was, but a selection that doesn't wrap
+/// (a shape's) still moves.
+#[test]
+fn a_canvas_wide_mask_move_still_carries_an_unwrapped_selection() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("mask", |doc, _| {
+        let path = photocraft_vector::shapes::rect(10.0, 10.0, 10.0, 10.0);
+        doc.layer_mut(id).unwrap().vector_mask = Some(photocraft_doc::VectorMask { path, linked: false, enabled: true, density: 1.0, feather: 0.0 });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("layer.translate", json!({"dx": 100, "dy": 0, "target": "vectorMask", "selection": true, "wrap": true})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert!(selection.sample_channel(50, 40, 0) < 0.1 && selection.sample_channel(150, 40, 0) > 0.9, "the selection moved a canvas over");
 }
 
 #[test]
@@ -274,6 +315,45 @@ fn new_layers_that_change_clipping_recomposite_everything() {
     adjusted.insert_above(None, Layer::new("inv", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
     assert_eq!(step_damage(&before, &adjusted), Some(before.bounds()));
     assert_eq!(step_damage(&adjusted, &before), Some(before.bounds()));
+    // An edit under a Clarity layer shows that layer's reach beyond it.
+    let mut below = before.clone();
+    let mut painted = Layer::raster("painted", below.pixel_format());
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let painted_id = painted.id;
+    below.insert_above(None, painted);
+    let fill = |d: &Document| {
+        let mut e = d.clone();
+        e.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        e
+    };
+    let mut clear = below.clone();
+    clear.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 50.0, dehaze: 0.0 })));
+    let plain = step_damage(&below, &fill(&below)).unwrap();
+    let grown = step_damage(&clear, &fill(&clear)).unwrap();
+    assert!(grown.intersect(&plain) == plain && grown != plain, "{plain:?} -> {grown:?}");
+    // Stacked Clarity layers reach their summed reach, even past the margin cap of a tile.
+    let adj = photocraft_doc::Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 0.0 };
+    let mut big = Document::new("big", photocraft_geom::Size::new(2000, 2000), photocraft_color::ColorMode::Rgb, SampleType::U8);
+    let mut painted = Layer::raster("painted", big.pixel_format());
+    let painted_id = painted.id;
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[0.0, 1.0, 0.0, 1.0]);
+    big.insert_above(None, painted);
+    for _ in 0..5 {
+        big.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(adj.clone())));
+    }
+    let summed = 5 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    let mut edited = big.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    let damage = step_damage(&big, &edited).unwrap();
+    let reached = Rect::new(1000, 1000, 1001, 1001).inflate(summed);
+    assert_eq!(damage.intersect(&reached), reached, "{damage:?} misses {reached:?}");
+    // Dehaze's haze colour is the brightest of the whole image: one pixel can change the canvas.
+    let mut hazy = big.clone();
+    hazy.insert_above(None, Layer::new("dehaze", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 30.0 })));
+    let mut edited = hazy.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(step_damage(&hazy, &edited), Some(hazy.bounds()));
     // Empty layers draw nothing, in any blend mode.
     let mut styled = before.clone();
     let mut l = Layer::raster("styled", styled.pixel_format());
@@ -523,6 +603,12 @@ fn the_move_preview_matches_the_move() {
     let shown = moved(&before, &ids, 7, 4).unwrap();
     s.execute("layer.translate", json!({"layer": a.0, "dx": 7, "dy": 4})).unwrap();
     assert_eq!(layer_bounds(shown.layer(a).unwrap()), Some(bounds(&s, a)));
+    // Each frame says it holds the drag start's pixels moved (#22295): the GPU compositor then
+    // moves the layer's effect maps with it without reading its shape again.
+    let start = before.layer(a).unwrap().surface().unwrap().generation();
+    let frame = |dx: i32, dy: i32| moved(&before, &ids, dx, dy).unwrap().layer(a).unwrap().surface().unwrap().shifted_from();
+    assert_eq!(frame(7, 4), (start, 7, 4));
+    assert_eq!(frame(-3, 9), (start, -3, 9));
     // Locked layers don't move in the preview either.
     let mut locked = (*before).clone();
     locked.layer_mut(a).unwrap().locks.position = true;
@@ -571,6 +657,44 @@ fn select_all(s: &mut Session, ids: &[LayerId]) {
     for id in &ids[1..] {
         s.execute("layer.select", json!({"layer": id.0, "mode": "toggle"})).unwrap();
     }
+}
+
+/// From the desktop app ([`Session::start`]) Merge Down, Merge Layers (⌘E) and Merge Group
+/// composite on a worker: each returns a job, and the merge lands as one undoable step once it
+/// ends. On a 1.1-gigapixel storyboard Merge Down took up to 1.7 s on the UI thread.
+#[test]
+fn merges_run_as_background_jobs() {
+    let start = |s: &mut Session, id: &str, p: serde_json::Value| match s.start(id, p).unwrap() {
+        crate::jobs::Started::Job(job) => s.wait_job(job).unwrap(),
+        crate::jobs::Started::Done(_) => panic!("{id} runs on a worker"),
+    };
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 4, 4));
+    let b = rect_layer(&mut s, Rect::new(4, 4, 8, 8));
+    start(&mut s, "layer.mergeDown", json!({"layer": b.0}));
+    assert!(doc(&s).layer(b).is_none(), "the upper layer is merged");
+    assert_eq!(bounds(&s, a), Rect::new(0, 0, 8, 8));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(doc(&s).layer(b).is_some(), "one undo puts both layers back");
+    // ⌘E with one layer selected is Merge Down, on a worker too.
+    s.execute("layer.select", json!({"layer": b.0})).unwrap();
+    start(&mut s, "layer.mergeLayers", json!({}));
+    assert!(doc(&s).layer(b).is_none() && doc(&s).layer(a).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    // Several layers.
+    let c = rect_layer(&mut s, Rect::new(10, 10, 12, 12));
+    select_all(&mut s, &[a, c]);
+    let merged = LayerId(start(&mut s, "layer.mergeLayers", json!({}))["layer"].as_u64().unwrap());
+    assert!(doc(&s).layer(a).is_none() && doc(&s).layer(b).is_some());
+    assert_eq!(merged, c, "a plain merge keeps the top layer's id, as main's inline merge does (#17802)");
+    assert_eq!(bounds(&s, merged), Rect::new(0, 0, 12, 12));
+    assert_eq!(sel(&s), [merged]);
+    // A group.
+    let inside = rect_layer(&mut s, Rect::new(20, 20, 24, 24));
+    s.execute("layer.select", json!({"layer": inside.0})).unwrap();
+    let g = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    start(&mut s, "layer.mergeGroup", json!({"layer": g.0}));
+    assert!(matches!(doc(&s).layer(g).unwrap().content, LayerContent::Raster(_)), "the group is one raster layer");
 }
 
 #[test]
@@ -659,14 +783,41 @@ fn rename_layer_keeps_surrounding_spaces() {
     assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
 }
 
+/// #11828: Rename Layer with several layers renames each, numbered in the listed order on request,
+/// as one history state.
+#[test]
+fn rename_several_layers_with_numbers() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let b = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let c = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let names = |s: &Session| [a, b, c].map(|id| doc(s).layer(id).unwrap().name.clone());
+    let history = s.active().unwrap().history.entries().len();
+    s.execute("layer.renameLayer", json!({"layers": [c.0, a.0], "name": "Frame"})).unwrap();
+    let [na, nb, nc] = names(&s);
+    assert_eq!((na.as_str(), nc.as_str()), ("Frame", "Frame"), "each listed layer takes the name");
+    assert_ne!(nb, "Frame", "an unlisted layer keeps its name");
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1, "one history state");
+    s.execute("layer.renameLayer", json!({"layers": [c.0, b.0, a.0], "name": "Frame", "number": true})).unwrap();
+    assert_eq!(names(&s), ["Frame 003", "Frame 002", "Frame 001"].map(String::from), "counted from 1 in list order, three digits");
+    s.execute("layer.renameLayer", json!({"layers": [a.0, b.0], "name": "Shot", "number": true, "start": 9, "digits": 2})).unwrap();
+    assert_eq!(names(&s)[..2], ["Shot 09", "Shot 10"].map(String::from));
+    // Bad input renames nothing.
+    let before = names(&s);
+    for bad in [json!({"layers": [a.0, u64::MAX], "name": "X"}), json!({"layers": [], "name": "X"}), json!({"layers": [a.0], "name": "X", "digits": 0})] {
+        assert!(s.execute("layer.renameLayer", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(names(&s), before);
+}
+
 #[test]
 fn align_each_edge() {
     for depth in [8, 16, 32] {
         let cases: [(&str, [Rect; 2]); 6] = [
             ("topEdges", [Rect::new(10, 5, 20, 15), Rect::new(40, 5, 50, 25)]),
             ("bottomEdges", [Rect::new(10, 20, 20, 30), Rect::new(40, 10, 50, 30)]),
-            // Union 5..30: centre 17.5; half-pixel offsets round towards the top.
-            ("verticalCenters", [Rect::new(10, 12, 20, 22), Rect::new(40, 7, 50, 27)]),
+            // Union 5..30: centre 17.5; half-pixel offsets round towards the bottom (#18282).
+            ("verticalCenters", [Rect::new(10, 13, 20, 23), Rect::new(40, 8, 50, 28)]),
             ("leftEdges", [Rect::new(10, 5, 20, 15), Rect::new(10, 10, 50, 30)]),
             ("rightEdges", [Rect::new(40, 5, 50, 15), Rect::new(10, 10, 50, 30)]),
             ("horizontalCenters", [Rect::new(25, 5, 35, 15), Rect::new(10, 10, 50, 30)]),
@@ -701,9 +852,9 @@ fn align_each_edge() {
 #[test]
 fn align_uses_a_shape_layers_full_extent_off_the_canvas() {
     let mut s = session(8);
-    let drawn = |s: &Session, id: LayerId| align_bounds(doc(s).layer(id).unwrap(), doc(s).bounds(), SampleType::U8).unwrap();
+    let drawn = |s: &Session, id: LayerId| align_bounds(doc(s).layer(id).unwrap(), doc(s), SampleType::U8).unwrap();
     let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
-    let measured = align_bounds(doc(&s).layer(shape).unwrap(), doc(&s).bounds(), SampleType::U8);
+    let measured = align_bounds(doc(&s).layer(shape).unwrap(), doc(&s), SampleType::U8);
     assert_eq!(measured, Some(Rect::new(-20, 10, 20, 30)), "Align: the shape's own extent, not the canvas-clipped render");
     // Everything else keeps the cheap measure of the cached render (no re-render per layer).
     assert_eq!(bounds(&s, shape), Rect::new(0, 10, 20, 30), "layer_bounds: the cache, clipped to the canvas");
@@ -740,13 +891,13 @@ fn align_uses_a_shape_layers_full_extent_off_the_canvas() {
     })
     .unwrap();
     let LayerContent::Shape(sh) = &doc(&s).layer(soft).unwrap().content else { panic!("shape") };
-    assert_eq!(shape_pixel_bounds(sh, doc(&s).bounds(), SampleType::U8), None);
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), None);
     // Without a cached render yet, such a fill still measures as the canvas, not as empty.
     let mut uncached = doc(&s).layer(soft).unwrap().clone();
     if let LayerContent::Shape(sh) = &mut uncached.content {
         sh.cache = None;
     }
-    assert_eq!(align_bounds(&uncached, doc(&s).bounds(), SampleType::U8), Some(doc(&s).bounds()));
+    assert_eq!(align_bounds(&uncached, doc(&s), SampleType::U8), Some(doc(&s).bounds()));
 }
 
 /// Review of #8779: shape extents are measured at the document's own alpha precision. A faint
@@ -771,8 +922,8 @@ fn align_bounds_follow_the_documents_alpha_precision() {
         .unwrap();
         assert_eq!(doc(&s).pixel_format().sample, sample);
         let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
-        assert_eq!(shape_pixel_bounds(sh, doc(&s).bounds(), sample), Some(expected), "depth {depth}");
-        assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s).bounds(), sample), Some(expected), "depth {depth}");
+        assert_eq!(shape_pixel_bounds(sh, doc(&s), sample), Some(expected), "depth {depth}");
+        assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), sample), Some(expected), "depth {depth}");
     }
 }
 
@@ -781,7 +932,7 @@ fn align_single_layer_to_selection() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
-        assert!(s.is_enabled("layer.align.leftEdges"), "one layer aligns to the canvas");
+        assert!(!s.is_enabled("layer.align.leftEdges"), "one layer, no selection: greyed (#18442)");
         s.execute("select.rect", json!({"x": 50, "y": 40, "width": 30, "height": 30})).unwrap();
         assert!(s.is_enabled("layer.align.leftEdges"));
         s.execute("layer.align.rightEdges", json!({})).unwrap();
@@ -795,15 +946,19 @@ fn align_single_layer_to_selection() {
 
 #[test]
 fn align_single_layer_to_canvas() {
-    // Photoshop: a single selected layer with no active selection aligns to the canvas.
+    // #18442: a single selected layer with no active selection is greyed (it no longer quietly
+    // aligns to the canvas); an explicit `to: "canvas"` still aligns it to the canvas.
     let mut s = session(8); // 100 x 80
     let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20)); // 10 x 10
-    assert!(s.is_enabled("layer.align.horizontalCenters"));
-    s.execute("layer.align.horizontalCenters", json!({})).unwrap();
+    assert!(!s.is_enabled("layer.align.horizontalCenters"), "one layer, no selection: greyed (#18442)");
+    // `to: auto` is refused with one layer outside an artboard and no selection.
+    assert!(s.execute("layer.align.horizontalCenters", json!({})).is_err());
+    // An explicit `to: "canvas"` still aligns one layer to the canvas.
+    s.execute("layer.align.horizontalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 10, 55, 20), "centred on the 100px-wide canvas");
-    s.execute("layer.align.verticalCenters", json!({})).unwrap();
+    s.execute("layer.align.verticalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 35, 55, 45), "centred on the 80px-tall canvas");
-    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    s.execute("layer.align.leftEdges", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(0, 35, 10, 45), "left edge to the canvas");
 }
 
@@ -968,6 +1123,182 @@ fn merging_keeps_layer_effects_outside_the_pixels() {
 }
 
 #[test]
+fn merging_down_keeps_the_lower_layers_style_live_on_the_union() {
+    // Merge Down over a styled layer keeps its style live, as in Photoshop, where it
+    // re-composes over the merged pixels: the glow that only surrounded the lower layer now
+    // surrounds the union of both layers' content.
+    let probe = |s: &Session| {
+        let d = doc(s);
+        photocraft_compose::render(d, d.bounds()).get(75, 26)
+    };
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        let lower = rect_layer(&mut s, Rect::new(10, 10, 30, 30));
+        let upper = rect_layer(&mut s, Rect::new(60, 20, 72, 32));
+        s.execute("layer.layerStyle.outerGlow", json!({"layer": lower.0, "blend": "normal", "size": 6, "color": "#000000", "add": true})).unwrap();
+        let before = probe(&s);
+        assert!(before.iter().all(|v| *v > 0.9), "depth {depth}: the glow never reaches the probe before the merge: {before:?}");
+        s.execute("layer.mergeDown", json!({"layer": upper.0})).unwrap();
+        let merged = doc(&s).layer(lower).unwrap().clone();
+        assert!(doc(&s).layer(upper).is_none());
+        assert_eq!(merged.effects.items.len(), 1);
+        assert!(merged.effects.items.iter().all(photocraft_doc::Effect::enabled), "the style stays live on the merged layer");
+        let after = probe(&s);
+        assert!(
+            after.iter().take(3).zip(&before).all(|(a, b)| *a < *b - 0.03),
+            "depth {depth}: the glow re-applies to the merged union: {before:?} -> {after:?}"
+        );
+    }
+}
+
+#[test]
+fn merging_down_inherits_the_lower_layers_fill_opacity() {
+    // Photoshop inherits the fill onto the merged layer (fixtures in PR #8750): merging onto a
+    // Fill-0% lower layer keeps the union ink in the pixels but invisible, and only the live
+    // style — re-rendered around the union — shows. The property is not reset to opaque.
+    let ink = |s: &Session| {
+        let d = doc(s);
+        photocraft_compose::render(d, d.bounds()).get(66, 26)
+    };
+    let glow = |s: &Session| {
+        let d = doc(s);
+        photocraft_compose::render(d, d.bounds()).get(75, 26)
+    };
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        let lower = rect_layer(&mut s, Rect::new(10, 10, 30, 30));
+        let upper = rect_layer(&mut s, Rect::new(60, 20, 72, 32));
+        s.execute("layer.layerStyle.outerGlow", json!({"layer": lower.0, "blend": "normal", "size": 6, "color": "#000000", "add": true})).unwrap();
+        s.edit("zero fill", |doc, _| {
+            doc.layer_mut(lower).unwrap().fill_opacity = 0.0;
+            Ok(())
+        })
+        .unwrap();
+        let before_ink = ink(&s);
+        let before_glow = glow(&s);
+        s.execute("layer.mergeDown", json!({"layer": upper.0})).unwrap();
+        let merged = doc(&s).layer(lower).unwrap().clone();
+        assert_eq!(merged.fill_opacity, 0.0, "depth {depth}: the fill inherits onto the merged layer");
+        assert_eq!(merged.effects.items.len(), 1, "depth {depth}: the style stays live");
+        let after_ink = ink(&s);
+        assert!(after_ink.iter().take(3).all(|v| *v > 0.9), "depth {depth}: the inherited zero fill hides the union ink: {before_ink:?} -> {after_ink:?}");
+        let after_glow = glow(&s);
+        assert!(
+            after_glow.iter().take(3).zip(&before_glow).all(|(a, b)| *a < *b - 0.03),
+            "depth {depth}: the glow re-renders around the invisible union: {before_glow:?} -> {after_glow:?}"
+        );
+    }
+}
+
+#[test]
+fn merging_down_applies_the_inherited_fill_to_the_baked_ink() {
+    // Observed in Photoshop (fixtures in PR #8750: each layer holds one opaque circle and one
+    // painted at 50% brush opacity). Merge Down bakes the visible pixels — with the lower
+    // layer's Fill already applied — onto the merged layer, and the merged layer inherits that
+    // same Fill, so the lower content is attenuated twice: at Fill 50% the opaque circle lands
+    // on a quarter (0.5 × 0.5) and the half-transparent one on an eighth, while the upper
+    // circles stay at half and a quarter. At Fill 0% the lower ink is already empty when baked
+    // and the rest leaves the composite through the inherited fill — as in the fixtures, where
+    // the lower shape and its glow vanish; at Fill 100% the merge changes nothing visible.
+    let alpha_at = |s: &Session, x: i32, y: i32| {
+        let d = doc(s);
+        photocraft_compose::render(d, d.bounds()).get(x, y)[3]
+    };
+    let alphas = |s: &Session| [alpha_at(s, 30, 30), alpha_at(s, 30, 80), alpha_at(s, 130, 30), alpha_at(s, 130, 80)];
+    let close = |got: &[f32; 4], want: [f32; 4]| got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 0.01);
+    let (all, top_only) = (Rect::new(10, 10, 150, 100), Rect::new(110, 10, 150, 100));
+    // (Fill, alpha of [lower opaque, lower half, upper opaque, upper half] after the merge,
+    //  the ink baked into the merged layer)
+    let cases = [(1.0f32, [1.0, 0.5, 1.0, 0.5], all), (0.5, [0.25, 0.125, 0.5, 0.25], all), (0.0, [0.0; 4], top_only)];
+    for (fill, after, baked) in cases {
+        for depth in [8, 16, 32] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 160, "height": 120, "depth": depth, "background": "transparent"})).unwrap();
+            let lower = rect_layer(&mut s, Rect::new(10, 10, 50, 50));
+            let upper = rect_layer(&mut s, Rect::new(110, 10, 150, 50));
+            let half = |s: &mut Session, id: LayerId, r: Rect| {
+                s.edit("half", |doc, _| {
+                    doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(r, &[0.0, 0.0, 1.0, 0.5]);
+                    Ok(())
+                })
+                .unwrap();
+            };
+            half(&mut s, lower, Rect::new(10, 60, 50, 100));
+            half(&mut s, upper, Rect::new(110, 60, 150, 100));
+            s.edit("fill", |doc, _| {
+                doc.layer_mut(lower).unwrap().fill_opacity = fill;
+                Ok(())
+            })
+            .unwrap();
+            let before = alphas(&s);
+            assert!(
+                close(&before, [fill, fill * 0.5, 1.0, 0.5]),
+                "depth {depth}, fill {fill}: the lower layer's own fill attenuates it once before the merge: {before:?}"
+            );
+            let layers_before = doc(&s).layer_count();
+            s.execute("layer.mergeDown", json!({"layer": upper.0})).unwrap();
+            let merged = doc(&s).layer(lower).unwrap().clone();
+            assert!(doc(&s).layer(upper).is_none(), "depth {depth}, fill {fill}: the upper layer merged down");
+            assert_eq!(doc(&s).layer_count(), layers_before - 1, "depth {depth}, fill {fill}: the merge took one layer");
+            assert_eq!(merged.fill_opacity, fill, "depth {depth}, fill {fill}: the fill inherits onto the merged layer");
+            assert_eq!(layer_bounds(&merged).unwrap(), baked, "depth {depth}, fill {fill}: the merge bakes the visible pixels of both layers");
+            let got = alphas(&s);
+            assert!(close(&got, after), "depth {depth}, fill {fill}: the inherited fill applies to the baked ink again: {got:?}, want {after:?}");
+            s.undo();
+            assert_eq!(doc(&s).layer_count(), layers_before, "depth {depth}, fill {fill}: undo brings both layers back");
+            assert!(doc(&s).layer(upper).is_some(), "depth {depth}, fill {fill}: undo restores the upper layer");
+            assert_eq!(doc(&s).layer(lower).unwrap().fill_opacity, fill, "depth {depth}, fill {fill}: undo restores the fill");
+            assert!(close(&alphas(&s), before), "depth {depth}, fill {fill}: undo restores the composite");
+        }
+    }
+}
+
+#[test]
+fn merging_selected_layers_bakes_the_bottom_layers_style_to_pixels() {
+    // Observed in Photoshop (fixtures in PR #8750): ⌘E over a selection merges the selected
+    // layers preserving the visible composite — the bottommost layer's style is baked into
+    // the merged pixels and no longer carried as a live effect, so it keeps drawing only
+    // around its own shape and never wraps the upper layers' content.
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        let lower = rect_layer(&mut s, Rect::new(10, 10, 30, 30));
+        let upper = rect_layer(&mut s, Rect::new(60, 20, 72, 32));
+        s.execute("layer.layerStyle.outerGlow", json!({"layer": lower.0, "blend": "normal", "size": 6, "color": "#000000", "add": true})).unwrap();
+        let before = photocraft_compose::render(doc(&s), doc(&s).bounds());
+        select_all(&mut s, &[lower, upper]);
+        let m = LayerId(s.execute("layer.mergeLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+        assert!(doc(&s).layer(m).unwrap().effects.items.is_empty(), "depth {depth}: Merge Layers drops the style");
+        let after = photocraft_compose::render(doc(&s), doc(&s).bounds());
+        let worst = before.px.iter().zip(&after.px).map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
+        assert!(worst <= 1.5 / 255.0, "depth {depth}: Merge Layers preserves the visible composite (off by {worst})");
+    }
+}
+
+#[test]
+fn merging_down_inside_the_shaped_layer_is_a_pixel_match() {
+    // With the upper layer fully inside the lower one's shape, the union is the same shape, so
+    // a correct merge is a pixel-for-pixel match: the style is neither lost, nor applied
+    // twice, and Global Light follows the document instead of `Document::new` defaults.
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        let lower = rect_layer(&mut s, Rect::new(10, 10, 60, 60));
+        let upper = rect_layer(&mut s, Rect::new(25, 25, 45, 45));
+        s.edit("light", |doc, _| {
+            doc.global_light = photocraft_doc::GlobalLight { angle: 20.0, altitude: 40.0 };
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.layerStyle.dropShadow", json!({"layer": lower.0, "blend": "normal", "useGlobalLight": true, "angle": 120, "distance": 5, "spread": 0, "size": 0, "opacity": 100, "color": "#000000"})).unwrap();
+        let before = photocraft_compose::render(doc(&s), doc(&s).bounds());
+        s.execute("layer.mergeDown", json!({"layer": upper.0})).unwrap();
+        assert!(!doc(&s).layer(lower).unwrap().effects.items.is_empty());
+        let after = photocraft_compose::render(doc(&s), doc(&s).bounds());
+        let worst = before.px.iter().zip(&after.px).map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
+        assert!(worst <= 1.5 / 255.0, "depth {depth}: merge down changed the composite (off by {worst})");
+    }
+}
+
+#[test]
 fn merging_a_group_down_preserves_the_composite() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
@@ -1014,7 +1345,8 @@ fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    let g = s.execute("layer.new.groupFromLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
     for (cmd, p) in [
@@ -1327,7 +1659,8 @@ fn hiding_a_masked_adjustment_damages_only_its_mask() {
         s.execute("layer.setProps", json!({"layer": c.0, "opacity": 0.37})).unwrap();
         let reveal = Rect::new(520, 330, 560, 370);
         s.execute("select.rect", json!({"x": reveal.x0, "y": reveal.y0, "width": 40, "height": 40})).unwrap();
-        let adj = adjustment(&mut s, "invert");
+        // Invert is refused in RGB 32-bit, so there the adjustment is a Posterize.
+        let adj = adjustment(&mut s, if depth == 32 { "posterize" } else { "invert" });
         assert!(doc(&s).layer(adj).unwrap().mask.is_some());
         if depth == 32 {
             let r = bounded_step(&mut s, "layer.setProps", json!({"layer": adj.0, "visible": false}));
@@ -1398,6 +1731,8 @@ fn bring_forward_on_a_group_holding_a_video_layer_is_unbounded() {
     .unwrap();
     s.execute("layer.select", json!({"layer": v.0})).unwrap();
     let g = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    // Group Layers starts open with one layer; close it so the new layer lands beside it.
+    s.execute("layer.setExpanded", json!({"layer": g.0, "expanded": false})).unwrap();
     let b = rect_layer(&mut s, Rect::new(20, 20, 50, 50));
     assert_eq!(doc(&s).layers.iter().map(|l| l.id).skip(1).collect::<Vec<_>>(), vec![g, b]);
     select_all(&mut s, &[g]);
@@ -1770,24 +2105,27 @@ fn duplicating_several_layers_stacks_the_copies_above_the_originals() {
     assert_eq!(doc(&s).layers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![background, lower, upper]);
 }
 
-/// #11915: only sibling layers get one block of copies. A selected layer inside a group keeps its
-/// copy in that group, directly above the original, even when a top-level layer is selected too,
-/// so no copy ever leaves its group.
+/// #14631: layers from different groups get one block of copies too, as measured: the copy of a
+/// layer inside a group leaves it and joins the block above the topmost selected original
+/// (`outer copy | inner copy | outer | G{inner} | Background`, top to bottom).
 #[test]
-fn duplicating_layers_from_different_parents_keeps_each_copy_in_its_group() {
+fn duplicating_layers_from_different_parents_stacks_one_block_above_the_topmost() {
     let mut s = session(8);
     let background = doc(&s).layers[0].id;
-    let inner = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let inner = rect_layer(&mut s, Rect::new(0, 0, 3, 3));
     let gid = LayerId(s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap()["layer"].as_u64().unwrap());
-    let outer = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    // The measured case starts from a closed group; Group Layers opens a one-layer group now.
+    s.execute("layer.setExpanded", json!({"layer": gid.0, "expanded": false})).unwrap();
+    let outer = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
     select_all(&mut s, &[inner, outer]);
     let r = s.execute("layer.duplicate", json!({})).unwrap();
     let copies: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
     assert_eq!(copies.len(), 2);
     let children: Vec<LayerId> = doc(&s).layer(gid).unwrap().children().unwrap().iter().map(|l| l.id).collect();
-    assert_eq!(children, vec![inner, copies[0]], "the grouped layer's copy stays in the group");
+    assert_eq!(children, vec![inner], "the grouped layer's copy leaves the group");
     let stack: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-    assert_eq!(stack, vec![background, gid, outer, copies[1]], "the top-level layer's copy stays at the root");
+    assert_eq!(stack, vec![background, gid, outer, copies[0], copies[1]], "the copies are one block above the topmost original");
+    assert_eq!((bounds(&s, copies[0]), bounds(&s, copies[1])), (bounds(&s, inner), bounds(&s, outer)), "in the originals' order");
     assert!(sel(&s).iter().all(|id| copies.contains(id)));
 }
 
@@ -1807,11 +2145,11 @@ fn duplicating_nested_siblings_stacks_their_copies_above_them() {
     assert_eq!(children, vec![a, b, copies[0], copies[1]], "the copies are one block above the originals inside the group");
 }
 
-/// #11915: a copy never takes a different clipping base. A clipped layer copied without its base
-/// stays directly above its original (clipped to the same base) rather than joining the block and
-/// clipping to an unrelated sibling.
+/// #14631: a clipped layer copied without its base joins the block and keeps its clipping flag, so
+/// its copy clips to the layer below it in the block, as measured (`other copy | clipped copy
+/// (clipped) | other | clipped (clipped) | base | Background`, top to bottom).
 #[test]
-fn duplicating_a_clipped_layer_without_its_base_keeps_its_base() {
+fn duplicating_a_clipped_layer_without_its_base_joins_the_block() {
     let mut s = session(8);
     let background = doc(&s).layers[0].id;
     let base = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
@@ -1824,8 +2162,32 @@ fn duplicating_a_clipped_layer_without_its_base_keeps_its_base() {
     let copies: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
     assert_eq!(copies.len(), 2);
     let stack: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-    assert_eq!(stack, vec![background, base, clipped, copies[0], other, copies[1]], "each copy is above its original");
-    assert_eq!(crate::clip_group::base_of(doc(&s), copies[0]), Some(base), "the copy still clips to the original base");
+    assert_eq!(stack, vec![background, base, clipped, other, copies[0], copies[1]], "the copies are one block above the topmost original");
+    assert!(doc(&s).layer(copies[0]).unwrap().clipped, "the clipped layer's copy keeps its clipping flag");
+    assert_eq!(crate::clip_group::base_of(doc(&s), copies[0]), Some(other), "so it clips to the layer below it in the block");
+    assert_eq!(crate::clip_group::base_of(doc(&s), clipped), Some(base), "the original keeps its base");
+}
+
+/// #14631: the block can put a group's copy one level deeper than the group, inside the topmost
+/// original's group. Past the nesting limit that is refused, and the document is untouched.
+#[test]
+fn duplicating_into_a_deeper_block_is_capped_at_the_nesting_limit() {
+    let mut s = session(8);
+    let deep = rect_layer(&mut s, Rect::new(0, 0, 3, 3));
+    select_all(&mut s, &[deep]);
+    for _ in 0..photocraft_doc::MAX_GROUP_DEPTH {
+        s.execute("layer.groupLayers", json!({})).unwrap();
+    }
+    let outer = s.active().unwrap().active_layer.unwrap();
+    // Group Layers starts open with one layer; close the top group so `inner` lands at the root.
+    s.execute("layer.setExpanded", json!({"layer": outer.0, "expanded": false})).unwrap();
+    let inner = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
+    s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap();
+    select_all(&mut s, &[outer, inner]);
+    let before = doc(&s).clone();
+    let err = s.execute("layer.duplicate", json!({})).unwrap_err();
+    assert!(err.to_string().contains("deeper than"), "{err}");
+    assert_eq!(*doc(&s), before, "nothing was copied");
 }
 
 #[test]
@@ -1858,6 +2220,45 @@ fn duplicate_hide_lock_and_reverse_selected() {
     s.execute("layer.arrange.reverse", json!({})).unwrap();
     assert_eq!(doc(&s).layers.iter().skip(1).map(|l| l.id).collect::<Vec<_>>(), vec![c, b, a]);
     assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse"));
+}
+
+#[test]
+fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let b = rect_layer(&mut s, Rect::new(10, 0, 15, 5));
+    let other = rect_layer(&mut s, Rect::new(20, 0, 25, 5));
+    select_all(&mut s, &[a, b]);
+    let locks = |s: &Session| [a, b, other].map(|id| doc(s).layer(id).unwrap().locks);
+    let original = locks(&s);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let partial = locks(&s);
+    let mut expected = original;
+    expected[0].position = true;
+    expected[1].position = true;
+    assert_eq!(partial, expected);
+    s.execute("edit.undo", json!({})).unwrap();
+    let history = s.active().unwrap().history.entries();
+    let history_rows: Vec<_> = s.active().unwrap().history.row_ids().collect();
+
+    for (key, params) in
+        [("positon", json!({"positon": true})), ("positon", json!({"positon": true, "pixels": true})), ("layer", json!({"layer": other.0, "position": true}))]
+    {
+        let err = s.execute("layer.lockLayers", params).unwrap_err().to_string();
+        assert!(err.contains(&format!("unknown parameter `{key}`")), "{err}");
+        assert_eq!(locks(&s), original);
+        assert_eq!(s.active().unwrap().history.entries(), history);
+        assert!(s.active().unwrap().history.row_ids().eq(history_rows.iter().copied()));
+    }
+
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(locks(&s), partial);
+    s.execute("layer.lockLayers", Value::Null).unwrap();
+    let toggled = locks(&s);
+    assert!(toggled[0].all && toggled[1].all);
+    assert_eq!(toggled[2], original[2]);
+    s.execute("layer.lockLayers", json!({})).unwrap();
+    assert_eq!(locks(&s), partial);
 }
 
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
@@ -1982,39 +2383,6 @@ fn layer_via_copy_of_one_linked_layer_keeps_the_copy_in_its_link_group() {
     assert_eq!(doc(&s).layers.len(), layers + 1, "only the active layer is copied");
     assert_eq!(link_group(&s, copy), group, "the lone copy joins the originals' link group");
     assert_eq!((link_group(&s, a), link_group(&s, b)), (group, group), "the originals keep their links");
-}
-
-/// #7538: `selection: true` moves the selection with the layers in the same step, as the Move
-/// tool does with several layers selected; without it the selection stays.
-#[test]
-fn translate_can_carry_the_selection_in_the_same_step() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
-    let a = s.active().unwrap().active_layer.unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let b = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("select.rect", json!({"x": 50, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.select", json!({"layer": a.0, "mode": "add"})).unwrap();
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 70, "height": 30})).unwrap();
-    let sel = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds());
-    let bounds = |s: &Session, id: LayerId| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
-    let steps = s.active().unwrap().history.past_len();
-    s.execute("layer.translate", json!({"dx": 7, "dy": 20, "selection": true})).unwrap();
-    assert_eq!((bounds(&s, a), bounds(&s, b)), (Rect::new(17, 30, 37, 50), Rect::new(57, 30, 77, 50)));
-    assert_eq!(sel(&s), Some(Rect::new(12, 25, 82, 55)), "the selection came along");
-    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one step");
-    s.undo();
-    assert_eq!((sel(&s), bounds(&s, a)), (Some(Rect::new(5, 5, 75, 35)), Rect::new(10, 10, 30, 30)), "undone together");
-    s.execute("layer.translate", json!({"dx": 7, "dy": 20})).unwrap();
-    assert_eq!(sel(&s), Some(Rect::new(5, 5, 75, 35)), "without it the selection stays");
-    let state = |s: &Session| (bounds(s, a), bounds(s, b), sel(s), s.active().unwrap().history.past_len());
-    let before = state(&s);
-    for dx in [1, 0] {
-        assert!(s.execute("layer.translate", json!({"dx": dx, "selection": "yes"})).is_err(), "dx {dx}: a bad `selection` is an error");
-        assert_eq!(state(&s), before, "dx {dx}: and changes nothing");
-    }
 }
 
 /// View › Pattern Preview (`"wrap": true`): samples that leave the canvas come back on the
@@ -2249,6 +2617,61 @@ fn translate_wrap_does_not_fold_a_selection_of_shapes() {
     assert_eq!(xy(b), [10.0, 1.0]);
 }
 
+/// #21860: a lone shape dragged with a selection carries it on the raw delta even when a raster
+/// layer linked to it wraps, as the canvas showed the selection during the drag.
+#[test]
+fn translate_wrap_keeps_a_lone_shapes_selection_on_the_raw_delta_past_a_linked_raster() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": shape.0})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the shape a canvas over");
+}
+
+/// A group holding a shape keeps the carried selection on the raw delta when its raster child is
+/// selected too: the group moves the child, so the child doesn't make the selection wrap.
+#[test]
+fn translate_wrap_keeps_a_mixed_groups_selection_on_the_raw_delta_with_its_child_selected() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the group a canvas over");
+}
+
+/// A raster child dragged with a shape linked to its mixed group moves as part of that group, so
+/// the carried selection keeps the raw delta, as the canvas showed it.
+#[test]
+fn translate_wrap_keeps_the_selection_on_the_raw_delta_when_a_link_carries_the_childs_group() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let outside = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [3, 2, 1, 1]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer": group.0, "mode": "add"})).unwrap();
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0})).unwrap();
+    s.execute("layer.select", json!({"layer": outside.0, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the group a canvas over");
+}
+
 /// A group that also holds a shape keeps its linked mask on the raw delta, so the mask still
 /// covers the shape after a wrap move.
 #[test]
@@ -2284,4 +2707,95 @@ fn translate_wrap_still_moves_a_frame() {
     s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true})).unwrap();
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "a framed layer still records a whole-canvas move");
     assert_eq!(tx(&s), before + 8.0, "the frame kept the raw delta");
+}
+
+/// Moves that take a layer's pixels out near the ends of the 32-bit range work, and reading its
+/// bounds there saturates instead of overflowing (a second move by 2^30 used to panic in the
+/// bounds code).
+#[test]
+fn moves_toward_the_coordinate_limits_do_not_overflow() {
+    let mut s = session(8);
+    let id = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    for d in [1 << 30, 1 << 30, i32::MAX, -(1 << 30)] {
+        s.execute("layer.translate", json!({"layer": id.0, "dx": d, "dy": d})).unwrap();
+        // Past the range the bounds saturate (and may read as empty); they never wrap.
+        if let Some(b) = layer_bounds(doc(&s).layer(id).unwrap()) {
+            assert!(b.x1 >= b.x0 && b.y1 >= b.y0 && b.x1 >= 0, "{b:?}");
+        }
+        s.execute("document.inspect", json!({})).unwrap();
+    }
+}
+
+/// A shape with a solid fill and an outside pattern stroke is measured with the stroke: the
+/// pattern paint is resolved from the document's patterns, not left clear.
+#[test]
+fn align_bounds_include_a_pattern_stroke() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [30, 20, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern stroke", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("blocks", tile, 5, 5);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let paint = photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            sh.stroke = Some(photocraft_doc::ShapeStroke { width: 10.0, paint, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), Some(Rect::new(20, 10, 60, 50)));
+    assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), SampleType::U8), Some(Rect::new(20, 10, 60, 50)));
+}
+
+/// #25136: a shape painted only with a pattern, partly off the canvas, is measured over its whole
+/// extent (it measured empty and fell back to the canvas-clipped cache, the #8660 bug), so Align
+/// Left lines a pixel layer up with its edge off the canvas.
+#[test]
+fn align_measures_a_pattern_shape_off_the_canvas() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("blocks", tile, 5, 5);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), SampleType::U8), Some(Rect::new(-20, 10, 20, 30)), "the shape's own extent");
+    let pixels = rect_layer(&mut s, Rect::new(30, 40, 60, 50));
+    select_all(&mut s, &[id, pixels]);
+    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    assert_eq!(bounds(&s, pixels), Rect::new(-20, 40, 10, 50), "Align Left: to the shape's left edge off the canvas");
+}
+
+/// #25136 (review of #25154): an outside white pattern stroke at an opacity an 8-bit document stores as zero
+/// alpha draws nothing, so it does not widen the measured bounds (the stored colour under zero alpha is not content).
+#[test]
+fn align_bounds_ignore_an_invisible_pattern_stroke() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [30, 20, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("faint pattern stroke", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[1.0, 1.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("white", tile, 5, 5);
+        pattern.id = "white".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let paint = photocraft_doc::Fill::Pattern { name: "white".into(), id: "white".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            sh.stroke =
+                Some(photocraft_doc::ShapeStroke { width: 10.0, paint, opacity: 0.001, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), Some(Rect::new(30, 20, 50, 40)));
 }

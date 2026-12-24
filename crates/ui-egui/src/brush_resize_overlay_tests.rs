@@ -15,7 +15,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -28,11 +28,13 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-fn flatten<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
+fn flatten<'a>(shape: &'a Shape, clip: egui::Rect, out: &mut Vec<(&'a Shape, egui::Rect)>) {
     if let Shape::Vec(v) = shape {
-        v.iter().for_each(|s| flatten(s, out));
+        v.iter().for_each(|s| flatten(s, clip, out));
+    } else if let Shape::PaintChunk(shapes) = shape {
+        shapes.iter().for_each(|clipped| flatten(&clipped.shape, clip.intersect(clipped.clip_rect), out));
     } else {
-        out.push(shape);
+        out.push((shape, clip));
     }
 }
 
@@ -42,15 +44,15 @@ fn falloff_meshes(h: &Harness<'static, Box<PhotocraftApp>>, press: egui::Pos2) -
     let mut found = Vec::new();
     for clipped in &h.output().shapes {
         let mut all = Vec::new();
-        flatten(&clipped.shape, &mut all);
-        for s in all {
+        flatten(&clipped.shape, clipped.clip_rect, &mut all);
+        for (s, clip) in all {
             if let Shape::Mesh(m) = s
                 && m.texture_id == egui::TextureId::default()
                 && m.vertices.iter().any(|v| v.color == egui::Color32::TRANSPARENT)
                 && m.calc_bounds().contains(press)
                 && m.calc_bounds().width() < 400.0
             {
-                found.push((m.calc_bounds(), clipped.clip_rect));
+                found.push((m.calc_bounds(), clip));
             }
         }
     }
@@ -81,8 +83,8 @@ fn the_resize_drag_shows_the_size_preview_in_the_canvas_body() {
     let mut text = Vec::new();
     for c in &h.output().shapes {
         let mut all = Vec::new();
-        flatten(&c.shape, &mut all);
-        text.extend(all.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }));
+        flatten(&c.shape, c.clip_rect, &mut all);
+        text.extend(all.iter().filter_map(|(s, _)| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }));
     }
     assert!(text.iter().any(|t| t == "Diameter:") && text.iter().any(|t| t.ends_with(" px")), "the diameter readout shows beside the pointer: {text:?}");
     let body = h.ctx.content_rect();

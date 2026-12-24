@@ -8,18 +8,26 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    harness_with_dt(None)
+}
+
+pub(super) fn harness_with_dt(step_dt: Option<f32>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Brush;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_ui_state(
+    let mut builder = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0));
+    if let Some(dt) = step_dt {
+        builder = builder.with_step_dt(dt);
+    }
+    let mut h = builder.build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             let ctx = ui.ctx().clone();
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -37,13 +45,13 @@ fn screen(h: &Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
     crate::canvas::testing::to_screen(h.state(), [f64::from(x), f64::from(y)])
 }
 
-fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, down: bool) {
+pub(super) fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, down: bool) {
     let p = screen(h, x, y);
     h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
     h.run_steps(1);
 }
 
-fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
+pub(super) fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
     let p = screen(h, x, y);
     h.event(egui::Event::PointerMoved(p));
     h.run_steps(1);
@@ -70,8 +78,11 @@ fn moves_before_the_drag_threshold_reach_the_stroke() {
     button(&mut h, 60.0, 50.0, false);
     h.run_steps(2);
     let xs: Vec<f64> = committed_points(&h).iter().map(|p| p[0]).collect();
-    for x in [21.0, 22.0, 23.0] {
-        assert!(xs.iter().any(|v| (v - x).abs() < 0.01), "the move to {x} is part of the stroke: {xs:?}");
+    let press = *xs.first().expect("the stroke starts at its press");
+    // Native mouse dabs use screen-pixel centres. Travel from the press, including every
+    // pre-threshold move, is independent of that shared placement offset (#18236).
+    for travel in [1.0, 2.0, 3.0] {
+        assert!(xs.iter().any(|v| (v - press - travel).abs() < 0.01), "the move {travel} pixels from the press is part of the stroke: {xs:?}");
     }
 }
 
@@ -186,7 +197,7 @@ fn painted_width(h: &Harness<'static, Box<PhotocraftApp>>, y: i32) -> usize {
 
 /// Press and release at (`x`, 50) in one frame, the pen reporting `samples` (`None`: cleared, as
 /// a lifting pen or a mouse leaves it) before the UI runs: a tap shorter than a frame.
-fn tap(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, samples: &[Option<f32>]) {
+pub(super) fn tap(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, samples: &[Option<f32>]) {
     use crate::stylus::PenSample;
     move_to(h, x, 50.0);
     for p in samples {
@@ -356,7 +367,7 @@ fn the_stroke_trace_times_each_frame_of_a_stroke_and_ends_on_release() {
             let moves = ctx.input(|i| i.raw.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count());
             app.perf.stage.start(t0, moves);
             app.perf.stage.ui_start(t0, Some(0.004));
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
             app.finish_frame(&ctx, crate::gpu_canvas::now_ms() - t0);
         },
         app,
@@ -505,7 +516,57 @@ fn a_shift_click_dodge_line_commits_its_live_pixels_unsmoothed() {
     let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.dodge").cloned().expect("a committed line");
     let ends: Vec<[f64; 2]> = p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect();
     assert_eq!(ends, vec![[100.0, 50.0], [160.0, 70.0]]);
-    assert_eq!(p["smoothing"], json!(0.0));
+    assert_eq!(p["smoothing"], json!(false));
     assert!(app.retouch_from_live, "the release took the live pixels instead of rendering the line again");
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
+}
+
+/// A fast Smudge drag with Spacing unchecked spreads dabs by pointer speed (leaving gaps between
+/// dabs, unlike Spacing checked), commits its live preview, and replays identically (#23527).
+#[test]
+fn smudge_with_spacing_off_spreads_dabs_on_a_fast_canvas_drag() {
+    let run = |spacing_enabled: bool| {
+        let mut h = harness_with_dt(Some(1.0 / 60.0));
+        h.state_mut().run("paint.stroke", json!({"points": [[0, 50], [32, 50]], "size": 40, "hardness": 100, "color": "#ff0000"})).unwrap();
+        h.state_mut().ui.tool = Tool::Smudge;
+        crate::paint_mouse::sync_tool_brush(h.state_mut());
+        h.run_steps(1);
+        h.state_mut().ui.tool_options.strength = 100.0;
+        let brush_cfg = json!({"brush": {"size": 12, "hardness": 1.0, "spacing": 0.1, "spacingEnabled": spacing_enabled, "smoothing": {"amount": 0.0}}});
+        h.state_mut().run("tools.setBrush", brush_cfg.clone()).unwrap();
+        move_to(&mut h, 16.0, 50.0);
+        button(&mut h, 16.0, 50.0, true);
+        // Fast 60 fps drag (80 px per 16.7 ms frame) so Spacing-off leaves gaps between 12 px dabs.
+        for x in [96.0, 176.0] {
+            move_to(&mut h, x, 50.0);
+        }
+        h.state_mut().retouch_from_live = false;
+        button(&mut h, 176.0, 50.0, false);
+        h.run_steps(2);
+        let app = h.state();
+        assert!(app.retouch_from_live, "spacing_enabled={spacing_enabled}: took live preview");
+        let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.smudge").cloned().expect("committed paint.smudge");
+        let times: Vec<f64> = p["points"].as_array().unwrap().iter().filter_map(|q| q.get(6).and_then(Value::as_f64)).collect();
+        if spacing_enabled {
+            assert!(times.is_empty(), "Spacing-on Smudge keeps untimed points: {times:?}");
+        } else {
+            assert!(times.len() >= 3 && times[0] == 0.0 && *times.last().unwrap_or(&0.0) > 0.0, "committed Spacing-off Smudge points carry times: {times:?}");
+        }
+        let st = app.session.active().unwrap();
+        let rendered = photocraft_compose::render(&st.doc, st.doc.bounds());
+        let mut fresh = photocraft_engine::Session::new();
+        fresh.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+        fresh.execute("paint.stroke", json!({"points": [[0, 50], [32, 50]], "size": 40, "hardness": 100, "color": "#ff0000"})).unwrap();
+        fresh.execute("tools.setBrush", brush_cfg).unwrap();
+        fresh.execute("paint.smudge", p).unwrap();
+        let replayed = photocraft_compose::render(&fresh.active().unwrap().doc, st.doc.bounds());
+        assert_eq!(rendered.px, replayed.px, "spacing_enabled={spacing_enabled}: live commit and replay match");
+        // Count how many columns along y = 50 in x = 40..170 received smudged red (green dropped below white).
+        (40..170).filter(|&x| rendered.px[50 * 200 + x][1] < 0.9).count()
+    };
+
+    let off_cols = run(false);
+    let on_cols = run(true);
+    assert!(on_cols > 100, "Spacing on smears continuously across the span: {on_cols}");
+    assert!(off_cols < on_cols / 2, "Spacing off leaves gaps on a fast drag: off={off_cols} vs on={on_cols}");
 }

@@ -245,3 +245,26 @@ fn without_remember_the_next_file_still_asks() {
     assert!(h.state().framework.dialogs.is_open::<ProfileMismatchDialog>(), "the next file asks");
     assert!(h.state().session.color().settings.ask_on_mismatch);
 }
+
+/// A file admitted after its profile prompt opens with its effects lists collapsed, as any opened
+/// file does (#16942).
+#[test]
+fn a_prompted_file_opens_with_effects_collapsed() {
+    let mut s = Session::new();
+    s.execute("file.new", serde_json::json!({"width": 16, "height": 16})).unwrap();
+    s.execute("layer.new.layer", serde_json::json!({"name": "a"})).unwrap();
+    s.execute("edit.fill", serde_json::json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", serde_json::json!({})).unwrap();
+    let mut doc = (*s.active().unwrap().doc).clone();
+    let id = s.active().unwrap().active_layer.unwrap();
+    assert!(!doc.layer(id).unwrap().effects.items.is_empty());
+    doc.icc_profile = Some(craft::cms::Builtin::from_id("adobe-rgb-compat").unwrap().profile().to_bytes());
+    let services =
+        Services { import: Some(Box::new(move |_: &str, _: &[u8], _: &photocraft_io::ImportOptions| Ok((doc.clone(), Vec::new())))), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("edit.colorSettings", serde_json::json!({"askOnMismatch": true, "policyRgb": "preserve"})).unwrap();
+    app.open_bytes("fx.psd", b"x").unwrap();
+    assert!(app.session.documents().is_empty(), "held for the prompt");
+    crate::open_prompt::answer(&mut app, Some("preserve")).unwrap();
+    assert!(app.session.active().unwrap().fx_collapsed.contains(&id), "the effects list starts collapsed");
+}

@@ -42,13 +42,15 @@ impl PhotocraftApp {
 
 impl PhotocraftApp {
     /// Whether the Home screen is what the canvas area shows this frame. Files opening in the
-    /// background (#210) have tabs before they have documents, so they win over Home. The frame
-    /// draws no tool strip, options bar, status bar or docks under Home, and the canvas area
-    /// draws Home itself; both ask here so they cannot disagree.
+    /// background (#210) have tabs before they have documents, so they win over Home, and so does
+    /// a file waiting on its open prompt (high memory, damage, colour profile): the workspace the
+    /// open switched to stays up under the prompt rather than flashing back to Home between the
+    /// read and the open. The frame draws no tool strip, options bar, status bar or docks under
+    /// Home, and the canvas area draws Home itself; both ask here so they cannot disagree.
     pub(crate) fn home_screen_up(&mut self) -> bool {
-        let opening = !self.jobs.opens.is_empty();
+        let opening = !self.jobs.opens.is_empty() || crate::open_prompt::waiting(self);
         let n = self.session.documents().len();
-        !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
+        !opening && self.ui.chrome.shows_home(n, self.session.documents_generation(), self.session.prefs().general.auto_show_home_screen)
     }
 
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
@@ -57,6 +59,11 @@ impl PhotocraftApp {
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
         self.automation_input = WindowHost::of(ctx).injected_pass();
+        // Those shortcuts can open or edit a dialog: compare against the dialogs open before
+        // them, as the UI pass that follows does (`ui_body`).
+        if self.automation_input && self.automation_pass_dialogs.is_none() {
+            self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
+        }
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
@@ -71,12 +78,24 @@ impl PhotocraftApp {
         }
         self.last_frame_time = now;
         self.sync_views();
+        crate::brush_picker::note_recent(self);
+        // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
+        crate::retouch_ui::settle_selection_brush_mode(self);
+        // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
+        if self.ui.tool != crate::state::Tool::SelectionBrush {
+            self.ui.focus_selection_brush_opacity = false;
+        }
+        // The Brush's Enter lapses the same way (#17611).
+        if self.ui.tool != crate::state::Tool::Brush {
+            self.ui.focus_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         let _ = self.live_tokens.poll(ctx, &self.ui.theme);
         #[cfg(not(target_arch = "wasm32"))]
         self.drain_control(ctx);
+        crate::agent_panel::tick(self, ctx);
         view_cmds::leave_full_screen_without_document(self);
         // A box drag that ended without a release reaching the Type tool keeps its box, before
         // the commit below can end the edit.
@@ -88,8 +107,10 @@ impl PhotocraftApp {
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
-        prefs_ui::tick(self, ctx, std::time::Instant::now());
+        prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::text::installed_fonts::tick(self, ctx);
         monitor_status::poll_frame(self, ctx, frame);
         // Control requests and persisted preferences can change the language in this frame.
         i18n::sync_context(ctx, &self.session.prefs().interface.language);
@@ -124,8 +145,9 @@ impl PhotocraftApp {
         self.queue_web_places();
         // Finder double-click / Open With / Dock drops (macOS open-documents events).
         self.drain_os_events(ctx);
-        // The main window's file drops reach `open_dropped` through the document area's drop
-        // target, and the runtime repaints while files hover.
+        // The main window's file drops reach `open_dropped` through the tab strip's drop target, or
+        // the document area's window-wide one (`canvas::window_drop`), and the runtime repaints
+        // while files hover.
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -150,16 +172,13 @@ impl PhotocraftApp {
         self.note_capture_pass(&ctx);
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
-        self.hover_layer = None;
-        // The contextual task bar reports itself again if this frame draws it (#10890).
-        self.ui.task_bar_shown = None;
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);
         // A software adapter or CPU mode chosen at startup is every document's reason.
         crate::render_path::frame(self);
         // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-        self.ui_body(ui);
+        type_tool::insertion_style::with_plain_paste_availability(self, |app| app.ui_body(ui));
         // What an injected step changed is the target of the rest of its request: only a change
         // between passes withdraws queued input (`withdraw_stale_input`).
         #[cfg(not(target_arch = "wasm32"))]
@@ -206,6 +225,14 @@ impl PhotocraftApp {
     /// The frame's UI, between `ui_start` and `finish_frame`.
     fn ui_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
+        // The open dialogs before this pass's synthetic input reaches them, so only those it opens
+        // or edits are marked as automation-driven (a user's dialog it leaves alone keeps its
+        // preview). The logic phase took it already when its shortcuts ran the same input. Kept
+        // on the app for the pass, so previews drawn before its end are judged the same way.
+        if self.automation_input && self.automation_pass_dialogs.is_none() {
+            self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
+        }
         // Each painting tool keeps its own brush (#218), so switch the active tool's brush in
         // before anything this frame reads it (the cursor, the options bar, a stroke).
         paint_mouse::sync_tool_brush(self);
@@ -220,18 +247,57 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
+        // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
+        let mut options_place = self.workspaces.options_place;
+        let options_shown = options_bar && (!home || options_place.floating);
+        // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
+        // close it, so it is closed rather than reopening unasked when the bar returns.
+        if !options_shown {
+            self.ui.tool_preset_picker = false;
+        }
+        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
+        let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
+        if mode == craft::ui::shell::ScreenMode::Standard {
+            let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
+            if let (Some(false), Some(maximized)) = (full_screen, maximized) {
+                self.standard_maximized = maximized;
+            }
+        }
+        // Track whether a Properties › Transform field click holds Enter during an open transform (#18645).
+        panels::layer_props_ui::sync_transform_panel_focus(self, &ctx);
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
-            .title_bar_if(menu_bar, |ui, _cx, app| panels::region_versions::show_title_bar(app, ui))
-            .options_bar(options_bar && !home, |ui, _cx, app| panels::region_versions::show_options_bar(app, ui))
-            .status(status_bar && !home, |ui, _cx, app| panels::status_bar(app, ui))
+            // Auto-Show Hidden Panels: the pointer at the start or end edge shows the hidden toolbar or dock after a
+            // short pause, and hides it a moment after the pointer leaves.
+            .edge_reveal(auto_show_hidden_panels)
+            .delay_side_reveal(true)
+            .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
+            .options_bar(
+                options_shown,
+                |app| Some(panels::region_versions::options_bar(app)),
+                |ui, _cx, app| {
+                    app.framework.windows.note("options bar", ui);
+                    panels::options_bar(app, ui)
+                },
+            )
+            .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
+            // The grip floats the bar and only the band under the menu bar docks it again.
+            .options_place(Bind::bound(&mut options_place))
+            .options_bottom_dock(false)
+            .fixed_floating_options_bar(1100, 14, 34)
+            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
+                // The body runs every pass; the dock's columns and the document area replay while their versions hold.
+                canvas::document_area::each_pass(app, ui.ctx());
+                app.framework.windows.note_main(ui);
                 if home {
                     canvas::document_area(app, ui);
                 } else {
@@ -239,15 +305,32 @@ impl PhotocraftApp {
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
+                transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());
             })
             .show(ui, self);
         self.ui.view.screen_mode = mode;
+        // A grip drop moved the options bar. The grip of a docked bar is disabled under Lock Workspace, so the writer's
+        // refusal of an undock under the lock has nothing to tell.
+        if options_place != self.workspaces.options_place {
+            let _ = crate::workspace_ui::set_options_place(self, options_place);
+        }
+        crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
+        }
+        if home || !crate::blend_preview::layers_shown(self) {
+            crate::blend_preview::clear(self);
+        }
+        if home || !crate::type_font_preview::owner_shown(self) {
+            crate::type_font_preview::clear(self);
+        }
+        // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
+        if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
+            self.hover_layer = None;
         }
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
@@ -257,21 +340,79 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        crate::shortcut_dispatch::run_floating_screen_modes(self, &ctx);
+        crate::layer_transfer::finish(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        crate::shortcuts::escape_keys(self, &ctx);
+        if !crate::shortcuts::palette_escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+            crate::shortcuts::escape_keys(self, &ctx);
+        }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
         gpu_status::check(self, &ctx);
         // The tool's brush (settings and tip references) is remembered the same way. Like the
         // picker's view, in the frame loop, so the control channel can set it with the panels
         // closed; the engine's revision counter keeps an unchanged brush free.
         last_brush::persist(self, &ctx);
+        // The page's Path Options and the path tools' gear are one setting (#18995).
+        crate::state::ToolOptions::sync_path_options(self);
         // Tool options are remembered between launches the same way (#2814).
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
+        // And the Color panel's options (#9592, #22756).
+        crate::color_panel_ui::persist(self);
+        // Synthetic input judges the previews of the dialogs it opened or edited this pass; input
+        // that began mid-pass (no snapshot to compare) could have reached any open dialog.
+        match self.automation_pass_dialogs.take() {
+            Some(before) => crate::automation_preview::note_changes(self, &before),
+            None if self.automation_input => crate::automation_preview::note_open(self),
+            None => {}
+        }
         self.automation_input = false;
         native_menu::sync(self, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PhotocraftApp;
+    use crate::theme::AppTheme;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    fn options_height(harness: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
+        // The shell's region contains the tool controls' own Options group.
+        harness.query_all_by_role_and_label(Role::Group, "Options").next().expect("the shell options region").rect().height()
+    }
+
+    #[test]
+    fn the_narrow_options_bar_preference_compacts_actions_at_the_normal_height() {
+        for theme in [AppTheme::studio(), AppTheme::pro()] {
+            let theme_id = theme.id().as_str().to_owned();
+            let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+                app.set_theme(&cc.egui_ctx, theme);
+                app.run("file.new", json!({"width": 200, "height": 160, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::RectMarquee;
+                app
+            });
+            h.run_steps(5);
+            assert_eq!(h.state().ui.theme.id().as_str(), theme_id);
+            let action_width = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::Button, "Select and Mask…").rect().width();
+            let height = options_height(&h);
+            let width = action_width(&h);
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": true})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}: the bar keeps its height");
+            assert!(action_width(&h) < width, "{theme_id}: the icon action is narrower");
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": false})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}");
+            assert_eq!(action_width(&h), width, "{theme_id}: the text button comes back");
+        }
     }
 }

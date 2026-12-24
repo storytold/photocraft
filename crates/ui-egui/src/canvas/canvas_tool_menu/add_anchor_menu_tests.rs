@@ -3,8 +3,7 @@
 //! A right-click on an anchor selects it, and with anchors selected the Fill, Stroke and transform
 //! rows name what they act on: Fill / Stroke Subpath… (one subpath), Subpaths… (several), Free
 //! Transform Points. The shared steps live in `delete_anchor_menu_tests`. The rows are read on a
-//! menu opened on the square's right edge (300,400): a right-click on empty canvas under the anchor
-//! tools is the path overlay's background part and opens no menu, as for Delete Anchor Point.
+//! menu opened on the square's right edge (300,400).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -12,7 +11,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, right_clicked, saved, setup, steps};
-use super::tests::{harness, right_click, screen_of};
+use super::tests::{harness, menu_row, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
@@ -54,7 +53,7 @@ fn assert_rows(h: &Harness<'static, Box<PhotocraftApp>>, labels: [&str; 3]) {
         "Free Transform",
     ];
     for label in ALL {
-        assert_eq!(h.query_by_label(label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
+        assert_eq!(menu_row(h, label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
     }
 }
 

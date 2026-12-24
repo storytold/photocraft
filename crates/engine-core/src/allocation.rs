@@ -2,14 +2,14 @@
 
 use crate::{EngineError, Result};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "failpoints"))]
 thread_local! {
     static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Reserve and initialize a buffer without invoking the allocator's abort-on-OOM path.
-pub(crate) fn filled<T: Clone>(len: usize, value: T, purpose: &str) -> Result<Vec<T>> {
+pub fn filled<T: Clone>(len: usize, value: T, purpose: &str) -> Result<Vec<T>> {
     let mut out = capacity(len, purpose)?;
     out.resize(len, value);
     Ok(out)
@@ -33,21 +33,31 @@ pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> s
 }
 
 /// Reserve a vector for a known number of operation results.
-pub(crate) fn capacity<T>(len: usize, purpose: &str) -> Result<Vec<T>> {
+pub fn capacity<T>(len: usize, purpose: &str) -> Result<Vec<T>> {
     let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or_else(|| error(purpose, "requested size overflowed"))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "failpoints"))]
     if failpoint_hits() {
         return Err(error(purpose, "not enough memory"));
+    }
+    // On Linux the system grants nearly any request and the out-of-memory killer ends the
+    // process once the pages are used, so asking alone protects nothing: a large buffer first
+    // makes room against PhotoCraft's own memory limit, moving image tiles to the scratch disk,
+    // and is refused only when that can't free enough.
+    if bytes >= ADMIT_FROM_BYTES {
+        photocraft_raster::memory::make_room(bytes as u64).map_err(|why| error(purpose, &why))?;
     }
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| error(purpose, &format!("not enough memory for {bytes} bytes")))?;
     Ok(out)
 }
 
+/// Buffers from this size up make room under the memory limit before they are allocated.
+const ADMIT_FROM_BYTES: usize = 16 << 20;
+
 /// `Vec::push` that reports an allocation failure instead of aborting; each call is one
 /// attempt for the test failpoints.
 pub(crate) fn try_push<T>(out: &mut Vec<T>, value: T, purpose: &str) -> Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "failpoints"))]
     if failpoint_hits() {
         return Err(error(purpose, "not enough memory"));
     }
@@ -58,8 +68,8 @@ pub(crate) fn try_push<T>(out: &mut Vec<T>, value: T, purpose: &str) -> Result<(
 
 /// Check an operation boundary where downstream encoders/decoders allocate internally.
 /// The test-only failpoint lets command tests prove their transaction boundary.
-pub(crate) fn checkpoint(purpose: &str) -> Result<()> {
-    #[cfg(test)]
+pub fn checkpoint(purpose: &str) -> Result<()> {
+    #[cfg(any(test, feature = "failpoints"))]
     if failpoint_hits() {
         return Err(error(purpose, "not enough memory"));
     }
@@ -68,7 +78,7 @@ pub(crate) fn checkpoint(purpose: &str) -> Result<()> {
 }
 
 /// Copy a region into an explicitly reserved buffer.
-pub(crate) fn read_region(surface: &photocraft_raster::Surface, area: photocraft_geom::Rect, purpose: &str) -> Result<Vec<f32>> {
+pub fn read_region(surface: &photocraft_raster::Surface, area: photocraft_geom::Rect, purpose: &str) -> Result<Vec<f32>> {
     let len = (area.width() as usize)
         .checked_mul(area.height() as usize)
         .and_then(|n| n.checked_mul(surface.channels()))
@@ -82,14 +92,63 @@ pub(crate) fn read_region(surface: &photocraft_raster::Surface, area: photocraft
 /// the canvas) into flat arrays: the allowance Image Size resamples within. A document stores
 /// only the tiles it holds, so two distant tiles, or a huge empty canvas, make a small file whose
 /// content bounds would need far more than any machine has.
-pub(crate) const MAX_DENSE_BYTES: u64 = crate::image_cmds::MAX_RESAMPLE_BYTES;
+pub const MAX_DENSE_BYTES: u64 = crate::image_cmds::MAX_RESAMPLE_BYTES;
+
+/// Most bytes of one new layer a command may fill over its whole area (a flatten, stamp or merge
+/// result, rendered in bands into tiles): one more layer the size of the document's largest,
+/// which the machine holding that document can hold too. Far above [`MAX_DENSE_BYTES`] on 64-bit
+/// targets, so a large 16- or 32-bit document still flattens; the largest canvas's (300000 px a
+/// side, hundreds of gigabytes) is refused.
+pub const MAX_LAYER_BYTES: u64 = if cfg!(target_pointer_width = "64") { 32 << 30 } else { 2 << 30 };
 
 /// Refuses, before anything is allocated, an operation that would hold `bytes_per_px` bytes of
 /// dense buffers for every pixel of `area` at once.
-pub(crate) fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str) -> Result<()> {
+pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str) -> Result<()> {
+    check_budget(area, bytes_per_px, MAX_DENSE_BYTES, purpose)
+}
+
+/// Refuses, before anything is rendered, a new layer of `bytes_per_px` bytes a pixel filling
+/// `area` past [`MAX_LAYER_BYTES`].
+pub fn check_layer(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str) -> Result<()> {
+    check_budget(area, bytes_per_px, MAX_LAYER_BYTES, purpose)
+}
+
+/// Refuses, before anything is rendered, a layer whose whole tiles over `area` would take past
+/// [`MAX_LAYER_BYTES`]: a render writes every tile the area crosses before it prunes, and a thin
+/// area (one row across a wide reach) crosses far more tile storage than its own pixels.
+pub fn check_layer_tiles(area: photocraft_geom::Rect, format: &photocraft_color::PixelFormat, purpose: &str) -> Result<()> {
+    let bytes = photocraft_raster::tile_storage_bytes(area, format);
+    if bytes <= MAX_LAYER_BYTES {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "{purpose} would need {} MB of tiles for a {} x {} px area (limit {} MB); the document was not changed",
+        bytes >> 20,
+        area.width(),
+        area.height(),
+        MAX_LAYER_BYTES >> 20
+    )))
+}
+
+/// [`check_dense`] with `extra` bytes held beside the area's (such as converted layers).
+pub fn check_dense_with(area: photocraft_geom::Rect, bytes_per_px: u64, extra: u64, purpose: &str) -> Result<()> {
+    check_budget_with(area, bytes_per_px, extra, MAX_DENSE_BYTES, purpose)
+}
+
+/// [`check_dense`] against a `limit` in bytes, for an operation whose one buffer must stay below
+/// what the allocator can be expected to give, not only below the budget of the whole command.
+pub fn check_dense_within(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
+    check_budget(area, bytes_per_px, limit, purpose)
+}
+
+fn check_budget(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
+    check_budget_with(area, bytes_per_px, 0, limit, purpose)
+}
+
+fn check_budget_with(area: photocraft_geom::Rect, bytes_per_px: u64, extra: u64, limit: u64, purpose: &str) -> Result<()> {
     let px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
-    let bytes = px.saturating_mul(bytes_per_px);
-    if bytes <= MAX_DENSE_BYTES {
+    let bytes = px.saturating_mul(bytes_per_px).saturating_add(extra);
+    if bytes <= limit {
         return Ok(());
     }
     Err(EngineError::Other(format!(
@@ -97,30 +156,31 @@ pub(crate) fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpos
         bytes >> 20,
         area.width(),
         area.height(),
-        MAX_DENSE_BYTES >> 20
+        limit >> 20
     )))
 }
 
-pub(crate) fn error(purpose: &str, detail: &str) -> EngineError {
+pub fn error(purpose: &str, detail: &str) -> EngineError {
     EngineError::Other(format!("not enough memory for {purpose} ({detail}); the document was not changed"))
 }
 
-#[cfg(test)]
-pub(crate) fn fail_next_for_test() {
+/// Fail the next fallible allocation or checkpoint on this thread, then stop.
+#[cfg(any(test, feature = "failpoints"))]
+pub fn fail_next_for_test() {
     FAIL_NEXT.with(|flag| flag.set(true));
 }
 
 /// Fail the fallible allocation or checkpoint after `skip` clean attempts, then stop.
 /// `fail_after_for_test(0)` is equivalent to [`fail_next_for_test`].
-#[cfg(test)]
-pub(crate) fn fail_after_for_test(skip: usize) {
+#[cfg(any(test, feature = "failpoints"))]
+pub fn fail_after_for_test(skip: usize) {
     FAIL_AFTER.with(|flag| flag.set(Some(skip)));
 }
 
 /// Whether a test failpoint trips here: the single-shot flag, or the counted flag
 /// once its `skip` attempts have passed cleanly earlier. The shot does not advance the
 /// counted flag: a one-shot failure is not itself a clean attempt.
-#[cfg(test)]
+#[cfg(any(test, feature = "failpoints"))]
 fn failpoint_hits() -> bool {
     if FAIL_NEXT.with(|flag| flag.replace(false)) {
         return true;
@@ -151,6 +211,8 @@ mod tests {
         assert!(check_dense(far, 16, "test").is_err_and(|e| e.to_string().contains("working memory")));
         // Overflowing sizes saturate instead of wrapping into a small number.
         assert!(check_dense(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX), u64::MAX, "test").is_err());
+        // The largest canvas's composite doesn't fit, even as a layer.
+        assert!(check_layer(Rect::from_xywh(0, 0, 300_000, 300_000), 4, "test").is_err());
     }
 
     #[test]

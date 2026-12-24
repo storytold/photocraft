@@ -1,5 +1,5 @@
 //! Checked replay of PhotoCraft's native local HDR adaptation. No format-specific controls.
-use super::{HdrToning, curve_eval, luma};
+use super::{HdrCurvePoint, HdrToning, curve_eval, luma};
 use crate::fxutil::gauss_box_radii;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface, from_rgba_into, to_rgba};
@@ -62,7 +62,7 @@ pub fn validate(p: &HdrToning) -> Result<(), Error> {
     for (v, lo, hi) in [
         (p.radius, 1., 500.),
         (p.strength, 0.1, 4.),
-        (p.gamma, 0.1, 2.),
+        (p.gamma, 0.01, 9.99),
         (p.exposure, -5., 5.),
         (p.detail, -100., 300.),
         (p.shadow, -100., 100.),
@@ -74,7 +74,7 @@ pub fn validate(p: &HdrToning) -> Result<(), Error> {
             return Err(Error::InvalidParameter);
         }
     }
-    if p.curve.len() > MAX_CURVE || p.curve.iter().any(|(x, y)| !x.is_finite() || !y.is_finite() || !(0. ..=1.).contains(x) || !(0. ..=1.).contains(y)) {
+    if p.curve.len() > MAX_CURVE || p.curve.iter().any(|p| !(0. ..=1.).contains(&p.input) || !(0. ..=1.).contains(&p.output)) {
         return Err(Error::InvalidParameter);
     }
     Ok(())
@@ -137,7 +137,12 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
     if count != px.len() {
         return Err(Error::InvalidGeometry);
     }
-    if count.checked_mul(24).and_then(|v| v.checked_add(w.max(h) * 4)).and_then(|v| v.checked_add(p.curve.len() * 8)).is_none_or(|v| v > MAX_WORKSPACE_BYTES) {
+    if count
+        .checked_mul(24)
+        .and_then(|v| v.checked_add(w.max(h) * 4))
+        .and_then(|v| v.checked_add(std::mem::size_of_val(p.curve.as_slice())))
+        .is_none_or(|v| v > MAX_WORKSPACE_BYTES)
+    {
         return Err(Error::WorkspaceLimit);
     }
     let mut logl = zeroes(count, 0f32, ctl)?;
@@ -166,33 +171,31 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
     })?;
     let mut scratch = zeroes(w.max(h), 0f32, ctl)?;
     blur(&mut base, w, h, &mut scratch, p.radius / 2., ctl)?;
-    // F32 loses successive log-luminance additions on ordinary megapixel images.
-    let mut total = 0f64;
-    let mut visible = 0usize;
+    // The brightest base of the visible pixels becomes white (#14723).
+    let mut white = f32::NEG_INFINITY;
     for (qs, bs) in px.chunks(2048).zip(base.chunks(2048)) {
         check(ctl)?;
         for (q, b) in qs.iter().zip(bs) {
             if q[3] > 0. {
-                total += f64::from(*b);
-                visible += 1;
+                white = white.max(*b);
             }
         }
     }
-    let mean = (total / visible.max(1) as f64) as f32;
-    let mut curve = zeroes(p.curve.len(), (0f32, 0f32), ctl)?;
+    let mut curve = zeroes(p.curve.len(), HdrCurvePoint::default(), ctl)?;
     curve.copy_from_slice(&p.curve);
     // Stable bounded in-place insertion avoids slice::sort's infallible temporary allocation.
     for i in 1..curve.len() {
         check(ctl)?;
         let mut j = i;
-        while j > 0 && curve.get(j - 1).zip(curve.get(j)).is_some_and(|(a, b)| a.0.total_cmp(&b.0).is_gt()) {
+        while j > 0 && curve.get(j - 1).zip(curve.get(j)).is_some_and(|(a, b)| a.input.total_cmp(&b.input).is_gt()) {
             curve.swap(j - 1, j);
             j -= 1;
         }
     }
-    let compress = 1. / (1. + p.strength);
+    let compress = 1. / (1. + 3. * p.strength);
     let detail = 1. + p.detail / 100.;
     let exposure = 2f32.powf(p.exposure);
+    let highlight = super::HdrHighlight::new(p.highlight);
     independent_chunks(px, |start, qs| {
         check(ctl)?;
         let bs = base.get(start..start + qs.len()).ok_or(Error::InvalidGeometry)?;
@@ -203,22 +206,13 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
             }
             let c = [q[0], q[1], q[2]];
             let l0 = luma(c).max(0.) + 1e-4;
-            let new_log = mean + (*b - mean) * compress + (*l - *b) * detail;
+            let new_log = ((*b - white) + (*l - *b) * detail) * compress;
             let mut l1 = (new_log.exp() * exposure).max(0.).powf(1. / p.gamma);
-            l1 += p.shadow / 100. * (1. - l1).powi(3) * 0.5 - p.highlight / 100. * l1.powi(3) * 0.5;
-            if !l1.is_finite() {
-                // Preserve ordinary native arithmetic, but evaluate extreme valid HDR in a
-                // wider domain. A cap beyond every f32 control's polynomial crossover keeps
-                // cubing finite; those values already saturate at the final display clamp.
-                let log_value = (f64::from(new_log) + f64::from(p.exposure) * std::f64::consts::LN_2) / f64::from(p.gamma);
-                let value = log_value.exp().min(1e100);
-                let shadow = f64::from(p.shadow) / 200.;
-                let highlight = f64::from(p.highlight) / 200.;
-                let mapped = ((-(shadow + highlight) * value + 3. * shadow) * value + (1. - 3. * shadow)) * value + shadow;
-                l1 = mapped.clamp(0., 1.) as f32;
-                if !l1.is_finite() {
-                    return Err(Error::NonFiniteSample);
-                }
+            l1 = highlight.apply(f64::from(l1)) as f32;
+            // A tone past f32 is +inf (Highlight at or above 0), which the display clamp below
+            // makes white, as on the direct path; only a NaN, a broken sample, is refused.
+            if l1.is_nan() {
+                return Err(Error::NonFiniteSample);
             }
             l1 = curve_eval(&curve, l1.clamp(0., 1.));
             let mut out = c.map(|v| v * (l1 / l0));
@@ -288,7 +282,7 @@ pub fn apply_with(surface: &Surface, p: &HdrToning, area: Rect, domain: Rect, se
         .and_then(|n| n.checked_add(output))
         .and_then(|n| n.checked_add(surface.tile_count().checked_mul(128)?))
         .and_then(|n| n.checked_add(64 * 64 * 4 * (surface.channels() * 3 + selection.map_or(0, Surface::channels))))
-        .and_then(|n| n.checked_add(MAX_CURVE * 8))
+        .and_then(|n| n.checked_add(MAX_CURVE * size_of::<HdrCurvePoint>()))
         .ok_or(Error::WorkspaceLimit)?;
     if bytes > MAX_WORKSPACE_BYTES {
         return Err(Error::WorkspaceLimit);
@@ -419,7 +413,11 @@ mod tests {
             })
             .collect();
         let mut expected = input.clone();
-        let p = HdrToning { radius: 7., curve: vec![(0., 0.02), (0.6, 0.8), (1., 1.)], ..Default::default() };
+        let p = HdrToning {
+            radius: 7.,
+            curve: [(0., 0.02), (0.6, 0.8), (1., 1.)].map(|(input, output)| HdrCurvePoint { input, output, corner: false }).to_vec(),
+            ..Default::default()
+        };
         super::super::hdr_toning(&mut expected, 9, 8, &p);
         process_with(&mut input, 9, 8, &p, &Interrupt::NONE).unwrap();
         for (a, b) in input.iter().zip(&expected) {

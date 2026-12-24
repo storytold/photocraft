@@ -1,6 +1,6 @@
 use super::selection::{reselect, same_named_targets, selected, top_level};
 use super::structure::{check_group_depth, relink_copies};
-use super::{Document, EngineError, Layer, LayerContent, LayerId, Result, Session, Value, bad, int_i32, json};
+use super::{Document, EngineError, Layer, LayerContent, LayerId, Locks, Result, Session, Value, bad, int_i32, json};
 
 /// A Layers-panel drag of the selected layer records its drop target by name (and which of
 /// several same-named layers it is), as [`recorded_selection`] does: the id means nothing in the
@@ -85,11 +85,36 @@ pub(crate) fn with_links(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
     out
 }
 
+/// The locks that keep the Move tool from moving `id`: its own and those of every group around it,
+/// except that a board's Lock position pins only the board itself, not the layers on it (#18157).
+/// Lock all on the board still reaches them.
+pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
+    let Some(path) = doc.path_of(id) else { return Locks::default() };
+    (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?).map(|l| (n, l))).fold(Locks::default(), |a, (n, l)| {
+        let mut locks = l.locks;
+        if n < path.len() && l.artboard().is_some() {
+            locks.position = false;
+        }
+        a.union(locks)
+    })
+}
+
 /// Move layers by whole pixels the way the Move tool does: pixels, linked masks, type and
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
 pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
-    move_layers_wrapped(doc, before, moves, None)
+    move_layers_wrapped(doc, before, moves, None)?;
+    let ids: Vec<_> = moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect();
+    refresh_moved_mockups(doc, &ids, false)
+}
+
+/// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
+/// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
+pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
+    move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
+    let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
+    refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
+    Ok(shift)
 }
 
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
@@ -99,25 +124,79 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         if dx == 0 && dy == 0 {
             continue;
         }
-        let locks = doc.effective_locks(id);
+        let locked = position_locked(doc, id);
+        let free_background = background_moves_freely(doc, id);
+        let inks = moves_inks(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.position || locks.all {
+        if locked {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
+        if inks {
+            shift_inks(doc, before.bounds(), dx, dy, wrap);
+        } else if free_background && wrap.is_none() {
+            fill_uncovered_white(l, before.bounds(), dx, dy);
+        }
     }
     Ok(())
 }
 
-/// Does a move aimed at the layer mask (`"target":"mask"`) move `l`'s mask alone? Only an
-/// unlinked mask does (the chain off); a linked one moves with its layer, as in Photoshop.
-pub fn moves_mask_alone(l: &Layer) -> bool {
-    l.mask.as_ref().is_some_and(|m| !m.linked)
+/// What a move is aimed at (`"target"`). `true` reads as [`MoveAim::Mask`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveAim {
+    Layer,
+    Mask,
+    VectorMask,
+}
+
+impl From<bool> for MoveAim {
+    fn from(mask: bool) -> Self {
+        if mask { Self::Mask } else { Self::Layer }
+    }
+}
+
+/// Does a move aimed at a mask move `l`'s mask alone? Only an unlinked mask does (the chain
+/// off); a linked one moves with its layer, as in Photoshop.
+pub fn moves_mask_alone(l: &Layer, aim: impl Into<MoveAim>) -> bool {
+    match aim.into() {
+        MoveAim::Layer => false,
+        MoveAim::Mask => l.mask.as_ref().is_some_and(|m| !m.linked),
+        MoveAim::VectorMask => l.vector_mask.as_ref().is_some_and(|m| !m.linked),
+    }
+}
+
+/// Moves the one mask `aim` names; the layer stays put.
+fn shift_mask_alone(l: &mut Layer, aim: MoveAim, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    match aim {
+        MoveAim::Layer => {}
+        MoveAim::Mask => {
+            if let Some(m) = &mut l.mask {
+                m.surface = move_surface(&m.surface, dx, dy, wrap);
+            }
+        }
+        MoveAim::VectorMask => {
+            if let Some(vm) = &mut l.vector_mask {
+                vm.path = match wrap {
+                    Some(tile) => wrap_path(&vm.path, dx, dy, tile),
+                    None => vm.path.transform(&photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy))),
+                };
+            }
+        }
+    }
+}
+
+/// Splits a move of `roots` aimed at `aim`: the roots whose mask moves alone, and the layers that
+/// move whole ([`move_targets`] of the other roots).
+pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) -> (Vec<LayerId>, Vec<LayerId>) {
+    let aim = aim.into();
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
+    (alone, move_targets(doc, &rest))
 }
 
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
-/// With `"target":"mask"` a layer whose mask is unlinked moves that mask alone.
+/// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
+/// alone.
 pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = match p.get("units").and_then(Value::as_str) {
         None | Some("px") => (int_i32("layer.translate", p, "dx")?.unwrap_or(0), int_i32("layer.translate", p, "dy")?.unwrap_or(0)),
@@ -157,18 +236,32 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     if roots.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
-    let mask_target = p.get("target").and_then(Value::as_str) == Some("mask");
-    let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let aim = match p.get("target").and_then(Value::as_str) {
+        Some("mask") => MoveAim::Mask,
+        Some("vectorMask") => MoveAim::VectorMask,
+        _ => MoveAim::Layer,
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let before = st.doc.clone();
+    // The inks move with a Multichannel Background only while all of them are targeted: it stays locked otherwise.
+    if let Some(id) = split_move(&before, &roots, aim).1.into_iter().find(|&id| moves_inks(&before, id) && !background_moves(st, id)) {
+        let name = before.layer(id).map_or("", |l| l.name.as_str());
+        return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
+    }
     let tile = wrap.then(|| before.bounds());
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.
-    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, mask_target)) {
+    // A carried selection that doesn't wrap moves by that delta too.
+    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim))
+        && (!carry || carried_selection_wraps(&before, &roots, aim))
+    {
         return Ok(Value::Null);
     }
+    // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
+    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let nested = s.edit("Move", |doc, _| {
-        let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| mask_target && doc.layer(**id).is_some_and(moves_mask_alone));
-        let mut ids = move_targets(doc, &rest);
+        let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
         }
@@ -176,28 +269,35 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         move_layers_wrapped(doc, &before, &moves, tile)?;
         // In the same step, so Undo takes the move and the change of board back together.
         let nested = if nest { auto_nest(doc, &ids) } else { Vec::new() };
+        // The layers whose pixels moved: a mask moved alone leaves its layer's pixels where they are.
+        let moved_whole = ids.clone();
         for id in alone {
-            let locks = doc.effective_locks(id);
+            let locked = position_locked(doc, id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-            if locks.position || locks.all {
+            if locked {
                 return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
             }
-            if let Some(m) = &mut l.mask {
-                m.surface = move_surface(&m.surface, dx, dy, tile);
-            }
+            shift_mask_alone(l, aim, dx, dy, tile);
             ids.push(id);
+        }
+        // The Move tool carries the selection along when it moves several layers whole, or a
+        // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
+        // takes both back. It wraps only as [`carried_selection_wraps`] says. Before the canvas
+        // grows below: the wrap tile is the canvas before the move, and the growth shifts the
+        // selection with the layers.
+        if carry {
+            let sel_wrap = tile.filter(|_| sel_wraps);
+            doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
         }
         // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
         }
-        // The Move tool carries the selection along when it moves several layers whole, as
-        // Photoshop does (#7538): one step, so Undo takes both back. Wrap it only when a
-        // wrapping target moves; a selection of shapes would jump a canvas if it folded.
-        if carry {
-            let sel_wrap = tile.filter(|_| ids.iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
-            doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
-        }
+        // A loose layer moved past the canvas grows it too, also beside a moved board, so it
+        // isn't cut off (#23473).
+        let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
+        shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
+        refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
         Ok(nested)
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
@@ -207,6 +307,64 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"nested": nested.iter().map(|id| id.0).collect::<Vec<_>>()}))
 }
 
+/// `layer.setPosition`: moves the layer (the named one, else the active one) so that the `anchor`
+/// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the layer's
+/// pixels as stored, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
+/// the canvas by its whole extent, not by its render clipped to the canvas), a group's the union
+/// of its children's, with layer effects, masks and a clipping base not applied. The delta is
+/// worked out here, from the document as it is now, and the move itself is [`translate`]'s, so
+/// linked layers, locks and canvas growth behave as for any move, in one History step. A position
+/// lock refuses the call even when the layer is already there. On a document with artboards,
+/// canvas growth can shift the document's origin, so the anchor ends on (`x`, `y`) as it was
+/// before that shift. Returns the layer's `bounds` (`[x, y, w, h]`, or null) as `layer.list`
+/// reports them after the move, that is the final ones.
+pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.setPosition";
+    let coord = |key: &str| {
+        if p.get(key).is_none() {
+            return Err(bad(CMD, format!("missing `{key}`")));
+        }
+        int_i32(CMD, p, key)?.ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))
+    };
+    let x = coord("x")?;
+    let y = coord("y")?;
+    let anchor = match p.get("anchor") {
+        None | Some(Value::Null) => "topLeft",
+        Some(v) => v.as_str().ok_or_else(|| bad(CMD, "`anchor` must be a string"))?,
+    };
+    let (fx, fy) = crate::image_cmds::anchor_factors(CMD, anchor)?;
+    let id = crate::commands::layer_param(s, p)?;
+    // The layer is placed by what it draws, as Align measures it: a shape partly off the canvas by
+    // its whole extent, not by its render clipped to the canvas.
+    let bounds = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        crate::damage::align_bounds(l, doc, doc.pixel_format().sample)
+            .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
+    };
+    // A placement that moves nothing is still refused for a locked layer, as a move is.
+    {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let locks = move_locks(doc, id);
+        if locks.position || locks.all {
+            let name = doc.layer(id).map_or_else(String::new, |l| l.name.clone());
+            return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
+        }
+    }
+    // The anchor's point on one axis: the near edge, the middle (rounded down) or the far edge.
+    let at = |lo: i32, len: u32, f: f64| i64::from(lo) + (f64::from(len) * f).floor() as i64;
+    let delta = |to: i32, from: i64, key: &str| {
+        i32::try_from(i64::from(to) - from).map_err(|_| bad(CMD, format!("moving the layer to `{key}` = {to} is outside the 32-bit coordinate range")))
+    };
+    let dx = delta(x, at(bounds.x0, bounds.width(), fx), "x")?;
+    let dy = delta(y, at(bounds.y0, bounds.height(), fy), "y")?;
+    translate(s, &json!({"layer": id.0, "dx": dx, "dy": dy}))?;
+    // The move is done: a layer that has no bounds now still reports success.
+    let moved =
+        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::layer_multi_cmds::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+    Ok(json!({"bounds": moved}))
+}
+
 /// The artboard a layer at `bounds` is on: the topmost board holding the centre of its bounds
 /// ([`crate::layer_place::centre`]), the rule a new layer is placed by. `boards` are top to bottom.
 fn board_under(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_geom::Rect) -> Option<LayerId> {
@@ -214,13 +372,38 @@ fn board_under(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_g
     boards.iter().find(|(_, r)| r.contains(cx, cy)).map(|(id, _)| *id)
 }
 
+/// The artboard holding more than a tenth of the area of a layer at `bounds` (#18152): the one
+/// holding the most of it, the topmost on a tie. `boards` are top to bottom.
+fn board_by_area(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_geom::Rect) -> Option<LayerId> {
+    let area = u128::from(bounds.size().area());
+    let mut best: Option<(LayerId, u128)> = None;
+    for (id, r) in boards {
+        let on = u128::from(r.intersect(&bounds).size().area());
+        if on * 10 > area && best.is_none_or(|(_, b)| on > b) {
+            best = Some((*id, on));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// A moved layer joins the visible artboard under the centre of its `bounds` ([`board_under`]).
+/// If its centre is off every visible board, it stays in its source board while it still overlaps
+/// it (#18140). Otherwise it joins a visible board holding more than a tenth of its area
+/// ([`board_by_area`], #18152) or moves to the top level.
+fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], overlapping_source: Option<LayerId>, bounds: photocraft_geom::Rect) -> Option<LayerId> {
+    board_under(boards, bounds).or(overlapping_source).or_else(|| board_by_area(boards, bounds))
+}
+
 /// One planned auto-nest move: its order (walk order, then its place above a clip base), the
-/// layer, and the boards it leaves and joins.
-type Nest = ((usize, usize), LayerId, Option<LayerId>, Option<LayerId>);
+/// layer, and the board it joins (`None`: the top level).
+type Nest = ((usize, usize), LayerId, Option<LayerId>);
 
 /// Move-tool auto-nesting, as in Photoshop: after a Move drag, a layer now on another artboard
 /// joins that board, on top of its stack, and a layer moved off every board leaves its board for
-/// the top level, directly above the board it left. Artboards share one canvas, so without this a
+/// the top level, above every other top-level layer (#18151). A layer whose centre is on no board but that
+/// still overlaps its own board stays in it, and one off its board joins a board holding more than a tenth of
+/// its area ([`board_after_move`]). A layer still overlapping its hidden source board stays there,
+/// even if its centre is on a visible board. Artboards share one canvas, so without this a
 /// layer dragged onto another board stayed in its old board and was clipped away by it.
 ///
 /// A clipping group moves as one: a base that changes board takes the layers clipped to it along,
@@ -232,11 +415,18 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>, Option<LayerId>);
 /// `ids` are the moved layers ([`move_targets`]), already at their new positions. Left where they
 /// are: artboards themselves, the Background, empty layers, layers whose board doesn't change, a
 /// group that would nest past [`photocraft_doc::MAX_GROUP_DEPTH`], and layers locked against it
-/// with Lock › Prevent Auto-Nesting (on the layer, a group around it, or the board it would join).
+/// with Lock › Prevent Auto-Nesting or Lock All on the layer or a group around it. A board with that lock (or
+/// Lock All) takes no layer in: one moved onto it stays in its own board while it still overlaps
+/// it, else it goes to the top level (#18156).
+///
+/// A moved board takes in the loose (top-level) layers that now have more than a tenth of their
+/// area on it, on top of its stack (#18154), with the same locks, clip-group and depth rules. Layers
+/// of other boards are never taken.
 /// Returns the layers that changed board, bottom to top.
 fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
-    let boards: Vec<(LayerId, photocraft_geom::Rect)> = doc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).collect();
-    if boards.is_empty() {
+    let boards: Vec<_> =
+        doc.layers.iter().rev().filter(|layer| layer.visible).filter_map(|layer| layer.artboard().map(|board| (layer.id, board.rect))).collect();
+    if boards.is_empty() && !doc.has_artboards() {
         return Vec::new();
     }
     let locked_board = |doc: &Document, id: LayerId| doc.layer(id).is_some_and(|l| l.locks.artboard || l.locks.all);
@@ -245,8 +435,15 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let mut plan: Vec<Nest> = Vec::new();
     // The paths of the layers planned so far: a layer inside one of them goes with it.
     let mut carried: Vec<Vec<usize>> = Vec::new();
+    // Moved boards take in the loose layers they now cover (#18154), unless locked against it.
+    let takers: Vec<(LayerId, photocraft_geom::Rect)> = boards.iter().filter(|(id, _)| ids.contains(id) && !locked_board(doc, *id)).copied().collect();
     for (order, (path, _, l)) in doc.walk().into_iter().enumerate() {
-        if !ids.contains(&l.id) || l.artboard().is_some() || doc.is_background(l.id) || carried.iter().any(|c| path.starts_with(c)) {
+        if l.artboard().is_some() || doc.is_background(l.id) || carried.iter().any(|c| path.starts_with(c)) {
+            continue;
+        }
+        // Not moved itself: only a loose (top-level) layer, and only when a board moved.
+        let moved = ids.contains(&l.id);
+        if !moved && (path.len() != 1 || takers.is_empty()) {
             continue;
         }
         if l.clipped && crate::clip_group::base_of(doc, l.id).is_some() {
@@ -254,17 +451,38 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         }
         let bounds = crate::layer_multi_cmds::layer_bounds(l);
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
-        let (from, to) = (doc.artboard_of(l.id), board_under(&boards, bounds));
+        let from = doc.artboard_of(l.id);
+        let to = if moved {
+            let overlapping_source =
+                from.and_then(|id| doc.layer(id)).filter(|source| source.artboard().is_some_and(|board| !board.rect.intersect(&bounds).is_empty()));
+            if overlapping_source.is_some_and(|source| !source.visible) {
+                continue;
+            }
+            let overlapping_source = overlapping_source.map(|source| source.id);
+            let to = board_after_move(&boards, overlapping_source, bounds);
+            // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
+            // board while it still overlaps it, else it leaves for the top level.
+            if to.is_some_and(|b| locked_board(doc, b)) { overlapping_source } else { to }
+        } else {
+            // A loose layer joins a moved board holding more than a tenth of its area.
+            board_by_area(&takers, bounds)
+        };
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
-        if from == to || to.is_some_and(|b| locked_board(doc, b)) || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
+        // Prevent Auto-Nesting or Lock All, on the layer or a group around it, keeps it where it is.
+        if from == to
+            || group.iter().any(|m| {
+                let locks = doc.effective_locks(m.id);
+                locks.artboard || locks.all
+            })
+        {
             continue;
         }
         if to.is_some() && group.iter().any(|m| 1 + crate::layer_place::subtree_depth(m) > photocraft_doc::MAX_GROUP_DEPTH) {
             continue;
         }
         for (k, m) in group.into_iter().enumerate() {
-            plan.push(((order, k), m.id, from, to));
+            plan.push(((order, k), m.id, to));
             carried.extend(doc.path_of(m.id));
         }
     }
@@ -275,32 +493,12 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let moving: Vec<LayerId> = plan.iter().map(|p| p.1).collect();
     let before = crate::clip_group::Before::read(doc, &moving);
     let mut nested = Vec::with_capacity(plan.len());
-    // How many layers have left each board so far: each goes above the last one.
-    let mut left: Vec<(LayerId, usize)> = Vec::new();
-    for (_, id, from, to) in plan {
+    for (_, id, to) in plan {
         let Some(layer) = doc.remove(id) else { continue };
-        match to {
-            Some(board) => match doc.layer_mut(board).and_then(Layer::children_mut) {
-                Some(children) => children.push(layer),
-                None => doc.layers.push(layer),
-            },
-            None => {
-                let above = from.and_then(|b| doc.layers.iter().position(|t| t.id == b)).map_or(doc.layers.len(), |i| i + 1);
-                let count = left.iter_mut().find(|(b, _)| Some(*b) == from);
-                let n = match count {
-                    Some((_, n)) => {
-                        *n += 1;
-                        *n - 1
-                    }
-                    None => {
-                        if let Some(b) = from {
-                            left.push((b, 1));
-                        }
-                        0
-                    }
-                };
-                doc.layers.insert((above + n).min(doc.layers.len()), layer);
-            }
+        // Bottom to top, so layers leaving together keep their order at the top of the stack.
+        match to.and_then(|board| doc.layer_mut(board)).and_then(Layer::children_mut) {
+            Some(children) => children.push(layer),
+            None => doc.layers.push(layer),
         }
         nested.push(id);
     }
@@ -322,30 +520,192 @@ pub fn moved(doc: &Document, ids: &[LayerId], dx: i32, dy: i32) -> Result<Docume
     moved_target(doc, ids, dx, dy, false)
 }
 
-/// [`moved`] for a drag aimed at the layer mask (`mask_target`): unlinked masks move alone.
-pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool) -> Result<Document> {
-    moved_wrapping(doc, ids, dx, dy, mask_target, None)
+/// [`moved`] for a drag aimed at a mask (`aim`): unlinked masks move alone.
+pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl Into<MoveAim>) -> Result<Document> {
+    moved_wrapping(doc, ids, dx, dy, aim, None)
 }
 
 /// [`moved_target`] that wraps raster pixels inside `tile` (View › Pattern Preview). `None`
 /// is a straight move. `dx` and `dy` stay raw: only [`wrap_surface`] folds them into the tile.
-pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
+pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl Into<MoveAim>, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
+    let aim = aim.into();
     let mut out = doc.clone();
     for &id in ids {
-        let locks = doc.effective_locks(id);
         let l = out.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.position || locks.all {
+        if position_locked(doc, id) {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
-        if mask_target && moves_mask_alone(l) {
-            if let Some(m) = &mut l.mask {
-                m.surface = move_surface(&m.surface, dx, dy, wrap);
-            }
+        if moves_mask_alone(l, aim) {
+            shift_mask_alone(l, aim, dx, dy, wrap);
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
+        if moves_inks(doc, id) {
+            shift_inks(&mut out, doc.bounds(), dx, dy, wrap);
+        } else if wrap.is_none() && background_moves_freely(doc, id) {
+            fill_uncovered_white(l, doc.bounds(), dx, dy);
+        }
     }
+    refresh_moved_mockups(&mut out, ids, false)?;
+    crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
     Ok(out)
+}
+
+/// Mockup displacement is anchored to the canvas. Re-render at the new placement
+/// for both the live drag and the committed move.
+fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
+    for id in mockup_dependency_order(doc, ids, canvas_changed, false)? {
+        if !crate::smart_cmds::refresh(doc, id)? {
+            return Err(EngineError::Other("A mockup could not be refreshed because its Smart Object contents are unavailable.".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
+pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
+    mockup_dependency_order(doc, ids, canvas_changed, false).unwrap_or_default()
+}
+
+pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Result<()> {
+    mockup_dependency_order(doc, &[id], false, true).map(|_| ())
+}
+
+pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
+    let mut pending = VecDeque::new();
+    let mut inputs = BTreeMap::<LayerId, BTreeSet<LayerId>>::new();
+    let mut consumers = BTreeMap::<LayerId, Vec<LayerId>>::new();
+    for (path, _, layer) in doc.walk() {
+        if paths.iter().any(|root| path.starts_with(root)) {
+            pending.push_back(layer.id);
+        }
+        let LayerContent::Smart(sm) = &layer.content else { continue };
+        let mut filters =
+            sm.smart_filters.iter().filter(|f| (include_inactive || (sm.filters_enabled && f.visible)) && f.params["__mockupSurface"] == true).peekable();
+        if filters.peek().is_none() {
+            continue;
+        }
+        if canvas_changed {
+            pending.push_back(layer.id);
+        }
+        let sources = inputs.entry(layer.id).or_default();
+        for filter in filters {
+            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+                if let Some(source) = filter.params[key].as_u64().map(LayerId)
+                    && sources.insert(source)
+                {
+                    consumers.entry(source).or_default().push(layer.id);
+                }
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop_front() {
+        if visited.insert(id) {
+            pending.extend(consumers.get(&id).into_iter().flatten().copied());
+        }
+    }
+    visited.retain(|id| inputs.contains_key(id));
+    inputs.retain(|id, sources| {
+        sources.retain(|source| visited.contains(source));
+        visited.contains(id)
+    });
+    let mut ready: VecDeque<_> = inputs.iter().filter(|(_, sources)| sources.is_empty()).map(|(&id, _)| id).collect();
+    let mut ordered = Vec::new();
+    while let Some(id) = ready.pop_front() {
+        ordered.push(id);
+        for consumer in consumers.get(&id).into_iter().flatten() {
+            if let Some(sources) = inputs.get_mut(consumer)
+                && sources.remove(&id)
+                && sources.is_empty()
+            {
+                ready.push_back(*consumer);
+            }
+        }
+    }
+    if ordered.len() != inputs.len() {
+        return Err(EngineError::Other("Mockup layers cannot have cyclic dependencies.".into()));
+    }
+    Ok(ordered)
+}
+
+/// In Indexed Color, Bitmap (#19857) and Multichannel (#25413) documents the Move tool moves the Background, as the
+/// reference application does: its position lock doesn't hold it there. Lock all still does.
+fn background_moves_freely(doc: &Document, id: LayerId) -> bool {
+    use photocraft_color::ColorMode;
+    matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel) && doc.is_background(id)
+}
+
+/// Whether moving `id` moves the ink channels: a Multichannel document's picture is its inks, and its Background row
+/// has no pixels of its own (#25413).
+pub fn moves_inks(doc: &Document, id: LayerId) -> bool {
+    doc.mode == photocraft_color::ColorMode::Multichannel && doc.is_background(id)
+}
+
+/// Whether the Move tool moves the Background `id` of `st` despite its position lock. In a Multichannel document only
+/// while the whole picture is the target: with one ink, an alpha channel or the Quick Mask targeted it stays refused.
+pub fn background_moves(st: &crate::DocState, id: LayerId) -> bool {
+    use crate::channel_cmds::ChannelTarget;
+    let whole_picture = || st.doc.quick_mask.is_none() && (st.channel_view.all_inks || st.channel_view.target == ChannelTarget::Composite);
+    background_moves_freely(&st.doc, id) && (!moves_inks(&st.doc, id) || whole_picture())
+}
+
+/// Moves every ink of a Multichannel document; the canvas the move uncovers holds no ink, so it shows white paper.
+/// Alpha channels stay.
+fn shift_inks(doc: &mut Document, canvas: photocraft_geom::Rect, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    for ink in crate::multichannel_cmds::inks_mut(doc) {
+        *ink = move_surface(ink, dx, dy, wrap);
+        // A plate stored as solid ink everywhere has ink beyond the canvas too.
+        if wrap.is_none() && ink.default_pixel().iter().any(|v| *v != 0.0) {
+            let none = vec![0.0; ink.channels()];
+            for strip in rect_minus(canvas, canvas.translate(dx, dy)) {
+                ink.fill_rect(strip, &none);
+            }
+        }
+    }
+}
+
+/// Whether the layer's own or inherited locks stop a Move. An Indexed Color, Bitmap or Multichannel
+/// Background can move despite its position lock, but Lock All still applies.
+pub fn position_locked(doc: &Document, id: LayerId) -> bool {
+    let locks = move_locks(doc, id);
+    locks.all || locks.position && !background_moves_freely(doc, id)
+}
+
+/// The canvas the Background of `l` uncovered by a move of `dx`/`dy` is filled white (#19857). The Background covered
+/// the canvas before the move, so only the strips the shifted canvas no longer covers can be uncovered; inside them a
+/// pixel is uncovered when it is transparent (pixels that were beyond the canvas edge come back in). A surface without
+/// alpha takes the whole strips.
+fn fill_uncovered_white(l: &mut Layer, canvas: photocraft_geom::Rect, dx: i32, dy: i32) {
+    let LayerContent::Raster(s) = &mut l.content else { return };
+    let format = s.format();
+    let white = vec![1.0f32; s.channels()];
+    for strip in rect_minus(canvas, canvas.translate(dx, dy)) {
+        if !format.alpha {
+            s.fill_rect(strip, &white);
+            continue;
+        }
+        for tc in strip.tiles() {
+            let r = tc.rect().intersect(&strip);
+            if r.is_empty() {
+                continue;
+            }
+            let mut px = s.read_region(r);
+            let mut changed = false;
+            for p in px.chunks_exact_mut(white.len()) {
+                if p.last().is_some_and(|a| *a <= 0.0) {
+                    p.copy_from_slice(&white);
+                    changed = true;
+                }
+            }
+            if changed {
+                s.write_region(r, &px);
+            }
+        }
+    }
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.
@@ -357,8 +717,10 @@ pub fn wrapped_delta(dx: i32, dy: i32, tile: photocraft_geom::Rect) -> (i32, i32
 
 /// `photocraft_algo::resample::translate_surface` with the content scan cached per tile (a Move
 /// drag shifts the same layers every frame; scanning them each time cost more than the copy).
-pub(crate) fn shift_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32) -> photocraft_raster::Surface {
-    s.translated(dx, dy, photocraft_compose::bounds::content_bounds(s))
+/// The copy records what it was moved from (`Surface::shifted`), so the GPU compositor moves a
+/// layer's effect maps with it without reading its shape again (#22295).
+pub fn shift_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32) -> photocraft_raster::Surface {
+    s.shifted(dx, dy, photocraft_compose::bounds::content_bounds)
 }
 
 /// [`crate::commands::translate_layer`] plus the vector side, without re-rendering anything.
@@ -395,7 +757,7 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             }
             g.children.iter_mut().for_each(|c| shift_shown(doc, c, dx, dy, wrap));
         }
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
@@ -403,13 +765,22 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
 /// raster samples (or a mask moved alone) folding back onto themselves. A group counts only when
 /// every descendant does. Text, shapes, smart objects, artboards and effect reference points do
 /// not. A linked vector mask on a wrapping layer folds with it.
-fn targets_only_wrap(doc: &Document, roots: &[LayerId], mask_target: bool) -> bool {
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| mask_target && doc.layer(*id).is_some_and(moves_mask_alone));
-    let ids = move_targets(doc, &rest);
+fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
+    let (alone, ids) = split_move(doc, roots, aim);
     if ids.is_empty() && alone.is_empty() {
         return false;
     }
     ids.iter().all(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
+}
+
+/// Does the selection a move of `roots` carries wrap under View › Pattern Preview? Only when a
+/// dragged layer that is itself a move target wraps: a selection of shapes would jump a canvas if
+/// it folded. A layer carried by a moving group (selected or linked) moves as part of that group,
+/// and one that only comes along through a link doesn't decide either: the canvas shows the
+/// selection following what was dragged (#21860). A mask moved alone counts as before.
+fn carried_selection_wraps(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
+    let (alone, targets) = split_move(doc, roots, aim);
+    targets.iter().filter(|id| roots.contains(id) && !alone.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }
 
 fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {
@@ -420,7 +791,7 @@ fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {
         return false;
     }
     match &l.content {
-        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) => true,
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => true,
         LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().all(|c| subtree_wraps_only(c, depth + 1)),
         LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) => false,
     }
@@ -438,7 +809,7 @@ fn move_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32, wrap: Option<p
 /// delta. Type, shapes and smart objects keep the raw delta, so their masks do too.
 pub(crate) fn wraps_linked_masks(content: &LayerContent) -> bool {
     match content {
-        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) => true,
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => true,
         LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().all(|c| subtree_wraps_only(c, 0)),
         _ => false,
     }
@@ -780,7 +1151,7 @@ fn board_offsets(doc: &Document, ids: &[LayerId], from: &[Origin]) -> Result<Vec
 fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &str, copy: bool, add_copy: bool) -> Result<Vec<LayerId>> {
     const CMD: &str = "layer.moveTo";
     let background = crate::background_cmds::background_id(doc);
-    let before = if copy { Default::default() } else { crate::clip_group::Before::read(doc, moved_ids) };
+    let before_move = (!copy).then(|| crate::clip_group::Before::read(doc, moved_ids));
     // Read before the layers are lifted out: afterwards the source board, and any lock the layer
     // had from the groups around it, are out of reach. A copy is a new layer, so only its own
     // locks (which it keeps) can pin it.
@@ -795,6 +1166,7 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
     for &id in moved_ids {
         moved.push(if copy { crate::commands::layer_copy(doc, id, add_copy)? } else { doc.remove(id).ok_or(EngineError::NoLayer(id))? });
     }
+    let before = before_move.unwrap_or_else(|| crate::clip_group::Before::for_copies(doc, moved_ids, &moved));
     let copies: Vec<LayerId> = if copy { moved.iter().map(|l| l.id).collect() } else { Vec::new() };
     // Look up the destination AFTER removing every source: its indices may have shifted.
     let path = doc.path_of(target).ok_or(EngineError::NoLayer(target))?;
@@ -826,6 +1198,9 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
         move_layers(doc, &snapshot, &shifts)?;
     }
     crate::background_cmds::keep_background_at_bottom(background, doc)?;
+    // Copies dropped inside a clip group join it like any added layer, so the group's own layers
+    // keep their base; only copies landing outside one keep the groups they were copied with.
+    let before = if copy && crate::clip_group::lands_inside_group(doc, &copies) { Default::default() } else { before };
     crate::clip_group::settle(doc, landed, &before, false);
     Ok(copies)
 }

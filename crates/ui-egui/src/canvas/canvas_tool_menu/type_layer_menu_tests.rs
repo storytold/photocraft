@@ -103,7 +103,7 @@ fn menu_harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftA
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -169,4 +169,85 @@ fn the_convert_row_follows_an_undo_that_changes_the_shape() {
     h.run_steps(2);
     let back = listed(&h);
     assert!(back.contains(&"type.convertToParagraphText".into()) && !back.contains(&"type.convertToPointText".into()), "and follows it back: {back:?}");
+}
+
+/// Creates a new type layer in a fresh document carrying `options`, so its style comes solely from
+/// the Type tool's remembered defaults and not from any existing layer.
+fn new_type_with_options(options: &crate::state::ToolOptions) -> photocraft_doc::TextLayer {
+    let mut fresh = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    fresh.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    fresh.ui.tool = Tool::Type;
+    *fresh.ui.tool_options = options.clone();
+    let snap = crate::type_tool::TypeSnapshot::live(&fresh);
+    let mut p = crate::type_tool::create_params(&fresh, false, &snap);
+    p["x"] = json!(4);
+    p["y"] = json!(24);
+    let id = crate::type_tool::create_layer(&mut fresh, p, None, &snap).unwrap();
+    text_of(&fresh, id)
+}
+
+/// #26425: Faux Bold and Faux Italic toggled from the canvas context menu on a committed type
+/// layer are remembered for the next new type layer, matching the Character panel and menu.
+#[test]
+fn faux_styles_from_type_layer_menu_are_kept_for_new_type() {
+    let (mut app, id) = app_with_type();
+    open_over_type(&mut app);
+    pick(&mut app, FAUX_BOLD);
+    open_over_type(&mut app);
+    pick(&mut app, FAUX_ITALIC);
+    let edited = &text_of(&app, id).char_runs()[0].style;
+    assert!(edited.faux_bold && edited.faux_italic, "the committed layer takes both faux styles");
+
+    let created = new_type_with_options(&app.ui.tool_options);
+    let style = &created.char_runs()[0].style;
+    assert!(style.faux_bold, "new type keeps Faux Bold set from the canvas context menu");
+    assert!(style.faux_italic, "new type keeps Faux Italic set from the canvas context menu");
+
+    open_over_type(&mut app);
+    pick(&mut app, FAUX_BOLD);
+    let created = new_type_with_options(&app.ui.tool_options);
+    let style = &created.char_runs()[0].style;
+    assert!(!style.faux_bold, "turning Faux Bold off is also kept for new type");
+    assert!(style.faux_italic, "Faux Italic remains kept");
+}
+
+/// #26425: Faux Bold and Faux Italic toggled from the canvas context menu during a live type edit
+/// format the selection and are also remembered for the next new type layer.
+#[test]
+fn faux_styles_from_type_edit_menu_are_kept_for_new_type() {
+    let (mut app, id) = app_with_type();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    edit.anchor = 1;
+    edit.caret = 3;
+
+    assert!(open_here(&mut app, Tool::Type, [16.0, 16.0]));
+    assert!(matches!(app.ui.canvas_tool_menu.as_ref().map(|m| &m.kind), Some(MenuKind::TypeEdit { .. })));
+    pick(&mut app, FAUX_BOLD);
+    assert!(open_here(&mut app, Tool::Type, [16.0, 16.0]));
+    pick(&mut app, FAUX_ITALIC);
+
+    let runs = text_of(&app, id).char_runs();
+    assert_eq!(
+        runs.iter().map(|r| (r.len, r.style.faux_bold, r.style.faux_italic)).collect::<Vec<_>>(),
+        [(1, false, false), (2, true, true), (2, false, false)],
+        "only the selected characters are styled in the live edit"
+    );
+
+    let created = new_type_with_options(&app.ui.tool_options);
+    let style = &created.char_runs()[0].style;
+    assert!(style.faux_bold, "new type keeps Faux Bold set while editing text");
+    assert!(style.faux_italic, "new type keeps Faux Italic set while editing text");
+}
+
+/// #26425: when `type.setStyle` rejects a faux toggle (for example on a locked layer), the Type
+/// tool's remembered defaults are left untouched.
+#[test]
+fn rejected_faux_style_edit_leaves_new_type_defaults_untouched() {
+    let (mut app, _) = app_with_type();
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    let ctx = app.ctx().clone();
+    assert!(choose_type(&mut app, &ctx, FAUX_BOLD, false).is_err());
+    assert!(!app.ui.tool_options.type_style_defaults.contains_key("fauxBold"));
 }

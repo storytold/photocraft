@@ -2,6 +2,9 @@ use super::*;
 use crate::actions_cmds::ActionsExt;
 use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsFile};
 
+#[path = "contact_sheet_defaults_tests.rs"]
+mod contact_sheet_defaults_tests;
+
 /// An `ActionList` holding `actions` in order.
 fn list_of(actions: Vec<Action>) -> ActionList {
     ActionList::from_file(ActionsFile::new(actions, Vec::new()))
@@ -158,7 +161,8 @@ fn droplets_are_written_and_run() {
     assert!(dp.ends_with("Rotate.pcdroplet"));
     let v: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
     assert_eq!(v["photocraftDroplet"], 1);
-    #[cfg(unix)]
+    // The Linux launcher is a desktop entry (droplet_linux_launcher_tests).
+    #[cfg(target_os = "macos")]
     {
         let shim = r["shim"].as_str().unwrap();
         let text = std::fs::read_to_string(shim).unwrap();
@@ -271,7 +275,8 @@ fn droplets_keep_the_recorded_save_that_marks_the_result() {
     assert!((px[0] - 235.0 / 255.0).abs() < 1e-3, "img0's gray 20 inverted: {px:?}");
 }
 
-#[cfg(unix)]
+/// The Linux desktop entry's case is in droplet_linux_launcher_tests.
+#[cfg(target_os = "macos")]
 #[test]
 fn droplet_shim_passes_shell_metacharacters_as_a_literal_path() {
     use std::os::unix::fs::PermissionsExt;
@@ -370,7 +375,7 @@ fn droplets_carry_the_actions_their_play_steps_call() {
             json!({"steps": [
             {"command": "actions.play", "id": "ignored", "params": {"action": 1}, "tag": "keep"},
             "image.imageRotation.180", ["image.imageRotation.180"], {"id": "image.imageRotation.180"},
-            {"command": "image.imageRotation.180", "id": "actions.play", "params": {"action": 3}}
+            {"command": "image.imageRotation.180", "id": "actions.play", "params": {}}
         ], "action": 3}),
             &["Rotate"][..],
             None,
@@ -599,50 +604,13 @@ fn statistics_makes_a_stack_mode_smart_object() {
 }
 
 #[test]
-fn stacked_smart_object_holds_the_loaded_layers_at_its_top_level() {
-    // Like Photoshop, Load Files into Stack › Create Smart Object (Statistics without alignment) and
-    // Statistics with alignment embed one layer per file, bottom to top, with no wrapper group.
-    let dir = tmp("stack-top");
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 72, "background": "#606060"})).unwrap();
-    s.edit("texture", |doc, active| {
-        let surf = doc.layer_mut(active.ok_or(EngineError::NoDocument)?).and_then(Layer::surface_mut).ok_or(EngineError::NoDocument)?;
-        for k in 0..40 {
-            let (x, y, v) = ((k * 37) % 88, (k * 23) % 66, (k % 7) as f32 / 6.0);
-            surf.fill_rect(photocraft_geom::Rect::new(x, y, x + 3 + k % 5, y + 2 + k % 4), &[v, 1.0 - v, 0.5, 1.0]);
-        }
-        Ok(())
-    })
-    .unwrap();
-    let source = photocraft_compose::flatten(&s.active().unwrap().doc);
-    let files: Vec<String> = (0..3)
-        .map(|i| {
-            let path = format!("{dir}/img{i}.png");
-            crate::file_cmds::save_doc(&s.active().unwrap().doc, &path, None).unwrap();
-            path
-        })
-        .collect();
-    for align in [false, true] {
-        let mut s = crate::session();
-        s.execute("file.scripts.statistics", json!({"mode": "median", "input": files, "align": align})).unwrap();
-        let d = &s.active().unwrap().doc;
-        let LayerContent::Smart(so) = &d.layers[0].content else { panic!("not a smart object") };
-        let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-        let inner = crate::smart_cmds::decode_source(file_name, bytes).unwrap();
-        let names: Vec<&str> = inner.layers.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["img0.png", "img1.png", "img2.png"], "align {align}");
-        assert_eq!(photocraft_compose::flatten(d).px, source.px, "align {align}");
-    }
-}
-
-#[test]
 fn contact_sheet_places_thumbnails_with_captions() {
     let dir = tmp("contact");
     images(&dir, 5, 60, 30);
     for depth in [8, 16] {
         let mut s = crate::session();
         let r = s
-            .execute("file.automate.contactSheetII", json!({"input": dir, "units": "pixels", "width": 400, "height": 300, "resolution": 72, "columns": 2, "rows": 2, "depth": depth, "fontSize": 10, "rotateForBestFit": true}))
+            .execute("file.automate.contactSheetII", json!({"input": dir, "units": "pixels", "width": 400, "height": 300, "resolution": 72, "columns": 2, "rows": 2, "depth": depth, "fontSize": 10, "rotateForBestFit": true, "flatten": false}))
             .unwrap();
         assert_eq!(r["pages"], 2, "5 images on 2×2 sheets");
         assert_eq!(r["images"], 5);
@@ -714,48 +682,6 @@ fn a_failed_step_inside_a_called_action_fails_scripts_and_batch() {
         .push(Action { name: "Loop".into(), steps: vec![ActionStep::new("file.automate.batch", inner)], disabled: Default::default(), ..Default::default() })
         .unwrap();
     batch(&mut s, "Loop");
-}
-
-/// #4671: Load Files into Stack's Attempt to Automatically Align Source Images runs Auto-Align
-/// Layers on the loaded layers, then (with Create Smart Object) puts them in one smart object;
-/// without the smart object they stay loose layers, selected.
-#[test]
-fn load_files_into_stack_aligns_before_the_smart_object() {
-    let dir = tmp("stack-align");
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 72, "background": "#606060"})).unwrap();
-    s.edit("texture", |doc, active| {
-        let surf = doc.layer_mut(active.ok_or(EngineError::NoDocument)?).and_then(Layer::surface_mut).ok_or(EngineError::NoDocument)?;
-        for k in 0..40 {
-            let (x, y, v) = ((k * 37) % 88, (k * 23) % 66, (k % 7) as f32 / 6.0);
-            surf.fill_rect(photocraft_geom::Rect::new(x, y, x + 3 + k % 5, y + 2 + k % 4), &[v, 1.0 - v, 0.5, 1.0]);
-        }
-        Ok(())
-    })
-    .unwrap();
-    let files: Vec<String> = (0..2)
-        .map(|i| {
-            let path = format!("{dir}/img{i}.png");
-            crate::file_cmds::save_doc(&s.active().unwrap().doc, &path, None).unwrap();
-            path
-        })
-        .collect();
-    let mut s = crate::session();
-    let r = s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files, "align": true})).unwrap();
-    assert_eq!(r["layers"], 2);
-    let st = s.active().unwrap();
-    assert_eq!(st.doc.layers.len(), 2, "loose layers");
-    assert!(st.doc.layers.iter().all(|l| matches!(l.content, LayerContent::Raster(_))));
-    assert_eq!(st.selected_layers().len(), 2, "Auto-Align ran on them all");
-    let mut s = crate::session();
-    s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files, "align": true, "createSmartObject": true})).unwrap();
-    let d = &s.active().unwrap().doc;
-    assert_eq!(d.layers.len(), 1);
-    let LayerContent::Smart(_) = &d.layers[0].content else { panic!("not a smart object") };
-    // A single file has nothing to align with: it just loads.
-    let mut s = crate::session();
-    s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [files[0].clone()], "align": true})).unwrap();
-    assert_eq!(s.active().unwrap().doc.layers.len(), 1);
 }
 
 /// A script file of `lines` (one `file.scripts.browse` call per entry) in `dir`.

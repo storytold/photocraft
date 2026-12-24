@@ -42,7 +42,7 @@ fn short_socket_path(tag: &str) -> PathBuf {
 
 /// The loopback port the primary under `dir` listens on.
 fn port_of(dir: &Path) -> u16 {
-    match read_info(dir).unwrap().0 {
+    match read_info(dir).unwrap().endpoint {
         Endpoint::Port(port) => port,
         #[cfg(unix)]
         Endpoint::Socket(path) => panic!("expected a loopback port, found {}", path.display()),
@@ -85,6 +85,7 @@ fn simultaneous_launches_all_land_in_one_instance() {
             match launch {
                 Launch::Primary(p) => primaries.push(p),
                 Launch::Forwarded => forwarded += 1,
+                Launch::Unconfirmed(reason) => panic!("unconfirmed: {reason}"),
                 Launch::Standalone(reason) => panic!("standalone: {reason}"),
             }
         }
@@ -110,7 +111,7 @@ fn a_crashed_instance_leaves_nothing_in_the_way() {
     // instance.json from a process that is gone; the lock is free.
     std::fs::write(dir.join(INFO_FILE), r#"{"port":1,"token":"x","pid":1}"#).unwrap();
     let primary = primary(&dir);
-    assert!(read_info(&dir).is_some_and(|(endpoint, _)| endpoint != Endpoint::Port(1)));
+    assert!(read_info(&dir).is_some_and(|contact| contact.endpoint != Endpoint::Port(1)));
     drop(primary);
     // Released with the handle, as on process exit.
     assert!(matches!(claim_with(&dir, &[], FAST), Launch::Primary(_)));
@@ -126,14 +127,20 @@ fn a_launch_waiting_on_a_closing_instance_takes_over() {
     let primary = primary(&dir);
     // The UI never drains (it is shutting down, or never came up).
     let waiting = launch(&dir, &["a.psd"], FAST);
-    std::thread::sleep(Duration::from_millis(200));
+    // Shut down only once the launch has handed its path over and waits for the UI to take it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while primary.shared.inbox.lock().unwrap().pending.is_empty() {
+        assert!(Instant::now() < deadline, "the launch never queued its path");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     primary.shutdown();
-    assert!(matches!(waiting.join().unwrap(), Launch::Primary(_)), "the waiting launch becomes the primary");
-    // After shutdown new connections are refused too.
-    let (endpoint, token) = read_info(&dir).unwrap();
+    let Launch::Primary(next) = waiting.join().unwrap() else { panic!("the waiting launch becomes the primary") };
+    // After shutdown new connections are refused too. (Read before the drop, which removes the file.)
+    let contact = read_info(&dir).unwrap();
+    drop(next);
     drop(primary);
     let short = Instant::now() + Duration::from_millis(300);
-    assert!(send(&endpoint, &token, &["b.psd".into()], short).is_err());
+    assert!(send(&contact, &["b.psd".into()], short).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -222,6 +229,82 @@ fn the_token_file_is_private_to_the_user() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Follow-up to #3755, point 1: another local user can't open the lock, so can't hold it.
+#[cfg(unix)]
+#[test]
+fn the_lock_file_and_a_new_settings_folder_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dir = temp_dir("lock-mode").join("photocraft");
+    let first = primary(&dir);
+    assert_eq!((mode(&dir), mode(&dir.join(LOCK_FILE))), (0o700, 0o600));
+    drop(first);
+    // A lock file an earlier version created 0644 is narrowed on the next start.
+    std::fs::set_permissions(dir.join(LOCK_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let second = primary(&dir);
+    assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
+    drop(second);
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+/// Follow-up to #3755, point 3: a primary that shuts down takes its `instance.json` with it,
+/// and a second `shutdown` (the drop) leaves the next primary's alone.
+#[test]
+fn shutdown_removes_the_instance_file_but_not_the_next_ones() {
+    let dir = temp_dir("info-cleanup");
+    let first = primary(&dir);
+    assert!(read_info(&dir).is_some());
+    first.shutdown();
+    assert!(read_info(&dir).is_none(), "no endpoint left behind for a later launch");
+    let second = primary(&dir);
+    let port = port_of(&dir);
+    drop(first);
+    assert_eq!(port_of(&dir), port, "the running primary's file stays");
+    drop(second);
+    assert!(read_info(&dir).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Follow-up to #3755, point 2: the CPU-compatibility relaunch takes part in single-instance;
+/// `--safe-gpu` given by a person still gets its own process.
+#[test]
+fn the_cpu_relaunch_takes_part_in_single_instance() {
+    assert!(safe_gpu_is_launch_option(None));
+    assert!(!safe_gpu_is_launch_option(Some(std::ffi::OsStr::new("wgpu: no adapter"))));
+    // The relaunch sets the reason even when it is empty.
+    assert!(!safe_gpu_is_launch_option(Some(std::ffi::OsStr::new(""))));
+}
+
+/// The filtering `claim_single_instance` applies, through to `skip_reason`: the relaunch's own
+/// `--safe-gpu` takes part, a person's stays separate, and the relaunch keeps any other option.
+#[test]
+fn the_cpu_relaunch_filter_decides_who_takes_part() {
+    let check = |options: &[PerProcess], failure: Option<&str>| {
+        let launch_options = without_relaunch_safe_gpu(options.to_vec(), failure.map(std::ffi::OsStr::new));
+        let context = LaunchContext {
+            per_user_settings: true,
+            new_instance_flag: false,
+            new_instance_env: None,
+            control: false,
+            unreadable_paths: false,
+            launch_options: &launch_options,
+        };
+        (launch_options.clone(), skip_reason(&context))
+    };
+    // The CPU relaunch with no other options takes part, whatever its reason says.
+    for failure in ["wgpu: no adapter", ""] {
+        assert_eq!(check(&[PerProcess::SafeGpu], Some(failure)), (vec![], None));
+    }
+    // A person's `--safe-gpu` keeps its own process.
+    let (kept, reason) = check(&[PerProcess::SafeGpu], None);
+    assert_eq!(kept, [PerProcess::SafeGpu]);
+    assert!(reason.is_some());
+    // The relaunch drops only its own `--safe-gpu`: another option still keeps it separate.
+    let (kept, reason) = check(&[PerProcess::SafeGpu, PerProcess::GpuAdapterEnv], Some("wgpu: no adapter"));
+    assert_eq!(kept, [PerProcess::GpuAdapterEnv]);
+    assert!(reason.is_some());
+}
+
 #[test]
 fn an_unreachable_instance_falls_back_to_a_standalone_launch() {
     let dir = temp_dir("unreachable");
@@ -234,6 +317,60 @@ fn an_unreachable_instance_falls_back_to_a_standalone_launch() {
     assert!(matches!(claim_with(&dir, &["a.psd".into()], FAST), Launch::Standalone(_)));
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths() {
+    let dir = temp_dir("lost-receipt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = File::create(dir.join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let token = generate_token().unwrap();
+    write_info(&dir, &Endpoint::Port(listener.local_addr().unwrap().port()), &token).unwrap();
+    let waiting = launch(&dir, &["a.psd"], TIMING);
+    let deadline = Instant::now() + TIMING.request;
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                break Stream::Tcp(stream);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the launch never connected");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let probe = read_request(&stream, deadline).unwrap();
+    assert!(serde_json::from_str::<Value>(&probe).unwrap().get("open").is_none(), "files were sent before the receiver was ready");
+    write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
+    let request = read_request(&stream, deadline).unwrap();
+    assert_eq!(parse_request(&request, &token).unwrap().0, ["a.psd"]);
+    // The receiver got the paths, but the connection disappears before its receipt.
+    drop(stream);
+    drop(listener);
+    assert!(matches!(waiting.join().unwrap(), Launch::Unconfirmed(_)));
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The last try of a launch must not send files it has no time left to hear a receipt for: a hung
+/// instance's late "not taken" would read as a lost receipt and the file would never open.
+#[test]
+fn a_launch_out_of_time_keeps_its_files_and_retries() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let sender = std::thread::spawn(move || send(&contact, &["a.psd".into()], Instant::now() + REPLY_MARGIN));
+    let (stream, _) = listener.accept().unwrap();
+    let mut stream = Stream::Tcp(stream);
+    let deadline = Instant::now() + REPLY_MARGIN * 4;
+    assert!(read_request(&stream, deadline).is_some_and(|probe| probe.contains("prepare_open")));
+    write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
+    assert!(matches!(sender.join().unwrap(), Err(SendError::Retry(_))));
+    assert!(read_request(&stream, deadline).is_none(), "no files were sent");
 }
 
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.
@@ -285,8 +422,9 @@ fn a_sandboxed_second_launch_hands_its_paths_over_a_unix_socket() {
     assert_eq!(drain(&mut ui, 1), vec![OsEvent::Open(paths.to_vec())]);
     assert!(matches!(second.join().unwrap(), Launch::Forwarded));
     // The token still gates the socket.
-    let (endpoint, _) = read_info(&dir).unwrap();
-    assert!(send(&endpoint, "not the token", &["x.psd".into()], Instant::now() + FAST.handoff).is_err());
+    let mut contact = read_info(&dir).unwrap();
+    contact.token = "not the token".into();
+    assert!(send(&contact, &["x.psd".into()], Instant::now() + FAST.handoff).is_err());
     primary.shutdown();
     assert!(!socket.exists(), "shutdown removes the socket file");
     // The next primary binds the same path; the old one's drop (a second shutdown) must leave it.
@@ -314,6 +452,7 @@ fn a_crashed_primary_s_socket_file_does_not_block_the_next_one() {
     let primary = match claim_in(&dir, &["a.psd".into()], FAST, &Transport::Socket(socket.clone())) {
         Launch::Primary(p) => p,
         Launch::Forwarded => panic!("nothing was listening"),
+        Launch::Unconfirmed(e) => panic!("{e}"),
         Launch::Standalone(e) => panic!("{e}"),
     };
     assert!(std::fs::metadata(&socket).unwrap().file_type().is_socket());

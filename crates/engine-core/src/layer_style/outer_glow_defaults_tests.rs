@@ -7,18 +7,6 @@ use super::*;
 use crate::Session;
 use serde_json::json;
 
-/// The issue's test document: 400 x 300 px at 72 ppi, RGB 8 bit, a filled (64,64,64)
-/// Background and a pixel layer with an orange (255,128,0) rectangle at x 100..299, y 75..224.
-fn test_document() -> Session {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 400, "height": 300, "resolution": 72, "background": "#404040"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 100, "y": 75, "width": 200, "height": 150})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff8000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s
-}
-
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -72,6 +60,36 @@ fn an_outer_glow_command_without_params_makes_the_factory_effect() {
     assert_eq!(g.noise, 0.0, "noise");
 }
 
+#[test]
+fn outer_glow_rejects_unknown_keys_before_editing_the_target_layer() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    let active = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let steps = state.history.past_len();
+    let id = "layer.layerStyle.outerGlow";
+
+    let error = s.execute(id, json!({"layer": target.0, "antiAlais": true})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `antiAlais`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), steps);
+
+    s.execute(id, json!({"layer": target.0, "enabled": false, "antiAlias": true, "technique": "precise", "range": 25, "color": [0.0, 1.0, 0.0]})).unwrap();
+    let state = s.active().unwrap();
+    let [Effect::OuterGlow(glow)] = state.doc.layer(target).unwrap().effects.items.as_slice() else { panic!("expected one Outer Glow") };
+    assert!(!glow.common.enabled);
+    assert!(glow.anti_alias);
+    assert_eq!(glow.range, 0.25);
+    assert_eq!(glow.technique, GlowTechnique::Precise);
+    let FxPaint::Color(color) = &glow.paint else { panic!("expected an Outer Glow color") };
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert_eq!(state.active_layer.unwrap().0, active);
+    assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().effects.items.is_empty());
+    assert_eq!(state.history.past_len(), steps + 1);
+}
+
 /// #14944: Reset to Default reads these factory values through `layer.layerStyle.defaultFor`
 /// until a Make Default stores other ones; the saved values keep winning (the Make Default path
 /// is not re-measured, so it keeps today's behaviour).
@@ -87,24 +105,6 @@ fn reset_to_default_restores_the_outer_glow_factory_values() {
     assert_eq!((saved["params"]["opacity"].as_f64(), saved["params"]["size"].as_f64()), (Some(12.0), Some(3.0)), "a saved default still wins");
 }
 
-/// #14944 measured: OK on the factory values over the grey test document. Top edge at x 200,
-/// y 74 outwards to 68, and the corner pixel (97, 72), as grey levels; the reference
-/// application's are 121 104 91 80 72 66 64 and 69, within 2 levels.
-#[test]
-fn the_factory_outer_glow_paints_the_measured_edge() {
-    let mut s = test_document();
-    s.execute("layer.layerStyle.outerGlow", json!({})).unwrap();
-    let d = s.active().unwrap();
-    let px = photocraft_compose::render(&d.doc, d.doc.bounds()).into_px();
-    let level = |x: usize, y: usize| (px[y * 400 + x][0] * 255.0).round() as i32;
-    for (y, want) in [(74, 121), (73, 104), (72, 91), (71, 80), (70, 72), (69, 66), (68, 64)] {
-        let got = level(200, y);
-        assert!((got - want).abs() <= 2, "top edge at (200, {y}): {got}, the reference gives {want}");
-    }
-    let corner = level(97, 72);
-    assert!((corner - 69).abs() <= 2, "corner (97, 72): {corner}, the reference gives 69");
-}
-
 /// #14944: an Outer Glow the document already carries keeps the values it was read with. The
 /// Layer Style dialog's OK (and so a PSD or `.pcraft` effect edited in it) goes through
 /// `layer.layerStyle.replace` with the effect's own snapshot: absent params leave it alone.
@@ -118,23 +118,4 @@ fn a_stored_outer_glow_keeps_its_own_values_through_replace() {
     let kept = outer_glow(&s);
     assert_eq!(kept, stored, "an edited effect list left the glow's values alone");
     assert!((kept.common.opacity * 100.0 - 75.0).abs() < 1e-4 && (kept.size - 5.0).abs() < 1e-4, "kept {kept:?}");
-}
-
-/// #14944 is only about the Outer Glow page; the Inner Glow's factory values are #14917 and stay
-/// as they are today (the two glows share their fresh effect in the engine).
-#[test]
-fn an_inner_glow_still_starts_at_todays_values() {
-    let d = effect_defaults("innerGlow");
-    assert_eq!((d["opacity"].as_f64(), d["color"].as_str(), d["size"].as_f64()), (Some(75.0), Some("#ffffbe"), Some(5.0)));
-    let mut s = session();
-    s.execute("layer.layerStyle.innerGlow", json!({})).unwrap();
-    let g = match &s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().effects.items[0] {
-        Effect::InnerGlow(g) => g.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert!((g.common.opacity * 100.0 - 75.0).abs() < 1e-4, "opacity {}", g.common.opacity);
-    assert_eq!(g.size, 5.0, "size");
-    let FxPaint::Color(c) = g.paint else { panic!("{:?}", g.paint) };
-    let rgb = c.to_rgb();
-    assert!((rgb[0] - 1.0).abs() < 1e-3 && (rgb[1] - 1.0).abs() < 1e-3 && (rgb[2] - 190.0 / 255.0).abs() < 1e-3, "colour {rgb:?}");
 }

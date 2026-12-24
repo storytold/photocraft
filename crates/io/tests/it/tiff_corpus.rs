@@ -52,14 +52,46 @@ const MAPPED: &[&[u8; 4]] = &[
 
 /// Files of the psd-tools sample this test takes (the others are Lab or Multichannel).
 const SAMPLE_TESTED_FLOOR: usize = 20;
+/// Files of the full sweep this test takes.
+const FULL_TESTED_FLOOR: usize = 100;
+
+/// The full sweep's files are split into this many tests (every `PARTS`th file each), so every
+/// file still runs once. As one test the nightly full sweep took 290-400 s on the Linux gate and
+/// timed out at 600 s on a loaded pod (run 45539165027). The sample (a few seconds) stays whole,
+/// in part 0, with its floor.
+const PARTS: usize = 4;
 
 #[test]
-fn corpus_round_trips_through_layered_tiff() {
+fn corpus_round_trips_through_layered_tiff_part_0() {
+    corpus_round_trips_through_layered_tiff(0);
+}
+
+#[test]
+fn corpus_round_trips_through_layered_tiff_part_1() {
+    corpus_round_trips_through_layered_tiff(1);
+}
+
+#[test]
+fn corpus_round_trips_through_layered_tiff_part_2() {
+    corpus_round_trips_through_layered_tiff(2);
+}
+
+#[test]
+fn corpus_round_trips_through_layered_tiff_part_3() {
+    corpus_round_trips_through_layered_tiff(3);
+}
+
+fn corpus_round_trips_through_layered_tiff(part: usize) {
     let root = photocraft_testkit::corpus::root();
     let full = photocraft_testkit::full_sweep();
+    if !full && part != 0 {
+        println!("part {part}: the sample runs whole in part 0; nothing to do without PHOTOCRAFT_FULL_SWEEP");
+        return;
+    }
+    let parts = if full { PARTS } else { 1 };
     // Six encodes, decodes and renders per file: other runs keep to the psd-tools sample.
     let dirs: &[&str] = if full { &["psd", "psd-tools", "photoshop"] } else { &["psd-tools"] };
-    let files: Vec<_> = dirs.iter().flat_map(|d| photocraft_testkit::corpus::psd_files(d)).collect();
+    let files: Vec<_> = dirs.iter().flat_map(|d| photocraft_testkit::corpus::psd_files(d)).skip(part).step_by(parts).collect();
     assert!(!files.is_empty());
     let (mut tested, mut crashes, mut failures) = (0usize, Vec::new(), Vec::new());
     let mut dropped: std::collections::BTreeMap<String, usize> = Default::default();
@@ -135,6 +167,8 @@ fn corpus_round_trips_through_layered_tiff() {
     }
     assert!(crashes.is_empty(), "crashes: {crashes:?}");
     assert!(failures.is_empty(), "{} failures (see above)", failures.len());
-    let floor = if full { 100 } else { SAMPLE_TESTED_FLOOR };
-    assert!(tested >= floor, "only {tested} files tested");
+    // Each part of the full sweep checks its share of the floor, so together they still test at
+    // least as many files.
+    let floor = if full { FULL_TESTED_FLOOR.div_ceil(PARTS) } else { SAMPLE_TESTED_FLOOR };
+    assert!(tested >= floor, "part {part}: only {tested} files tested");
 }

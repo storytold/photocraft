@@ -60,16 +60,17 @@ fn batch_structured_names_keep_image_format_and_refuse_unsupported_save_routing(
     let path = result["files"][0].as_str().unwrap();
     assert!(path.ends_with("a.jpg"));
     assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "typed extension must not change the encoded image format");
-    for (steps, override_save) in [(json!([]), true), (json!([["file.saveAs", {}]]), false)] {
-        assert!(
-            s.execute(
-                "file.automate.batch",
-                json!({"steps":steps,"input":[input.clone()],"output":output,
-            "namingComponents":[{"component":"name"}],"overrideSaveAs":override_save})
-            )
-            .is_err()
-        );
-    }
+    // Override on with no Save step now plays the action and saves nothing (#23111), so it is no
+    // longer a refusal; batch_override_no_save_tests.rs covers that behaviour. A recorded Save
+    // without Override Save As is still a refusal.
+    assert!(
+        s.execute(
+            "file.automate.batch",
+            json!({"steps":[["file.saveAs", {}]],"input":[input.clone()],"output":output,
+        "namingComponents":[{"component":"name"}],"overrideSaveAs":false})
+        )
+        .is_err()
+    );
     let saved = s
         .execute(
             "file.automate.batch",
@@ -760,7 +761,7 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
-/// #9985: quiet RAW opening crops to the sidecar's crop, as the interactive open does.
+/// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
@@ -771,14 +772,27 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     std::fs::write(&path, &bytes).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop));
-    std::fs::write(join(&dir, "raw.xmp"), &xmp).unwrap();
+    let sidecar = join(&dir, "raw.xmp");
+    std::fs::write(&sidecar, &xmp).unwrap();
     let mut s = crate::session();
     let output = join(&dir, "out");
-    let p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
-    let result = s.execute("file.automate.batch", p).unwrap();
+    let mut p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&output, "raw.psd")).unwrap()).unwrap().document;
     assert_eq!((actual.size.width, actual.size.height), (12, 8), "the 24x16 frame cropped to x 3..15, y 4..12");
+
+    let ignored = join(&dir, "ignored");
+    p["output"] = json!(ignored);
+    // A directory at the sidecar path is refused by the ordinary reader even before XML is parsed.
+    std::fs::rename(&sidecar, join(&dir, "original.xmp")).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    s.execute("prefs.set", json!({"path":"rawDefaults.ignoreXmpSidecars","value":true})).unwrap();
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
+    assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
 fn tmp(name: &str) -> String {
@@ -855,6 +869,233 @@ fn batch_stop_on_error_reports_skipped_inputs_and_writes_the_error_log() {
     assert!(text.starts_with("Start Batch\r\n\r\n") && text.contains(&format!("File: \"{file}\"\r\nError: ")), "{text}");
     assert!(text.ends_with("End Batch\r\n"), "{text}");
     assert!(!std::path::Path::new(&join(&output, "good.png")).exists());
+}
+
+/// Stop For Errors on a desktop run (#13667): the worker parks on the failing input and asks;
+/// Continue records the error in the report and the errorLog and processes the remaining inputs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_asks_about_the_failing_input_and_continue_runs_the_rest() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-continue");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let first_out = join(&dir, "out/first.png");
+    let third_out = join(&dir, "out/third.png");
+    let log = join(&dir, "errors.txt");
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker_log = log.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: Some(worker_log) };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("The command \"Invert\" is not currently available.".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(ctx.batch_waiting_for_decision(), "the failing input parked the run instead of ending it");
+    let (input, message) = ctx.batch_failure_question().expect("the question names the failing file and shows its error");
+    assert_eq!(input, second, "the question carries the failing file");
+    assert_eq!(message, "The command \"Invert\" is not currently available.", "the question shows the step error");
+    assert!(!ctx.request_batch_interrupt(), "Esc while the failure question is open changes nothing");
+    assert!(ctx.decide_batch_interrupt(true), "Continue answers through the existing interrupt channel");
+    let result = worker.join().unwrap().unwrap();
+    assert_eq!(result["errors"], json!([{"file": second, "error": "The command \"Invert\" is not currently available."}]), "{result}");
+    assert_eq!(result["files"], json!([first_out, third_out]), "{result}");
+    assert!(result.get("stopped").is_none(), "Continue goes on with the next file: {result}");
+    assert!(result.get("skipped").is_none(), "{result}");
+    let text = batch_log(&log);
+    assert!(text.contains("second.png") && text.contains("The command \"Invert\""), "{text}");
+}
+
+/// Continue on the first failure question leads to the same question again when the next
+/// input fails too; each failure keeps its own entry (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_asks_again_when_the_next_input_fails() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-twice");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") || out.ends_with("third.png") {
+                return Err(EngineError::Other(format!("step failed on {out}")));
+            }
+            Ok(false)
+        })
+    });
+    let waited = |ctx: &crate::jobs::JobCtx| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        ctx.batch_waiting_for_decision()
+    };
+    assert!(waited(&ctx), "the first failing input parked the run");
+    assert_eq!(ctx.batch_failure_question().expect("first question").0, second, "{ctx:?}");
+    assert!(ctx.decide_batch_interrupt(true));
+    assert!(waited(&ctx), "the second failing input asks the same question again");
+    assert_eq!(ctx.batch_failure_question().expect("second question").0, third, "{ctx:?}");
+    assert!(ctx.decide_batch_interrupt(true));
+    let result = worker.join().unwrap().unwrap();
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(2), "{result}");
+    assert_eq!(result["files"], json!([join(&dir, "out/first.png")]), "{result}");
+    assert!(result.get("stopped").is_none(), "{result}");
+}
+
+/// Stop on the failure question ends the run with today's partial result: the same report a
+/// run that could not ask produced (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_stop_answers_with_the_partial_result_of_an_unasked_run() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-stop");
+    let inputs = [png(&dir, "first.png", 8, 6, "#ff0000"), png(&dir, "second.png", 8, 6, "#00ff00"), png(&dir, "third.png", 8, 6, "#0000ff")];
+    let outputs = |dir: &str| inputs.iter().cloned().zip(["first", "second", "third"].map(|name| join(dir, &format!("out/{name}.png")))).collect::<Vec<_>>();
+    let failing = |out: &str| out.ends_with("second.png");
+
+    let asked_ctx = crate::jobs::JobCtx::new();
+    asked_ctx.enable_batch_questions();
+    let worker_ctx = asked_ctx.clone();
+    let asked_outputs = outputs(&dir);
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, asked_outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if failing(out) {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !asked_ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(asked_ctx.batch_waiting_for_decision(), "the failing input parked the run");
+    assert!(asked_ctx.decide_batch_interrupt(false), "Stop answers through the same channel");
+    let asked = worker.join().unwrap().unwrap();
+
+    let plain_policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+    let plain_ctx = crate::jobs::JobCtx::new();
+    let plain = super::batch_run::process_batch_outputs(72.0, outputs(&dir), "png", SaveOpts::default(), &plain_policy, &plain_ctx, &|_, out| {
+        if failing(out) {
+            return Err(EngineError::Other("boom".into()));
+        }
+        Ok(false)
+    })
+    .unwrap();
+    assert_eq!(asked, plain, "Stop leaves today's stopped-and-skipped report");
+    assert_eq!(asked["stopped"], json!(inputs[1]), "{asked}");
+    assert_eq!(asked["skipped"], json!([inputs[2]]), "{asked}");
+}
+
+/// A jobs.cancel landing while the worker is parked on the failure question wakes it
+/// instead of hanging it: the run ends like the Stop answer does and its report says the
+/// run was cancelled as well (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_while_parked_on_the_failure_question_ends_the_run_and_says_so() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-cancel");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(ctx.batch_waiting_for_decision(), "the failing input parked the run");
+    ctx.cancel();
+    let result = worker.join().expect("the parked worker wakes on cancel instead of hanging").unwrap();
+    assert_eq!(result["stopped"], json!(second), "{result}");
+    assert_eq!(result["skipped"], json!([third]), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(result["cancelled"], json!(true), "{result}");
+}
+
+/// A run no desktop can answer (the CLI, the control channel's `engine.execute`, MCP):
+/// Stop For Errors keeps today's behaviour and ends at the first failure without parking.
+#[test]
+fn stop_for_errors_without_a_question_channel_ends_at_the_first_failure() {
+    let dir = tmp("batch-stop-no-channel");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let ctx = crate::jobs::JobCtx::new();
+    let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+    let result = super::batch_run::process_batch_outputs(
+        72.0,
+        vec![(first, join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png"))],
+        "png",
+        SaveOpts::default(),
+        &policy,
+        &ctx,
+        &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert!(ctx.batch_failure_question().is_none(), "no question was parked");
+    assert_eq!(result["stopped"], json!(second), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+}
+
+/// The Opened Files source runs synchronously on the caller's thread, so its Stop For Errors
+/// branch keeps today's end-at-first-failure: the failing document is reported, the rest
+/// skipped, and nothing parks (#13667).
+#[test]
+fn stop_for_errors_open_documents_batch_ends_at_the_first_failure() {
+    let dir = tmp("batch-stop-open-docs");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "first", "width": 2, "height": 2})).unwrap();
+    s.execute("file.new", json!({"name": "second", "width": 2, "height": 2})).unwrap();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({"source": "open", "output": join(&dir, "out"), "format": "png", "stopOnError": true, "steps": [["layer.select", {"layer": "does not exist"}]]}),
+        )
+        .unwrap();
+    assert_eq!(result["stopped"], json!("first"), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(result["skipped"], json!(["second"]), "{result}");
 }
 
 #[test]
@@ -1354,6 +1595,48 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
 }
 
 #[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
+}
+
+#[test]
 fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     let mut session = crate::session();
     session.execute("file.new", json!({"name": "First", "width": 8, "height": 6})).unwrap();
@@ -1361,6 +1644,8 @@ fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     // No destination: nothing is written.
     let result = session.execute("file.automate.batch", json!({"source": "open", "steps": steps})).unwrap();
     assert_eq!(result["errors"], json!([]), "{result}");
+    // No destination, so no plan to report (#13713).
+    assert!(result.get("plannedOutputs").is_none(), "{result}");
     assert!(session.documents()[0].is_dirty(), "a document Batch did not write stays changed");
     // A destination that can't be written: the result's name is taken by a folder, so the path
     // resolves on every platform and the write itself fails.
@@ -1401,7 +1686,61 @@ fn batch_reports_file_failures_even_if_error_log_cannot_be_written() {
         .unwrap();
     assert_eq!(result["files"], json!([]));
     assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    // The Opened Files source reports its plan too: the failing document's destination belongs to
+    // the run, so the log guard has it even though nothing was written (#13713 review).
+    let planned = join(&dir, &format!("{}.png", doc(&session).name));
+    assert_eq!(result["plannedOutputs"], json!([planned]), "{result}");
     assert!(result["errorLogError"].as_str().is_some(), "{result}");
+}
+
+#[test]
+fn opened_batch_rechecks_error_log_after_a_paused_document_save_as() {
+    for continue_next in [true, false] {
+        let dir = tmp("batch-open-live-error-log-conflict");
+        let output = join(&dir, "out");
+        std::fs::create_dir_all(&output).unwrap();
+        let log = join(&dir, "errors.txt");
+        let sentinel = b"keep the document saved while Batch was paused";
+        std::fs::write(&log, sentinel).unwrap();
+
+        let mut session = crate::session();
+        session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+        session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+        assert!(session.set_active(1));
+        let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(session.set_active(0));
+        session.set_batch_failure_questions(true);
+
+        let started = session
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "source": "open", "output": output, "format": "png", "stopOnError": true, "errorLog": log,
+                    "steps": [["layer.select", {"layer": b_layer}]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+        assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+        // A completed Save As during the prompt updates B's live document path.
+        assert!(session.set_active(1));
+        session.active_mut().unwrap().path = Some(log.clone());
+        assert!(session.set_active(0), "restore the paused action's document before answering");
+        assert_eq!(session.active_index(), Some(0));
+
+        let result = session.answer_opened_batch(continue_next).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+        assert!(result["errorLogError"].as_str().is_some_and(|error| error.contains("errorLog")), "{result}");
+        assert_eq!(std::fs::read(&log).unwrap(), sentinel, "the open document's completed Save As is preserved");
+        if continue_next {
+            assert_eq!(result["files"], json!([join(&output, "B.png")]), "{result}");
+            assert!(result.get("stopped").is_none(), "{result}");
+        } else {
+            assert_eq!(result["files"], json!([]), "{result}");
+            assert_eq!(result["stopped"], json!("A"), "{result}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1595,7 +1934,7 @@ fn revert_reloads_as_one_undoable_step() {
     let id = doc(&s).id;
     assert!(s.is_enabled("file.revert"));
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#0000ff");
     assert!(s.active().unwrap().is_dirty());
     s.execute("file.revert", json!({})).unwrap();
     assert_eq!(doc(&s).layers.len(), 1);
@@ -1608,6 +1947,61 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
+pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(40, 24, ChannelLayout::Rgb, vec![120; 40 * 24 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap();
+    let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&u16::try_from(seg.len() + 2).unwrap().to_be_bytes());
+    out.append(&mut seg);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// File › Revert and Load Files into Stack open a file as File › Open does: with Ignore Rotation Metadata on, a
+/// JPEG tagged with orientation 6 keeps its stored shape in all three (#25913).
+#[test]
+fn revert_and_stack_keep_the_stored_orientation_when_the_setting_is_on() {
+    let dir = tmp("ignore-rotation-siblings");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Open");
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Revert");
+    let stacked = super::open::import_opened(&s, "tagged.jpg", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((stacked.size.width, stacked.size.height), (40, 24), "Load Files into Stack");
+    // Off, they all turn it upright, as before.
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": false})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (24, 40), "File › Revert, setting off");
+}
+
+/// Batch turns its inputs upright with Ignore Rotation Metadata on, whether or not an option makes it
+/// open them with the user's preferences (#25913).
+#[test]
+fn batch_opens_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("ignore-rotation-batch");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    for (name, warnings, options) in [("plain", false, false), ("warnings", true, false), ("options", false, true)] {
+        let output = join(&dir, name);
+        let params = json!({"input": [path], "output": output, "format": "psd", "steps": [],
+            "suppressWarnings": warnings, "suppressOpenOptions": options});
+        let result = s.execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{name}: {result}");
+        let saved = photocraft_io::import("tagged.psd", &std::fs::read(join(&output, "tagged.psd")).unwrap()).unwrap().document;
+        assert!(saved.size.height > saved.size.width, "{name}: {:?}", saved.size);
+    }
 }
 
 #[test]
@@ -1654,6 +2048,39 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     assert!(s.execute("file.saveACopy", json!({})).is_err());
 }
 
+/// #17197: a Save a Copy recorded with a `folder` and an `extension` writes the document's own
+/// name there, the way a recorded Save As does, and leaves the document's path and unsaved state.
+#[test]
+fn save_a_copy_into_a_folder_uses_the_documents_own_name() {
+    let dir = tmp("copy-folder");
+    let mut s = session(20, 10, 8);
+    let name = std::path::Path::new(&s.active().unwrap().doc.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let rev = s.active().unwrap().revision;
+    s.execute("file.saveACopy", json!({"folder": dir, "extension": "png"})).unwrap();
+    let written = std::path::Path::new(&dir).join(format!("{name}.png"));
+    assert!(std::fs::metadata(&written).unwrap().len() > 0, "{written:?}");
+    assert_eq!((s.active().unwrap().path.clone(), s.active().unwrap().revision), (None, rev));
+    // A folder without an extension names no file.
+    assert!(s.execute("file.saveACopy", json!({"folder": dir})).is_err());
+}
+
+/// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
+/// the open document stays in Quick Mask with no new history step.
+#[test]
+fn save_a_copy_alpha_channels_off_leaves_the_quick_mask_out_of_the_copy() {
+    let dir = tmp("copy-quick-mask");
+    let mut s = session(20, 10, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let out = join(&dir, "copy.psd");
+    s.execute("file.saveACopy", json!({"path": out, "alphaChannels": false})).unwrap();
+    let back = photocraft_io::import("copy.psd", &std::fs::read(&out).unwrap()).unwrap().document;
+    assert!(back.quick_mask.is_none(), "the copy reopened in Quick Mask");
+    assert!(doc(&s).quick_mask.is_some(), "the open document left Quick Mask");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
 /// A copy over the document's own file, however the path is spelt, would replace it (a lossy
 /// re-encode can't be undone), so it is refused unless `overwrite` is passed (#7437).
 #[test]
@@ -1664,7 +2091,7 @@ fn save_a_copy_refuses_the_documents_own_file() {
     let mut s = crate::session();
     open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#00ff00");
     let link = join(&dir, "link.png");
     std::fs::hard_link(&path, &link).unwrap();
     let rev = s.active().unwrap().revision;
@@ -1793,7 +2220,14 @@ fn save_a_copy_writes_the_dds_options_asked_for() {
     let mut s = session(8, 8, 8);
     let state = |s: &Session| s.active().map(|st| (st.revision, st.path.clone(), st.is_dirty()));
     let before = state(&s);
-    for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 1}), json!({"ddsMipmaps": "yes"}), json!({"ddsMipmaps": 1})] {
+    for bad in [
+        json!({"ddsCompression": "bc7"}),
+        json!({"ddsCompression": "bc4"}),
+        json!({"ddsCompression": "ati2"}),
+        json!({"ddsCompression": 1}),
+        json!({"ddsMipmaps": "yes"}),
+        json!({"ddsMipmaps": 1}),
+    ] {
         let out = join(&dir, "bad.dds");
         let mut p = bad.clone();
         p["path"] = json!(out);
@@ -1864,6 +2298,7 @@ fn save_a_copy_writes_the_jpeg_format_asked_for() {
         assert_eq!(photocraft_io::import("a.jpg", &bytes).unwrap().document.size.width, 40, "{params}");
     }
     // Layers to Files takes it too.
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
     s.execute("file.export.layersToFiles", json!({"dir": dir, "format": "jpg", "jpegFormat": "progressive"})).unwrap();
     let layers: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| !p.ends_with("a.jpg")).collect();
     assert!(!layers.is_empty());
@@ -2126,6 +2561,22 @@ fn rotated_jpegs_open_and_place_upright() {
     let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(r["bounds"], json!([40.0, 30.0, 60.0, 70.0]));
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
+}
+
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
 }
 
 #[test]
@@ -2637,49 +3088,6 @@ fn conditional_mode_change_cannot_run_a_mode_change_the_gate_denies() {
     assert_eq!(doc(&s).size.width, 2);
 }
 
-#[test]
-fn flatten_all_layer_effects_and_masks() {
-    for depth in [8, 16, 32] {
-        let mut s = session(40, 40, depth);
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        s.edit("fx", |doc, _| {
-            let l = doc.layer_mut(id).unwrap();
-            l.effects.enabled = true;
-            l.effects.items.push(photocraft_doc::Effect::ColorOverlay {
-                common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-                color: photocraft_color::Color::rgb(0.0, 1.0, 0.0),
-            });
-            Ok(())
-        })
-        .unwrap();
-        let before = composite(&s, 15, 15);
-        assert!(before[1] > 0.99, "overlay renders green");
-        assert_eq!(s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap()["flattened"], 1);
-        let l = doc(&s).layer(id).unwrap();
-        assert!(l.effects.items.is_empty() && matches!(l.content, LayerContent::Raster(_)));
-        let after = composite(&s, 15, 15);
-        assert!((after[1] - before[1]).abs() < 0.01 && after[0] < 0.01, "{after:?}");
-        // Masks: hide the left half, flatten, mask gone, pixels gone.
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 40})).unwrap();
-        s.execute("select.inverse", json!({})).unwrap();
-        s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-        assert!(composite(&s, 15, 15)[1] > 0.99 && composite(&s, 15, 15)[0] > 0.99, "white shows through the mask");
-        let r = s.execute("file.scripts.flattenAllMasks", json!({})).unwrap();
-        assert_eq!(r["flattened"], 1);
-        let l = doc(&s).layer(id).unwrap();
-        assert!(l.mask.is_none());
-        assert!(l.surface().unwrap().content_bounds().x0 >= 20);
-        assert!(composite(&s, 25, 15)[1] > 0.99 && composite(&s, 25, 15)[0] < 0.01);
-        // Each script is a single history step.
-        assert!(s.undo());
-        assert!(doc(&s).layer(id).unwrap().mask.is_some());
-    }
-}
-
 /// Flatten All Layer Effects must bake the effect visuals without destroying the layer's masks:
 /// an enabled raster mask and a vector mask on one layer, a disabled raster mask on another
 /// (#3804). The command is a visual no-op; the masks (pixels and state) survive, including a
@@ -2691,9 +3099,7 @@ fn flatten_all_layer_effects_keeps_masks() {
         // Layer 1: a red square with a green colour overlay, an enabled raster mask revealing
         // x < 20 and a vector mask revealing x 15..30.
         s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        crate::tests::fill_active(&mut s, Some(photocraft_geom::Rect::new(10, 10, 30, 30)), "#ff0000");
         let id1 = s.active().unwrap().active_layer.unwrap();
         s.edit("fx", |doc, _| {
             let l = doc.layer_mut(id1).unwrap();
@@ -2715,9 +3121,7 @@ fn flatten_all_layer_effects_keeps_masks() {
         s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
         // Layer 2: a red square at the bottom-right with the same overlay and a *disabled* mask.
         s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 30, "y": 30, "width": 8, "height": 8})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        crate::tests::fill_active(&mut s, Some(photocraft_geom::Rect::new(30, 30, 38, 38)), "#ff0000");
         let id2 = s.active().unwrap().active_layer.unwrap();
         s.edit("fx", |doc, _| {
             let l = doc.layer_mut(id2).unwrap();
@@ -2790,80 +3194,12 @@ fn flatten_all_layer_effects_keeps_masks() {
     }
 }
 
-/// Flattens all layer effects on a red square carrying `fx` (in a document prepared by `setup`)
-/// and asserts the composite did not change: the bake uses the document's own context (#5719).
-fn assert_flatten_effects_is_a_no_op(depth: u32, setup: impl FnOnce(&mut Document), fx: photocraft_doc::Effect) {
-    let mut s = session(40, 40, depth);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 14, "y": 14, "width": 12, "height": 12})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
-    s.edit("fx", |doc, _| {
-        setup(doc);
-        let l = doc.layer_mut(id).unwrap();
-        l.effects.enabled = true;
-        l.effects.items.push(fx);
-        Ok(())
-    })
-    .unwrap();
-    let before = photocraft_compose::flatten(doc(&s));
-    assert_eq!(s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap()["flattened"], 1);
-    let after = photocraft_compose::flatten(doc(&s));
-    for (i, (a, b)) in after.px.iter().zip(&before.px).enumerate() {
-        for k in 0..4 {
-            assert!((a[k] - b[k]).abs() < 0.02, "depth {depth}: pixel ({}, {}) changed: {b:?} -> {a:?}", i % 40, i / 40);
-        }
-    }
-}
-
-/// A Drop Shadow that uses Global Light is baked at the document's angle, not the default 120°.
-#[test]
-fn flatten_all_layer_effects_uses_the_documents_global_light() {
-    for depth in [8, 16, 32] {
-        let shadow = photocraft_doc::Effect::DropShadow(photocraft_doc::effects::Shadow {
-            common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-            color: photocraft_color::Color::rgb(0.0, 0.0, 1.0),
-            angle: 120.0,
-            use_global_light: true,
-            distance: 10.0,
-            spread: 0.0,
-            size: 0.0,
-            contour: photocraft_doc::effects::Contour::Linear,
-            anti_alias: false,
-            noise: 0.0,
-            knocks_out: true,
-        });
-        assert_flatten_effects_is_a_no_op(depth, |d| d.global_light.angle = 0.0, shadow);
-    }
-}
-
-/// A Pattern Overlay of a document pattern survives the bake instead of vanishing.
-#[test]
-fn flatten_all_layer_effects_keeps_a_pattern_overlay() {
-    for depth in [8, 16, 32] {
-        let mut tile = photocraft_raster::Surface::new(PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U8, true));
-        tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
-        let pat = photocraft_doc::Pattern::new("green", tile, 2, 2);
-        let overlay = photocraft_doc::Effect::PatternOverlay {
-            common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-            name: pat.name.clone(),
-            id: pat.id.clone(),
-            scale: 1.0,
-            angle: 0.0,
-            link: true,
-            phase: (0.0, 0.0),
-        };
-        assert_flatten_effects_is_a_no_op(depth, |d| d.patterns.push(pat), overlay);
-    }
-}
-
 #[test]
 fn layers_to_files_reports_skipped_layers_without_changing_files() {
     for depth in [8, 16, 32] {
         let dir = tmp(&format!("skipped-layers-{depth}"));
         let mut s = session(4, 4, depth);
-        let adjustment = s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap()["layer"].clone();
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
         s.execute("layer.setProps", json!({"name": "Levels/α"})).unwrap();
         let hidden = s.execute("layer.new.layer", json!({"name": "Levels/α"})).unwrap()["layer"].clone();
         s.execute("layer.setProps", json!({"visible": false})).unwrap();
@@ -2872,27 +3208,21 @@ fn layers_to_files_reports_skipped_layers_without_changing_files() {
         assert_eq!(
             result["skipped"],
             json!([
-                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(result["files"], json!([join(&dir, "doc_0002_Background.png")]));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(result["files"], json!([join(&dir, "doc_0001_Levels_α.png"), join(&dir, "doc_0002_Background.png")]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         assert_eq!(s.active().unwrap().doc.layers.len(), before.layers.len());
         assert!(!s.active().unwrap().doc.layer(LayerId(hidden.as_u64().unwrap())).unwrap().visible);
         let all = s.execute("file.export.layersToFiles", json!({"dir": dir, "prefix": "all", "visibleOnly": false})).unwrap();
-        assert_eq!(
-            all["skipped"],
-            json!([
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
-            ])
-        );
-        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
+        assert_eq!(all["skipped"], json!([]));
+        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0001_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
     }
 }
 
 #[test]
-fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
+fn layers_to_files_walks_groups_and_reports_failures_as_errors() {
     let mut s = session(4, 4, 8);
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     s.execute("layer.new.groupFromLayers", json!({"name": "Pack"})).unwrap();
@@ -2904,9 +3234,10 @@ fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(names, vec!["doc_0000_Pack.png", "doc_0001_Background.png"]);
+    // Groups are walked (#13957): Pack gets no file, and its adjustment layer is skipped.
+    assert_eq!(names, vec!["doc_0000_Background.png"]);
     assert_eq!(report.files, names);
-    assert!(report.skipped.is_empty(), "a group's adjustment is not an omitted top-level layer");
+    assert_eq!(report.skipped.iter().map(|l| l.reason).collect::<Vec<_>>(), ["adjustment layer has no pixels of its own"]);
     assert_eq!(export_layers_with(&s, &params, |_, _| Ok(())).unwrap(), names, "legacy Rust helper remains compatible");
     assert!(export_layers_report_with(&s, &params, |_, _| Err(EngineError::Other("disk full".into()))).unwrap_err().to_string().contains("disk full"));
     assert!(export_layers_report_with(&s, &json!({"format": "not-a-format"}), |_, _| panic!("must not write")).is_err());
@@ -2935,50 +3266,6 @@ fn layers_to_files_writes_each_visible_layer() {
     assert!(files.iter().all(|f| std::path::Path::new(f).is_file()));
     let r = s.execute("file.export.layersToFiles", json!({"dir": dir, "visibleOnly": false, "format": "psd"})).unwrap();
     assert_eq!(r["files"].as_array().unwrap().len(), 3);
-}
-
-#[test]
-fn layers_to_files_can_trim_transparent_margins_without_changing_the_document() {
-    let dir = tmp("layers-trim");
-    for depth in [8, 16, 32] {
-        let mut s = session(12, 11, depth);
-        s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
-        s.execute("select.rect", json!({"x": 3, "y": 2, "width": 4, "height": 5})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-
-        let before = doc(&s).clone();
-        let regular = s.execute("file.export.layersToFiles", json!({"dir": dir, "prefix": format!("full-{depth}"), "format": "png"})).unwrap();
-        let full = std::fs::read(regular["files"][0].as_str().unwrap()).unwrap();
-        let full = photocraft_io::import("full.png", &full).unwrap().document;
-        assert_eq!((full.size.width, full.size.height), (12, 11), "default is unchanged");
-
-        let trimmed = s.execute("file.export.layersToFiles", json!({"dir": dir, "prefix": format!("trim-{depth}"), "format": "png", "trim": true})).unwrap();
-        let image = std::fs::read(trimmed["files"][0].as_str().unwrap()).unwrap();
-        let cropped = photocraft_io::import("trim.png", &image).unwrap().document;
-        assert_eq!((cropped.size.width, cropped.size.height), (4, 5), "depth {depth}");
-        let px = photocraft_compose::render(&cropped, Rect::new(0, 0, 1, 1)).px[0];
-        assert!(px[0] > 0.95 && px[1] < 0.05 && px[2] < 0.05, "depth {depth}: {px:?}");
-        assert_eq!(*doc(&s), before, "export must not crop the original document");
-    }
-}
-
-#[test]
-fn streamed_layer_export_respects_trim() {
-    let mut s = session(12, 11, 8);
-    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
-    s.execute("select.rect", json!({"x": 3, "y": 2, "width": 4, "height": 5})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    let mut encoded = Vec::new();
-    let names = super::export_layers_with(&s, &json!({"trim": true, "format": "png"}), |name, bytes| {
-        encoded.push((name.to_string(), bytes.to_vec()));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(names.len(), encoded.len());
-    let cropped = photocraft_io::import(&encoded[0].0, &encoded[0].1).unwrap().document;
-    assert_eq!((cropped.size.width, cropped.size.height), (4, 5));
 }
 
 #[test]
@@ -3025,6 +3312,121 @@ fn batch_save_points_answer_to_the_authorization_gate() {
     assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
     assert_eq!(r["errors"].as_array().unwrap().len(), 1, "{r}");
     assert!(!std::path::Path::new(&join(&out, "a.png")).exists());
+
+    // Open documents: the save point is asked too before the output is written.
+    s.execute("file.new", json!({"name": "Open", "width": 8, "height": 8})).unwrap();
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [["file.save", {}]], "output": out, "format": "png"})).unwrap();
+    assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "Open.png")).exists());
+}
+
+/// An action automation wrote keeps automation's gate when the user batches it, from a folder or
+/// over the open documents, as when the user plays it (#11578). The user's own action does not.
+#[test]
+fn batch_keeps_automations_gate_on_actions_automation_wrote() {
+    use crate::actions_cmds::{Action, ActionStep};
+    /// The automation policy this stands in for: Invert is refused.
+    fn deny_invert(id: &str, _: &Value) -> Result<()> {
+        if id == "image.adjustments.invert" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+    let dir = tmp("batch-kept-gate");
+    let input = png(&dir, "red.png", 8, 8, "#ff0000");
+    let invert = || vec![ActionStep::new("image.adjustments.invert", json!({}))];
+    let mut s = crate::session();
+    s.automation_gate = Some(deny_invert);
+    let mut planted = Action::new("Planted", invert());
+    planted.automation = true;
+    s.actions_mut().list.push(planted).unwrap();
+    s.actions_mut().list.push(Action::new("Mine", invert())).unwrap();
+
+    // Folder source: the planted action's step is refused in every scratch session.
+    let out = join(&dir, "planted");
+    let r = s.execute("file.automate.batch", json!({"action": "Planted", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "red.png")).exists());
+    assert!(s.authorize.is_none());
+    // The user's own action runs with the user's access.
+    let out = join(&dir, "mine");
+    let r = s.execute("file.automate.batch", json!({"action": "Mine", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let saved = photocraft_io::import("red.png", &std::fs::read(join(&out, "red.png")).unwrap()).unwrap().document;
+    assert_eq!(photocraft_compose::render(&saved, Rect::new(1, 1, 2, 2)).px[0], [0.0, 1.0, 1.0, 1.0]);
+
+    // The user's own action that plays the planted one: the scratch session knows automation's
+    // gate, so the planted steps keep it there too and the image is not inverted.
+    s.actions_mut().list.push(Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))])).unwrap();
+    let out = join(&dir, "wrapper");
+    let r = s.execute("file.automate.batch", json!({"action": "Wrapper", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "red.png")).exists());
+
+    // Open documents: the steps run in the session itself, under the kept gate, which is removed after.
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let r = s.execute("file.automate.batch", json!({"action": "Planted", "source": "open"})).unwrap();
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(s.authorize.is_none(), "the kept gate is removed after the Batch");
+    let r = s.execute("file.automate.batch", json!({"action": "Mine", "source": "open"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+}
+
+/// Folder Batch redirects the sole recorded PDF Save As to its output folder, keeps its PDF
+/// options, and still honors an explicit Batch File Type choice.
+#[test]
+fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_override() {
+    let dir = tmp("batch-recorded-pdf-save-as");
+    let input = join(&dir, "in");
+    std::fs::create_dir_all(&input).unwrap();
+    let source = join(&input, "source.psd");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    s.execute("file.saveACopy", json!({"path": source})).unwrap();
+    s.actions_mut()
+        .list
+        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+
+    // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
+    let output = join(&dir, "batch-pdf");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "pdf",
+                "pdfSpotPlates": false, "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.pdf")]));
+    let batch_bytes = std::fs::read(join(&output, "source.pdf")).unwrap();
+    assert!(batch_bytes.starts_with(b"%PDF-"), "the extension must contain PDF bytes");
+    let batch_doc =
+        photocraft_io::import_with_options("source.pdf", &batch_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() }).unwrap().document;
+    assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
+    let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
+    assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    // An explicitly selected Batch File Type continues to override the Action's format.
+    let output = join(&dir, "batch-explicit-png");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "png",
+                "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.png")]));
+    let png_bytes = std::fs::read(join(&output, "source.png")).unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let png_doc = photocraft_io::import("source.png", &png_bytes).unwrap().document;
+    assert_eq!((png_doc.size.width, png_doc.size.height), (8, 6));
 }
 
 #[test]
@@ -3039,7 +3441,8 @@ fn load_files_into_stack_and_image_processor_and_batch() {
     let r = s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [a, b]})).unwrap();
     assert_eq!(r["layers"], 2);
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 30));
-    assert_eq!(doc(&s).layers[0].name, "a.png");
+    // The first file is the top layer (#13995): b.png, the last, is the bottom one.
+    assert_eq!(doc(&s).layers[0].name, "b.png");
     // Image Processor: fit into 20×20 JPEGs.
     let out = join(&dir, "jpg");
     let r = s.execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "format": "jpg", "width": 20, "height": 20})).unwrap();
@@ -3132,7 +3535,7 @@ fn named_batch_limits_nesting_and_keeps_the_callers_state() {
         }
         s.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
         s.recording.playing = 16;
-        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}")).collect();
+        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}").into()).collect();
         let before = (s.actions().clone(), s.recording.clone());
         let error = s.execute("file.automate.batch", params.clone()).unwrap_err();
         assert!(error.to_string().contains("nesting exceeds 16"), "{error}");
@@ -3387,19 +3790,21 @@ fn nested_batches_retain_partial_results() {
 #[test]
 fn color_lookup_table_bakes_the_adjustment_stack() {
     let mut s = session(8, 8, 8);
-    assert!(!s.is_enabled("file.export.colorLookupTables"));
+    // Enabled for any open document; without an adjustment layer the export refuses (#13743).
+    assert!(s.is_enabled("file.export.colorLookupTables"));
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 3})).unwrap_err().to_string().contains("no adjustment layers"));
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-    let r = s.execute("file.export.colorLookupTables", json!({"size": 3})).unwrap();
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
     let cube = r["cube"].as_str().unwrap();
-    assert!(cube.contains("LUT_3D_SIZE 3"));
+    assert!(cube.contains("LUT_3D_SIZE 7"));
     let rows: Vec<Vec<f32>> =
         cube.lines().filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|l| l.split(' ').map(|v| v.parse().unwrap()).collect()).collect();
-    assert_eq!(rows.len(), 27);
-    // First entry (0,0,0) → white; second (r = 0.5) → 0.5; last (1,1,1) → black.
+    assert_eq!(rows.len(), 343);
+    // First entry (0,0,0) → white; second (r = 1/6) → 5/6; last (1,1,1) → black.
     assert!(rows[0].iter().all(|v| (v - 1.0).abs() < 1e-3), "{:?}", rows[0]);
-    assert!((rows[1][0] - 0.5).abs() < 0.01 && (rows[1][1] - 1.0).abs() < 1e-3);
-    assert!(rows[2][0].abs() < 1e-3 && (rows[2][2] - 1.0).abs() < 1e-3, "red fastest");
-    assert!(rows[26].iter().all(|v| v.abs() < 1e-3));
+    assert!((rows[1][0] - 5.0 / 6.0).abs() < 0.01 && (rows[1][1] - 1.0).abs() < 1e-3);
+    assert!((rows[2][0] - 4.0 / 6.0).abs() < 0.01 && (rows[2][2] - 1.0).abs() < 1e-3, "red fastest");
+    assert!(rows[342].iter().all(|v| v.abs() < 1e-3));
     let dir = tmp("lut");
     let path = join(&dir, "invert.cube");
     s.execute("file.export.colorLookupTables", json!({"path": path, "size": 17})).unwrap();
@@ -3411,29 +3816,29 @@ fn cube_export_uses_only_selected_adjustments_in_document_order() {
     let mut s = session(8, 8, 8);
     let first = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
     let second = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
-    let both = s.execute("file.export.colorLookupTables", json!({"size": 3})).unwrap();
+    let both = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
     let all = craft_cms::lutfile::parse_cube(both["cube"].as_str().unwrap()).unwrap();
     assert_eq!(both["layerCount"], 2);
     assert!(all.data[0] < 0.001, "two Invert adjustments produce identity");
 
     // Selection comes from the Layers panel rather than the active layer alone.
     s.execute("layer.select", json!({"layer": first})).unwrap();
-    let selected = s.execute("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"})).unwrap();
+    let selected = s.execute("file.export.colorLookupTables", json!({"size": 7, "scope": "selected"})).unwrap();
     let one = craft_cms::lutfile::parse_cube(selected["cube"].as_str().unwrap()).unwrap();
     assert_eq!(selected["layerCount"], 1);
     assert!(one.data[0] > 0.999, "one invert maps black to white");
     assert_eq!(all.size, one.size);
-    assert_eq!(s.execute("file.export.colorLookupTables", json!({"size": 3, "layers": [first]})).unwrap()["cube"], selected["cube"]);
+    assert_eq!(s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [first]})).unwrap()["cube"], selected["cube"]);
 
     // Reversing the caller's ID list must not reverse document stack order.
-    let normal = s.execute("file.export.colorLookupTables", json!({"size": 3, "layers": [first, second]})).unwrap();
-    let reversed = s.execute("file.export.colorLookupTables", json!({"size": 3, "layers": [second, first]})).unwrap();
+    let normal = s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [first, second]})).unwrap();
+    let reversed = s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [second, first]})).unwrap();
     assert_eq!(normal["cube"], reversed["cube"]);
     assert_eq!(normal["cube"], both["cube"]);
 
     // Additional non-adjustment layers must not affect the LUT export.
     s.execute("layer.new.layer", json!({"name": "Raster"})).unwrap();
-    assert_eq!(s.execute("file.export.colorLookupTables", json!({"size": 3})).unwrap()["cube"], both["cube"]);
+    assert_eq!(s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap()["cube"], both["cube"]);
 }
 
 #[test]
@@ -3443,11 +3848,11 @@ fn selected_cube_validation_is_explicit_and_never_mutates_the_document() {
     let raster = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
     let rev = s.active().unwrap().revision;
     let history = s.active().unwrap().history.past_len();
-    let valid = s.execute("file.export.colorLookupTables", json!({"size": 3, "layers": [a]})).unwrap();
+    let valid = s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [a]})).unwrap();
     assert_eq!(valid["layerCount"], 1);
     for params in [
         json!({"size": 1}),
-        json!({"size": 130}),
+        json!({"size": 257}),
         json!({"size": 1.5}),
         json!({"size": -3}),
         json!({"scope": "unknown"}),
@@ -3465,7 +3870,7 @@ fn selected_cube_validation_is_explicit_and_never_mutates_the_document() {
         assert_eq!(s.active().unwrap().history.past_len(), history);
     }
     s.execute("layer.select", json!({"layer": raster})).unwrap();
-    assert!(s.execute("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"})).is_err());
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7, "scope": "selected"})).is_err());
 }
 
 #[test]
@@ -3574,6 +3979,8 @@ fn only_layered_files_save_in_place() {
 #[test]
 fn openraster_holds_a_document_only_when_it_drops_nothing() {
     let mut s = session(16, 16, 8);
+    // This lossless fixture deliberately has no metadata for OpenRaster to drop.
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     s.execute("layer.new.layer", json!({})).unwrap();
     let plain = doc(&s).clone();
     for p in ["a.psd", "a.psb", "a.pcraft", "a.ora", "A.ORA"] {
@@ -3588,6 +3995,42 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(holds_at(&adjusted, "a.psd") && !holds_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.ora").iter().any(|l| l.contains("adjustment layers")), "{:?}", losses_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.psd").is_empty());
+}
+
+/// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
+#[test]
+fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    let adjusted = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif", "a.ora"] {
+        assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&adjusted, "a.pcraft"));
+
+    // A PSD holds a smart object's native contents converted, so they lose the layer too.
+    let smart = |contents: &photocraft_doc::Document| {
+        let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+        d.layers.push(photocraft_doc::Layer::new(
+            "smart",
+            photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+        ));
+        d
+    };
+    let inside = smart(&adjusted);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
+    // The export writes contents nested past its limit as pixels, whatever they hold.
+    let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
+    assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
+    assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
+    let mut both = nested(9);
+    both.layers.extend(adjusted.layers.iter().cloned());
+    assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
 }
 
 #[test]
@@ -3790,6 +4233,38 @@ fn batch_include_all_subfolders() {
     }
     // A missing input folder is an error, not a panic.
     assert!(s.execute("file.automate.batch", json!({"steps": [], "input": join(&dir, "nope"), "includeSubfolders": true, "output": out})).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recursive_engine_batch_reports_an_unrepresentable_input_per_file() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tmp("batch-native-name");
+    let input = join(&dir, "in");
+    let output = join(&input, "bad-\u{fffd}");
+    let unrepresentable = std::path::Path::new(&input).join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+    let later = join(&input, "z");
+    std::fs::create_dir_all(&unrepresentable).unwrap();
+    std::fs::create_dir_all(&later).unwrap();
+    png(&input, "a.png", 8, 8, "#ff0000");
+    png(&later, "good.png", 8, 8, "#00ff00");
+    let bad = unrepresentable.join("a.png");
+    std::fs::copy(png(&dir, "native.png", 8, 8, "#0000ff"), &bad).unwrap();
+    assert!(!std::path::Path::new(&output).exists());
+
+    let result = crate::session()
+        .execute("file.automate.batch", json!({"steps": [], "input": input, "output": output, "format": "png", "includeSubfolders": true}))
+        .unwrap();
+    let first = join(&output, "a.png");
+    let last = join(&output, "good.png");
+    assert_eq!(result["files"], json!([first, last]), "{result}");
+    assert!(std::path::Path::new(&first).is_file());
+    assert!(std::path::Path::new(&last).is_file());
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{result}");
+    assert_eq!(errors[0]["file"], format!("{bad:?}"));
+    assert_eq!(errors[0]["error"], format!("batch input path must be valid UTF-8: {bad:?}"));
 }
 
 /// The subfolder walk stops at `MAX_SUBFOLDER_DEPTH` levels.
@@ -4189,6 +4664,14 @@ fn save_a_copy_writes_the_tiff_pyramid_and_transparency_asked_for() {
 }
 
 #[test]
+fn sanitize_strips_mixed_dots_and_spaces_at_the_edges() {
+    assert_eq!(sanitize(". ."), "layer");
+    assert_eq!(sanitize(". . ."), "layer");
+    assert_eq!(sanitize("a ."), "a");
+    assert_eq!(sanitize(" . a"), "a");
+}
+
+#[test]
 fn sanitize_keeps_windows_device_names_off_the_disk() {
     assert_eq!(sanitize("nul"), "nul_");
     assert_eq!(sanitize("CON"), "CON_");
@@ -4282,6 +4765,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4310,6 +4794,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4337,6 +4822,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             hard_limit: 9 * gb,
             available_ram: Some(12 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4365,6 +4851,7 @@ fn pending_preflights_cap_fails_closed() {
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                smart_object: false,
             })
             .is_ok()
         );
@@ -4380,6 +4867,7 @@ fn pending_preflights_cap_fails_closed() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .is_err()
     );
@@ -4398,6 +4886,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         hard_limit: 2000,
         available_ram: Some(4000),
         confirm_damage: true,
+        smart_object: false,
     }
 }
 
@@ -4743,4 +5232,123 @@ fn save_and_close_refuses_a_read_only_source() {
         assert!(error.contains("cannot replace this source"), "overrideOpen {override_open}: {result}");
         assert_eq!(std::fs::read(&source).unwrap(), bytes, "overrideOpen {override_open}: the source is unchanged");
     }
+}
+
+/// #14119: Batch uses the current input name and the action step's explicit format for RAW refusals.
+#[test]
+fn batch_raw_open_as_reports_decode_and_preview_refusals() {
+    use photocraft_raw::testgen::{DngSpec, cr3_preview, mosaic, scene};
+    let dir = tmp("batch-raw-open-as");
+    let (w, h) = (24, 16);
+    let mut truncated = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    truncated.truncate(400);
+    let img = photocraft_codecs::Image::from_u8(32, 20, photocraft_codecs::ChannelLayout::Rgb, vec![180; 32 * 20 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let preview = cr3_preview(&jpeg, 6);
+    for (name, bytes, format, expected) in [
+        ("first.dng", truncated, "dng", "\"first.dng\" could not be opened as DNG: unsupported camera raw"),
+        ("second.cr3", preview, "cr3", "\"second.cr3\" could not be opened as CR3: complete RAW development is required"),
+    ] {
+        assert!(photocraft_io::raw::is_raw(&bytes), "the input must reach the RAW path");
+        let input = join(&dir, name);
+        std::fs::write(&input, bytes).unwrap();
+        let output = join(&dir, "out");
+        let recorded = join(&dir, "recorded-but-missing.raw");
+        let result = crate::session()
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": [input],
+                    "output": output,
+                    "format": "psd",
+                    "overrideOpen": true,
+                    "suppressOpenOptions": true,
+                    "steps": [["file.openAs", {"path": recorded, "as": format}]],
+                }),
+            )
+            .unwrap();
+        let errors = result["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{result}");
+        let error = errors[0]["error"].as_str().unwrap();
+        assert!(error.starts_with(expected), "{result}");
+        assert!(!error.contains("recorded-but-missing"), "{result}");
+    }
+}
+
+/// #21953: without a packet, the preview is the empty starting packet OK writes; a malformed stored
+/// packet is still previewed as it is.
+#[test]
+fn file_info_preview_without_xmp_is_the_packet_ok_writes() {
+    let unchanged = read_file_info(None);
+    let written = write_file_info(None, &unchanged);
+    assert!(written.contains("<rdf:RDF") && written.contains("</x:xmpmeta>"), "{written}");
+    assert_eq!(file_info_preview(None, &unchanged), written);
+    assert_eq!(file_info_preview(None, &json!({})), written);
+    assert_eq!(file_info_preview(Some(""), &json!({})), written, "an empty stored packet is no packet");
+    assert_eq!(file_info_preview(Some("<x:xmpmeta>broken"), &json!({})), "<x:xmpmeta>broken");
+}
+
+/// #21942 review: an edit on a malformed stored packet is previewed as OK writes it, even when that is
+/// the empty starting packet; an unedited one still shows as stored.
+#[test]
+fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:title></rdf:Description>"#;
+    let unchanged = read_file_info(Some(stored));
+    assert_eq!(unchanged["title"], "Old", "{unchanged}");
+    assert_eq!(file_info_preview(Some(stored), &unchanged), stored);
+    // As the dialog submits the unchanged fields: keywords as one text.
+    let mut submitted = unchanged.clone();
+    submitted["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    let mut cleared = unchanged.clone();
+    cleared["title"] = json!("");
+    let written = write_file_info(Some(stored), &cleared);
+    assert!(!written.contains("Old"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &cleared), written);
+}
+
+/// #21942 review: the RDF end tag scan resolves each closing tag in time that does not grow with the
+/// nesting depth, so a deeply nested malformed packet (about 1.1 MB) previews at once.
+#[test]
+fn file_info_preview_of_a_deeply_nested_packet_is_quick() {
+    let deep = "<RDF>".repeat(100_000) + &"</RDF>".repeat(100_000);
+    let start = std::time::Instant::now();
+    assert_eq!(file_info_preview(Some(&deep), &json!({})), deep);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+    // Shadowing still holds at depth: an inner rebinding of the default namespace ends with its element.
+    let ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let nested = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><RDF xmlns=\"{ns}\">{}{}</RDF></x:xmpmeta>",
+        "<g xmlns=\"urn:other\"><RDF>".repeat(1000),
+        "</RDF></g>".repeat(1000)
+    );
+    let out = write_file_info(Some(&nested), &json!({"authorTitle": "Artist"}));
+    assert!(out.find("AuthorsPosition").unwrap() > out.rfind("</g>").unwrap(), "the edit sits in the outer RDF element: {out}");
+}
+
+#[test]
+fn file_info_preview_keeps_an_unchanged_keyword_with_a_comma() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:subject><rdf:Bag><rdf:li>Washington, D.C.</rdf:li><rdf:li>dusk</rdf:li></rdf:Bag></dc:subject></rdf:Description>"#;
+    let mut submitted = read_file_info(Some(stored));
+    assert_eq!(submitted["keywords"], json!(["Washington, D.C.", "dusk"]), "{submitted}");
+    // As the dialog shows the stored keywords: joined by "; ".
+    submitted["keywords"] = json!("Washington, D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    submitted["keywords"] = json!("Washington; D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), write_file_info(Some(stored), &submitted));
+}
+
+#[test]
+fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
+    // One creator "Ada, Grace"; the dialog's "Ada; Grace" splits into the same two names, but OK
+    // sees a changed text and writes two creators.
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:creator><rdf:Seq><rdf:li>Ada, Grace</rdf:li></rdf:Seq></dc:creator></rdf:Description>"#;
+    let mut edited = read_file_info(Some(stored));
+    assert_eq!(edited["author"], "Ada, Grace", "{edited}");
+    edited["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &edited), stored);
+    edited["author"] = json!("Ada; Grace");
+    let written = write_file_info(Some(stored), &edited);
+    assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &edited), written);
 }

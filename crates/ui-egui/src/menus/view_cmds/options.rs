@@ -1,4 +1,134 @@
+use std::collections::HashMap;
+
+use photocraft_doc::DocId;
+
 use super::{Map, PhotocraftApp, Show, SnapTo, Value, ViewOptions};
+use crate::state::{Extras, UiState};
+
+/// Last-set values of the View › Show flags that a new document inherits (#18534).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShowDefaults {
+    pub(crate) grid: bool,
+    pub(crate) smart_guides: bool,
+    pub(crate) canvas_guides: bool,
+    pub(crate) artboard_guides: bool,
+    /// See [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
+}
+
+impl Default for ShowDefaults {
+    fn default() -> Self {
+        let show = Show::default();
+        Self {
+            grid: Extras::default().grid,
+            smart_guides: show.smart_guides,
+            canvas_guides: show.canvas_guides,
+            artboard_guides: show.artboard_guides,
+            grid_over_extras: false,
+        }
+    }
+}
+
+impl ShowDefaults {
+    pub(crate) fn guides(self) -> bool {
+        self.canvas_guides || self.artboard_guides
+    }
+}
+
+/// Per-document View › Show flags (#18534).
+///
+/// Layer Edges, Selection Edges, Target Path and Slices always start at their fixed defaults on a
+/// new document (`false`, `true`, `true`, `false`); Grid, Smart Guides and the guide kinds take
+/// their last-set value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PerDocShow {
+    pub(crate) layer_edges: bool,
+    pub(crate) selection_edges: bool,
+    pub(crate) target_path: bool,
+    pub(crate) grid: bool,
+    pub(crate) guides: bool,
+    pub(crate) smart_guides: bool,
+    pub(crate) slices: bool,
+    pub(crate) canvas_guides: bool,
+    pub(crate) artboard_guides: bool,
+    /// Grid was turned on while View › Extras was off, so it shows without Extras (#18532) until Extras is next turned
+    /// off (#28098).
+    pub(crate) grid_over_extras: bool,
+}
+
+impl PerDocShow {
+    pub(crate) fn for_new(defaults: ShowDefaults) -> Self {
+        let fixed = Show::default();
+        Self {
+            layer_edges: fixed.layer_edges,
+            selection_edges: fixed.selection_edges,
+            target_path: fixed.target_path,
+            grid: defaults.grid,
+            guides: defaults.guides(),
+            smart_guides: defaults.smart_guides,
+            slices: fixed.slices,
+            canvas_guides: defaults.canvas_guides,
+            artboard_guides: defaults.artboard_guides,
+            grid_over_extras: defaults.grid_over_extras,
+        }
+    }
+
+    pub(crate) fn from_ui(ui: &UiState) -> Self {
+        let s = ui.view.show;
+        Self {
+            layer_edges: s.layer_edges,
+            selection_edges: s.selection_edges,
+            target_path: s.target_path,
+            grid: ui.extras.grid,
+            guides: ui.extras.guides,
+            smart_guides: s.smart_guides,
+            slices: s.slices,
+            canvas_guides: s.canvas_guides,
+            artboard_guides: s.artboard_guides,
+            grid_over_extras: ui.document_show.grid_over_extras,
+        }
+    }
+
+    pub(crate) fn apply_to_ui(self, ui: &mut UiState) {
+        ui.extras.grid = self.grid;
+        ui.extras.guides = self.guides;
+        ui.document_show.grid_over_extras = self.grid_over_extras;
+        self.apply_to_show(&mut ui.view.show);
+    }
+
+    pub(crate) fn apply_to_show(self, show: &mut Show) {
+        show.layer_edges = self.layer_edges;
+        show.selection_edges = self.selection_edges;
+        show.target_path = self.target_path;
+        show.smart_guides = self.smart_guides;
+        show.slices = self.slices;
+        show.canvas_guides = self.canvas_guides;
+        show.artboard_guides = self.artboard_guides;
+    }
+}
+
+/// Per-document View › Show state keyed by document identity, alongside the last-set defaults
+/// used by newly created documents and persisted across restarts (#18534).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DocumentShow {
+    pub(crate) active: Option<DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: HashMap<DocId, PerDocShow>,
+    pub(crate) defaults: ShowDefaults,
+    /// The active document's [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
+}
+
+impl DocumentShow {
+    /// View › Extras was turned off: it hides the grid of every document, however each was turned on.
+    pub(crate) fn extras_turned_off(&mut self) {
+        self.grid_over_extras = false;
+        self.defaults.grid_over_extras = false;
+        for show in self.values.values_mut() {
+            show.grid_over_extras = false;
+        }
+    }
+}
 
 /// Pixel aspect ratio (width / height of a pixel) of a preset id.
 pub fn pixel_aspect_ratio(id: &str) -> f32 {
@@ -6,16 +136,7 @@ pub fn pixel_aspect_ratio(id: &str) -> f32 {
     if let Some(r) = id.strip_prefix("custom:").and_then(|r| r.split(':').next()?.parse::<f32>().ok()) {
         return r;
     }
-    match id {
-        "d1DvNtsc" => 0.91,
-        "d1DvPal" => 1.09,
-        "d1DvNtscWidescreen" => 1.21,
-        "hdv1080" => 1.33,
-        "d1DvPalWidescreen" => 1.46,
-        "dvcproHd1080" => 1.5,
-        "anamorphic2To1" => 2.0,
-        _ => 1.0,
-    }
+    super::FACTORY_PIXEL_ASPECTS.iter().find(|(factory, _)| *factory == id).map_or(1.0, |&(_, factor)| factor)
 }
 
 pub(super) fn show_slot<'a>(s: &'a mut Show, key: &str) -> Option<&'a mut bool> {
@@ -85,22 +206,38 @@ fn changed_flags<T: Copy>(now: T, def: T, keys: &[&str], slot: impl for<'a> Fn(&
 /// only what differs from the defaults, so a default changed in a later release still reaches
 /// users who never touched that item. `Null` when nothing differs.
 fn remembered(app: &PhotocraftApp) -> Value {
-    let (v, e, def) = (&app.ui.view, &app.ui.extras, crate::state::Extras::default());
+    let (v, def) = (&app.ui.view, crate::state::Extras::default());
+    let defaults = app.ui.document_show.defaults;
     let mut m = Map::new();
     if v.extras != ViewOptions::default().extras {
         m.insert("extras".into(), Value::Bool(v.extras));
     }
-    // View › Show › Grid and Guides live in `UiState::extras` beside the rulers and snapping.
-    if e.grid != def.grid {
-        m.insert("grid".into(), Value::Bool(e.grid));
+    // View › Show › Grid and Guides live in `UiState::extras` beside the rulers and snapping;
+    // persist the last-set defaults rather than whichever document tab happens to be active (#18534).
+    if defaults.grid != def.grid {
+        m.insert("grid".into(), Value::Bool(defaults.grid));
     }
-    if e.guides != def.guides {
-        m.insert("guides".into(), Value::Bool(e.guides));
+    if defaults.grid && defaults.grid_over_extras && !v.extras {
+        m.insert("gridOverExtras".into(), Value::Bool(true));
     }
-    if e.snap != def.snap {
-        m.insert("snap".into(), Value::Bool(e.snap));
+    if defaults.guides() != def.guides {
+        m.insert("guides".into(), Value::Bool(defaults.guides()));
     }
-    if let Some(show) = changed_flags(v.show, Show::default(), &SHOW_KEYS, show_slot) {
+    let last_snap = app.ui.document_snap.last_toggle;
+    if last_snap != def.snap {
+        m.insert("snap".into(), Value::Bool(last_snap));
+    }
+    let def_show = Show::default();
+    let mut persisted_show = v.show;
+    // Fixed new-document defaults never persist across restarts; inherited ones persist last-set.
+    persisted_show.layer_edges = def_show.layer_edges;
+    persisted_show.selection_edges = def_show.selection_edges;
+    persisted_show.target_path = def_show.target_path;
+    persisted_show.slices = def_show.slices;
+    persisted_show.smart_guides = defaults.smart_guides;
+    persisted_show.canvas_guides = defaults.canvas_guides;
+    persisted_show.artboard_guides = defaults.artboard_guides;
+    if let Some(show) = changed_flags(persisted_show, def_show, &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
     }
     if let Some(snap) = changed_flags(v.snap_to, SnapTo::default(), &SNAP_KEYS, snap_slot) {
@@ -113,6 +250,8 @@ fn remembered(app: &PhotocraftApp) -> Value {
 /// pointer (#3762). Cheap: a small JSON compare per frame. Run every frame, so items set by the
 /// control channel or the Show Extras Options dialog are remembered too.
 pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // The remembered Snap To targets are the active document's (#19610).
+    super::sync_snap_to(app);
     if ctx.input(|i| i.pointer.any_down()) {
         return;
     }
@@ -136,18 +275,37 @@ pub fn restore(app: &mut PhotocraftApp) {
     }
     if let Some(on) = flag("grid") {
         app.ui.extras.grid = on;
+        app.ui.document_show.defaults.grid = on;
     }
-    if let Some(on) = flag("guides") {
-        app.ui.extras.guides = on;
+    if let Some(on) = flag("gridOverExtras") {
+        app.ui.document_show.grid_over_extras = on;
+        app.ui.document_show.defaults.grid_over_extras = on;
     }
     if let Some(on) = flag("snap") {
         app.ui.extras.snap = on;
+        app.ui.document_snap.last_toggle = on;
     }
+    let show = &mut app.ui.view.show;
     for (k, v) in saved.get("show").and_then(Value::as_object).into_iter().flatten() {
-        if let (Some(slot), Some(on)) = (show_slot(&mut app.ui.view.show, k), v.as_bool()) {
+        // Fixed new-document Show defaults ignore any stale persisted values (#18534).
+        if matches!(k.as_str(), "layerEdges" | "selectionEdges" | "targetPath" | "slices") {
+            continue;
+        }
+        if let (Some(slot), Some(on)) = (show_slot(show, k), v.as_bool()) {
             *slot = on;
         }
     }
+    // Older preferences kept the two Show flags even when the separate master hid both kinds. Guides is now off only
+    // with Canvas Guides off, so a saved Canvas Guides that is off keeps Artboard Guides as saved: Guides turned off
+    // in a canvas-only document leaves Artboard Guides on (#18903).
+    if flag("guides") == Some(false) && show.canvas_guides {
+        show.canvas_guides = false;
+        show.artboard_guides = false;
+    }
+    app.ui.extras.guides = show.canvas_guides || show.artboard_guides;
+    app.ui.document_show.defaults.smart_guides = show.smart_guides;
+    app.ui.document_show.defaults.canvas_guides = show.canvas_guides;
+    app.ui.document_show.defaults.artboard_guides = show.artboard_guides;
     for (k, v) in saved.get("snapTo").and_then(Value::as_object).into_iter().flatten() {
         if let (Some(slot), Some(on)) = (snap_slot(&mut app.ui.view.snap_to, k), v.as_bool()) {
             *slot = on;

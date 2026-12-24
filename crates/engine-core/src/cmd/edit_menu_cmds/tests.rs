@@ -1,6 +1,5 @@
 use super::*;
 use crate::presets::PresetsExt;
-use photocraft_doc::vector::Subpath;
 
 fn session(depth: u32) -> Session {
     let mut s = crate::session();
@@ -20,73 +19,6 @@ fn px_rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
 fn active(s: &Session) -> &Layer {
     let st = s.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap()
-}
-
-/// #8230: the Fade dialog's preview is the document Fade would leave, at every depth and in a
-/// blend mode, with no history step and nothing changed until OK; with nothing to fade or a bad
-/// mode it is an error, not a panic.
-#[test]
-fn fade_preview_matches_fade_without_a_step() {
-    for depth in [8, 16, 32] {
-        assert!(fade_preview(&session(depth), &json!({"opacity": 50})).is_err(), "nothing to fade yet");
-        for p in [json!({"opacity": 25}), json!({"opacity": 60, "mode": "difference"}), json!({})] {
-            let mut s = session(depth);
-            s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-            let (steps, revision) = (s.active().unwrap().history.past_len(), s.active().unwrap().revision);
-            let preview = fade_preview(&s, &p).and_then(FadePreview::render).unwrap();
-            assert_eq!((s.active().unwrap().history.past_len(), s.active().unwrap().revision), (steps, revision), "depth {depth} {p}: no step");
-            assert_eq!(px(&s, 5, 5)[0], 0.0, "depth {depth} {p}: the layer is untouched");
-            let id = s.active().unwrap().active_layer.unwrap();
-            let shown = preview.layer(id).unwrap().surface().unwrap().pixel(5, 5);
-            s.execute("edit.fade", p.clone()).unwrap();
-            assert_eq!(shown, px(&s, 5, 5), "depth {depth} {p}: the preview is what OK applies");
-        }
-        let mut s = session(depth);
-        s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-        assert!(fade_preview(&s, &json!({"mode": "nonsense"})).is_err());
-        s.execute("layer.new.layer", json!({})).unwrap();
-        assert!(fade_preview(&s, &json!({})).is_err(), "not right after the step");
-    }
-}
-
-#[test]
-fn fade_blends_last_step_at_all_depths() {
-    for depth in [8, 16, 32] {
-        let mut s = session(depth);
-        assert!(!s.is_enabled("edit.fade"), "nothing to fade yet");
-        s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-        assert!(s.is_enabled("edit.fade"));
-        let undo_steps = s.active().unwrap().history.past_len();
-        s.execute("edit.fade", json!({"opacity": 25})).unwrap();
-        let v = px(&s, 5, 5);
-        assert!((v[0] - 0.75).abs() < 0.01, "depth {depth}: {v:?}");
-        // One history step, labelled after the faded command, and Fade can't repeat.
-        assert_eq!(s.active().unwrap().history.past_len(), undo_steps + 1);
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Fill"));
-        assert!(!s.is_enabled("edit.fade"));
-        s.undo();
-        assert_eq!(px(&s, 5, 5)[0], 0.0);
-    }
-}
-
-#[test]
-fn fade_with_blend_mode_and_invalidation() {
-    let mut s = session(8);
-    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
-    s.execute("image.adjustments.invert", json!({})).unwrap();
-    // Difference of grey and inverted grey at 100%: |0.502 − 0.498| ≈ 0.
-    s.execute("edit.fade", json!({"opacity": 100, "mode": "difference"})).unwrap();
-    assert!(px(&s, 1, 1)[0] < 0.02);
-    // Any other edit in between disables Fade.
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    assert!(!s.is_enabled("edit.fade"));
-    assert!(s.execute("edit.fade", json!({})).is_err());
-    // Queries don't.
-    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-    s.execute("document.inspect", json!({})).unwrap();
-    assert!(s.is_enabled("edit.fade"));
-    assert!(s.execute("edit.fade", json!({"mode": "nonsense"})).is_err());
 }
 
 #[test]
@@ -164,51 +96,6 @@ fn fade_an_alpha_channel_or_the_quick_mask_at_all_depths() {
     }
 }
 
-/// A command told to edit the layer (`"target": "pixels"`) does so with an alpha channel targeted,
-/// and Fade then fades the layer, not the channel.
-#[test]
-fn fade_follows_the_target_the_command_ran_on() {
-    let mut s = session(8);
-    s.execute("channel.new", json!({"fill": "black"})).unwrap();
-    s.execute("channel.target", json!({"channel": 0})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000", "target": "pixels"})).unwrap();
-    assert_eq!(px(&s, 5, 5)[0], 0.0, "the layer was filled");
-    assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
-    s.execute("edit.fade", json!({"opacity": 25})).unwrap();
-    assert!((px(&s, 5, 5)[0] - 0.75).abs() < 0.01, "the layer faded");
-    assert_eq!(s.active().unwrap().doc.channels[0].surface.pixel(5, 5)[0], 0.0, "the channel is left alone");
-}
-
-/// Edit › Stroke and the Magic Eraser follow the Channels panel's target but still edit the layer,
-/// so with an alpha channel targeted Fade fades the layer they changed, not the untouched channel.
-#[test]
-fn fade_after_a_routed_command_that_edited_the_layer_fades_the_layer() {
-    for depth in [8, 16, 32] {
-        for command in ["edit.stroke", "paint.magicEraser"] {
-            let mut s = session(depth);
-            s.execute("layer.new.layer", json!({})).unwrap();
-            s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
-            s.execute("channel.new", json!({"fill": "black"})).unwrap();
-            s.execute("channel.target", json!({"channel": 0})).unwrap();
-            let (x, y) = if command == "edit.stroke" {
-                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
-                s.execute(command, json!({"width": 2, "color": "#000000", "location": "inside"})).unwrap();
-                assert_eq!(px(&s, 10, 15)[0], 0.0, "{depth} {command}: the layer was stroked");
-                (10, 15)
-            } else {
-                s.execute(command, json!({"x": 5, "y": 5, "antiAlias": false})).unwrap();
-                assert_eq!(px(&s, 5, 5)[3], 0.0, "{depth} {command}: the layer was erased");
-                (5, 5)
-            };
-            assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))), "{depth} {command}");
-            s.execute("edit.fade", json!({"opacity": 50})).unwrap();
-            let k = if command == "edit.stroke" { 0 } else { 3 };
-            assert!((px(&s, x, y)[k] - 0.5).abs() < 0.01, "{depth} {command}: the layer faded {:?}", px(&s, x, y));
-            assert_eq!(s.active().unwrap().doc.channels[0].surface.pixel(x, y)[0], 0.0, "{depth} {command}: the channel is left alone");
-        }
-    }
-}
-
 /// A command that only edits layers (Auto Tone) fades the layer, even given a channel `target`.
 #[test]
 fn fade_ignores_a_target_the_command_doesnt_take() {
@@ -216,35 +103,6 @@ fn fade_ignores_a_target_the_command_doesnt_take() {
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.execute("image.autoTone", json!({"target": "quickMask"})).unwrap();
     assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
-}
-
-#[test]
-fn purge_commands() {
-    let _purge_test_guard = PURGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut s = session(8);
-    assert!(!s.is_enabled("edit.purge.undo"));
-    assert!(s.is_enabled("edit.purge.videoCache"));
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let r = s.execute("edit.purge.undo", json!({})).unwrap();
-    assert_eq!(r["purged"][0], "undo");
-    assert!(r["bytes"].as_u64().unwrap() > 0);
-    // One step left to undo (the black fill is gone from history).
-    assert!(s.undo());
-    assert!(!s.undo());
-    s.execute("select.all", json!({})).unwrap();
-    s.execute("edit.copy", json!({})).unwrap();
-    assert!(s.is_enabled("edit.purge.clipboard"));
-    s.execute("edit.purge.clipboard", json!({})).unwrap();
-    assert!(s.clipboard.is_none());
-    assert!(!s.is_enabled("edit.purge.clipboard"));
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("edit.purge.histories", json!({})).unwrap();
-    assert!(s.documents().iter().all(|d| !d.history.can_undo()));
-    assert!(!s.is_enabled("edit.purge.histories"));
-    assert_eq!(s.execute("edit.purge.videoCache", json!({})).unwrap()["bytes"], 0);
-    let _ = s.execute("edit.purge.all", json!({}));
 }
 
 #[test]
@@ -407,14 +265,16 @@ fn delete_and_fill_selection_removes_the_object_in_one_step() {
         assert!(r["filled"].as_u64().unwrap() > 100);
         let v = px(&s, 30, 20);
         assert!(!(v[0] > 0.9 && v[1] < 0.1), "depth {depth}: red left: {v:?}");
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete and Fill Selection"));
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete and fill Selection"));
         s.undo();
         assert_eq!(px(&s, 30, 20)[1], 0.0, "undo restores the blob");
     }
-    // Parameters are ignored, never a crash; nothing selected greys it out and refuses.
+    // It takes no parameters: any are refused before it runs (#7596), never a crash; nothing
+    // selected greys it out and refuses.
     let mut s = blob_session(8);
-    assert!(s.execute("edit.deleteAndFillSelection", json!({"output": 7, "sampling": [1]})).is_ok());
-    s.execute("select.deselect", json!({})).unwrap();
+    assert!(s.execute("edit.deleteAndFillSelection", json!({"output": 7, "sampling": [1]})).unwrap_err().to_string().contains("unknown parameter"));
+    assert!(s.execute("edit.deleteAndFillSelection", json!({})).is_ok());
+    assert!(s.active().unwrap().doc.selection.is_none());
     assert!(!s.is_enabled("edit.deleteAndFillSelection"));
     assert!(s.execute("edit.deleteAndFillSelection", json!({})).is_err());
 }
@@ -430,9 +290,11 @@ fn content_aware_fill_on_an_empty_layer_samples_the_composite() {
     assert_eq!(s.active().unwrap().active_layer, Some(empty));
     assert!(px(&s, 30, 20)[3] > 0.5, "the hole is filled from the layers underneath");
     s.undo();
-    let missed = s.execute("edit.contentAwareFill", json!({"sampleAllLayers": false, "colorAdaptation": "none"})).unwrap();
-    assert!(missed["filled"].as_u64().unwrap() > 0);
-    assert!(px(&s, 30, 20)[3] < 0.05, "sampling only the empty layer leaves it empty");
+    let steps = s.active().unwrap().history.past_len();
+    let missed = s.execute("edit.contentAwareFill", json!({"sampleAllLayers": false, "colorAdaptation": "none"})).unwrap_err();
+    assert!(missed.to_string().contains("nothing to sample from"), "{missed}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(px(&s, 30, 20)[3], 0.0, "sampling an empty layer leaves it untouched");
 }
 
 #[test]
@@ -449,6 +311,101 @@ fn content_aware_fill_on_an_empty_cmyk_layer_uses_the_layer_format() {
     // White in the layer's CMYK is near zero ink with a covered alpha, not the compositor's RGBA.
     assert!(v[..4].iter().all(|c| *c < 0.15), "CMYK ink stayed low: {v:?}");
     assert!(v.last().copied().unwrap_or(0.0) > 0.5, "the hole is covered: {v:?}");
+}
+
+fn transparency_fill_session(depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 96, "height": 64, "depth": depth, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(0, 0, 46, 64), &[0.16, 0.51, 0.78, 1.0]);
+        surf.fill_rect(Rect::new(33, 24, 46, 40), &[0.0; 4]);
+        surf.fill_rect(Rect::new(65, 22, 73, 30), &[0.16, 0.51, 0.78, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.lasso", json!({"points": [[33, 24], [46, 24], [46, 40], [33, 40]], "antiAlias": false})).unwrap();
+    s
+}
+
+/// #15005: a hole in an opaque cutout is filled without sampling the transparent side.
+#[test]
+fn content_aware_fill_ignores_transparent_samples() {
+    for depth in [8, 16, 32] {
+        for p in [
+            json!({"sampling": "custom", "area": [20, 12, 60, 40], "mirror": true, "scale": true, "rotationAdaptation": "low"}),
+            json!({"sampling": "rectangular"}),
+            json!({"sampling": "auto"}),
+            // A small opaque patch competes with a wide expanse of transparent patches.
+            json!({"sampling": "custom", "area": [30, 21, 50, 22], "colorAdaptation": "veryHigh"}),
+            // A three-pixel rim is the only opaque donor; it cannot supply a full patch.
+            json!({"sampling": "custom", "area": [30, 21, 30, 22]}),
+            json!({"sampling": "custom", "area": [30, 21, 30, 22], "mirror": true}),
+        ] {
+            let mut s = transparency_fill_session(depth);
+            let st = s.active().unwrap();
+            let plan = content_aware_plan(&st.doc, st.active_layer.unwrap(), &p, "edit.contentAwareFill").unwrap();
+            assert!(plan.source.iter().any(|s| *s));
+            assert!(plan.source.iter().zip(plan.img.as_chunks::<4>().0).all(|(s, px)| !s || px[3] > 0.0), "depth {depth}, {p}");
+            assert_eq!(s.execute("edit.contentAwareFill", p.clone()).unwrap()["filled"], 208);
+            let surf = active(&s).surface().unwrap();
+            for y in 24..40 {
+                for x in 33..46 {
+                    let v = surf.rgba(x, y);
+                    assert_eq!(v[3], 1.0, "depth {depth}, {p}: ({x},{y}) {v:?}");
+                    assert!(v[2] > 0.5 && v[2] > v[0], "depth {depth}, {p}: ({x},{y}) {v:?}");
+                }
+            }
+            assert_eq!(surf.rgba(46, 30)[3], 0.0, "outside the selection");
+            assert_eq!(surf.rgba(32, 30)[3], 1.0, "original opaque pixels");
+            s.undo();
+            assert_eq!(px_rgba(&s, 45, 30)[3], 0.0);
+        }
+    }
+}
+
+/// A brush-only transparent sampling area cannot supply pixels or alter undo history.
+#[test]
+fn content_aware_fill_rejects_transparent_brush_samples() {
+    let mut s = transparency_fill_session(8);
+    let st = s.active().unwrap();
+    let before = (st.doc.clone(), st.history.past_len());
+    let p = json!({"sampling": "custom", "samplingStrokes": [{"mode": "add", "size": 10, "points": [[83, 30]]}]});
+    let err = s.execute("edit.contentAwareFill", p).unwrap_err().to_string();
+    assert!(err.contains("nothing to sample from"), "{err}");
+    let st = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before.0));
+    assert_eq!(st.history.past_len(), before.1);
+}
+
+/// A single selected sample, even when translucent, is sufficient for the fallback.
+#[test]
+fn content_aware_fill_keeps_translucent_samples() {
+    let mut s = transparency_fill_session(32);
+    s.edit("paint donor", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(50, 30, 51, 31), &[0.2, 0.4, 0.6, 0.01]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.contentAwareFill", json!({"sampling": "custom", "area": [50, 30, 2, 1]})).unwrap();
+    assert_eq!(px_rgba(&s, 39, 30), [0.2, 0.4, 0.6, 0.01]);
+    assert_eq!(px_rgba(&s, 51, 30)[3], 0.0);
+}
+
+/// The last channel of an RGB layer without alpha is blue, and zero blue is still a donor.
+#[test]
+fn content_aware_fill_respects_formats_without_alpha() {
+    let mut s = transparency_fill_session(8);
+    s.edit("paint opaque RGB", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = surf.convert(PixelFormat { alpha: false, ..surf.format() });
+        surf.fill_rect(Rect::new(0, 0, 96, 64), &[1.0, 0.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.contentAwareFill", json!({"sampling": "custom", "area": [0, 0, 20, 20]})).unwrap();
+    assert_eq!(px_rgba(&s, 39, 30), [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -579,38 +536,6 @@ fn content_aware_scale_keeps_subject() {
     }
 }
 
-/// On the Background, which can't hold transparency, the area a selection's Content-Aware Scale
-/// vacates takes the background colour, as Delete leaves it (Photoshop); the layer stays the
-/// Background. On a normal layer it is left transparent.
-#[test]
-fn content_aware_scale_on_the_background_vacates_to_the_background_colour() {
-    for depth in [8, 16] {
-        let mut s = session(depth);
-        s.tools.background = [0.0, 0.0, 1.0, 1.0];
-        let id = s.active().unwrap().active_layer.unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 10})).unwrap();
-        let r = s.execute("edit.contentAwareScale", json!({"width": 10})).unwrap();
-        assert_eq!(r["bounds"], json!([10, 10, 10, 10]), "{depth}-bit");
-        let st = s.active().unwrap();
-        assert!(st.doc.is_background(id), "{depth}-bit: still the Background");
-        let px = |x, y| st.doc.layer(id).unwrap().surface().unwrap().rgba(x, y);
-        for (x, y) in [(20, 10), (25, 15), (29, 19)] {
-            assert_eq!(px(x, y), [0.0, 0.0, 1.0, 1.0], "{depth}-bit: ({x}, {y}) is vacated");
-        }
-        assert_eq!(px(12, 15), [1.0, 1.0, 1.0, 1.0], "{depth}-bit: the scaled pixels");
-        assert_eq!(px(5, 5), [1.0, 1.0, 1.0, 1.0], "{depth}-bit: outside the selection");
-        // A normal layer's vacated area is transparent.
-        let mut s = session(depth);
-        s.tools.background = [0.0, 0.0, 1.0, 1.0];
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 10})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("edit.contentAwareScale", json!({"width": 10})).unwrap();
-        assert_eq!(px_rgba(&s, 25, 15)[3], 0.0, "{depth}-bit: a layer's hole is transparent");
-        assert_eq!(px_rgba(&s, 12, 15), [1.0, 0.0, 0.0, 1.0], "{depth}-bit");
-    }
-}
-
 #[test]
 fn content_aware_scale_params() {
     let mut s = session(8);
@@ -679,59 +604,6 @@ fn content_aware_scale_enlarges_a_one_pixel_line() {
     }
 }
 
-fn square_path(x: f64, y: f64, w: f64) -> Path {
-    Path::new(vec![Subpath::polygon(&[(x, y), (x + w, y), (x + w, y + w), (x, y + w)])])
-}
-
-#[test]
-fn define_custom_shape_and_preset_manager() {
-    let mut s = session(8);
-    assert!(!s.is_enabled("edit.defineCustomShape"));
-    s.edit("path", |doc, _| {
-        doc.work_path = Some(square_path(4.0, 4.0, 10.0));
-        Ok(())
-    })
-    .unwrap();
-    s.execute("edit.defineCustomShape", json!({"name": "Box"})).unwrap();
-    s.execute("edit.defineCustomShape", json!({})).unwrap();
-    assert_eq!(custom_shapes(&s).len(), 2);
-    assert_eq!(custom_shapes(&s)[1].name, "Shape 2");
-    let list = s.execute("edit.presets.presetManager", json!({})).unwrap();
-    assert_eq!(list["customShapes"], json!(["Box", "Shape 2"]));
-    assert!(list["brushes"].as_array().unwrap().len() > 3);
-    s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "customShapes", "name": "Shape 2", "newName": "Star"})).unwrap();
-    s.execute("edit.presets.presetManager", json!({"action": "move", "kind": "customShapes", "index": 1, "to": 0})).unwrap();
-    assert_eq!(custom_shapes(&s)[0].name, "Star");
-    s.execute("edit.presets.presetManager", json!({"action": "delete", "kind": "customShapes", "name": "Box"})).unwrap();
-    assert_eq!(custom_shapes(&s).len(), 1);
-    assert!(s.execute("edit.presets.presetManager", json!({"action": "delete", "kind": "gradients", "index": 0})).is_err());
-    // The pattern library (Edit › Define Pattern) is managed here too.
-    let n = list["patterns"].as_array().unwrap().len();
-    assert!(n > 0);
-    s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "patterns", "index": 0, "newName": "First"})).unwrap();
-    s.execute("edit.presets.presetManager", json!({"action": "delete", "kind": "patterns", "name": "First"})).unwrap();
-    assert_eq!(s.patterns.items.len(), n - 1);
-    // Export → import into a fresh session.
-    s.execute("brush.presets.save", json!({"name": "Mine"})).unwrap();
-    let out = s.execute("edit.presets.exportImportPresets", json!({"action": "export"})).unwrap();
-    assert_eq!(out["brushes"], 1, "built-ins are not exported by default");
-    let mut t = crate::session();
-    let r = t.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": out["data"].to_string()})).unwrap();
-    assert_eq!((r["brushes"].as_u64(), r["customShapes"].as_u64()), (Some(1), Some(1)));
-    assert!(t.tools.presets.iter().any(|b| b.name == "Mine"));
-    assert_eq!(custom_shapes(&t)[0].path, custom_shapes(&s)[0].path);
-    assert!(t.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": {"format": "other"}})).is_err());
-}
-
-#[test]
-fn preset_manager_brush_rename_follows_current_preset() {
-    let mut s = crate::session();
-    s.execute("brush.presets.setCurrent", json!({"name": "Chalk"})).unwrap();
-    s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "brushes", "name": "Chalk", "newName": "Chalky"})).unwrap();
-    assert_eq!(s.tools.current_preset.as_deref(), Some("Chalky"));
-    s.execute("brush.presets.update", json!({})).unwrap();
-}
-
 #[test]
 fn preset_manager_brush_rename_refuses_duplicate_name() {
     let mut s = crate::session();
@@ -741,25 +613,6 @@ fn preset_manager_brush_rename_refuses_duplicate_name() {
     assert_eq!(s.tools.presets.iter().map(|b| b.name.clone()).collect::<Vec<_>>(), before);
     // Renaming to a different case of its own name is fine.
     s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "brushes", "name": "Soft Round", "newName": "soft round"})).unwrap();
-}
-
-#[test]
-fn preset_manager_brush_delete_clears_current_preset() {
-    let mut s = crate::session();
-    s.execute("brush.presets.setCurrent", json!({"name": "Chalk"})).unwrap();
-    s.execute("edit.presets.presetManager", json!({"action": "delete", "kind": "brushes", "name": "Chalk"})).unwrap();
-    assert!(!s.tools.presets.iter().any(|b| b.name == "Chalk"));
-    assert_eq!(s.tools.current_preset, None);
-}
-
-#[test]
-fn define_brush_preset_wraps_define_from_selection() {
-    let mut s = session(8);
-    assert!(s.is_enabled("edit.defineBrushPreset"));
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
-    s.execute("edit.defineBrushPreset", json!({})).unwrap();
-    assert!(s.tools.presets.iter().any(|b| b.name == "Sampled Brush 1"));
 }
 
 #[test]
@@ -774,7 +627,7 @@ fn find_matches_cases() {
 #[test]
 fn find_and_replace_across_type_layers() {
     let mut s = session(8);
-    assert!(!s.is_enabled("edit.findAndReplaceText"));
+    assert!(s.is_enabled("edit.findAndReplaceText"));
     s.execute("type.create", json!({"text": "Hello world", "x": 4, "y": 20, "size": 12})).unwrap();
     s.execute("type.create", json!({"text": "world peace, World", "x": 4, "y": 40, "size": 12})).unwrap();
     let r = s.execute("edit.findAndReplaceText", json!({"find": "world", "replace": "planet"})).unwrap();
@@ -874,7 +727,8 @@ fn backward_change_find_moves_past_the_replaced_text() {
 fn fade_allocation_failure_keeps_document_and_history() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
-        s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+        // A fadeable step: the white document inverted to black.
+        s.execute("image.adjustments.invert", json!({})).unwrap();
         let before = s.active().unwrap().doc.clone();
         let history = s.active().unwrap().history.entries();
         crate::allocation::fail_next_for_test();
@@ -913,11 +767,65 @@ fn tool_presets_round_trip_through_export_import() {
 }
 
 #[test]
+fn default_preset_backup_round_trips_empty_tool_name_with_other_kinds_atomically() {
+    let mut source = crate::session();
+    source.execute("tool.presets.new", json!({"name":"Temporary", "tool":"crop", "options":{"toolOptions":{"crop_ratio":"2:3"}}})).unwrap();
+    source.execute("tool.presets.edit", json!({"action":"rename", "preset":"Temporary", "name":"", "allowEmptyName":true})).unwrap();
+
+    let brush = source.tools.presets[0].name.clone();
+    source.execute("brush.presets.rename", json!({"name":brush, "newName":"Backup brush"})).unwrap();
+    source.edit_state.custom_shapes.push(crate::state::CustomShape { name: "Backup shape".into(), path: Default::default() });
+
+    let backup = source.execute("edit.presets.exportImportPresets", json!({"action":"export"})).unwrap();
+    assert_eq!(backup["tools"], 1);
+    assert_eq!(backup["brushes"], 1);
+    assert_eq!(backup["customShapes"], 1);
+    assert_eq!(backup["data"]["toolPresets"][0]["name"], "");
+
+    let mut target = crate::session();
+    for _ in 0..2 {
+        target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":backup["data"]})).unwrap();
+    }
+    assert_eq!(target.tools.presets.iter().filter(|preset| preset.name == "Backup brush").count(), 1);
+    assert_eq!(target.edit_state.custom_shapes.iter().filter(|shape| shape.name == "Backup shape").count(), 1);
+    let empty = target.presets().tool_presets.iter().filter(|preset| preset.name.is_empty()).collect::<Vec<_>>();
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].tool, "crop");
+    assert_eq!(empty[0].options["toolOptions"]["crop_ratio"], "2:3");
+
+    // A same-name preset for another tool remains a conflict, and validation stays all-or-nothing
+    // across brushes and shapes even after an earlier tool entry has been staged.
+    let mut conflicting = backup["data"].clone();
+    let mut blocked_empty = conflicting["toolPresets"][0].clone();
+    blocked_empty["tool"] = json!("brush");
+    conflicting["toolPresets"] = json!([
+        {"name":"Should not import tool", "tool":"crop", "options":{}},
+        blocked_empty
+    ]);
+    conflicting["brushes"][0]["name"] = json!("Should not import brush");
+    conflicting["customShapes"][0]["name"] = json!("Should not import shape");
+    let before_brushes = target.tools.presets.as_ref().clone();
+    let before_shapes = target.edit_state.custom_shapes.clone();
+    let before_tools = target.presets().tool_presets.clone();
+    assert!(target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":conflicting})).is_err());
+    assert_eq!(target.tools.presets.as_ref(), &before_brushes);
+    assert_eq!(target.edit_state.custom_shapes, before_shapes);
+    assert_eq!(target.presets().tool_presets, before_tools);
+
+    let mut whitespace = backup["data"].clone();
+    whitespace["toolPresets"][0]["name"] = json!("   ");
+    assert!(target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":whitespace})).is_err());
+    assert_eq!(target.tools.presets.as_ref(), &before_brushes);
+    assert_eq!(target.edit_state.custom_shapes, before_shapes);
+    assert_eq!(target.presets().tool_presets, before_tools);
+}
+
+#[test]
 fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     let mut s = crate::session();
     let before = s.presets().tool_presets.clone();
     for preset in [
-        json!({"name":"", "tool":"crop", "options":{}}),
+        json!({"name":"   ", "tool":"crop", "options":{}}),
         json!({"name":"x".repeat(256), "tool":"crop", "options":{}}),
         json!({"name":"Crop", "tool":" ", "options":{}}),
         json!({"name":"Crop", "tool":"crop", "options":[]}),

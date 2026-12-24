@@ -48,13 +48,24 @@ fn mode_is(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
     if modes.contains(&d.doc.mode) { Ok(()) } else { Err(format!("{what} (the document is {:?})", d.doc.mode)) }
 }
 
+/// #25416, measured: from a 16-bit Grayscale document Duotone, Bitmap and Indexed Color are greyed
+/// (Duotone exists in 8 bit only). Grayscale 32 bit and other 16-bit modes were not measured.
+fn mode_is_not_gray16(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
+    mode_is(s, modes, what)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Grayscale && d.doc.depth == SampleType::U16 {
+        return Err("Needs an 8 Bits/Channel image (Image › Mode › 8 Bits/Channel first)".into());
+    }
+    Ok(())
+}
+
 /// #14509, measured: in a Bitmap document only Arbitrary is greyed in the Image Rotation
 /// submenu - 180, the two 90 turns and both flips stay available - and a scripted call answers
 /// this sentence with the document unchanged. The Crop tool's straighten shares
 /// [`rotate_arbitrary_with`] but was not measured in Bitmap, so only this spec's gate names it.
 const BITMAP_ROTATE_REFUSAL: &str = "Could not complete the command because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
-fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
+pub(crate) fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
     let d = s.active().ok_or("no document open")?;
     if d.doc.mode == ColorMode::Bitmap {
         return Err(BITMAP_ROTATE_REFUSAL.into());
@@ -73,6 +84,31 @@ pub fn rotated_size(size: Size, deg: f64) -> Size {
     Size::new(nw as u32, nh as u32)
 }
 
+/// #14471, measured for Image Rotation > Arbitrary: the turned image starts at the top-left of its
+/// UNROUNDED bounding box, so the pixel that rounding the canvas size up adds lands on the right and
+/// bottom instead of half a pixel on every side (359.99 degrees keeps the corner pixel's red square
+/// instead of mixing it with the background). Indexed documents and artboard documents were not
+/// measured and keep the turn about the middle of the rounded canvas, as do the turned Crop and
+/// Straighten.
+fn turn_sits_flush(doc: &Document) -> bool {
+    doc.mode != ColorMode::Indexed && !doc.has_artboards()
+}
+
+/// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
+/// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let (ow, oh) = (f64::from(old.width), f64::from(old.height));
+    let (cx, cy) = (ow / 2.0, oh / 2.0);
+    let (nx, ny) = if flush {
+        ((ow * cs.abs() + oh * sn.abs()) / 2.0, (ow * sn.abs() + oh * cs.abs()) / 2.0)
+    } else {
+        (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
+    };
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
+}
+
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     // #14465: with no `interpolation` param the resampling comes from Preferences ›
     // General › Image Interpolation; the preference's own names feed `Interp::parse`, so
@@ -89,7 +125,7 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path and decides two
-/// things there: count points stay where they were (#11762) and the selection is dropped, in the
+/// things there: the angle rounds to hundredths of a degree, count points stay where they were (#11762) and the selection is dropped, in the
 /// same history step, so one undo brings it back (#14507). The Crop tool's straighten turn and the
 /// Ruler's Straighten pass false: they move count points with the image and warp the selection.
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
@@ -106,6 +142,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         "ccw" => -angle,
         d => return Err(bad(CMD, format!("direction `{d}` (cw|ccw)"))),
     };
+    let deg = if image_rotation { (deg * 100.0).round() % 36_000.0 / 100.0 } else { deg };
     if deg.rem_euclid(360.0).abs() < 1e-9 {
         return Ok(json!({"width": s.active().map(|d| d.doc.size.width), "height": s.active().map(|d| d.doc.size.height)}));
     }
@@ -140,12 +177,10 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     // Color Sampler points turn with the canvas (the same map the edit applies to the geometry).
     // They are pixel indices, so map the pixel's centre, as the warp samples the pixels.
     {
-        let old = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-        let new = rotated_size(old, deg);
-        let (sn, cs) = deg.to_radians().sin_cos();
-        let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let old = d.size;
+        let flush = image_rotation && turn_sits_flush(d);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let size = s.edit("Rotate Canvas", |doc, _| {
@@ -153,37 +188,50 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let new = rotated_size(old, deg);
         let (sn, cs) = deg.to_radians().sin_cos();
         let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        // Clockwise on screen (y down): x' = c·x − s·y, y' = s·x + c·y about the centres.
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
+        super::image_cmds::clear_psd_rects(&mut doc.layers);
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
-        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860).
-        crate::canvas_geom::map_missing_font_type(&mut doc.layers, &mut |c| photocraft_algo::transform::warp_surface(c, c.content_bounds(), &h, interp))?;
+        let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
+        // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
             if background && let Some(surf) = l.surface_mut() {
                 // The Background stays a Background: rotated pixels over the background colour.
                 let src = surf.content_bounds();
-                let rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-                let mut base = Surface::new(fmt);
-                let fill = photocraft_raster::from_rgba(&fmt, bg);
-                // One shared tile per full tile, not a canvas-sized float buffer.
-                base.fill_rect(canvas, &fill);
-                crate::transform_cmds::composite_over(&mut base, &rotated);
-                base.prune();
-                *surf = base;
+                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                if interp == Interp::Bicubic {
+                    clamp_float_overshoot(surf, &mut rotated, &h);
+                }
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
                 }
             } else {
+                let mut before = Vec::new();
+                if interp == Interp::Bicubic {
+                    pixel_surfaces(l, &mut before);
+                }
                 // Rotating the whole image moves locked layers too, including inside groups.
                 with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), interp))?;
+                clamp_layer_overshoot(l, &before, &h);
                 // Free Transform moves only linked masks; the whole image turns them all (#9201).
                 warp_unlinked_masks(l, &h, interp)?;
             }
@@ -215,12 +263,11 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
         // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
         // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
-        // further refinement is guessed). The content itself is centred in the ROUNDED canvas,
-        // so on a non-right angle the guides hug the unrounded geometry, up to a pixel off the
-        // painted edge - as measured. Guide COLOURS for a turned canvas were not measured and
-        // stay cleared as today; guides that end up off the new canvas follow the same rule
-        // continued, they are kept. The turned Crop and Straighten pass keep_guides=false: not
-        // measured there, so they drop guides exactly as they do today.
+        // further refinement is guessed). With flush Image Rotation, the pixels share that
+        // unrounded origin. Indexed and artboard documents still centre the pixels in the
+        // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
+        // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
+        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
         if !keep_guides {
             doc.guides = Default::default();
         } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
@@ -235,6 +282,98 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         Ok(new)
     })?;
     Ok(json!({"width": size.width, "height": size.height}))
+}
+
+/// The pixel layers of `l` and its descendants as they are before a turn (tiles are shared, not copied).
+fn pixel_surfaces(l: &Layer, out: &mut Vec<(LayerId, Surface)>) {
+    match &l.content {
+        LayerContent::Raster(s) => out.push((l.id, s.clone())),
+        LayerContent::Group(g) => g.children.iter().for_each(|c| pixel_surfaces(c, out)),
+        _ => {}
+    }
+}
+
+/// [`clamp_float_overshoot`] for each pixel layer of `l` and its descendants, against its surface in `before`.
+fn clamp_layer_overshoot(l: &mut Layer, before: &[(LayerId, Surface)], h: &Homography) {
+    let id = l.id;
+    match &mut l.content {
+        LayerContent::Raster(s) => {
+            if let Some((_, src)) = before.iter().find(|(i, _)| *i == id) {
+                clamp_float_overshoot(src, s, h);
+            }
+        }
+        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| clamp_layer_overshoot(c, before, h)),
+        _ => {}
+    }
+}
+
+/// Keeps a 32-bit bicubic turn of `src` (by `h`, giving `out`) within the four source pixels around each
+/// sample, colour channel by channel (#17681). Integer storage clips the kernel's overshoot on write;
+/// float kept it, so a colour edge came out negative or brighter than both its sides. Smooth areas,
+/// and values above 1.0 away from edges, keep their values. Transparent source pixels don't count.
+fn clamp_float_overshoot(src: &Surface, out: &mut Surface, h: &Homography) {
+    if out.format().sample != SampleType::F32 {
+        return;
+    }
+    let Some(inv) = h.inverse() else { return };
+    let (n, sn) = (out.channels(), src.channels());
+    let src_alpha = src.format().alpha;
+    // The warp's result always has alpha, last.
+    let colours = (n - 1).min(sn - usize::from(src_alpha)).min(8);
+    let src_bounds = src.content_bounds();
+    let tiles: Vec<Rect> = out.content_bounds().tiles().filter(|tc| out.tile(*tc).is_some()).map(|tc| tc.rect()).collect();
+    for t in tiles {
+        let corners = [(t.x0, t.y0), (t.x1, t.y0), (t.x1, t.y1), (t.x0, t.y1)].map(|(x, y)| inv.apply(f64::from(x), f64::from(y)));
+        let (u0, u1) = corners.iter().fold((f64::MAX, f64::MIN), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
+        let (v0, v1) = corners.iter().fold((f64::MAX, f64::MIN), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
+        let foot = Rect::new(u0.floor() as i32 - 2, v0.floor() as i32 - 2, u1.ceil() as i32 + 2, v1.ceil() as i32 + 2).intersect(&src_bounds);
+        if foot.is_empty() {
+            continue;
+        }
+        let sp = src.read_region(foot);
+        let mut px = out.read_region(t);
+        let (tw, fw) = (t.width() as usize, foot.width() as usize);
+        for y in t.y0..t.y1 {
+            for x in t.x0..t.x1 {
+                let o = ((y - t.y0) as usize * tw + (x - t.x0) as usize) * n;
+                if px[o + n - 1] <= 0.0 {
+                    continue;
+                }
+                // The warp samples pixel centres: source pixel i covers i..i+1.
+                let (u, v) = inv.apply(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (ix, iy) = ((u - 0.5).floor() as i32, (v - 0.5).floor() as i32);
+                let (mut lo, mut hi) = ([f32::INFINITY; 8], [f32::NEG_INFINITY; 8]);
+                let mut any = false;
+                for (sx, sy) in [(ix, iy), (ix.saturating_add(1), iy), (ix, iy.saturating_add(1)), (ix.saturating_add(1), iy.saturating_add(1))] {
+                    if !foot.contains(sx, sy) {
+                        continue;
+                    }
+                    let s = ((sy - foot.y0) as usize * fw + (sx - foot.x0) as usize) * sn;
+                    if src_alpha && sp[s + sn - 1] <= 0.0 {
+                        continue;
+                    }
+                    any = true;
+                    for c in 0..colours {
+                        lo[c] = lo[c].min(sp[s + c]);
+                        hi[c] = hi[c].max(sp[s + c]);
+                    }
+                }
+                if !any {
+                    continue;
+                }
+                for c in 0..colours {
+                    let v = &mut px[o + c];
+                    // Not `clamp`: a NaN source pixel leaves `lo` above `hi`.
+                    if *v < lo[c] {
+                        *v = lo[c];
+                    } else if *v > hi[c] {
+                        *v = hi[c];
+                    }
+                }
+            }
+        }
+        out.write_region(t, &px);
+    }
 }
 
 /// Warps the unlinked pixel masks of `l` and its descendants, which [`transform_layer`] leaves in
@@ -276,10 +415,28 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (over white when `opaque`).
-fn composite(doc: &Document, opaque: bool) -> Vec<[f32; 4]> {
-    let buf = photocraft_compose::flatten(doc);
-    if opaque { buf.over_background([1.0, 1.0, 1.0]).into_px() } else { buf.into_px() }
+/// The flattened image as straight RGBA (over white when `opaque`), or `cmd`'s refusal of a
+/// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
+/// whose four floats a pixel are past the working-memory budget.
+fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four, reserved at once) while it is still held, and the palette index of
+    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
+    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
+    // Over white in place: a composited copy beside the flatten would double the budget charged.
+    if opaque {
+        for p in &mut px {
+            let a = p[3];
+            for c in &mut p[..3] {
+                *c = *c * a + (1.0 - a);
+            }
+            p[3] = 1.0;
+        }
+    }
+    Ok(px)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -287,7 +444,8 @@ fn single_layer(doc: &mut Document, active: &mut Option<LayerId>, mode: ColorMod
     let fmt = storage_format(mode);
     // Reuse one format-sized pixel buffer instead of allocating a Vec for every pixel.
     let mut pixel = vec![0.0; fmt.channels()];
-    let mut data = Vec::new();
+    // Its whole size at once: a growing Vec can hold up to twice what it needs.
+    let mut data = Vec::with_capacity(px.len().saturating_mul(fmt.channels()));
     for q in px {
         photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
         data.extend_from_slice(&pixel);
@@ -351,10 +509,22 @@ fn parse_dither(s: &str) -> Option<Dither> {
 
 /// Convert a tool colour from the working RGB space into the samples used by the
 /// flattened document. RGB and Indexed documents keep their own document profile;
-/// grayscale output is a scalar sample replicated into the flattened RGB view.
-fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+/// grayscale output is a scalar sample replicated into the flattened RGB view. The tool
+/// colour's alpha component is ignored.
+pub fn indexed_matte_from_working_rgb(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+    // As `convert_mode`: under an automation gate a working RGB, or the working space an untagged
+    // document is taken in, stored as an .icc path is outside the caller's directory capabilities,
+    // so it is refused before either is read.
+    if s.authorize.is_some() && (s.color().working_reads_file(None, ColorMode::Rgb) || s.color().untagged_reads_file(doc)) {
+        return Err(bad(
+            "image.mode.indexedColor",
+            "the working space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
+        ));
+    }
     let destination = match crate::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => crate::color_cmds::document_profile(doc),
+        // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
+        // which is where the tool colour above already lives.
+        ColorSpace::Rgb | ColorSpace::Gray => s.color().document_profile(doc),
         // CMYK and Lab flatten through the compositor's sRGB view on the pinned main path.
         _ => crate::color_cmds::composite_profile(doc),
     };
@@ -382,8 +552,8 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => working_matte_color(s, doc, s.tools.foreground)?,
-            "background" => working_matte_color(s, doc, s.tools.background)?,
+            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
+            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -419,7 +589,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
-        let mut px = composite(doc, !transparency && matte.is_none());
+        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -448,7 +618,18 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, transparent.is_none());
+        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
+        single_layer(
+            doc,
+            active,
+            ColorMode::Indexed,
+            &px,
+            if transparent.is_some() { "Index" } else { "Background" },
+            transparent.is_none() || index_background,
+        );
+        if index_background && let Some(layer) = doc.layers.first_mut() {
+            layer.locks.artboard = true;
+        }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
@@ -484,8 +665,9 @@ pub fn preset_table(name: &str) -> Option<Vec<[u8; 3]>> {
         "grayscale" => ramp(&|t| [t; 3]),
         // Black → red → yellow → white, the incandescence scale.
         "blackBody" => ramp(&|t| [(t * 3.0).min(1.0), (t * 3.0 - 1.0).clamp(0.0, 1.0), (t * 3.0 - 2.0).clamp(0.0, 1.0)]),
+        // From magenta at index 0 down to red at index 255 (#14344).
         "spectrum" => ramp(&|t| {
-            let h = t * 300.0 / 60.0;
+            let h = (1.0 - t) * 300.0 / 60.0;
             let x = 1.0 - (h % 2.0 - 1.0).abs();
             match h as i32 {
                 0 => [1.0, x, 0.0],
@@ -606,62 +788,6 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(out)
-}
-
-/// The colour table painting on `p`'s target must stay inside: an Indexed Color document's,
-/// when the target is layer pixels (masks and channels are gray, not indexed).
-pub(crate) fn paint_color_table(doc: &Document, p: &Value) -> Option<ColorTable> {
-    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
-    doc.color_table.clone().filter(|_| pixels && doc.mode == ColorMode::Indexed)
-}
-
-/// The colour `c` paints as in a document with `table` (see [`keep_in_color_table`]).
-pub(crate) fn table_color(table: &ColorTable, c: [f32; 4]) -> [f32; 4] {
-    let mut px = [c];
-    if !table.colors.is_empty() {
-        quantize::quantize(&mut px, 1, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
-    }
-    let [c] = px;
-    c
-}
-
-/// Map the pixels of `r` that the stroke changed (they differ from `pre`) to their nearest
-/// colour-table entry, as the Indexed Color conversion does with no dither, so painting never
-/// leaves the table (#8669). One tile at a time: a long stroke's bounds can span the canvas.
-pub(crate) fn keep_in_color_table(table: &ColorTable, pre: &Surface, surf: &mut Surface, r: Rect) {
-    if table.colors.is_empty() {
-        return;
-    }
-    let fmt = surf.format();
-    let n = fmt.channels();
-    let mut enc = [0.0f32; 8];
-    for tc in r.tiles() {
-        let t = tc.rect().intersect(&r);
-        if t.is_empty() || !surf.has_tiles_in(t) {
-            continue;
-        }
-        let (before, mut data) = (pre.read_region(t), surf.read_region(t));
-        let (mut changed, mut px) = (Vec::new(), Vec::new());
-        for (i, (q, b)) in data.chunks_exact(n).zip(before.chunks_exact(n)).enumerate() {
-            if q != b {
-                changed.push(i);
-                px.push(photocraft_raster::to_rgba(&fmt, q));
-            }
-        }
-        if px.is_empty() {
-            continue;
-        }
-        let w = px.len();
-        quantize::quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
-        let mut mapped = changed.into_iter().zip(px).peekable();
-        for (i, q) in data.chunks_exact_mut(n).enumerate() {
-            if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
-                photocraft_raster::from_rgba_into(&fmt, c, &mut enc);
-                q.iter_mut().zip(enc).for_each(|(d, v)| *d = v);
-            }
-        }
-        surf.write_region(t, &data);
-    }
 }
 
 // ---------- Bitmap ----------
@@ -812,8 +938,30 @@ fn default_inks(n: usize) -> Vec<DuotoneInk> {
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
 }
 
+/// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still
+/// filled with built-in inks.
+fn ink_count(cmd: &str, count: usize) -> Result<()> {
+    if count == 0 {
+        return Err(bad(cmd, "inks must hold at least one ink (one to four inks)"));
+    }
+    if count > 4 {
+        return Err(bad(cmd, format!("inks holds {count} inks; a Duotone document has at most four inks")));
+    }
+    Ok(())
+}
+
+/// `image.mode.duotone`'s ink count, checked with the params before a floating selection is dropped, so a refused
+/// call leaves the document as it was (#29022).
+pub(crate) fn check_duotone_inks(_: &Session, id: &str, p: &Value) -> Result<()> {
+    match p.get("inks").and_then(Value::as_array) {
+        Some(inks) if id == "image.mode.duotone" => ink_count(id, inks.len()),
+        _ => Ok(()),
+    }
+}
+
 fn parse_inks(cmd: &str, v: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
     let a = v.as_array().ok_or_else(|| bad(cmd, "inks: [{\"name\",\"color\":\"#rrggbb\",\"curve\":[[in,out],…] (0..100)}, …]"))?;
+    ink_count(cmd, a.len())?;
     let defaults = default_inks(n.max(a.len()).min(4));
     let mut out = Vec::new();
     for (i, ink) in a.iter().take(4).enumerate() {
@@ -891,7 +1039,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Indexed Color…",
             ["Image", "Mode"],
             r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
-            |s| mode_is(
+            |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
                 "Indexed Color needs an RGB or Grayscale image"
@@ -911,15 +1059,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bitmap…",
             ["Image", "Mode"],
             r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
-            |s| mode_is(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
             bitmap
         ),
         spec!(
             "image.mode.duotone",
             "Duotone…",
             ["Image", "Mode"],
-            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …])"##,
-            |s| mode_is(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
+            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: one to four [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …]; more than four, or none, is refused)"##,
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
             duotone
         ),
     ]
@@ -946,10 +1094,30 @@ mod rotate_canvas_right_angle_tests;
 #[path = "rotate_canvas_selection_tests.rs"]
 mod rotate_canvas_selection_tests;
 #[cfg(test)]
+#[path = "rotate_canvas_subpixel_tests.rs"]
+mod rotate_canvas_subpixel_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod color_table_index_tests;
 #[cfg(test)]
-#[path = "rotate_canvas_interpolation_pref_tests.rs"]
-mod rotate_canvas_interpolation_pref_tests;
+#[path = "rotate_canvas_tiny_angle_tests.rs"]
+mod rotate_canvas_tiny_angle_tests;
+
+#[cfg(test)]
+mod color_table_presets_tests;
+#[cfg(test)]
+#[path = "crop_32bit_turn_tests.rs"]
+mod crop_32bit_turn_tests;
+#[cfg(test)]
+#[path = "image_mode_gray16_special_modes_tests.rs"]
+mod image_mode_gray16_special_modes_tests;
+
+#[cfg(test)]
+#[path = "../indexed_index_layer_tests.rs"]
+mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_ink_count_tests.rs"]
+mod duotone_ink_count_tests;

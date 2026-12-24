@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn tile_sides_are_powers_of_two_within_the_device_limit() {
+    assert_eq!(tile_side(None, 16384), DEFAULT_TILE);
+    assert_eq!(tile_side(Some(1000), 16384), 512);
+    assert_eq!(tile_side(Some(4096), 16384), 4096);
+    assert_eq!(tile_side(Some(16384), 10000), 8192);
+    assert_eq!(tile_side(Some(1), 16384), 64);
+}
+
 /// A GPU measurement arrives a frame or two after its refresh, so most GPU refreshes carry
 /// none; the last one reported must stand until a newer one lands. A CPU refresh is
 /// different: there is no GPU time at all then, and keeping the old number would show it as
@@ -350,10 +359,10 @@ fn view_uniform_packs_rotation() {
 
 #[test]
 fn filter_modes() {
-    assert_eq!(filter_mode(0.25), (0.0, 2.0));
-    assert_eq!(filter_mode(1.0).0, 2.0);
-    assert_eq!(filter_mode(1.5).0, 1.0);
-    assert_eq!(filter_mode(3.3).0, 2.0);
+    assert_eq!(filter_mode(0.25, false), (0.0, 2.0));
+    assert_eq!(filter_mode(1.0, false).0, 2.0);
+    assert_eq!(filter_mode(1.5, false).0, 1.0);
+    assert_eq!(filter_mode(3.3, false).0, 2.0);
 }
 
 #[test]
@@ -398,6 +407,16 @@ fn shaders_validate() {
     }
 }
 
+/// #23355: on ARM Mali the WebGL2 backend refuses a shader whose GLSL holds an array type, so the canvas shaders
+/// come out of naga without one.
+#[test]
+fn shaders_have_no_array_types_on_webgl2() {
+    for (name, src) in [("canvas", CANVAS_WGSL), ("mip", MIP_WGSL), ("encode", ENCODE_WGSL)] {
+        let found = photocraft_testkit::gles::webgl2_array_types(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(found.is_empty(), "{name} has array types in its WebGL2 GLSL:\n{}", found.join("\n"));
+    }
+}
+
 #[test]
 fn failed_gpu_attempt_is_recorded_separately_and_counted_in_frame_time() {
     let mut perf = Perf::default();
@@ -423,4 +442,23 @@ fn a_deferred_redraws_gpu_attempt_is_counted_once_when_it_ends() {
     assert_eq!(perf.composite_ms, 2.0);
     assert_eq!(perf.gpu_attempt_ms, 7.0);
     assert_eq!(perf.stage.composite_ms + perf.stage.upload_ms, 9.0);
+}
+
+/// Each canvas has view uniforms of its own (#16893: one per tab, pane and window of a view). A canvas that draws keeps
+/// them; one that stopped drawing (a closed view) loses them after `VIEW_IDLE_PASSES` passes, so they do not pile up.
+#[test]
+fn view_uniforms_of_a_canvas_that_stopped_drawing_are_dropped() {
+    use super::resources::{VIEW_IDLE_PASSES, age_views};
+    let mut views: HashMap<u64, u32> = HashMap::from([(1, 0), (2, 0)]);
+    for _ in 0..VIEW_IDLE_PASSES {
+        age_views(&mut views, |idle| idle);
+        // Canvas 1 draws every frame: its prepare resets the count.
+        if let Some(idle) = views.get_mut(&1) {
+            *idle = 0;
+        }
+    }
+    assert_eq!(views.len(), 2, "a closed canvas's entry stays for a few passes");
+    age_views(&mut views, |idle| idle);
+    assert!(views.contains_key(&1), "the drawing canvas keeps its uniforms");
+    assert!(!views.contains_key(&2), "the closed canvas's uniforms are released");
 }

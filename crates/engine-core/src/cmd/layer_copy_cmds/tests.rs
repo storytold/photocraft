@@ -1,7 +1,6 @@
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerContent, LayerId, Pattern};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -12,9 +11,17 @@ fn two_docs(w: u32, h: u32, depth: u32) -> (Session, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "depth": depth})).unwrap();
     let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("select.rect", json!({"x": 4, "y": 6, "width": 10, "height": 10})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    // Painted directly: Fill is engine-paint's, which these engine-core tests don't run.
+    s.edit("Paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(paint).unwrap())?;
+        for y in 6..16 {
+            for x in 4..14 {
+                surf.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
     s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
     s.set_active(0);
     (s, paint)
@@ -24,183 +31,12 @@ fn doc(s: &Session, i: usize) -> &Document {
     &s.documents()[i].doc
 }
 
-fn copied(r: &Value) -> LayerId {
-    LayerId(r["layers"][0].as_u64().unwrap())
-}
-
-#[test]
-fn selection_only_copy_preserves_source_and_soft_coverage_across_documents() {
-    for depth in [8, 16, 32] {
-        let (mut s, paint) = two_docs(40, 30, depth);
-        s.execute("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
-        s.execute("layer.setProps", json!({"layer": paint.0, "opacity": 0.4})).unwrap();
-        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection.as_mut().unwrap().write_pixel(7, 8, &[0.5]);
-        let before = doc(&s, 0).clone();
-        let r = s.execute("layer.copyToDocument", json!({"source": 0, "document": 1, "layers": [paint.0], "selectionOnly": true, "offset": [10, 5]})).unwrap();
-        let id = copied(&r);
-        assert_eq!(bounds(&s, 1, id), Rect::new(17, 13, 20, 17));
-        assert_eq!(*doc(&s, 0), before);
-        let pixel = doc(&s, 1).layer(id).unwrap().surface().unwrap().rgba(17, 13);
-        assert!((doc(&s, 1).layer(id).unwrap().opacity - 0.4).abs() < 1e-6);
-        assert_eq!(&pixel[..3], &[1.0, 0.0, 0.0]);
-        assert!((pixel[3] - 0.5).abs() <= 1.0 / 255.0, "soft selection coverage survives depth conversion");
-        assert!(s.undo());
-        assert_eq!(doc(&s, 1).layers.len(), 1);
-        assert_eq!(*doc(&s, 0), before);
-    }
-}
-
-#[test]
-fn selection_only_copy_rejects_a_floating_layer_mask() {
-    let (mut s, paint) = two_docs(40, 30, 8);
-    s.edit("mask", |doc, _| {
-        doc.layer_mut(paint).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
-        Ok(())
-    })
-    .unwrap();
-    s.execute("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
-    s.execute("select.float", json!({"dx": 2, "dy": 0, "copy": true, "target": "mask"})).unwrap();
-    let source = doc(&s, 0).clone();
-    assert!(s.execute("layer.copyToDocument", json!({"source": 0, "document": 1, "layers": [paint.0], "selectionOnly": true})).is_err());
-    assert_eq!(*doc(&s, 0), source);
-    assert_eq!(doc(&s, 1).layers.len(), 1);
-}
-
-#[test]
-fn selection_only_copy_rejects_missing_selection_and_wrong_parameter_type() {
-    let (mut s, _) = two_docs(40, 30, 8);
-    for option in [json!(true), json!("yes")] {
-        assert!(s.execute("layer.copyToDocument", json!({"document": 1, "selectionOnly": option})).is_err());
-        assert_eq!(doc(&s, 1).layers.len(), 1);
-    }
-}
-
 fn bounds(s: &Session, i: usize, id: LayerId) -> Rect {
     crate::layer_multi_cmds::layer_bounds(doc(s, i).layer(id).unwrap()).unwrap()
 }
 
-#[test]
-fn copies_the_selected_layers_above_the_destinations_active_layer_in_one_step() {
-    let (mut s, paint) = two_docs(40, 30, 8);
-    let source_before = doc(&s, 0).clone();
-    let r = s.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
-    assert_eq!(r["document"], 1);
-    assert_eq!(s.active_index(), Some(1), "the destination becomes the active document");
-    let d = doc(&s, 1);
-    let id = copied(&r);
-    assert_ne!(id, paint, "a copy has its own id");
-    assert_eq!(d.layers.len(), 2);
-    assert_eq!(d.layers[1].id, id, "above the Background, the destination's active layer");
-    assert_eq!(d.layers[1].name, "paint");
-    assert_eq!(s.active().unwrap().active_layer, Some(id));
-    assert_eq!(bounds(&s, 1, id), Rect::new(4, 6, 14, 16), "same canvas position by default");
-    assert_eq!(d.layers[1].surface().unwrap().read_region(Rect::new(5, 7, 6, 8)), vec![1.0, 0.0, 0.0, 1.0]);
-    assert_eq!(*doc(&s, 0), source_before, "the source is untouched");
-    // One history step in the destination.
-    assert!(s.undo());
-    assert_eq!(doc(&s, 1).layers.len(), 1);
-}
-
-#[test]
-fn converts_to_the_destinations_depth_and_colour_mode() {
-    for depth in [8, 16, 32] {
-        let (mut s, _) = two_docs(40, 30, depth);
-        s.set_active(1);
-        s.execute("image.mode.grayscale", json!({})).unwrap();
-        s.execute("image.mode.bits16", json!({})).unwrap();
-        s.set_active(0);
-        let r = s.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
-        let id = copied(&r);
-        let surf = doc(&s, 1).layer(id).unwrap().surface().unwrap();
-        assert_eq!(surf.format(), PixelFormat::new(ColorMode::Grayscale, SampleType::U16, true), "from {depth}-bit RGB");
-        let px = surf.read_region(Rect::new(5, 7, 6, 8));
-        assert!(px[0] > 0.1 && px[0] < 0.9 && px[1] == 1.0, "red as a mid grey, opaque: {px:?}");
-    }
-}
-
-#[test]
-fn places_the_copies_centred_on_the_canvas_on_a_point_or_offset() {
-    let (mut s, paint) = two_docs(40, 30, 8);
-    let place = |s: &mut Session, p: Value| {
-        s.set_active(0);
-        let mut p = p;
-        p["document"] = json!(1);
-        p["layers"] = json!([paint.0]);
-        let r = s.execute("layer.copyToDocument", p).unwrap();
-        bounds(s, 1, copied(&r))
-    };
-    assert_eq!(place(&mut s, json!({"center": true})), Rect::new(25, 20, 35, 30));
-    assert_eq!(place(&mut s, json!({"at": [10.0, 40.0]})), Rect::new(5, 35, 15, 45));
-    assert_eq!(place(&mut s, json!({"offset": [-4, 20]})), Rect::new(0, 26, 10, 36));
-    assert_eq!(doc(&s, 1).layers.len(), 4);
-}
-
-#[test]
-fn a_copied_background_is_an_ordinary_layer_and_several_layers_keep_their_order() {
-    let (mut s, paint) = two_docs(40, 30, 8);
-    let bg = doc(&s, 0).layers[0].id;
-    let r = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [paint.0, bg]})).unwrap();
-    let d = doc(&s, 1);
-    let names: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["Background", "Layer 1", "paint"]);
-    assert!(!d.layers[1].locks.transparency && !d.layers[1].locks.position);
-    assert_eq!(r["layers"].as_array().unwrap().len(), 2);
-    assert_eq!(s.active().unwrap().selected_layers().len(), 2, "the copies are selected");
-}
-
-#[test]
-fn the_sources_patterns_come_along_once() {
-    let (mut s, _) = two_docs(40, 30, 8);
-    let mut tile = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
-    tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
-    let pat = Pattern::new("dots", tile, 2, 2);
-    s.edit("add pattern", |d, _| {
-        d.patterns.push(pat.clone());
-        Ok(())
-    })
-    .unwrap();
-    s.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
-    assert_eq!(doc(&s, 1).patterns.iter().filter(|p| p.id == pat.id).count(), 1);
-    s.set_active(0);
-    s.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
-    assert_eq!(doc(&s, 1).patterns.iter().filter(|p| p.id == pat.id).count(), 1, "not twice");
-}
-
-#[test]
-fn bad_params_and_states_fail_without_changing_anything() {
-    let (mut s, _) = two_docs(40, 30, 8);
-    let cmd = "layer.copyToDocument";
-    for p in [
-        json!({}),
-        json!({"document": 0}),
-        json!({"document": 7}),
-        json!({"document": -1}),
-        json!({"document": "1"}),
-        json!({"document": 1, "source": 9}),
-        json!({"document": 1, "layers": [u64::MAX]}),
-        json!({"document": 1, "layers": "all"}),
-        json!({"document": 1, "layers": []}),
-        json!({"document": 1, "at": [1.0]}),
-        json!({"document": 1, "at": [f64::MAX, 0.0]}),
-        json!({"document": 1, "offset": ["a", 2]}),
-        Value::Null,
-    ] {
-        assert!(s.execute(cmd, p.clone()).is_err(), "{p}");
-        assert_eq!(s.active_index(), Some(0), "{p}: the source stays active");
-        assert_eq!(doc(&s, 1).layers.len(), 1, "{p}");
-    }
-    // An Indexed destination has no layers to add to.
-    s.set_active(1);
-    s.edit("indexed", |d, _| {
-        d.mode = ColorMode::Indexed;
-        Ok(())
-    })
-    .unwrap();
-    s.set_active(0);
-    assert!(s.execute(cmd, json!({"document": 1})).is_err());
-    // A single open document: nothing to copy to.
-    s.close(1);
-    assert!(!s.is_enabled(cmd));
+fn copied(r: &Value) -> LayerId {
+    LayerId(r["layers"][0].as_u64().unwrap())
 }
 
 #[test]
@@ -265,158 +101,6 @@ fn copied_link_groups_are_distinct_from_each_other_and_destination() {
     assert_ne!(first, second);
 }
 
-/// One painted layer, `depth`-bit RGB, as the only layer above the Background.
-fn one_doc(depth: u32) -> (Session, LayerId) {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
-    let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("select.rect", json!({"x": 4, "y": 6, "width": 10, "height": 10})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    (s, paint)
-}
-
-#[test]
-fn duplicate_to_a_new_document_keeps_size_pixels_and_place_at_every_depth() {
-    for depth in [8, 16, 32] {
-        let (mut s, paint) = one_doc(depth);
-        let source_before = doc(&s, 0).clone();
-        let r = s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
-        assert_eq!(r["document"], 1);
-        assert_eq!(s.active_index(), Some(1), "the new document becomes active");
-        let (src, dst) = (doc(&s, 0), doc(&s, 1));
-        assert_eq!(*src, source_before, "the source is untouched");
-        assert_eq!(dst.size, src.size, "same canvas, as Photoshop");
-        assert_eq!((dst.mode, dst.depth, dst.resolution_dpi), (src.mode, src.depth, src.resolution_dpi));
-        assert_eq!(dst.name, format!("{} copy", src.name));
-        let layers = r["layers"].as_array().unwrap();
-        assert_eq!(layers.len(), 1);
-        let id = LayerId(layers[0].as_u64().unwrap());
-        assert_eq!(r["layer"], id.0);
-        assert_ne!(id, paint, "a copy has its own id");
-        assert_eq!(dst.layers.len(), 1, "just the duplicated layer");
-        assert_eq!(dst.layers[0].name, "paint");
-        assert_eq!(bounds(&s, 1, id), Rect::new(4, 6, 14, 16), "same canvas position");
-        assert_eq!(
-            dst.layers[0].surface().unwrap().read_region(Rect::new(4, 6, 14, 16)),
-            src.layer(paint).unwrap().surface().unwrap().read_region(Rect::new(4, 6, 14, 16)),
-            "depth {depth}: identical pixels"
-        );
-        assert_eq!(s.active().unwrap().selected_layers(), vec![id]);
-    }
-}
-
-#[test]
-fn duplicate_to_a_new_document_names_the_copy_and_the_document() {
-    let (mut s, _) = one_doc(8);
-    let r = s.execute("layer.duplicate", json!({"document": "new", "name": "Ink", "documentName": "Card"})).unwrap();
-    assert_eq!(doc(&s, 1).name, "Card");
-    assert_eq!(doc(&s, 1).layers[0].name, "Ink");
-    assert_eq!(r["layer"].as_u64(), r["layers"][0].as_u64());
-}
-
-#[test]
-fn duplicate_to_a_new_document_carries_every_selected_layer_in_order() {
-    let (mut s, paint) = one_doc(8);
-    let bg = doc(&s, 0).layers[0].id;
-    s.execute("layer.select", json!({"layer": paint.0, "mode": "add"})).unwrap();
-    s.execute("layer.select", json!({"layer": bg, "mode": "add"})).unwrap();
-    let r = s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
-    let names: Vec<&str> = doc(&s, 1).layers.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["Background", "paint"]);
-    assert_eq!(r["layers"].as_array().unwrap().len(), 2);
-    assert!(r.get("layer").is_none(), "no single layer to report");
-    // A duplicated Background stays a Background: the new document has no destination one.
-    let back = &doc(&s, 1).layers[0];
-    assert!(back.locks.transparency && back.locks.position);
-}
-
-#[test]
-fn duplicate_to_a_new_document_cuts_smart_objects_loose_as_a_batch() {
-    let (mut s, _) = one_doc(8);
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let original = s.active().unwrap().active_layer.unwrap();
-    let sibling = LayerId(s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap());
-    let contents = |s: &Session, i: usize, id: LayerId| {
-        let LayerContent::Smart(sm) = &doc(s, i).layer(id).unwrap().content else { panic!("smart object") };
-        sm.contents_id
-    };
-    assert_eq!(contents(&s, 0, original), contents(&s, 0, sibling), "instances share contents");
-    s.execute("layer.select", json!({"layer": original.0, "mode": "add"})).unwrap();
-    s.execute("layer.select", json!({"layer": sibling.0, "mode": "add"})).unwrap();
-    let r = s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
-    let ids: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|id| LayerId(id.as_u64().unwrap())).collect();
-    assert_eq!(contents(&s, 1, ids[0]), contents(&s, 1, ids[1]), "sharing survives within the batch");
-    assert_ne!(contents(&s, 1, ids[0]), contents(&s, 0, original), "independent of the source");
-}
-
-#[test]
-fn duplicate_destinations_that_are_not_new_fail_cleanly() {
-    let (mut s, _) = one_doc(8);
-    for p in [
-        json!({"document": 1}),
-        json!({"document": 7}),
-        json!({"document": true}),
-        json!({"document": 1.5}),
-        json!({"document": []}),
-        json!({"document": {}}),
-        json!({"document": "other"}),
-        json!({"document": "new", "layer": u64::MAX}),
-    ] {
-        let before = (doc(&s, 0).clone(), s.documents().len(), s.active_index());
-        let err = s.execute("layer.duplicate", p.clone()).unwrap_err().to_string();
-        if p == json!({"document": 1}) {
-            assert!(err.contains("layer.copyToDocument"), "{p}: {err}");
-        }
-        assert_eq!(s.active_index(), before.2, "{p}: the source stays active");
-        assert_eq!(s.documents().len(), before.1, "{p}: no document created");
-        assert_eq!(*doc(&s, 0), before.0, "{p}: the source is untouched");
-    }
-    // One open document: same-document duplicates still work, and stay enabled.
-    assert!(s.is_enabled("layer.duplicate"));
-    s.execute("layer.duplicate", json!({})).unwrap();
-}
-
-#[test]
-fn a_named_duplicate_takes_the_name_in_one_step() {
-    let (mut s, paint) = two_docs(40, 30, 8);
-    let before = s.active().unwrap().history.past_len();
-    let same = LayerId(s.execute("layer.duplicate", json!({"name": "Ink"})).unwrap()["layer"].as_u64().unwrap());
-    assert_eq!(doc(&s, 0).layer(same).unwrap().name, "Ink");
-    assert_eq!(s.active().unwrap().history.past_len(), before + 1);
-    s.undo();
-    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
-    let r = s.execute("layer.copyToDocument", json!({"document": 1, "name": "Ink"})).unwrap();
-    assert_eq!(doc(&s, 1).layer(copied(&r)).unwrap().name, "Ink");
-}
-
-#[test]
-fn a_copied_group_cannot_nest_the_destination_past_the_group_depth_limit() {
-    use photocraft_doc::{Layer, MAX_GROUP_DEPTH};
-    let (mut s, paint) = two_docs(40, 30, 8);
-    // A group in the source, and a destination whose active layer sits at the deepest legal level.
-    s.execute("layer.groupLayers", json!({"layers": [paint.0]})).unwrap();
-    let group = s.active().unwrap().active_layer.unwrap();
-    s.set_active(1);
-    let mut inner = None;
-    s.edit("nest", |doc, active| {
-        let mut l = Layer::new("deep", LayerContent::Raster(Surface::new(PixelFormat::RGBA8)));
-        inner = Some(l.id);
-        for _ in 0..MAX_GROUP_DEPTH {
-            l = Layer::group("g", vec![l]);
-        }
-        doc.layers.push(l);
-        *active = inner;
-        Ok(())
-    })
-    .unwrap();
-    s.set_active(0);
-    let before = doc(&s, 1).clone();
-    let e = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0]})).unwrap_err();
-    assert!(e.to_string().contains("deeper than"), "{e}");
-    assert_eq!(*doc(&s, 1), before, "nothing was copied");
-}
-
 /// The type layer `id` of document `i`.
 fn text(s: &Session, i: usize, id: LayerId) -> &photocraft_doc::TextLayer {
     match &doc(s, i).layer(id).unwrap().content {
@@ -446,6 +130,96 @@ fn type_docs(from: u32, to: u32) -> (Session, LayerId) {
     s.set_active(0);
     s.execute("layer.select", json!({"layer": t.0})).unwrap();
     (s, t)
+}
+
+/// #9684: an unlinked mask stays put when the layer moves, but a copy carries the whole layer, so an offset copy keeps
+/// its masks where they were on the content.
+#[test]
+fn an_offset_copy_carries_unlinked_masks_with_the_content() {
+    let (mut s, paint) = two_docs(40, 30, 8);
+    s.execute("select.rect", json!({"x": 9, "y": 0, "width": 31, "height": 30})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[0, 8], [40, 8], [40, 30], [0, 30]]}]});
+    s.execute("layer.vectorMask.add", json!({"path": square})).unwrap();
+    s.execute("layer.vectorMask.linked", json!({"linked": false})).unwrap();
+    let r = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [paint.0], "offset": [20, 10]})).unwrap();
+    let l = doc(&s, 1).layer(copied(&r)).unwrap();
+    let mask = l.mask.as_ref().unwrap();
+    let reveals = |x: i32, y: i32| mask.surface.read_region(Rect::new(x, y, x + 1, y + 1))[0] > 0.5;
+    assert!(!reveals(28, 20) && reveals(29, 20), "the bitmap mask's edge moved from x 9 to 29");
+    assert!(!mask.linked, "and it stays unlinked");
+    let vm = l.vector_mask.as_ref().unwrap();
+    assert_eq!(vm.path.control_bounds(), Some((20.0, 18.0, 60.0, 40.0)), "the vector mask moved with it");
+    assert!(!vm.linked);
+    let src = doc(&s, 0).layer(paint).unwrap();
+    assert!(src.mask.as_ref().unwrap().surface.read_region(Rect::new(9, 20, 10, 21))[0] > 0.5, "the source is untouched");
+}
+
+/// A copy shows the same part of the layer as the source, with its layer and vector mask linked or not, however it gets
+/// to its new place, on its own or inside a masked group. Copy takes a lone pixel layer's pixels only, so it is pasted
+/// in a group.
+#[test]
+fn a_moved_copy_shows_what_the_source_shows() {
+    for (grouped, way) in [(false, "offset"), (false, "centerOutside"), (true, "offset"), (true, "centerOutside"), (true, "paste")] {
+        for linked in [true, false] {
+            let label = format!("{way}, grouped {grouped}, linked {linked}");
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+            let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+            let mut id = paint;
+            if grouped {
+                id = LayerId(s.execute("layer.groupLayers", json!({"layer": paint.0})).unwrap()["layer"].as_u64().unwrap());
+            }
+            let path = json!({"subpaths": [{"closed": true, "knots": [[100, 70], [120, 70], [120, 90], [100, 90]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer": paint.0, "path": path})).unwrap();
+            // A 10x10 square at 104,66 that the layer mask shows from x 109 and the vector mask from y 70.
+            s.edit("Paint and mask", |doc, _| {
+                let mask = |x0| {
+                    let mut m = photocraft_doc::LayerMask::hide_all();
+                    m.surface.fill_rect(Rect::new(x0, 60, 120, 90), &[1.0]);
+                    m.linked = linked;
+                    m
+                };
+                // An unlinked mask on a group still keeps a `centerOutside` copy where it is (#27230).
+                if grouped && way != "centerOutside" {
+                    doc.layer_mut(id).unwrap().mask = Some(mask(111));
+                }
+                let l = doc.layer_mut(paint).unwrap();
+                l.mask = Some(mask(109));
+                l.vector_mask.as_mut().unwrap().linked = linked;
+                crate::pixels_mut(l)?.fill_rect(Rect::new(104, 66, 114, 76), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+            s.set_active(0);
+            s.execute("layer.select", json!({"layer": id.0})).unwrap();
+            let copy = if way == "paste" {
+                s.execute("edit.copy", json!({})).unwrap();
+                s.set_active(1);
+                LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap())
+            } else {
+                let mut p = json!({"document": 1, "layers": [id.0]});
+                p[way] = if way == "offset" { json!([-84, -46]) } else { json!(true) };
+                copied(&s.execute("layer.copyToDocument", p).unwrap())
+            };
+            let leaf = |i: usize, id: LayerId| {
+                let l = doc(&s, i).layer(id).unwrap();
+                l.children().map_or(l, |c| &c[0])
+            };
+            let (from, to) = (leaf(0, id), leaf(1, copy));
+            let (a, b) = (from.surface().unwrap().content_bounds(), to.surface().unwrap().content_bounds());
+            assert_ne!((a.x0, a.y0), (b.x0, b.y0), "{label}: the copy moved");
+            // Its surroundings too, so that nothing more shows either.
+            let shown = |i: usize, r: Rect| photocraft_compose::render(doc(&s, i), Rect::new(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)).into_px();
+            let source = shown(0, a);
+            assert!(source.iter().any(|p| p != &source[0]), "{label}: part of the square shows");
+            assert_eq!(source, shown(1, b), "{label}: the copy shows the same part");
+            assert_eq!(to.mask.as_ref().unwrap().linked, linked, "{label}");
+            assert_eq!(to.vector_mask.as_ref().unwrap().linked, linked, "{label}");
+        }
+    }
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -548,165 +322,198 @@ fn retargeting_type_survives_bad_resolutions() {
     assert!(size(&d).is_finite() && size(&d) > 0.0, "{}", size(&d));
 }
 
-/// Document 0 at 72 ppi with "Hello" in Paragraph Style 1 (24 pt) and "He" also in Character
-/// Style 1 (24 pt, underlined); document 1 at 300 ppi, its own styles made by `dest`.
-fn styled_type_docs(dest: impl FnOnce(&mut Session)) -> (Session, LayerId) {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": 72})).unwrap();
-    let t = s.execute("type.create", json!({"text": "Hello", "size": 12, "x": 100, "y": 100})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("type.paragraphStyle.new", json!({"attrs": {"size": 24}, "fromSelection": false, "apply": true, "layer": t})).unwrap();
-    s.execute("type.characterStyle.new", json!({"attrs": {"size": 24, "underline": true}, "fromSelection": false, "apply": true, "layer": t, "range": [0, 2]}))
-        .unwrap();
-    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": 300})).unwrap();
-    dest(&mut s);
-    s.set_active(0);
-    s.execute("layer.select", json!({"layer": t})).unwrap();
-    (s, LayerId(t))
+/// A copy started as a job lands the same layers, placement, pixels and history as one run inline.
+#[test]
+fn a_started_copy_runs_as_a_job_and_lands_like_the_inline_one() {
+    let (mut inline, _) = two_docs(40, 30, 16);
+    let want = inline.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
+    let (mut s, _) = two_docs(40, 30, 16);
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    let t = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    assert_eq!(s.active_index(), Some(1), "the destination becomes the active document");
+    let (got, expected) = (doc(&s, 1), doc(&inline, 1));
+    assert_eq!(got.layers.len(), expected.layers.len());
+    let id = got.layers[1].id;
+    assert_eq!(got.layers[1].name, "paint");
+    assert_eq!(bounds(&s, 1, id), bounds(&inline, 1, copied(&want)), "placed as the inline copy is");
+    let r = Rect::new(0, 0, 60, 50);
+    assert_eq!(got.layers[1].surface().unwrap().read_region(r), expected.layers[1].surface().unwrap().read_region(r), "converted as the inline copy is");
+    assert_eq!(s.active().unwrap().history.past_len(), inline.active().unwrap().history.past_len(), "one history step, as inline");
 }
 
-/// The styles panel state of `range` in layer `id` of document 1.
-fn styles_of(s: &mut Session, id: LayerId, range: [usize; 2]) -> (Value, Value) {
+/// A copy converted for the destination as it was when the job began doesn't land after the
+/// destination's mode changed meanwhile: it fails and leaves the destination as it is.
+#[test]
+fn a_copy_job_does_not_land_in_a_destination_whose_mode_changed_meanwhile() {
+    let (mut s, _) = two_docs(40, 30, 8);
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    // The destination is only read by the job: it can still be edited while the copy runs.
     s.set_active(1);
-    let c = s.execute("type.characterStyle.list", json!({"layer": id.0, "range": range})).unwrap();
-    let p = s.execute("type.paragraphStyle.list", json!({"layer": id.0, "range": range})).unwrap();
-    (c, p)
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let layers = doc(&s, 1).layers.len();
+    let t = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    let crate::jobs::JobOutcome::Failed(why) = &event.outcome else { panic!("the copy landed: {:?}", event.outcome) };
+    assert!(why.contains("changed while the layers were copied"), "{why}");
+    assert_eq!(doc(&s, 1).layers.len(), layers, "nothing landed in the destination");
 }
 
-/// #10500: type copied to a document of another resolution brings the styles it uses, as in
-/// the reference application (measured with Duplicate Layer from 72 to 300 ppi): a style the
-/// destination lacks arrives under its name, scaled like the text (24 pt → 5.76 pt), so the
-/// copy has no override; it never takes over an unrelated destination style with the same id.
-#[test]
-fn copied_type_brings_its_styles_scaled() {
-    for paste in [false, true] {
-        let (mut s, _) = styled_type_docs(|s| {
-            s.execute("type.characterStyle.new", json!({"name": "Unrelated", "attrs": {"size": 50}, "fromSelection": false})).unwrap();
-            s.execute("type.paragraphStyle.new", json!({"name": "Unrelated", "attrs": {"size": 50}, "fromSelection": false})).unwrap();
-        });
-        let id = if paste {
-            s.execute("edit.copy", json!({})).unwrap();
-            s.set_active(1);
-            LayerId(s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap()["layer"].as_u64().unwrap())
-        } else {
-            copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap())
-        };
-        assert!(close(text(&s, 1, id).runs[0].style.size_pt, 5.76), "paste {paste}");
-        let (c, p) = styles_of(&mut s, id, [0, 2]);
-        let names = |v: &Value| v["styles"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(&c), ["None", "Unrelated", "Character Style 1"], "paste {paste}");
-        assert_eq!(names(&p), ["Basic Paragraph", "Unrelated", "Paragraph Style 1"], "paste {paste}");
-        let (cs, ps) = (&c["styles"][2], &p["styles"][2]);
-        assert!(close(cs["attrs"]["size_pt"].as_f64().unwrap() as f32, 5.76), "{cs}");
-        assert!(close(ps["characterAttrs"]["size_pt"].as_f64().unwrap() as f32, 5.76), "{ps}");
-        assert_eq!((&c["current"]["character"], &c["current"]["characterOverride"]), (&cs["id"], &json!(false)), "paste {paste}");
-        assert_eq!((&p["current"]["paragraph"], &p["current"]["paragraphOverride"]), (&ps["id"], &json!(false)), "paste {paste}");
-        // The source keeps its 24 pt styles.
-        assert_eq!(doc(&s, 0).text_styles.character[0].attrs["size_pt"], json!(24.0));
+/// Starts `layer.copyToDocument` to document 1 as a job, runs `meanwhile` while it is running and
+/// returns once it has landed.
+fn copy_as_job_while(s: &mut Session, meanwhile: impl FnOnce(&mut Session)) -> crate::jobs::JobEvent {
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    meanwhile(s);
+    let t = std::time::Instant::now();
+    loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            return e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 
-/// A destination that already has a style of the same name keeps its definition (24 pt), and
-/// the copy, at 5.76 pt, shows a local override ("+"), as in the reference application.
+/// Type copied as a job takes the destination's resolution as it is when the copy lands, not as
+/// it was when the job began: 24 pt from 72 ppi is 11.52 pt in a destination changed to 150 ppi.
 #[test]
-fn copied_type_uses_the_destinations_same_named_style() {
-    let (mut s, _) = styled_type_docs(|s| {
-        s.execute("type.characterStyle.new", json!({"name": "Filler", "fromSelection": false})).unwrap();
-        s.execute("type.characterStyle.new", json!({"name": "Character Style 1", "attrs": {"size": 24, "underline": true}, "fromSelection": false})).unwrap();
+fn a_copy_job_takes_the_destinations_resolution_as_it_lands() {
+    let (mut s, t) = type_docs(72, 300);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Resolution", |doc, _| {
+            doc.resolution_dpi = 150.0;
+            Ok(())
+        })
+        .unwrap();
     });
-    let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
-    let (c, _) = styles_of(&mut s, id, [0, 2]);
-    assert_eq!(c["styles"].as_array().unwrap().len(), 3, "no second Character Style 1: {c}");
-    let existing = &c["styles"][2];
-    assert_eq!(existing["attrs"]["size_pt"], json!(24.0));
-    assert_eq!((&c["current"]["character"], &c["current"]["characterOverride"]), (&existing["id"], &json!(true)));
-    assert!(close(text(&s, 1, id).runs[0].style.size_pt, 5.76));
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let id = doc(&s, 1).layers.last().unwrap().id;
+    assert!(close(text(&s, 1, id).size_pt, 11.52), "{} pt", text(&s, 1, id).size_pt);
+    assert!(close(text(&s, 1, id).runs[0].style.size_pt, 11.52), "run {} pt", text(&s, 1, id).runs[0].style.size_pt);
+    assert_eq!(ink(&s, 1, id).0, ink(&s, 0, t).0, "the copy keeps its pixels");
 }
 
-/// Duplicate Layer › New Document brings the styles the type uses (at the same size).
+/// A copy job's shapes are rendered for the destination as it is when they land: a shape beyond
+/// the edge of a 60-pixel canvas that grew to 120 pixels meanwhile shows, rather than staying
+/// clipped away until it is edited.
 #[test]
-fn type_duplicated_to_a_new_document_keeps_its_styles() {
-    let (mut s, t) = styled_type_docs(|_| {});
-    let r = s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
-    let (i, id) = (r["document"].as_u64().unwrap() as usize, LayerId(r["layer"].as_u64().unwrap()));
-    s.set_active(i);
-    let c = s.execute("type.characterStyle.list", json!({"layer": id.0, "range": [0, 2]})).unwrap();
-    let p = s.execute("type.paragraphStyle.list", json!({"layer": id.0, "range": [0, 2]})).unwrap();
-    assert_eq!(c["styles"][1]["name"], "Character Style 1");
-    assert_eq!(c["styles"][1]["attrs"]["size_pt"], json!(24.0));
-    assert_eq!((&c["current"]["character"], &c["current"]["characterOverride"]), (&c["styles"][1]["id"], &json!(false)));
-    assert_eq!((&p["current"]["paragraph"], &p["current"]["paragraphOverride"]), (&p["styles"][1]["id"], &json!(false)));
-    assert_eq!(text(&s, i, id).runs, text(&s, 0, t).runs);
-}
-
-/// Document 0 (RGB, 72 ppi) with "Hello" whose "He" is in Character Style 1 (red); document 1
-/// (CMYK, 72 ppi). The type layer is selected in document 0.
-fn red_styled_type_docs() -> (Session, LayerId) {
+fn a_copy_job_renders_its_shapes_for_the_destination_as_it_lands() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 200, "height": 100, "resolution": 72})).unwrap();
-    let t = s.execute("type.create", json!({"text": "Hello", "size": 12, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("type.characterStyle.new", json!({"attrs": {"color": "#ff0000"}, "fromSelection": false, "apply": true, "layer": t, "range": [0, 2]})).unwrap();
-    s.execute("file.new", json!({"width": 200, "height": 100, "resolution": 72, "mode": "cmyk"})).unwrap();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [70, 10, 20, 20], "fill": "#ff0000"})).unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
     s.set_active(0);
-    s.execute("layer.select", json!({"layer": t})).unwrap();
-    (s, LayerId(t))
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Canvas Size", |doc, _| {
+            doc.size = photocraft_geom::Size::new(120, 50);
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let LayerContent::Shape(sh) = &doc(&s, 1).layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
+    assert!(!painted.is_empty() && painted.x0 >= 70 && painted.x1 <= 90, "the shape shows where it is: {painted:?}");
 }
 
-/// The colour Character Style 1 of document `i` sets, and whether "He" of `id` overrides it.
-fn style_color(s: &mut Session, i: usize, id: LayerId) -> (photocraft_color::Color, bool) {
-    s.set_active(i);
-    let c = s.execute("type.characterStyle.list", json!({"layer": id.0, "range": [0, 2]})).unwrap();
-    let style = c["styles"].as_array().unwrap().iter().find(|x| x["name"] == "Character Style 1").unwrap();
-    (serde_json::from_value(style["attrs"]["color"].clone()).unwrap(), c["current"]["characterOverride"].as_bool().unwrap())
-}
-
-/// Type copied to a document of another colour mode converts its run colours, and the style it
-/// brings converts with the same transform: the run matches its style (no override), so a later
-/// change to the style's colour still reaches it. Converting the document itself (Image › Mode,
-/// Convert to Profile with and without dither) keeps its styles in step the same way.
+/// Review of #25214: a shape painted only with a pattern the destination does not hold yet is rendered again for a
+/// canvas resized while the copy ran with that pattern, so it lands painted rather than clear.
 #[test]
-fn copied_type_styles_convert_their_colours_with_the_type() {
-    let (mut s, _) = red_styled_type_docs();
-    let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
-    let run = text(&s, 1, id).runs[0].style.color;
-    assert_eq!(run.mode, ColorMode::Cmyk, "the run converted");
-    let (style, over) = style_color(&mut s, 1, id);
-    assert_eq!(style, run, "the copied style converted with the run");
-    assert!(!over, "no false override");
-    for (cmd, p) in [
-        ("image.mode.cmyk", json!({})),
-        ("edit.convertToProfile", json!({"profile": "coated-cmyk", "dither": false})),
-        ("edit.convertToProfile", json!({"profile": "coated-cmyk", "dither": true})),
-        ("edit.convertToProfile", json!({"profile": "lab-d50"})),
-    ] {
-        let (mut s, t) = red_styled_type_docs();
-        s.execute(cmd, p.clone()).unwrap();
-        let run = text(&s, 0, t).runs[0].style.color;
-        assert_ne!(run.mode, ColorMode::Rgb, "{cmd} {p}: the run converted");
-        let (style, over) = style_color(&mut s, 0, t);
-        assert_eq!(style, run, "{cmd} {p}: the style converted with the run");
-        assert!(!over, "{cmd} {p}: no false override");
-    }
-}
-
-/// Duplicate Layer › New Document keeps the source's Basic Paragraph: type that inherits its
-/// size from it has no override there, and Clear Override leaves it as it was.
-#[test]
-fn type_duplicated_to_a_new_document_keeps_the_sources_basic_paragraph() {
+fn a_copy_job_renders_a_pattern_shape_with_its_pattern_for_a_resized_destination() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
-    let t = LayerId(s.execute("type.create", json!({"text": "Hello", "size": 12, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("type.paragraphStyle.set", json!({"id": 0, "attrs": {"size": 30}})).unwrap();
-    assert!(close(text(&s, 0, t).runs[0].style.size_pt, 30.0), "the type inherits Basic Paragraph");
-    let basic = doc(&s, 0).text_styles.basic.clone();
-    s.execute("layer.select", json!({"layer": t.0})).unwrap();
-    let r = s.execute("layer.duplicate", json!({"document": "new"})).unwrap();
-    let (i, id) = (r["document"].as_u64().unwrap() as usize, LayerId(r["layer"].as_u64().unwrap()));
-    assert_eq!(doc(&s, i).text_styles.basic, basic);
-    s.set_active(i);
-    let c = s.execute("type.characterStyle.list", json!({"layer": id.0})).unwrap();
-    let p = s.execute("type.paragraphStyle.list", json!({"layer": id.0})).unwrap();
-    assert_eq!((&c["current"]["characterOverride"], &p["current"]["paragraphOverride"]), (&json!(false), &json!(false)), "{c} {p}");
-    s.execute("type.paragraphStyle.clearOverride", json!({"layer": id.0})).unwrap();
-    s.execute("type.characterStyle.clearOverride", json!({"layer": id.0})).unwrap();
-    assert!(close(text(&s, i, id).runs[0].style.size_pt, 30.0), "{}", text(&s, i, id).runs[0].style.size_pt);
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    assert!(doc(&s, 1).patterns.is_empty(), "the destination lacks the pattern");
+    s.set_active(0);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Canvas Size", |doc, _| {
+            doc.size = photocraft_geom::Size::new(80, 50);
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let LayerContent::Shape(sh) = &doc(&s, 1).layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
+    assert!(!painted.is_empty() && painted.x0 >= 20 && painted.x1 <= 40, "the shape shows its pattern where it is: {painted:?}");
+}
+
+/// Review of #25214: a pattern id the destination takes while a copy job runs (no resize) is its own once the copies
+/// land, so a copied shape painted with that id renders with the destination's pattern, which it keeps.
+#[test]
+fn a_copy_job_renders_a_pattern_shape_with_a_pattern_the_destination_took_meanwhile() {
+    let pattern = |rgba: [f32; 4]| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &rgba);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        pattern
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Pattern fill", |doc, _| {
+        doc.patterns.push(pattern([0.0, 0.0, 1.0, 1.0]));
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    assert!(doc(&s, 1).patterns.is_empty(), "the destination lacks the pattern as the job starts");
+    s.set_active(0);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Pattern", |doc, _| {
+            doc.patterns.push(pattern([0.0, 1.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let dest = doc(&s, 1);
+    assert_eq!(dest.patterns.iter().filter(|p| p.id == "blocks").count(), 1, "the destination keeps its own pattern of that id");
+    let LayerContent::Shape(sh) = &dest.layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let mut px = [[0.0f32; 4]; 1];
+    sh.cache.as_ref().expect("a rendered shape").read_rgba_into(Rect::new(30, 20, 31, 21), &mut px);
+    assert!(px[0][1] > 0.5 && px[0][2] < 0.5, "the copy shows the destination's green pattern, not the source's blue: {:?}", px[0]);
 }

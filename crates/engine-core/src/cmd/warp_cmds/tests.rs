@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_algo::warp::warp_mesh_surface_with;
 
 #[test]
 fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_layer_did() {
@@ -11,13 +12,15 @@ fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_la
         let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
         // What the warp built before the shortcut: the warp composited over the cleared layer.
         let map = |x: f64, y: f64| w.map(x, y);
-        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, Interp::Bicubic, &Interrupt::NONE).unwrap();
+        // With the kernel the layer's format gives the warp (#17577).
+        let interp = photocraft_algo::warp::warp_interp(Interp::Bicubic, surf.format());
+        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, interp, &Interrupt::NONE).unwrap();
         let mut want = surf.clone();
         crate::pixels::try_clear_surface(&mut want, rect, None).unwrap();
         crate::transform_cmds::composite_over(&mut want, &warped);
         want.prune();
         let mut got = l.clone();
-        warp_layer(None, Locks::default(), &mut got, &w, rect, Interp::Bicubic, None, &Interrupt::NONE).unwrap();
+        warp_layer(None, Locks::default(), &mut got, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &Interrupt::NONE).unwrap();
         let got = got.surface().unwrap();
         let b = want.content_bounds();
         assert_eq!(got.content_bounds(), b, "depth {depth}");
@@ -69,6 +72,76 @@ fn warp_style_on_type_is_warp_text() {
     assert_eq!(st.history.past_len(), n + 1);
     let mesh = BezierMesh::identity([0.0, 0.0, 10.0, 10.0], 1, 1).map_points(|p| [p[0] * 2.0, p[1]]);
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
+}
+
+/// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
+/// None, so this is how the warp is removed. On unwarped type it changes nothing.
+#[test]
+fn an_unbent_style_on_type_removes_its_warp_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let warp = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        t.warp.clone()
+    };
+    let r = s.execute("edit.transform.warp", json!({"style": "arc", "bend": 0})).unwrap();
+    assert_eq!(r["changed"], false, "unwarped type stays as it is");
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30})).unwrap();
+    assert!(warp(&s).is_some());
+    let n = s.active().unwrap().history.past_len();
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 0})).unwrap();
+    assert!(warp(&s).is_none(), "the Warp Text is off");
+    assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
+}
+
+/// A `move` with the Warp Text is one step whatever the history holds (#27831): with only one past state kept, Undo
+/// still takes both back. Other layers and fractions are refused.
+#[test]
+fn a_type_warp_with_a_move_is_one_step_in_a_full_history() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    s.active_mut().unwrap().history.max_states = 2;
+    let look = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        (t.transform.m, t.warp.clone())
+    };
+    let before = look(&s);
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3, -2]})).unwrap();
+    let after = look(&s);
+    assert_eq!((after.0[4] - before.0[4], after.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(after.1.as_ref().map(|w| (w.style.as_str(), w.value)), Some(("warpFlag", 30.0)), "the style and bend come with the move");
+    assert!(s.undo());
+    assert_eq!(look(&s), before);
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [0.5, 0]})).is_err());
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3e10, 0]})).is_err());
+    assert_eq!(look(&s), before, "refused moves change nothing");
+    // Whole numbers sent as JSON floats move like integers, as `layer.translate`'s offsets do.
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3.0, -2.0]})).unwrap();
+    let floated = look(&s);
+    assert_eq!((floated.0[4] - before.0[4], floated.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(floated.1, after.1, "the float move stores the same Warp Text");
+    let mut pixels = session(8);
+    assert!(pixels.execute("edit.transform.warp", json!({"style": "arc", "bend": 30, "move": [3, 0]})).is_err());
+}
+
+/// The move of a type warp is `layer.translate`'s: a hidden layer is refused it, and nothing changes. Its Warp Text alone
+/// is still set.
+#[test]
+fn a_type_warp_with_a_move_is_refused_on_a_hidden_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.hideLayers", json!({"layer": id.0})).unwrap();
+    let n = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.translate", json!({"layer": id.0, "dx": 3, "dy": 0})).is_err(), "a direct move is refused");
+    assert!(s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30, "move": [3, 0]})).is_err());
+    assert_eq!(s.active().unwrap().history.past_len(), n, "no step");
+    s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30})).unwrap();
 }
 
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
@@ -308,9 +381,9 @@ fn split_cuts_existing_sections_instead_of_replacing_the_grid() {
     let plain = Warp::custom(BezierMesh::identity(b, 1, 1), b);
     let cut = split_warp(&plain, Some([b[0] + 0.25 * 90.0, 30.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
-    assert_eq!(m.us.len(), 3, "the cut at 0.25 replaces the vertical thirds: {:?}", m.us);
+    assert_eq!(m.us.len(), 3, "only the cut at 0.25: {:?}", m.us);
     assert!((m.us[1] - 0.25).abs() < 1e-6, "{:?}", m.us);
-    assert_eq!(m.vs, vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    assert_eq!(m.vs, vec![0.0, 1.0]);
     let grid = BezierMesh::identity(b, 3, 3);
     let cut = split_warp(&Warp::custom(grid.clone(), b), Some([45.0, 10.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
@@ -376,16 +449,109 @@ fn smart_object_warp_is_lossless() {
 }
 
 #[test]
-fn crosswise_split_of_an_identity_custom_warp_is_four_by_four() {
+fn crosswise_split_of_an_identity_custom_warp_is_two_by_two() {
     let mut s = session(8);
     let r = s.execute("edit.transform.splitWarpCrosswise", json!({"style": "custom", "rect": [0.0, 0.0, 90.0, 60.0]})).unwrap();
     let out: Warp = serde_json::from_value(r["warp"].clone()).unwrap();
     let m = out.mesh.unwrap();
-    assert_eq!((m.us.len(), m.vs.len()), (5, 5), "thirds, then the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
-    for u in [0.0, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0] {
+    assert_eq!((m.us.len(), m.vs.len()), (3, 3), "only the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
+    for u in [0.0, 0.5, 1.0] {
         assert!(m.us.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.us);
         assert!(m.vs.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.vs);
     }
+}
+
+#[test]
+fn a_crosswise_split_adds_the_line_that_fits() {
+    let w = Warp::custom(BezierMesh::identity([200.0, 150.0, 600.0, 450.0], 1, 1), [200.0, 150.0, 600.0, 450.0]);
+    // At s = 0.005, inside the refused 1 % of the box edge, and past the bottom edge: one line of the two.
+    for (at, knots) in [([202.0, 300.0], (2, 3)), ([400.0, 451.0], (3, 2)), ([400.0, 300.0], (3, 3))] {
+        let m = split_warp(&w, Some(at), Split::Crosswise).unwrap().mesh.unwrap();
+        assert_eq!((m.us.len(), m.vs.len()), knots, "{at:?}");
+    }
+    // In the corner neither fits.
+    assert!(split_warp(&w, Some([202.0, 151.0]), Split::Crosswise).is_none());
+    // A crossing on a line the mesh has already makes the other line only.
+    let cut = split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).unwrap();
+    let again = split_warp(&cut, Some([400.0, 200.0]), Split::Crosswise).unwrap();
+    let m = again.mesh.unwrap();
+    assert_eq!((m.us.len(), m.vs.len()), (3, 4));
+    // Both lines already there: nothing to change.
+    assert!(split_warp(&cut, Some([400.0, 300.0]), Split::Crosswise).is_none());
+}
+
+#[test]
+fn split_warp_rejects_a_misspelled_point_before_editing_the_stored_warp() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    let err = s.execute("edit.transform.splitWarpCrosswise", json!({"att": [15, 20]})).unwrap_err();
+    assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains("unknown parameter `att`")), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let args = json!({"style": "custom", "grid": [1, 1], "rect": [0, 0, 90, 60], "at": [30, 20]});
+    let reply = s.execute("edit.transform.splitWarpHorizontally", args).unwrap();
+    let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+    assert!(cut.mesh.unwrap().is_valid());
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
+#[test]
+fn stored_split_refuses_inline_only_options_without_changing_the_warp_or_history() {
+    const CMD: &str = "edit.transform.splitWarpCrosswise";
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let st = s.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let doc = st.doc.clone();
+    let past = st.history.past_len();
+    let original = smart_warp_doc_space(doc.layer(id).unwrap()).unwrap();
+    let [x0, y0, x1, y1] = original.bounds;
+    let at = [x0 + (x1 - x0) * 0.25, y0 + (y1 - y0) * 0.4];
+
+    for (key, value) in [
+        ("rect", json!(original.bounds)),
+        ("grid", json!([2, 2])),
+        ("bend", json!(50)),
+        ("hDistort", json!(10)),
+        ("vDistort", json!(10)),
+        ("vertical", json!(false)),
+        ("values", json!([0, 0, 0, 0, 0, 0, 0])),
+        ("_pickedAnchor", json!(4)),
+    ] {
+        let mut args = json!({"at": at});
+        args[key] = value;
+        let err = s.execute(CMD, args).unwrap_err();
+        assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains(&format!("`{key}` requires an inline warp"))), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "{key} changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{key} added a History step");
+    }
+
+    for args in [
+        json!({"warp": original}),
+        json!({"mesh": BezierMesh::identity(original.bounds, 1, 1), "rect": original.bounds}),
+        json!({"style": "custom", "grid": [2, 2], "rect": original.bounds, "at": at}),
+    ] {
+        let reply = s.execute(CMD, args).unwrap();
+        assert!(reply.get("layer").is_none(), "an inline split returns its warp without editing a layer");
+        let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+        assert!(cut.mesh.unwrap().is_valid());
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), past);
+    }
+
+    let reply = s.execute(CMD, json!({"at": at})).unwrap();
+    assert_eq!(reply["layer"], json!(id.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    let LayerContent::Smart(smart) = &layer.content else { panic!("expected the same Smart Object") };
+    assert_eq!(json!(smart.warp), reply["warp"]);
 }
 
 #[test]
@@ -497,6 +663,26 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, Interp::Bicubic, None, &ctl);
+    let r = warp_layer(Some(Lift::of(&sel)), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+}
+
+#[test]
+fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
+    let r = Rect::new(0, 0, 2, 1);
+    let mut base = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    base.write_region(r, &[0.2, 0.4, 0.6, 1.0, 0.5, 0.2, 0.1, 0.4]);
+    let mut top = Surface::new(base.format());
+    top.write_region(r, &[0.8, 0.1, 0.3, 0.5, 0.1, 0.8, 0.4, 1.0]);
+    let mut expected = base.clone();
+    crate::transform_cmds::composite_over(&mut expected, &top);
+    let mut actual = base.clone();
+    crate::transform_cmds::composite_over_checked(&mut actual, &top, &Interrupt::NONE).unwrap();
+    assert_eq!(actual.read_region(r), expected.read_region(r));
+    let mut cancelled_result = base.clone();
+    assert!(matches!(
+        crate::transform_cmds::composite_over_checked(&mut cancelled_result, &top, &Interrupt::cancel_only(&|| true)),
+        Err(EngineError::Cancelled)
+    ));
+    assert_eq!(cancelled_result.read_region(r), base.read_region(r));
 }

@@ -62,9 +62,12 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
             app.ui.tool_options.gradient_classic = true;
             app.ui.tool_options.gradient_reverse = reverse;
             app.ui.tool_options.gradient_dither = false;
+            // Classic's straight transparency ramp: Smooth, the default since #12004, follows the
+            // reference's own measured curve (#12010).
+            app.ui.tool_options.gradient_method = "classic".into();
             app.ui.tool_options.fill_opacity = 50.0;
             app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
-            app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
+            app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
             let before = app.session.active().unwrap().history.past_len();
             drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
             let st = app.session.active().unwrap();
@@ -81,7 +84,8 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
             assert_eq!(st.history.past_len(), before + 1);
             app.run("edit.undo", json!({})).unwrap();
             assert_eq!(app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60)[3], 0.0);
-            app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]]})).unwrap();
+            app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]], "applyToLayer": false}))
+                .unwrap();
             drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
             let px = app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60);
             assert!((px[3] - 0.2).abs() < 0.01 && px[1] > 0.99 && px[0] < 0.01, "custom semi-transparent colour: {px:?}");
@@ -92,6 +96,48 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
 /// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
 /// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
 /// its pixels per mode.
+
+#[test]
+fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = app_with_gradient("linear");
+    app.run("paint.gradient", json!({"from": [0, 0], "to": [199, 0], "colors": ["#ff0000", "#ff0000"]})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool_options.gradient_classic = true;
+    app.ui.tool_options.gradient_dither = false;
+    // Classic's straight ramp (Smooth, the default since #12004, has its own measured curve).
+    app.ui.tool_options.gradient_method = "classic".into();
+    // On the app's own context, which carries the runtime the panel's browser takes its input through.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(420.0, 600.0))
+        .build_ui_state(|ui, app| crate::preset_panels::gradients_panel(app, ui), app);
+    h.run_steps(4);
+    // A pointer click on the preset's tile, as a user gives it.
+    let at = h.get_by_label("Foreground to Transparent").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run();
+    assert_eq!(h.state().session.presets().gradient.name, "Foreground to Transparent");
+    // With a pixel layer active the click also adds a clipped Gradient Fill layer above it (#17722, measured after this
+    // test was written); undoing that layer keeps the chosen gradient for the Classic drag into the pixel layer.
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("New Gradient Fill Layer"));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.presets().gradient.name, "Foreground to Transparent", "undo keeps the chosen gradient");
+    drag(h.state_mut(), [20.0, 60.0], [180.0, 60.0]);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 2);
+    let surface = st.doc.layers[1].surface().unwrap();
+    assert!(surface.pixel(0, 60)[3] > 0.99);
+    assert!((surface.pixel(100, 60)[3] - 0.5).abs() < 0.01);
+    assert!(surface.pixel(199, 60)[3] < 0.01, "transparent end reveals existing art");
+    assert_eq!(st.doc.layers[0].surface().unwrap().pixel(100, 60), vec![1.0, 0.0, 0.0, 1.0], "existing art is unchanged");
+}
+
 #[test]
 fn gradient_blend_mode_reaches_classic_drags_not_the_live_fill_layer() {
     use photocraft_color::BlendMode;
@@ -192,4 +238,98 @@ fn the_preview_of_a_new_gradient_goes_inside_the_selected_artboard() {
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 190.0, y: 60.0 }, mods());
     let committed = app.session.active().unwrap().active_layer;
     assert_eq!(top(&app.session.active().unwrap().doc), committed, "and so does the committed layer");
+}
+
+/// The canvas is memoized: a stop dragged in Properties previews on it while no input reaches the canvas.
+#[test]
+fn a_stop_dragged_in_a_panel_changes_the_canvas_version() {
+    let mut app = app_with_gradient("linear");
+    let layer = app.session.active().unwrap().doc.layers.first().map_or(LayerId(0), |l| l.id);
+    let before = crate::panels::region_versions::canvas(&app);
+    testing::drag_in_panel(&mut app, layer, json!({"angle": 30}));
+    let first = crate::panels::region_versions::canvas(&app);
+    assert_ne!(first, before);
+    testing::drag_in_panel(&mut app, layer, json!({"angle": 60}));
+    assert_ne!(crate::panels::region_versions::canvas(&app), first);
+}
+
+#[test]
+fn a_drag_previews_and_commits_above_a_collapsed_canvas_artboard() {
+    let mut app = app_with_gradient("linear");
+    let result = app.run("layer.new.artboard", json!({"rect": [0, 0, 200, 120]})).unwrap();
+    let board = LayerId(result["layer"].as_u64().unwrap());
+    app.run("layer.new.layer", json!({"name": "Inside"})).unwrap();
+    app.run("layer.select", json!({"layer": board.0})).unwrap();
+    app.run("layer.setExpanded", json!({"layer": board.0, "expanded": false})).unwrap();
+    let board_at = app.session.active().unwrap().doc.path_of(board).unwrap()[0];
+    let history = app.session.active().unwrap().history.past_len();
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 60.0, pressure: 1.0 }, mods());
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 180.0, y: 60.0, pressure: 1.0 }, mods());
+    let (preview, _) = display_doc(&mut app, 0, None).expect("a preview while drawing");
+    assert_eq!(preview.path_of(PREVIEW_LAYER), Some(vec![board_at + 1]));
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 60.0 }, mods());
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.path_of(state.active_layer.unwrap()), Some(vec![board_at + 1]));
+    assert_eq!(state.history.past_len(), history + 1);
+}
+
+/// A pending Properties preview belongs only to the document where its drag began, even when
+/// another open document has the same layer id.
+#[test]
+fn properties_preview_does_not_cross_documents_with_the_same_layer_id() {
+    let mut app = app_with_gradient("linear");
+    let first = app.run("gradient.fill.create", json!({"from": [20, 60], "to": [180, 60]})).unwrap();
+    let first_layer = photocraft_doc::LayerId(first["layer"].as_u64().unwrap());
+    let first_document = app.session.active().unwrap().doc.id;
+
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    let second = app.run("gradient.fill.create", json!({"from": [20, 60], "to": [180, 60]})).unwrap();
+    let second_layer = photocraft_doc::LayerId(second["layer"].as_u64().unwrap());
+    let second_document = app.session.active().unwrap().doc.id;
+    assert_ne!(first_document, second_document);
+    // New layer ids are process-global, so explicitly make this fresh document's fill collide with A.
+    assert!(app.session.set_active(1));
+    app.session
+        .edit("Set up colliding document layer id", |doc, active_layer| {
+            let layer = doc.layer_mut(second_layer).ok_or_else(|| photocraft_engine::EngineError::Other("fixture gradient layer is missing".into()))?;
+            layer.id = first_layer;
+            *active_layer = Some(first_layer);
+            Ok(())
+        })
+        .unwrap();
+    let second_doc = app.session.tracked(second_document).unwrap();
+    assert!(second_doc.doc.path_of(first_layer).is_some());
+    assert!(
+        second_doc
+            .doc
+            .layer(first_layer)
+            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })))
+    );
+
+    app.session.set_active(0);
+    assert!(
+        app.session
+            .active()
+            .unwrap()
+            .doc
+            .layer(first_layer)
+            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })))
+    );
+    testing::drag_in_panel(&mut app, first_layer, json!({"layer": first_layer.0, "angle": 37.0}));
+    app.session.set_active(1);
+    assert_eq!(app.session.active_index(), Some(1));
+    assert!(app.gradient.panel_in_document(second_document).is_none(), "Properties on document two uses its committed fill");
+    assert!(canvas_key(&app).is_none(), "the foreign preview does not affect the canvas key");
+    assert!(display_doc(&mut app, 1, None).is_none(), "document two keeps its committed fill");
+
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().doc.id, first_document);
+    let (shown, _) = display_doc(&mut app, 0, None).expect("the originating document retains its preview");
+    let photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { angle, .. }) = &shown.layer(first_layer).unwrap().content else {
+        panic!("the originating layer remains a gradient fill")
+    };
+    assert!((*angle - 37.0).abs() < 1e-5, "the originating document shows its pending angle");
 }

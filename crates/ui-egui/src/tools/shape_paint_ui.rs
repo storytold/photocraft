@@ -1,6 +1,6 @@
 //! Shape fill and stroke paints shared by the options bar and the Properties panel.
 
-use craft::color_ui::palette::SwatchGroup;
+use craft::color_ui::palette::{SwatchColor, SwatchGroup};
 use craft::color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipOutput, SwatchKey};
 use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::GradientRef;
@@ -41,11 +41,26 @@ pub(crate) fn rgba(c: Srgba) -> [f32; 4] {
 /// hand it a pattern (they don't offer one).
 pub(crate) fn paint_param(f: &photocraft_doc::Fill) -> Value {
     match f {
-        photocraft_doc::Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => json!({"gradient": {
-            "stops": stops.iter().map(|(t, c)| json!([t, c])).collect::<Vec<_>>(),
-            "angle": angle, "scale": scale * 100.0, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
-            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align,
-        }}),
+        photocraft_doc::Fill::Gradient {
+            aspect_ratio,
+            stops,
+            angle,
+            scale,
+            style,
+            reverse,
+            opacity_stops,
+            midpoints,
+            offset,
+            dither,
+            align,
+            interpolation: _,
+        } => {
+            json!({"gradient": {
+                "stops": stops.iter().map(|(t, c)| json!([t, c])).collect::<Vec<_>>(),
+                "angle": angle, "scale": scale * 100.0, "aspectRatio": aspect_ratio, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
+                "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align,
+            }})
+        }
         other => json!(color_of(other)),
     }
 }
@@ -99,9 +114,16 @@ pub(crate) fn gradient_fill(preview: &GradientPreview, base: &photocraft_doc::Fi
 
 /// The `shape.edit` parameter of a chip's `paint`: a colour as float RGBA, a gradient as [`gradient_fill`] over
 /// `base` gives it, `null` for No Color or a paint the shape tools do not offer (a pattern or picture).
-pub(crate) fn fill_param(paint: &Paint, base: &photocraft_doc::Fill) -> Value {
+pub(crate) fn solid_param(rgba: [f32; 4], inks: Option<[f32; 4]>) -> Value {
+    match inks {
+        Some(c) => json!(photocraft_doc::Color { mode: photocraft_doc::ColorMode::Cmyk, c, alpha: rgba[3] }),
+        None => json!(rgba),
+    }
+}
+
+pub(crate) fn fill_param(paint: &Paint, base: &photocraft_doc::Fill, inks: Option<[f32; 4]>) -> Value {
     match paint {
-        Paint::Solid(c) => json!(rgba(*c)),
+        Paint::Solid(c) => solid_param(rgba(*c), inks),
         Paint::Gradient(preview) => paint_param(&gradient_fill(preview, base)),
         _ => Value::Null,
     }
@@ -136,9 +158,16 @@ pub(crate) struct ChipLibrary<'a> {
     default_gradient: photocraft_doc::Fill,
     /// The gradients the chips' editors produced this pass, fill then stroke.
     edited: [Option<photocraft_doc::Fill>; 2],
+    /// The stop whose picker was requested this pass.
+    pub(crate) color_requested: Option<(ShapePaint, usize)>,
+    swatch_inks: [Option<[f32; 4]>; 2],
 }
 
 impl<'a> ChipLibrary<'a> {
+    pub(crate) fn inks(&self, cmyk_document: bool) -> [Option<[f32; 4]>; 2] {
+        if cmyk_document { self.swatch_inks } else { [None; 2] }
+    }
+
     /// The library over `recent` colours, the swatch `swatches` with their open `folders`, the `gradients` store and
     /// its list state; `current` is the fill and the stroke paint shown.
     pub(crate) fn new(
@@ -150,7 +179,18 @@ impl<'a> ChipLibrary<'a> {
         current: [Option<photocraft_doc::Fill>; 2],
     ) -> Self {
         let default_gradient = gradients.default_fill();
-        ChipLibrary { recent, swatches, folders, gradients, gradient_state, current, default_gradient, edited: [None, None] }
+        ChipLibrary {
+            recent,
+            swatches,
+            folders,
+            gradients,
+            gradient_state,
+            current,
+            default_gradient,
+            edited: [None, None],
+            color_requested: None,
+            swatch_inks: [None; 2],
+        }
     }
 
     /// The gradient chip `which` stands for: the one its editor produced this pass, else its own gradient, else the
@@ -177,19 +217,28 @@ fn slot(which: ShapePaint) -> usize {
 pub(crate) fn decorate_chip<'c>(chip: PaintChip<'c>, which: ShapePaint, library: &'c mut ChipLibrary<'_>, ui: &mut egui::Ui) -> PaintChipOutput {
     let from = library.gradient(which);
     let default_preview = gradient_preview(&library.default_gradient);
-    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, .. } = library;
+    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, color_requested, swatch_inks, .. } = library;
     let edited = &mut edited[slot(which)];
     let folders: &mut PresetState<SwatchKey> = folders;
-    chip.recent(recent)
+    let out = chip
+        .recent(recent)
         .swatches(swatches, Bind::bound(folders))
         .full_picker(true)
         .gradient_editor(default_preview, move |ui: &mut egui::Ui| {
             // A second run in the same pass starts from what the first produced.
             let base = edited.clone().unwrap_or_else(|| from.clone());
-            let picked = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state))?;
+            let (picked, request) = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state));
+            if let Some(index) = request {
+                *color_requested = Some((which, index));
+            }
+            let picked = picked?;
             let preview = gradient_preview(&picked);
             *edited = Some(picked);
             Some(preview)
         })
-        .show(ui)
+        .show(ui);
+    if let Some(SwatchColor::Cmyk(inks)) = out.swatch_color {
+        swatch_inks[slot(which)] = Some(inks);
+    }
+    out
 }

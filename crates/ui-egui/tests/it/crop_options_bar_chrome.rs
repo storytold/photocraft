@@ -1,6 +1,7 @@
 //! #10888: the Crop options bar's Fill help. The help is a hosted alert; Escape closes it and must
 //! not reach the pending crop underneath.
 
+use crate::paint_test_support::drawn_text as drawn;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_ui_egui::PhotocraftApp;
@@ -39,22 +40,6 @@ fn request(h: &mut App, method: &str, params: serde_json::Value) {
         _ => panic!("{method} {params}: not done"),
     }
     h.run_steps(6);
-}
-
-/// Every text shape the harness drew this frame, tooltips and modals included.
-fn drawn<State>(h: &Harness<'_, State>) -> Vec<String> {
-    fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
-            _ => {}
-        }
-    }
-    let mut text = Vec::new();
-    for shape in &h.output().shapes {
-        collect(&shape.shape, &mut text);
-    }
-    text
 }
 
 fn help_open(h: &App) -> bool {

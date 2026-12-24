@@ -15,15 +15,29 @@ fn pixel(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
-/// Stroke on an ordinary adjustment mask is disabled and opens no dialog.
+/// Stroke on an adjustment layer's mask is enabled, as Fill is (#20560): the menu opens its dialog and OK strokes
+/// the mask.
 #[test]
-fn menu_and_canvas_invocations_open_options_but_explicit_params_run_directly() {
+fn an_adjustment_mask_takes_stroke_as_it_takes_fill() {
     let mut app = app();
     let ctx = app.ctx().clone();
     app.run("layer.newAdjustmentLayer.curves", json!({})).unwrap();
-    assert!(!crate::menus::is_enabled(&app, COMMAND), "ordinary adjustment masks retain their existing refusal");
-    assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).is_err());
-    assert_eq!(open_count(&app), 0);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    assert!(crate::menus::is_enabled(&app, COMMAND), "the adjustment layer's mask takes Stroke");
+    let sample = |app: &PhotocraftApp, x, y| {
+        let st = app.session.active().unwrap();
+        photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().sample_channel(x, y, 0)
+    };
+    let before = sample(&app, 10, 15);
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    assert_eq!(open_count(&app), 1, "the menu opens the Stroke dialog");
+    let dialog = newest(&app);
+    set(&mut app, dialog, "width", json!(2));
+    set(&mut app, dialog, "location", json!("inside"));
+    set(&mut app, dialog, "color", json!("#000000"));
+    confirm(&mut app, dialog);
+    assert!(sample(&app, 10, 15) < before, "the mask's selected edge is stroked");
+    assert_eq!(sample(&app, 15, 15), before, "the selection's interior is unchanged");
 }
 
 /// A real filter mask supports direct Stroke and must also admit its dialog, selection and Undo.
@@ -159,8 +173,20 @@ fn stroke_choices_apply_on_confirm_and_cancel_does_not_modify_document() {
 /// #15539: Width shows px and Opacity % after their numbers.
 #[test]
 fn width_and_opacity_declare_their_units() {
-    let rows = rows([0.0, 0.0, 0.0]);
+    let rows = rows(&app(), [0.0, 0.0, 0.0], None);
     let unit = |key: &str| rows.iter().find(|p| p.key == key).and_then(|p| p.unit);
     assert_eq!(unit("width"), Some(UnitKind::Pixels));
     assert_eq!(unit("opacity"), Some(UnitKind::Percent));
+}
+
+/// Stroke blends Normal by its opacity (it never snaps), so its Mode row keeps the name Normal in Indexed Color, where
+/// Fill's reads Threshold (#17476).
+#[test]
+fn stroke_keeps_normal_in_indexed_color() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    let mode = rows(&app, [0.0; 3], None).into_iter().find(|r| r.key == "mode").expect("the Mode row");
+    let ParamKind::Blend { modes, .. } = &mode.kind else { panic!("Mode is a blend row") };
+    assert_eq!(modes[0].1.as_str(), "Normal");
 }

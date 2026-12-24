@@ -43,14 +43,28 @@ pub(crate) fn bounds_revision(surface: &photocraft_raster::Surface) -> u64 {
     crate::scratch_reads::with(surface.generation())
 }
 
-/// The document area a layer thumbnail frames: the canvas, or with `clip` the layer's pixels on
-/// it (the canvas again when it has none there, so an empty layer still shows the page shape).
-pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, canvas: photocraft_geom::Rect, clip: bool) -> photocraft_geom::Rect {
+/// The document area the thumbnails of layer `layer` show: the board of the artboard it is in, so a
+/// layer inside an artboard shows only the part inside it at the board's shape (#20362), else the canvas.
+pub(crate) fn layer_thumb_area(doc: &Document, layer: photocraft_doc::LayerId) -> photocraft_geom::Rect {
+    let board = doc.artboard_of(layer).and_then(|id| doc.layer(id)).and_then(photocraft_doc::Layer::artboard).map(|board| board.rect);
+    board.filter(|rect| !rect.is_empty()).unwrap_or_else(|| doc.bounds())
+}
+
+/// The document area a layer thumbnail frames: `area` ([`layer_thumb_area`]), or with `clip` the
+/// layer's pixels in it (`area` again when it has none there, so an empty layer still shows the
+/// page shape).
+pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, area: photocraft_geom::Rect, clip: bool) -> photocraft_geom::Rect {
     if !clip {
-        return canvas;
+        return area;
     }
-    let bounds = layer.surface().map_or(photocraft_geom::Rect::EMPTY, photocraft_compose::bounds::content_bounds).intersect(&canvas);
-    if bounds.is_empty() { canvas } else { bounds }
+    let bounds = layer.surface().map_or(photocraft_geom::Rect::EMPTY, photocraft_compose::bounds::content_bounds).intersect(&area);
+    if bounds.is_empty() { area } else { bounds }
+}
+
+/// The shape of a thumbnail picture of document area `frame`, which the Layers panel fits into its
+/// thumbnail box (#20343, #20344).
+pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect) -> craft::ui::list::ThumbAspect {
+    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32, frame.height().max(1) as f32)
 }
 
 impl PhotocraftApp {
@@ -80,9 +94,19 @@ impl PhotocraftApp {
         }
     }
 
+    /// [`Self::layer_frame_bounds`] of a pixel layer where only a shared borrow is at hand: the cached box if
+    /// `surface` hasn't changed since, else a scan (not cached).
+    pub fn known_painted_bounds(&self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
+        match self.bounds_cache.get(&(layer.id.0 | 1 << 62)) {
+            Some((r, b)) if *r == bounds_revision(surface) => *b,
+            _ => photocraft_compose::bounds::painted_bounds(surface),
+        }
+    }
+
     /// The box Properties › Transform shows for `layer` (X, Y, W, H): its pixels' bounds, but a
     /// soft shape's path and stroke, whose Density and Feather render past them (#5846), as its
-    /// transform frame does.
+    /// transform frame does. A pixel layer uses the bounds of pixels with alpha above 0, so a full
+    /// Eraser stroke (which only clears alpha and leaves colour bytes) shrinks X/Y/W/H (#19303).
     pub fn layer_frame_bounds(&mut self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
         match &layer.content {
             photocraft_doc::LayerContent::Shape(sh) if sh.has_soft_mask() => {
@@ -95,6 +119,21 @@ impl PhotocraftApp {
                 }
                 let canvas = self.session.active().map_or_else(|| surface.content_bounds(), |st| st.doc.bounds());
                 let b = photocraft_compose::soft_shape_frame(sh, surface.format(), canvas).unwrap_or(photocraft_geom::Rect::EMPTY);
+                if self.bounds_cache.len() > 256 {
+                    self.bounds_cache.clear();
+                }
+                self.bounds_cache.insert(key, (rev, b));
+                b
+            }
+            photocraft_doc::LayerContent::Raster(_) => {
+                // Distinct from [`Self::cached_bounds`] (byte-wise) and the soft-shape key above.
+                let (key, rev) = (layer.id.0 | 1 << 62, bounds_revision(surface));
+                if let Some((r, b)) = self.bounds_cache.get(&key)
+                    && *r == rev
+                {
+                    return *b;
+                }
+                let b = photocraft_compose::bounds::painted_bounds(surface);
                 if self.bounds_cache.len() > 256 {
                     self.bounds_cache.clear();
                 }
@@ -169,17 +208,6 @@ impl<'a> ChannelThumbs<'a> {
             Row::Composite | Row::Color(_) => None,
         }
     }
-
-    /// The channel a row shows, where it is one: what the row's grey is read from
-    /// ([`channel_thumb_gray`]) depends on whether that channel holds ink. A layer mask is not a
-    /// channel and shows what it stores.
-    fn channel(&self, key: &Row) -> Option<&photocraft_doc::AlphaChannel> {
-        match *key {
-            Row::Alpha(i) => self.st.doc.channels.get(i),
-            Row::QuickMask => self.st.doc.quick_mask.as_ref(),
-            Row::LayerMask | Row::Composite | Row::Color(_) => None,
-        }
-    }
 }
 
 /// The pixel rect `(x0, y0, x1, y1)` of a `w`×`h` frame that `region` (fractions of it) names, at least one pixel each way.
@@ -200,8 +228,12 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
         let scratch = crate::scratch_reads::generation();
         match key {
             Row::Composite | Row::Color(_) => Revision::of(&(doc.id.0, self.st.pixel_revision, self.show_color, size, scratch)),
-            // A channel-list change with empty damage still refreshes these: they follow their own surface.
-            _ => Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size, scratch)),
+            // A channel-list change with empty damage still refreshes these: they follow their own surface, and a
+            // spot channel's ink reading, which `channel.options` can switch without touching the surface.
+            _ => {
+                let ink = matches!(key, Row::Alpha(i) if is_spot(doc, *i));
+                Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size, scratch, ink))
+            }
         }
     }
 
@@ -237,21 +269,26 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
             }
             Row::Alpha(_) | Row::QuickMask | Row::LayerMask => {
                 let Some(surface) = self.surface(key) else { return ThumbRender::Blank };
-                let channel = self.channel(key);
+                // A spot channel stores ink density (1 = solid ink) in every mode, a Multichannel
+                // document's inks included. Its thumbnail reads dark where the ink prints, like a
+                // CMYK document's colour rows (#19851, #20455); alpha channels and Quick Mask keep
+                // showing their stored value.
+                let ink = matches!(key, Row::Alpha(i) if is_spot(doc, *i));
                 frame_image(frame, request.side, |x, y| {
                     let v = surface.sample_channel((x0 + x) as i32, (y0 + y) as i32, 0);
-                    // A spot channel stores ink and shows tone (#10152); everything else here —
-                    // an alpha channel, the Quick Mask, a layer mask — shows what it stores.
-                    let g = match channel {
-                        Some(ch) => channel_thumb_gray(ch, v),
-                        None => (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                    };
+                    let g = channel_thumb_gray(ink, v);
                     [g, g, g, 255]
                 })
             }
         };
         ThumbRender::Ready(image)
     }
+}
+
+/// Whether `doc.channels[i]` is a spot channel: its surface stores ink density, in any mode, as
+/// the reference's ink thumbnails show it.
+fn is_spot(doc: &Document, i: usize) -> bool {
+    doc.channels.get(i).is_some_and(|c| c.spot.is_some())
 }
 
 /// The inks of a CMYK document's `w`×`h` channel thumbnails, row by row: the document's own
@@ -297,29 +334,23 @@ fn channel_tint(mode: photocraft_doc::ColorMode, k: usize, byte: u8, in_color: b
 }
 
 /// The grey of an alpha, spot or Quick Mask thumbnail pixel whose stored value is `v`. A spot
-/// channel stores ink and shows tone: ink is dark, as in Photoshop (#10152).
-fn channel_thumb_gray(ch: &photocraft_doc::AlphaChannel, v: f32) -> u8 {
-    let v = if ch.spot.is_some() { 1.0 - v } else { v };
+/// channel (`ink`) stores ink and shows tone: ink is dark, as in Photoshop (#10152).
+fn channel_thumb_gray(ink: bool, v: f32) -> u8 {
+    let v = if ink { 1.0 - v } else { v };
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 #[cfg(test)]
 mod channel_thumb_tests {
-    use photocraft_color::PixelFormat;
-    use photocraft_doc::{AlphaChannel, Color};
-    use photocraft_raster::Surface;
-
     use super::channel_thumb_gray;
 
     /// #10152: a spot channel's thumbnail shows its ink dark and bare paper white; an alpha
     /// channel's shows what it stores.
     #[test]
     fn a_spot_thumbnail_shows_ink_dark_and_an_alpha_thumbnail_as_stored() {
-        let alpha = AlphaChannel::new("Alpha 1", Surface::new(PixelFormat::GRAY8));
-        let spot = AlphaChannel { spot: Some((Color::rgb(1.0, 0.0, 0.0), 1.0)), ..alpha.clone() };
-        assert_eq!((channel_thumb_gray(&alpha, 1.0), channel_thumb_gray(&alpha, 0.0)), (255, 0));
-        assert_eq!((channel_thumb_gray(&spot, 1.0), channel_thumb_gray(&spot, 0.0)), (0, 255), "solid ink black, paper white");
-        assert_eq!(channel_thumb_gray(&spot, 0.25), 191);
+        assert_eq!((channel_thumb_gray(false, 1.0), channel_thumb_gray(false, 0.0)), (255, 0));
+        assert_eq!((channel_thumb_gray(true, 1.0), channel_thumb_gray(true, 0.0)), (0, 255), "solid ink black, paper white");
+        assert_eq!(channel_thumb_gray(true, 0.25), 191);
     }
 }
 

@@ -22,7 +22,7 @@ fn full_canvas_reference(doc: &Document, op: &str, radius: f32, at_bounds: bool)
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, op == "border" || at_bounds) };
     let out = match op {
         "expand" => sel::expand(&padded, pw, ph, radius),
-        "contract" => sel::contract(&padded, pw, ph, radius),
+        "contract" => sel::contract_octagon(&padded, pw, ph, radius),
         "border" => sel::border(&padded, pw, ph, radius),
         "smooth" => sel::smooth(&padded, pw, ph, radius),
         "feather" => sel::feather(&padded, pw, ph, radius),
@@ -76,7 +76,7 @@ fn cropped_commands_match_full_canvas_reads_padding_and_writeback() {
             selection.write_pixel(-10, -10, &[1.0]);
         }
         let doc = document(75, 61, selection);
-        for radius in [0.1, 1.0, 1.5, 5.0, 9.5, 25.0] {
+        for radius in [0.1, 0.2, 0.5, 1.0, 1.5, 5.0, 9.5, 25.0] {
             for op in ["expand", "contract", "border", "smooth", "feather"] {
                 if radius < 1.0 && op != "feather" {
                     continue;

@@ -5,7 +5,8 @@ use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, 
 /// The error a save gets while another save waits on its format prompt.
 pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
 
-/// The format answers a save takes instead of asking: the Targa bits per pixel (`"tgaBits"`),
+/// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
+/// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
@@ -18,6 +19,7 @@ pub struct FormatChoices {
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
+    pub pdf_spot_plates: Option<bool>,
 }
 
 impl FormatChoices {
@@ -29,6 +31,7 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
@@ -41,6 +44,7 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
@@ -50,6 +54,7 @@ impl FormatChoices {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
+            pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
             ..settings
         };
         let settings = match self.tiff {
@@ -79,12 +84,23 @@ impl FormatChoices {
         if let Some(maximize) = self.maximize_compatibility {
             step["maximizeCompatibility"] = maximize.into();
         }
+        if let Some(spot_plates) = self.pdf_spot_plates {
+            step["pdfSpotPlates"] = spot_plates.into();
+        }
     }
 }
 
 /// `"maximizeCompatibility"` in command or control call `cmd`'s params, read as the engine reads it.
 fn maximize_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
     photocraft_engine::file_cmds::maximize_compatibility_param(params, cmd).map_err(|e| e.to_string())
+}
+
+/// An explicit PDF plate choice in a save command, otherwise the exporter keeps its default.
+fn pdf_spot_plates_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
+    if matches!(params.get("pdfSpotPlates"), None | Some(Value::Null)) {
+        return Ok(None);
+    }
+    photocraft_engine::file_cmds::pdf_spot_plates_param(params, cmd).map(Some).map_err(|e| e.to_string())
 }
 
 /// Decode a file: (document, warnings about anything approximated or dropped).
@@ -96,8 +112,11 @@ pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
     /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
-    /// Export As keeps full chroma above quality 50 so saturated text and graphics stay sharp.
+    /// Export As keeps full chroma at Quality steps 5 to 7 so saturated text and graphics stay sharp.
     pub jpeg_chroma_subsampling: bool,
+    /// The JPEG quantisation tables to write in place of the ones [`Self::jpeg_quality`] scales
+    /// (None = the quality-scaled tables). Export As names them for its Quality step 6.
+    pub jpeg_quantisation_tables: Option<photocraft_codecs::JpegQuantisationTables>,
     /// JPEG Options › Format Options: baseline, baseline optimized or progressive.
     pub jpeg_format: photocraft_codecs::JpegFormat,
     /// WebP: lossless (VP8L) rather than lossy (VP8 at [`Self::webp_quality`]).
@@ -117,6 +136,9 @@ pub struct ExportSettings {
     /// Export As starts at Metadata: None, since the packet can carry the text of every type
     /// layer and one id per placed document (#647).
     pub xmp_all: bool,
+    /// Export As's Metadata: Copyright and Contact Info. Without `xmp_all`, embeds only the
+    /// packet's copyright and contact fields ([`photocraft_io::XmpEmbed::Contact`]).
+    pub xmp_contact: bool,
     /// Targa: bits per pixel from Targa Options or Export As (`None`: 32 with an alpha channel or
     /// transparency, else 24).
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -129,14 +151,16 @@ pub struct ExportSettings {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility; see [`PhotocraftApp::save_settings`]).
     pub psd_maximize_compatibility: bool,
+    /// PDF: include spot channels as overprinting Separation plates.
+    pub pdf_spot_plates: bool,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
     /// Embed the document's ICC profile when the format supports it. On for Save As and, unless
     /// Export As turns it off, for export.
     pub embed_icc: bool,
-    /// Embed EXIF, resolution and other non-XMP metadata when the format supports it. Export As
-    /// turns this off for Metadata: None; Save As leaves it on.
+    /// Embed EXIF and other non-XMP metadata when the format supports it. Export As turns this off
+    /// for Metadata: None; Save As leaves it on. JPEG, PNG and TIFF keep the resolution either way.
     pub embed_metadata: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB embed are
     /// resolved against ([`photocraft_io::ExportOptions::document_path`]).
@@ -146,6 +170,11 @@ pub struct ExportSettings {
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
     /// Off for automation saves, which are granted only their target.
     pub read_linked_files: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): always
+    /// keep the alpha channel. The layer document these exports build already stores the area it
+    /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
+    /// whole-document exports, which keep their RGB file for an opaque composite.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportSettings {
@@ -153,6 +182,7 @@ impl Default for ExportSettings {
         ExportSettings {
             jpeg_quality: None,
             jpeg_chroma_subsampling: true,
+            jpeg_quantisation_tables: None,
             jpeg_format: photocraft_codecs::JpegFormat::Baseline,
             webp_lossless: true,
             webp_quality: None,
@@ -161,16 +191,19 @@ impl Default for ExportSettings {
             tiff_transparency: None,
             tiff_pyramid: false,
             xmp_all: true,
+            xmp_contact: false,
             tga_bits: None,
             dds: photocraft_io::DdsOptions::default(),
             image_previews: true,
             psd_maximize_compatibility: true,
+            pdf_spot_plates: true,
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
+            layer_alpha: false,
         }
     }
 }
@@ -184,6 +217,7 @@ impl ExportSettings {
             opts.encode.jpeg_quality = q;
         }
         opts.encode.jpeg_chroma_subsampling = self.jpeg_chroma_subsampling;
+        opts.encode.jpeg_quantisation_tables = self.jpeg_quantisation_tables;
         opts.encode.jpeg_format = self.jpeg_format;
         opts.encode.webp_lossless = self.webp_lossless;
         if let Some(q) = self.webp_quality {
@@ -195,15 +229,21 @@ impl ExportSettings {
         opts.tiff_transparency = self.tiff_transparency;
         opts.encode.tiff_compression = self.tiff_compression;
         opts.encode.tiff_pyramid = self.tiff_pyramid;
-        opts.xmp = if self.xmp_all { photocraft_io::XmpEmbed::All } else { photocraft_io::XmpEmbed::None };
+        opts.xmp = match (self.xmp_all, self.xmp_contact) {
+            (true, _) => photocraft_io::XmpEmbed::All,
+            (false, true) => photocraft_io::XmpEmbed::Contact,
+            (false, false) => photocraft_io::XmpEmbed::None,
+        };
         opts.tga_bits = self.tga_bits;
         opts.encode.dds = self.dds;
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
+        opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
         opts.read_linked_files = self.read_linked_files;
+        opts.layer_alpha = self.layer_alpha;
         opts
     }
 }
@@ -285,6 +325,10 @@ pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<
 
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
+/// Move the file at a path to the system's trash, where the user can put it back; an error leaves
+/// it where it is. Never deletes a file for good.
+pub type TrashFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// What a file on disk looked like when a document last read or wrote it: File › Save asks
 /// before replacing a file another app changed since (#6596).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +347,8 @@ pub type SameFileFn = Box<dyn Fn(&str, &str) -> bool>;
 /// warnings. Runs on a worker thread (see [`Services::save_file`]). It must call
 /// [`jobs_ui::SaveCtl::commit`] right before replacing the file, and write nothing if that fails.
 pub type SaveFileFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> Result<Vec<String>, String> + Send + Sync>;
+/// Save through the desktop automation write capability while retaining filesystem errors.
+pub type AutomationSaveFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> photocraft_engine::Result<Vec<String>> + Send + Sync>;
 
 /// The revision a document counts as saved at after `written` went to its writer: that one when
 /// the writer confirms the bytes were stored, else still `previous`, so the document stays
@@ -328,15 +374,17 @@ pub struct AutomationReadResult {
     pub save_path: Option<String>,
 }
 /// Read bytes through the desktop control session's authorized read roots.
-pub type AutomationReadFn = Box<dyn FnMut(&str) -> Result<AutomationReadResult, String>>;
+pub type AutomationReadFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<AutomationReadResult>>;
+/// Imports authorized bytes while retaining a memory refusal's byte counts for control clients.
+pub type AutomationImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)>;
 
 /// Write bytes through the desktop control session's authorized write root.
-pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
+pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> photocraft_engine::Result<()>>;
 
 /// Load a directory-form `.pcraft` through the authorized read root, returning its display
 /// name (the file name) and the loaded document. `Ok(None)` marks a regular file: the
 /// caller falls back to the bytes path for the zip form.
-pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, Document)>, String>>;
+pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<Option<(String, Document)>>>;
 
 /// Where a path an automation read opened is on disk (absolute), for Open Recent: the person
 /// reopens it outside automation, where a root-relative request path names nothing. `None`
@@ -344,7 +392,7 @@ pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, 
 pub type AutomationLocateFn = Box<dyn Fn(&str) -> Option<String>>;
 
 /// Reject engine commands which still perform ambient filesystem I/O.
-pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> Result<(), String>>;
+pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> photocraft_engine::Result<()>>;
 /// Same policy as [`AutomationCommandFn`] for each step a command runs (`actions.play`).
 pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<()>;
 
@@ -357,9 +405,28 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
-    pub save: Option<SaveFileFn>,
+    /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
+    pub write_location: Option<AutomationLocateFn>,
+    pub replaces_file: Option<SameFileFn>,
+    pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
+}
+
+/// Starts answering an agent thread's tool calls ([`AgentToolsService::serve`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub type AgentServeFn = Box<dyn Fn(craft::agent::bridge::Bridge, &craft::automation::agents::AgentSettings)>;
+
+/// The in-app agent's tools (`Services::agent_tools`): the app's MCP tool set, answered on a thread of
+/// their own so a call can wait for the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct AgentToolsService {
+    /// Answers the calls of the agent thread behind `bridge` on a thread of its own, confined to the
+    /// agent folders of the settings given (as the agent link applies them), until that agent thread
+    /// is gone.
+    pub serve: AgentServeFn,
+    /// What the agent is told about the tools when it connects (the MCP server's instructions).
+    pub instructions: &'static str,
 }
 
 /// What agent requests may read, write and run with the agent settings' folders, and why a folder
@@ -381,8 +448,24 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
 
+/// Read plain text from the OS clipboard: for an explicit paste action, and for a type-edit paste that no window paste
+/// reply answers (automation). `Ok(None)`: no text there.
+pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
+/// A dedicated clipboard for Type selections. The character styles stay in the editor.
+/// An ordinary copy, even of the same text, must invalidate ownership.
+pub trait TypeClipboard {
+    /// Return false to leave the normal plain-text copy to the window.
+    fn copy(&mut self, text: &str) -> bool;
+    /// True only when the paste belongs to the last successful Type copy or cut.
+    fn owns_paste(&mut self) -> bool;
+}
+
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
+
+/// Whether the OS clipboard currently holds pasteable content of a given kind (#18253).
+pub type ClipboardHasFn = Box<dyn Fn() -> bool>;
 
 /// An editor selected by the user, never an executable supplied by document metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -493,6 +576,10 @@ pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 /// Called once per frame; `None` when the window is decorated or the platform needs no fixing.
 pub type WindowFrameFn = Box<dyn FnMut()>;
 
+/// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
+/// Screen Mode. Called on each of eframe's saves.
+pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
+
 /// Whether the physical primary mouse button is down now, read from the OS. A move of a floating document window by
 /// its title bar runs in the OS (its hit test answers the caption), so the app never sees the press or the release;
 /// the button going up ends the move (#16415).
@@ -500,13 +587,20 @@ pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
+/// What the pen's barrel button did since the last frame (Windows; see `pen_barrel`).
+pub type PenBarrelFn = Box<dyn FnMut() -> crate::pen_barrel::BarrelInput>;
 
 /// Which end of the pen is in use, `Some(true)` = eraser, `None` = no pen ([`Services::pen_end`]).
 pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
 
-/// Polls the platform's optional WinTab packet queue into the app's stylus feed (Windows), with
-/// whether the app window is focused (to re-assert WinTab overlap priority on activation).
-pub type TabletPollFn = Box<dyn FnMut(bool)>;
+/// Runs once when the app leaves ([`Services::at_exit`]).
+pub type AtExitFn = Box<dyn FnOnce()>;
+
+/// Polls the platform's tablet reader before each frame's input is processed: the optional WinTab
+/// packet queue into the app's stylus feed (Windows; it reads whether the window is focused, to
+/// re-assert WinTab overlap priority on activation), or the Wayland tablet reader's pen moves and
+/// presses into the frame's input events (Linux).
+pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 
 /// Platform services injected by the app binary (file dialogs, codecs), keeping this crate free of
 /// I/O dependencies.
@@ -530,13 +624,18 @@ pub struct Services {
     pub export: Option<ExportFn>,
     /// Background save over the automation write authority (`app.save`, #2017): same worker
     /// contract as `save_file`, but the bytes go through the capability-scoped workspace.
-    pub automation_save: Option<SaveFileFn>,
+    pub automation_save: Option<AutomationSaveFn>,
     /// Show an Open or Save dialog without waiting for it (see `file_dialog`). The web build's file path until
     /// the framework's web `Files` exists (FW-264).
     #[cfg(target_arch = "wasm32")]
     pub file_dialog: Option<FileDialogFn>,
     /// Write bytes to a path (native) or trigger a download (web).
     pub write: Option<WriteFn>,
+    /// Publish a new file on the desktop, leaving any occupied destination intact.
+    pub write_new: Option<WriteFn>,
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
+    /// menu set's `.mnu` file); `None` on the web and in tests that install none.
+    pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
@@ -555,11 +654,19 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    /// Where an automation save's file is on disk (absolute, below the write root), recorded as
+    /// the document's file: File › Save writes there, where a root-relative request path would
+    /// name a file in the working directory (#21863). Without the service the request path is
+    /// recorded. With it but without a location (none that is UTF-8), an automation save or open
+    /// records no file, so File › Save asks where to save.
+    pub automation_write_location: Option<AutomationLocateFn>,
+    pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
     /// each step of `actions.play`. Installed on the session only while a control request or
@@ -578,6 +685,9 @@ pub struct Services {
     /// file access for them.
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_automation: Option<AgentAutomationFn>,
+    /// The in-app agent's tools (Window › Agent, `agent_panel`); `None`: the panel can't work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_tools: Option<AgentToolsService>,
     /// Open a URL in the system browser (native). Falls back to `ctx.open_url` (web) when unset.
     pub open_url: Option<OpenUrlFn>,
     /// Preferences ▸ General ▸ Beep When Done: the platform's default beep, played when a
@@ -587,6 +697,9 @@ pub struct Services {
     /// (Tab, Alt; see `zoom_field`). No platform sets it yet, so the alert falls back to
     /// [`Self::beep`].
     pub alert: Option<fn()>,
+    /// Plays pulses on a haptic mouse (desktop; see [`crate::haptics`]). `None` in the web build
+    /// and in tests.
+    pub haptics: Option<craft_haptics::Haptics>,
     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
     /// documents.
     pub inbox: Option<Inbox>,
@@ -600,9 +713,24 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
+    /// Plain text on the OS clipboard, read only by explicit text pastes, never while drawing a menu; also by a type-edit
+    /// paste that no window paste reply answers: `ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation
+    /// (#18254). `None` where the host has no reader: the type-edit paste then asks the window.
+    pub clipboard_get_text: Option<ClipboardGetTextFn>,
+    /// Identifies a live Type copy on hosts with a system clipboard.
+    pub type_clipboard: Option<Box<dyn TypeClipboard>>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
+    /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
+    pub clipboard_has_text: Option<ClipboardHasFn>,
+    /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
+    /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
+    /// to `clipboard_get_image` being installed, except when [`Self::clipboard_has_text`] reports text (#18253).
+    /// Both probes run when the window gains focus or the app copies, never on idle frames.
+    pub clipboard_has_image: Option<ClipboardHasFn>,
     /// Preferences persistence: the platform config directory on native, browser storage on
     /// the web (see `prefs_ui`).
     #[cfg(target_arch = "wasm32")]
@@ -647,14 +775,21 @@ pub struct Services {
     /// (Windows custom title bar, #2246). Called once per frame; `None` when the window is
     /// decorated or the platform needs no fixing.
     pub window_frame: Option<WindowFrameFn>,
+    /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
+    /// (desktop, #19901). `None` where eframe saves no window.
+    pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
+    /// The pen's barrel button, read once a frame to turn pen presses made with it into
+    /// right-clicks (Windows, where winit drops it; `pen_barrel`). `None` elsewhere.
+    pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
-    /// WinTab packet poll (Windows with Windows Ink disabled; see `photocraft_tablet::wintab`).
+    /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
+    /// `craft_tablet::wintab`) or the Wayland pointer reader (`craft_tablet::spawn_wayland_pointer`).
     pub tablet_poll: Option<TabletPollFn>,
     /// The persistent brush preset store, loading in the background (desktop; see
     /// `photocraft_engine::preset_store`). Attached to the session once it arrives; without
@@ -665,6 +800,10 @@ pub struct Services {
     pub read_displays: Option<monitor_status::ReadDisplaysFn>,
     /// The macOS menu bar, when the desktop app installed one; the in-window menus are hidden then.
     pub native_menu: Option<craft::menu::NativeMenu>,
+    /// The app binary's last step as the app leaves, run once at the end of `on_exit`. On macOS
+    /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
+    /// code after `eframe::run_native` never runs there.
+    pub at_exit: Option<AtExitFn>,
 }
 
 impl Services {
@@ -674,6 +813,8 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_write_location = a.write_location;
+        self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;
         self.automation_authorize = a.authorize;

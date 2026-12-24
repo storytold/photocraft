@@ -91,7 +91,8 @@ fn the_set_dropdown_keeps_action_function_keys_like_use_set() {
         p.shortcut_sets.insert("B".into(), b);
     });
     h.state_mut().run("edit.keyboardShortcuts", json!({"useSet": ""})).unwrap();
-    crate::actions::assign_shortcut(h.state_mut(), "Sepia", "F2").unwrap();
+    sepia(&mut h);
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F2").unwrap();
     assert!(!modified(h.state().session.prefs()), "an action key doesn't modify the defaults");
 
     open(&mut h);
@@ -133,7 +134,8 @@ fn the_set_dropdown_keeps_action_function_keys_like_use_set() {
 fn an_edit_still_marks_the_set_modified_and_sets_save_no_action_keys() {
     let mut h = harness();
     h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"edit.copy": "F9"}, "saveSet": "A"})).unwrap();
-    crate::actions::assign_shortcut(h.state_mut(), "Sepia", "F2").unwrap();
+    sepia(&mut h);
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F2").unwrap();
     assert!(!modified(h.state().session.prefs()), "A's keys are the bindings");
     open(&mut h);
     rebind(h.state_mut(), &CommandRef::new("edit.copy"), Binding::parse("F8").unwrap(), Policy::Steal).unwrap();
@@ -145,4 +147,30 @@ fn an_edit_still_marks_the_set_modified_and_sets_save_no_action_keys() {
     // An edit made through the engine, outside the set, is a modification.
     h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"edit.cut": "F7"}})).unwrap();
     assert!(modified(h.state().session.prefs()));
+}
+
+#[test]
+fn deleting_a_custom_set_waits_for_confirmation_and_dialog_ok() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness();
+    h.state_mut().run("edit.keyboardShortcuts", json!({"set":{"edit.copy":"F9"},"saveSet":"Painting"})).unwrap();
+    open(&mut h);
+    h.run_steps(4);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    let question = h.get_by_label("Delete the set “Painting”?");
+    assert!(h.state().prefs_rt.shortcuts.as_ref().unwrap().profiles.sets().contains_key("Painting"));
+    let cancel = std::iter::successors(question.parent(), |node| node.parent())
+        .find_map(|scope| scope.query_by_label("Cancel"))
+        .expect("the confirmation offers Cancel");
+    cancel.click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete the set “Painting”?").is_none(), "Cancel closes the confirmation");
+    assert!(h.state().prefs_rt.shortcuts.as_ref().unwrap().profiles.sets().contains_key("Painting"));
+}
+
+/// Adds the action `Sepia` the keys above belong to.
+fn sepia(h: &mut Harness<'_, Box<PhotocraftApp>>) {
+    use photocraft_engine::actions_cmds::ActionsExt;
+    h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Sepia", Vec::new())).unwrap();
 }

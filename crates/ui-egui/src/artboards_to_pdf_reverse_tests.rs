@@ -27,14 +27,17 @@ fn harness() -> H {
     h
 }
 
-/// Opens the dialog from its menu entry with File set to `path`.
+/// Opens the dialog with Destination and File Name Prefix set to write `path`.
 fn open(h: &mut H, path: &str) -> DialogId {
     let ctx = h.ctx.clone();
     let reply = crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
     let want = reply["dialog"].as_str().unwrap().to_owned();
     let dialog = h.state().framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
     h.run_steps(4);
-    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "path", json!(path)).unwrap();
+    let path = std::path::Path::new(path);
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(dir.to_string_lossy())).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "prefix", json!(path.file_stem().unwrap().to_string_lossy())).unwrap();
     // Every board, not only the selected one: Export Selected Artboards opens ticked while a board is selected (#13647).
     h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "artboards", serde_json::Value::Null).unwrap();
     h.run_steps(4);
