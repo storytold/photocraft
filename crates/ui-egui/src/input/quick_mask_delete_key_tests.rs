@@ -184,3 +184,75 @@ fn naming_the_quick_mask_makes_its_row_active_again() {
     assert_eq!(row(&h, Row::QuickMask), (true, true));
     assert!(fill_changes_mask(&mut h));
 }
+
+#[test]
+fn undoing_the_exit_keeps_the_colours_active() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite)), ((false, false), (true, true)));
+    assert!(!fill_changes_mask(&mut h), "the layer is still what a fill edits");
+}
+
+#[test]
+fn a_later_deletion_keeps_the_eyes() {
+    let mut h = in_quick_mask();
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    for (channel, visible) in [("quickMask", true), ("red", false)] {
+        h.state_mut().run("channel.setVisible", json!({"channel": channel, "visible": visible})).unwrap();
+    }
+    let eyes = |h: &AppHarness| [Row::QuickMask, Row::Color(0), Row::Color(1)].map(|r| row(h, r).1);
+    assert_eq!(eyes(&h), [true, false, true]);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(layers(&h), ["Background"]);
+    assert_eq!(eyes(&h), [true, false, true]);
+}
+
+#[test]
+fn in_multichannel_the_key_still_clears_the_mask() {
+    let mut app = background();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
+    let mut h = open(app);
+    assert_ne!(mask(&h), [1.0, 1.0]);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(mask(&h), [1.0, 1.0]);
+    assert_eq!(history(&h).last().map(String::as_str), Some("Clear"));
+}
+
+/// The Eyedropper on Current Layer reads a targeted layer mask while the Quick Mask row is not the active one.
+#[test]
+fn the_eyedropper_reads_a_layer_mask_after_the_deletion() {
+    use crate::canvas::sampling::pick_for;
+    use craft::color_ui::ui::{SampleSize, SampleSource};
+
+    let mut h = in_quick_mask();
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    let app = h.state_mut();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "mask"})).unwrap();
+    app.sync_mask_targets();
+    assert!(app.layer_mask_targeted());
+    let picked = pick_for(app, [100.0, 50.0], SampleSize::Point, SampleSource::Current, true);
+    assert_eq!(picked, Some([1.0; 3]), "the white mask, not the red pixels' grey");
+}
+
+/// A click in the History panel that passes the deletion moves the active row as Undo and Redo do.
+#[test]
+fn a_history_jump_over_the_deletion_moves_the_active_row() {
+    let mut h = in_quick_mask();
+    let before = history(&h).len() - 1;
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    let jump = |h: &mut AppHarness, state: usize| {
+        h.state_mut().run("history.selectState", json!({"state": state})).unwrap();
+        (row(h, Row::QuickMask), row(h, Row::Composite).0)
+    };
+    assert_eq!(jump(&mut h, before), ((true, true), false));
+    assert_eq!(jump(&mut h, before + 1), ((false, false), true));
+}

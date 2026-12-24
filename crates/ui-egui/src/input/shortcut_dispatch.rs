@@ -781,7 +781,9 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         return crate::fill_ui::COMMAND.into();
     }
     // A smart filter's selected row leaves the key with Clear in Quick Mask, so neither the filter nor its layer goes.
-    let quick_mask = st.channel_view.quick_mask_targeted(&st.doc) && crate::panels::listed_filter(app).is_none();
+    // So does Multichannel, whose picture is its inks.
+    let quick_mask =
+        st.channel_view.quick_mask_targeted(&st.doc) && st.doc.mode != photocraft_doc::ColorMode::Multichannel && crate::panels::listed_filter(app).is_none();
     if st.doc.selection.is_some() || !(composite || quick_mask) {
         return id;
     }
@@ -1334,7 +1336,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
-    if quick_mask {
+    // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
+    if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
     }
     if delete && command.id == crate::fill_ui::COMMAND {

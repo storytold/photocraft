@@ -330,7 +330,7 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
     let st = app.session.active()?;
     // Painting can implicitly edit an adjustment's mask even with its content thumbnail selected.
     let targeted = app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask || mask_view_cmds::current(st).is_some_and(|v| !v.filter);
-    if !targeted || st.doc.quick_mask.is_some() || !app.layer_mask_targeted() {
+    if !targeted || st.channel_view.quick_mask_takes_composite(&st.doc) || !app.layer_mask_targeted() {
         return None;
     }
     let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
