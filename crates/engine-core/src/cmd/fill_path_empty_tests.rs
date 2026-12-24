@@ -76,6 +76,19 @@ fn fill_path_surrounding_the_canvas_fills_it() {
 }
 
 #[test]
+fn fill_path_tells_a_huge_straight_line_from_a_thin_huge_triangle() {
+    let mut s = session(json!([[0, 0], [1e12, 7e11]]), false);
+    let before = steps(&s);
+    assert!(s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).is_err());
+    assert_eq!(steps(&s), before);
+
+    // A 0.05 px offset between 1e15 coordinates is real area, and covers part of pixel (25, 25).
+    let mut s = session(json!([[-1e15, -1e15], [1e15, 1e15], [20, 20.05]]), true);
+    s.execute("path.fill", json!({"name": "P", "color": "#c81e1e"})).unwrap();
+    assert!(alpha(&s, 25, 25) > 0.0);
+}
+
+#[test]
 fn fill_path_reports_the_layer_refusal_before_an_empty_fill() {
     let line = json!([[20, 280], [380, 280]]);
     let off = json!([[500, 50], [600, 50], [600, 150], [500, 150]]);

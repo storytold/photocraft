@@ -730,14 +730,75 @@ fn clamped(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
     pts.iter().map(|p| (p.0.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT), p.1.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT))).collect()
 }
 
-/// Whether all the points lie on one line (or are one point), so they enclose nothing.
+/// `a + b` as an unevaluated sum of two floats that is exact.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    (s, (a - (s - v)) + (b - v))
+}
+
+/// `a * b` as an unevaluated sum of two floats that is exact.
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// The exact sum of `terms`, as non-overlapping parts with the largest last.
+fn exact_sum(terms: &[f64]) -> Vec<f64> {
+    let mut parts: Vec<f64> = Vec::new();
+    for &t in terms {
+        let mut carry = t;
+        let mut next = Vec::with_capacity(parts.len() + 1);
+        for &part in &parts {
+            let (s, e) = two_sum(carry, part);
+            carry = s;
+            if e != 0.0 {
+                next.push(e);
+            }
+        }
+        next.push(carry);
+        parts = next;
+    }
+    parts
+}
+
+/// The cross product (b - o) x (c - o), computed without rounding, so a small offset between big
+/// coordinates is not lost. It comes back as its parts, whose sum is the value.
+fn exact_cross(o: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Vec<f64> {
+    // Each coordinate difference as an exact pair, since it can round when the coordinates are far apart.
+    let diff = |p: f64, q: f64| {
+        let (s, e) = two_sum(p, -q);
+        [s, e]
+    };
+    let (bx, by, cx, cy) = (diff(b.0, o.0), diff(b.1, o.1), diff(c.0, o.0), diff(c.1, o.1));
+    let mut terms = Vec::with_capacity(16);
+    for (sign, u, v) in [(1.0, bx, cy), (-1.0, by, cx)] {
+        for p in u {
+            for q in v {
+                let (hi, lo) = two_product(p, q);
+                terms.extend([sign * hi, sign * lo]);
+            }
+        }
+    }
+    exact_sum(&terms)
+}
+
+/// Whether all the points lie on one line (or are one point), so they enclose nothing. A point
+/// within a millionth of a pixel of the line through the two farthest apart counts as on it.
 fn is_straight(pts: &[(f64, f64)]) -> bool {
     let pts = clamped(pts);
-    let Some(&(x, y)) = pts.first() else { return true };
-    let offsets = || pts.iter().map(move |p| (p.0 - x, p.1 - y));
-    let (dx, dy) = offsets().fold((0.0, 0.0), |far: (f64, f64), d| if d.0.hypot(d.1) > far.0.hypot(far.1) { d } else { far });
+    let Some(&o) = pts.first() else { return true };
+    let offset = |p: &(f64, f64)| (p.0 - o.0, p.1 - o.1);
+    let Some(&far) = pts.iter().max_by(|a, b| {
+        let (da, db) = (offset(a), offset(b));
+        da.0.hypot(da.1).total_cmp(&db.0.hypot(db.1))
+    }) else {
+        return true;
+    };
+    let (dx, dy) = offset(&far);
     let len = dx.hypot(dy);
-    len <= 0.0 || offsets().all(|d| (d.0 * (dy / len) - d.1 * (dx / len)).abs() <= 1e-6)
+    // The cross product is the distance from the line times its length.
+    len <= 0.0 || pts.iter().all(|&p| exact_cross(o, far, p).iter().sum::<f64>().abs() <= 1e-6 * len)
 }
 
 /// Whether the segment `a`-`b` passes through the inside of `area` (touching its border does not count).
