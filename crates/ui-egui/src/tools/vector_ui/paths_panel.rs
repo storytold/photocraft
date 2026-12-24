@@ -335,6 +335,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
                 PathsFooterButton::Fill => {
+                    // The button ignores the Fill Path dialog's settings and resets them (#29250).
+                    crate::canvas_tool_menu::pen_dialogs::forget_fill(app.ctx());
                     run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
