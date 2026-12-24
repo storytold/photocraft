@@ -434,6 +434,7 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
     matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
 }
@@ -460,8 +461,8 @@ pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
-/// are.
+/// beside it can't be told from paint. Only the filters in [`requires_pixels`] ask this: the other commands that share
+/// that function stay as they are.
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
