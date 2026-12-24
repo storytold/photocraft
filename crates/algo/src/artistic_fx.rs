@@ -986,6 +986,12 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// The gray value most Sketch filters start from: the plain average of red, green and blue.
+#[inline]
+fn channel_mean(p: &Px) -> f32 {
+    (p[0] + p[1] + p[2]) / 3.0
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1009,7 +1015,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mid = mix(fg, bg, 0.5);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
+                let l = channel_mean(&win.c[i]);
                 let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121) - 0.5;
                 let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122) - 0.5;
                 let cc = smoothstep(0.25, 0.6, (1.0 - l) * (0.4 + ca * 1.2) + cn * (0.6 + pr * 0.4) - 0.15);
@@ -1044,7 +1050,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mid = mix(fg, bg, 0.5);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
+                let l = channel_mean(&win.c[i]);
                 let sn = strokes(x, y, (1, -1), 7.0, 1.0, 141) - 0.5;
                 let cf = clamp01((0.6 - l) * 2.0 * fl * 1.4 + sn * 0.5);
                 let cb = clamp01((l - 0.4) * 2.0 * bl * 1.4 - sn * 0.5);
@@ -1055,7 +1061,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::GraphicPen => {
             let r = (g("strokeLength") / 2.0) as usize;
             let bal = g("lightDarkBalance") / 100.0;
-            let l = win.lum();
+            let l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             let mut n: Vec<f32> = (0..win.c.len())
                 .map(|i| {
                     let (x, y) = win.xy(i);
@@ -1086,7 +1092,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let cell = halftone_cell(e);
             let gain = 0.5 + g("contrast") * 0.6;
             let offsets = halftone_offsets(gain);
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, cell * 0.15);
             let b = ctx.bounds;
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
@@ -1122,7 +1128,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::NotePaper => {
             let (bal, gr, rel) = (g("imageBalance") / 50.0, g("graininess") / 20.0, g("relief") / 25.0);
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 1.0);
             let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal - 0.05, bal + 0.05, v)).collect();
             blur1(&mut m, w, h, 1.2);
@@ -1147,7 +1153,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::Plaster => {
             let bal = g("imageBalance") / 50.0;
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 0.5 + g("smoothness") * 0.8);
             let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal + 0.1, bal - 0.1, v)).collect();
             blur1(&mut m, w, h, 1.5);
@@ -1165,13 +1171,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let n = 0.5 * hash01(x, y, 0, 171) + 0.5 * vnoise(x as f32 / 1.8, y as f32 / 1.8, 172);
-                let t = (1.0 - lum(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
+                let t = (1.0 - channel_mean(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
                 win.c[i] = mix(paper, ink_c, smoothstep(0.45, 0.55, t));
             }
         }
         F::Stamp => {
             let bal = g("lightDarkBalance") / 50.0;
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 0.3 + g("smoothness") * 0.3);
             for i in 0..win.c.len() {
                 // Smooth the shapes without introducing colors between the ink and paper.
@@ -1180,7 +1186,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::TornEdges => {
             let (bal, sm, con) = (g("imageBalance") / 50.0, g("smoothness"), g("contrast"));
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 1.0);
             let rough = (16.0 - sm) / 15.0 * 0.35;
             let aa = 0.25 / con;

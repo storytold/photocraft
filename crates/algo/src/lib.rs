@@ -46,6 +46,8 @@ pub mod erase;
 pub mod exif;
 pub mod faces;
 pub mod features;
+#[cfg(test)]
+mod filter_gallery_sketch_tone_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
