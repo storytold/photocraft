@@ -962,6 +962,22 @@ const TOOLS_HELP: [(&str, &str); 21] = [
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];
 
+/// English hover text of the General rows the window draws, which the search's results panel shows under their labels
+/// (#25898).
+const GENERAL_HELP: [(&str, &str); 11] = [
+    ("colorPicker", "Which color picker opens when you click a color: the system's or PhotoCraft's own."),
+    ("imageInterpolation", "How Image Size and transforms work out new pixels, unless you choose another way there."),
+    ("autoShowHomeScreen", "Shows the Home screen whenever no document is open."),
+    ("skipTransformWhenPlacing", "Places a file at once, without the transform box to size and turn it first."),
+    ("useLegacyFreeTransform", "Dragging a corner handle scales freely, and Shift keeps the proportions; off, it is the other way round."),
+    ("beepWhenDone", "Plays a sound when a long operation ends."),
+    ("exportClipboard", "Copied pixels can be pasted into other apps too."),
+    ("resizeImageDuringPlace", "Fits a placed image that is larger than the document to the document's size."),
+    ("alwaysCreateSmartObjectsWhenPlacing", "Placed files become Smart Objects; off, they become pixel layers."),
+    ("createNewLayerWhenBrushing", "Painting on a Smart Object or type layer goes into a new layer above it; off, PhotoCraft asks to rasterize it."),
+    ("automaticallyCheckUpdates", "Looks for a newer release once each time PhotoCraft starts."),
+];
+
 /// English hover text of the Workspace rows the window draws.
 const WORKSPACE_HELP: [(&str, &str); 6] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
@@ -975,7 +991,12 @@ const WORKSPACE_HELP: [(&str, &str); 6] = [
 /// A rule's help is the control's translated hover text and accessible description. Rows the app
 /// draws itself (such as Pressure Curve) put their tips on their own controls.
 fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
-    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
+    for (section, rows) in [
+        ("general", GENERAL_HELP.as_slice()),
+        ("tools", TOOLS_HELP.as_slice()),
+        ("workspace", WORKSPACE_HELP.as_slice()),
+        ("interface", INTERFACE_HELP.as_slice()),
+    ] {
         for (key, text) in rows {
             tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
         }

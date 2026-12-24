@@ -170,6 +170,8 @@ mod search_escape_tests;
 #[cfg(test)]
 mod search_field_place_tests;
 #[cfg(test)]
+mod search_results_tests;
+#[cfg(test)]
 mod search_suggestion_keys_tests;
 
 #[cfg(test)]
