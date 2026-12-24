@@ -93,14 +93,28 @@ impl Desktop {
         self.steps(3);
     }
 
-    /// Clicks the last `role` labelled `label` in the Preferences window, the one on top.
+    /// The centre of the `role` labelled `label` in the Preferences window: the one nearest to `text`, if given.
+    fn centre(&self, role: Role, label: &str, text: Option<&str>) -> Pos2 {
+        let window = self.window.borrow();
+        let centre = |node: &Node| node.bounds().map(|at| pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32));
+        let near = text.and_then(|text| window.nodes.iter().find(|node| node.label() == Some(text) || node.value() == Some(text)).and_then(centre));
+        let places = window.nodes.iter().filter(|node| node.role() == role && node.label() == Some(label)).filter_map(centre);
+        let distance = |at: &Pos2| near.map_or(0.0, |near| at.distance(near));
+        places.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or_else(|| panic!("Preferences shows {label}"))
+    }
+
     fn click(&mut self, role: Role, label: &str) {
-        let at = {
-            let window = self.window.borrow();
-            let node = window.nodes.iter().rfind(|node| node.role() == role && node.label() == Some(label));
-            let bounds = node.and_then(Node::bounds).unwrap_or_else(|| panic!("Preferences shows {label}"));
-            pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
-        };
+        let at = self.centre(role, label, None);
+        self.click_at(at);
+    }
+
+    /// Clicks the button `label` of the question `question`: the window has an OK and a Cancel of its own.
+    fn click_answer(&mut self, question: &str, label: &str) {
+        let at = self.centre(Role::Button, label, Some(question));
+        self.click_at(at);
+    }
+
+    fn click_at(&mut self, at: Pos2) {
         let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         self.send(vec![Event::PointerMoved(at)]);
         self.send(vec![button(true)]);
@@ -125,12 +139,12 @@ impl Desktop {
 
 #[test]
 fn both_reset_questions_show_and_answer_in_the_preferences_window() {
-    type Answer = fn(&mut Desktop, &str);
+    type Answer = fn(&mut Desktop, &str, &str);
     let answers: [(&str, Answer); 4] = [
-        ("OK", |desktop, how| desktop.click(Role::Button, how)),
-        ("Cancel", |desktop, how| desktop.click(Role::Button, how)),
-        ("Enter", |desktop, _| desktop.key(Key::Enter)),
-        ("Escape", |desktop, _| desktop.key(Key::Escape)),
+        ("OK", |desktop, question, how| desktop.click_answer(question, how)),
+        ("Cancel", |desktop, question, how| desktop.click_answer(question, how)),
+        ("Enter", |desktop, _, _| desktop.key(Key::Enter)),
+        ("Escape", |desktop, _, _| desktop.key(Key::Escape)),
     ];
     for document in [false, true] {
         let mut desktop = Desktop::new("general", document);
@@ -138,7 +152,7 @@ fn both_reset_questions_show_and_answer_in_the_preferences_window() {
             for (how, answer) in answers {
                 desktop.click(Role::Button, button);
                 assert!(desktop.shows(question), "{button}: the question shows in the Preferences window (document open: {document})");
-                answer(&mut desktop, how);
+                answer(&mut desktop, question, how);
                 assert!(!desktop.shows(question), "{button}: {how} answers the question");
                 assert!(super::window_open(desktop.h.state()), "{button}: {how} leaves Preferences open");
             }
