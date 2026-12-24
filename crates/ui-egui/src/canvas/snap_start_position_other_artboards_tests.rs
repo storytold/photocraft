@@ -42,16 +42,19 @@ fn id_of(app: &PhotocraftApp, name: &str) -> LayerId {
 /// Adds the filled layer `name`, selected, in `board` or outside every artboard.
 fn add(app: &mut PhotocraftApp, name: &str, [x0, y0, x1, y1]: [i32; 4], board: Option<&str>) {
     let layer = app.run("layer.new.layer", json!({"name": name})).unwrap();
-    app.run("select.rect", json!({"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0})).unwrap();
-    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
     let place = match board {
         Some(board) => json!({"layer": layer["layer"], "target": id_of(app, board).0, "position": "into"}),
         None => json!({"layer": layer["layer"], "target": id_of(app, "Board1").0, "position": "below"}),
     };
     app.run("layer.moveTo", place).unwrap();
+    // Filled only now: a move from one artboard into another takes the pixels along.
+    app.run("select.rect", json!({"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     let home = app.session.active().unwrap().doc.artboard_of(id_of(app, name));
     assert_eq!(home, board.map(|b| id_of(app, b)), "{name} is in {board:?}");
+    let b = app.session.active().unwrap().doc.layer(id_of(app, name)).unwrap().surface().unwrap().content_bounds();
+    assert_eq!([b.x0, b.y0, b.x1, b.y1], [x0, y0, x1, y1], "{name} starts there");
 }
 
 /// [`document`] with P in its own board.
