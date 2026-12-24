@@ -75,6 +75,32 @@ fn a_redefined_style_brings_the_formatting_to_other_text() {
 }
 
 #[test]
+fn redefine_without_overrides_leaves_the_style_as_it_was() {
+    let (mut s, layer, style) = session();
+    s.execute("type.characterStyle.apply", json!({"id": style, "layer": layer, "clearOverrides": true})).unwrap();
+    assert_eq!(overridden(&mut s, layer), false);
+    let before = (attrs(&s, style), runs(&s, layer));
+    s.execute("type.characterStyle.redefine", json!({"layer": layer})).unwrap();
+    assert_eq!((attrs(&s, style), runs(&s, layer)), before);
+}
+
+/// Other text that uses the style would take on what the first run got from its paragraph.
+#[test]
+fn redefine_over_differently_formatted_runs_stores_the_overrides_alone() {
+    let (mut s, layer, style) = session();
+    s.execute("type.setStyle", json!({"layer": layer, "range": [0, 5], "fauxBold": true})).unwrap();
+    s.execute("type.setStyle", json!({"layer": layer, "range": [5, 11], "size": 30})).unwrap();
+    s.execute("type.characterStyle.redefine", json!({"layer": layer})).unwrap();
+    let now = attrs(&s, style);
+    assert_eq!(now.get("faux_bold"), Some(&json!(true)));
+    assert!(!now.contains_key("tracking") && !now.contains_key("leading_pt"), "{now:?}");
+
+    s.execute("type.characterStyle.redefine", json!({"layer": layer, "range": [5, 11]})).unwrap();
+    let now = attrs(&s, style);
+    assert!(now.contains_key("tracking") && now.contains_key("leading_pt"), "an evenly formatted range: {now:?}");
+}
+
+#[test]
 fn redefining_a_paragraph_style_still_stores_the_overrides_alone() {
     let (mut s, layer, _) = session();
     s.execute("type.characterStyle.apply", json!({"id": 0, "layer": layer, "clearOverrides": true})).unwrap();

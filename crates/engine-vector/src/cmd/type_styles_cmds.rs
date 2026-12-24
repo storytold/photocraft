@@ -697,10 +697,25 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
-/// The basic character attributes, which a redefined character style always holds: the font with its style, size, leading,
-/// kerning (automatic and manual), tracking and colour.
+/// The basic character attributes: the font with its style, size, leading, kerning (automatic and manual), tracking and
+/// colour. Redefine stores them all when the text has overrides and is evenly formatted.
 const BASIC_CHAR_ATTRS: [&str; 11] =
     ["font_family", "font_style", "postscript_name", "weight", "italic", "size_pt", "leading_pt", "kerning", "kern", "tracking", "color"];
+
+/// Whether all targeted text is formatted like `run`, the sampled run. A caret targets the sampled run alone.
+fn evenly_formatted(s: &Session, p: &Value, run: &CharStyle) -> Result<bool> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(target_ranges(s, p)?.into_iter().all(|(id, range)| {
+        let Some(t) = text_of(&st.doc, id) else { return true };
+        let (a, b) = range.unwrap_or((0, t.text.len()));
+        let mut at = 0;
+        t.char_runs().into_iter().all(|r| {
+            let start = at;
+            at += r.len;
+            start >= b || at <= a || a == b || r.style == *run
+        })
+    }))
+}
 
 fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.redefine" } else { "type.characterStyle.redefine" };
@@ -720,12 +735,14 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
+        let even = evenly_formatted(s, p, &run)?;
         let run = CharStyle { style_sheet: Some(id), ..run };
         let over = st.char_overrides(&run, para.style_sheet, FAMILY);
-        let basic = ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str()));
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
+        if even && !over.is_empty() {
+            d.attrs.extend(ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str())));
+        }
         d.attrs.extend(over);
-        d.attrs.extend(basic);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
