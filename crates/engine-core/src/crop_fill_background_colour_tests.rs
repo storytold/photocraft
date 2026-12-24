@@ -153,13 +153,28 @@ fn unmeasured_active_layers_leave_the_fill_to_the_background() {
     }
 }
 
-/// An active layer that is translucent, blended or masked wasn't measured either: the Background's
-/// new strip is synthesised and the active layer is filled too, as before.
+/// An active layer that is translucent, blended, masked, clipped, or has Blend If or excluded
+/// channels wasn't measured either: the Background's new strip is synthesised and the active layer
+/// is filled too, as before.
 #[test]
 fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
     type Edit = fn(&mut Document, LayerId);
-    let cases: [(&str, Edit); 5] = [
+    let cases: [(&str, Edit); 8] = [
         ("opacity", |doc, id| doc.layer_mut(id).unwrap().opacity = 0.5),
+        ("clipped to a smaller raster", |doc, id| {
+            let fmt = doc.pixel_format();
+            let mut base = Layer::raster("Base", fmt);
+            base.surface_mut().unwrap().fill_rect(Rect::new(30, 20, 50, 40), &from_rgba(&fmt, TEAL));
+            let at = doc.layers.iter().position(|l| l.id == id).unwrap();
+            doc.layers.insert(at, base);
+            doc.layer_mut(id).unwrap().clipped = true;
+        }),
+        ("blend if", |doc, id| {
+            let mut range = photocraft_doc::BlendRange::FULL;
+            range.black = [20, 20];
+            doc.layer_mut(id).unwrap().blend_if.ranges = vec![[range, photocraft_doc::BlendRange::FULL]];
+        }),
+        ("excluded channels", |doc, id| doc.layer_mut(id).unwrap().excluded_channels = 1),
         ("fill opacity", |doc, id| doc.layer_mut(id).unwrap().fill_opacity = 0.5),
         ("multiply", |doc, id| doc.layer_mut(id).unwrap().blend = photocraft_doc::BlendMode::Multiply),
         ("mask", |doc, id| doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::hide_all())),

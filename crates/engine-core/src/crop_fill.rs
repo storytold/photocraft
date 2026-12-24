@@ -7,8 +7,8 @@
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
 //! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
 //! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
-//! active layer that is translucent, blended or masked is unmeasured too: the Background is filled
-//! as well as that layer. Other layers keep their transparency, as after a plain crop.
+//! active layer that is translucent, blended, masked, clipped, or has Blend If or excluded
+//! channels is unmeasured too: the Background is filled as well as that layer. Other layers keep their transparency, as after a plain crop.
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -328,15 +328,23 @@ fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
 }
 
 /// Whether the active layer `id` shows its pixels plainly, the look measured for the active-only
-/// fill: opacity and fill opacity 1, blend mode Normal, no layer mask and no vector mask. The groups
-/// around it count too (a group's own blend may be pass-through). Any other look keeps the fill on
-/// the Background as well.
+/// fill: opacity and fill opacity 1, blend mode Normal, no layer mask and no vector mask, not
+/// clipped to the layer below, no Blend If range that hides pixels and no channel left out of
+/// blending. The groups around it count too (a group's own blend may be pass-through). Any other
+/// look keeps the fill on the Background as well.
 fn measured_look(doc: &Document, id: LayerId) -> bool {
     let Some(path) = doc.path_of(id) else { return false };
     (1..=path.len()).all(|n| {
         path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| {
             let blend_ok = l.blend == photocraft_doc::BlendMode::Normal || (n < path.len() && l.blend == photocraft_doc::BlendMode::PassThrough);
-            blend_ok && l.opacity >= 1.0 && l.fill_opacity >= 1.0 && l.mask.is_none() && l.vector_mask.is_none()
+            blend_ok
+                && l.opacity >= 1.0
+                && l.fill_opacity >= 1.0
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && !l.clipped
+                && l.blend_if.is_default()
+                && l.excluded_channels == 0
         })
     })
 }
