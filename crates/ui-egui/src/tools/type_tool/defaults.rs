@@ -1,6 +1,7 @@
 use super::editing::edit_home;
 use super::insertion_style;
-use super::{LayerId, PhotocraftApp, TextLayer, hex, json, text_layer};
+use super::{LayerId, PhotocraftApp, TextLayer, json, text_layer};
+use crate::color_picker_ui::document_color;
 
 /// Representative for the displayed properties: the edit layer, else a selected type layer.
 pub(crate) fn target(app: &PhotocraftApp) -> Option<(u64, Option<[usize; 2]>)> {
@@ -93,10 +94,8 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
-    // New text is in the interface language's language unless the tool or the saved default type styles set one
-    // (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
     if p.get("language").is_none()
-        && app.session.type_defaults.as_ref().is_none_or(|(c, _)| c.language.is_none())
         && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
     {
         p["language"] = json!(tag);
@@ -106,7 +105,7 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = json!(hex(app.session.tools.foreground));
+    p["color"] = document_color(app.session.active().map(|st| &*st.doc), app.session.tools.foreground);
     p
 }
 
@@ -183,7 +182,7 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 }
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
-    let (mut c, mut para) = app.session.type_defaults.clone().unwrap_or_default();
+    let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
@@ -394,6 +393,7 @@ pub fn foreground_changed(app: &mut PhotocraftApp) {
     }
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
-    let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});
+    let color = document_color(target_doc(app).map(|st| &*st.doc), app.session.tools.foreground);
+    let p = json!({"layer": layer, "range": range, "color": color, "coalesce": ed.session});
     let _ = app.run("type.setStyle", p);
 }

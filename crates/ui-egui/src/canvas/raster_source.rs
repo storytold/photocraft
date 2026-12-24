@@ -39,16 +39,19 @@ pub(crate) struct Shown {
     bounds: DRect,
     /// The picture is a preview reduced for a zoomed-out view, in its own pixels.
     reduced: bool,
+    /// Reduced reads sample one document pixel per texel instead of averaging (View › Pixel Art Preview, #9831), so a
+    /// switch gives the source another revision and the display keeps no texels read the other way.
+    sampled: bool,
 }
 
 impl Shown {
-    fn of(p: &CanvasPicture, display_key: u64) -> Self {
-        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced }
+    fn of(p: &CanvasPicture, display_key: u64, sampled: bool) -> Self {
+        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced, sampled }
     }
 
     fn revision(&self, id: photocraft_doc::DocId, view: u64) -> Revision {
         let b = self.bounds;
-        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced))
+        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced, self.sampled))
     }
 }
 
@@ -134,8 +137,8 @@ struct Picture<'a> {
 }
 
 impl<'a> Picture<'a> {
-    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64) -> Self {
-        let shown = Shown::of(&p, display_key);
+    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64, sampled: bool) -> Self {
+        let shown = Shown::of(&p, display_key, sampled);
         Picture { app, idx, doc: p.doc, now: (p.revision, p.preview_key), display_key, last_damage: p.last_damage, shown }
     }
 
@@ -145,8 +148,9 @@ impl<'a> Picture<'a> {
 
     /// What changed since a picture of this source showed `seen`.
     fn damage(&self, seen: Shown) -> Option<PixelRect> {
-        // A reduced or moved picture is in other pixels than the document's damage.
-        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds {
+        // A reduced or moved picture is in other pixels than the document's damage, and texels read sampled are other
+        // pixels than texels read averaged.
+        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds || seen.sampled != self.shown.sampled {
             return None;
         }
         let r = damage_since(self.app, self.idx, (seen.revision, seen.key), self.now, self.display_key, self.last_damage)?;
@@ -197,6 +201,7 @@ pub(crate) struct CompositePrep {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
+    sampled: bool,
 }
 
 impl CompositePrep {
@@ -205,18 +210,19 @@ impl CompositePrep {
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
-        let shown = Shown::of(&p, p.display_key);
+        let sampled = app.ui.view.pixel_art_preview;
+        let shown = Shown::of(&p, p.display_key, sampled);
         let revision = shown.revision(p.id, 0);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        Some(CompositePrep { idx, picture: p, display, revision, log_key })
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, sampled })
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.composite);
         let display_key = self.picture.display_key;
-        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key), display: self.display, revision: self.revision, log }
+        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key, self.sampled), display: self.display, revision: self.revision, log }
     }
 }
 
@@ -246,8 +252,11 @@ impl RasterSource for PhotoComposite<'_> {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let doc = &self.picture.doc;
+        // View › Pixel Art Preview: a reduced texture (a document past the texture side) holds one of the document's
+        // pixels per texel, not their average, as the display then samples it (#9831).
+        let sampled = self.picture.shown.sampled;
         self.picture.read(region, factor, out, |area, factor| {
-            let buf = photocraft_compose::render_reduced_by(doc, area, factor);
+            let buf = if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
             let img = display_image(self.display.as_deref(), &buf);
             Some((img.size[0], img.pixels))
         });
@@ -335,7 +344,7 @@ impl OverlayPrep {
             return None;
         }
         let key = overlay.as_ref().map_or(0, |o| o.key) ^ tint.map_or(0, |t| t.key());
-        let shown = OverlayShown { picture: Shown::of(&p, 0), view: key };
+        let shown = OverlayShown { picture: Shown::of(&p, 0, false), view: key };
         let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
@@ -345,7 +354,7 @@ impl OverlayPrep {
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> ChannelOverlay<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.overlay);
-        let picture = Picture::new(app, self.idx, self.picture, 0);
+        let picture = Picture::new(app, self.idx, self.picture, 0, false);
         ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log }
     }
 }

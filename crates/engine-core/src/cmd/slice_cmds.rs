@@ -340,13 +340,28 @@ fn from_guides(s: &mut Session) -> Result<Value> {
 
 fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.set";
-    if ["rect", "x", "y", "width", "height"].iter().any(|key| p.get(key).is_some()) && rect_param(p).is_none() {
+    let geometry = ["rect", "x", "y", "width", "height"];
+    let rect = rect_param(p);
+    if rect.is_none() && geometry.iter().any(|key| p.get(key).is_some()) {
         return Err(bad(cmd, "give a finite rectangle with positive dimensions and representable corners"));
     }
     let t = find(s, p, cmd)?;
+    // Slice Select sends just the address and new geometry. Compare against the stored
+    // slice, since the visible piece under the pointer can be smaller than the slice.
+    let geometry_only = p.as_object().is_some_and(|fields| fields.keys().all(|k| matches!(k.as_str(), "slice" | "number") || geometry.contains(&k.as_str())));
+    let label = if geometry_only
+        && let (Target::Stored(id), Some(after)) = (t, rect)
+        && let Some(sl) = s.active().and_then(|d| d.doc.slices.get(id))
+        && sl.origin == SliceOrigin::User
+        && sl.rect != after
+    {
+        if sl.rect.size() == after.size() { "Drag Slice" } else { "Resize Slices" }
+    } else {
+        "Slice Options"
+    };
     // Promoting an auto slice and its options are one user action (one history step), and
     // nothing is committed unless every option is valid and the slice stays on the canvas.
-    let id = s.edit("Slice Options", |doc, _| {
+    let id = s.edit(label, |doc, _| {
         let id = store(doc, t)?;
         let canvas = doc.bounds();
         let sl = doc.slices.get_mut(id).ok_or_else(|| bad(cmd, "slice vanished"))?;
@@ -480,7 +495,7 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
     let columns = across.edges(r.x0, r.width());
     let n = total as usize;
     // An auto slice is promoted inside the same step: one undo restores it.
-    let ids = s.edit("Divide Slice", |doc, _| {
+    let ids = s.edit("Divide Slices", |doc, _| {
         let id = store(doc, t)?;
         let src = doc.slices.get(id).cloned().ok_or_else(|| bad(cmd, "no such slice"))?;
         let pos = doc.slices.list.iter().position(|sl| sl.id == id).unwrap_or(0);
@@ -673,3 +688,7 @@ mod tests;
 #[cfg(test)]
 #[path = "slice_cmds/history_name_tests.rs"]
 mod history_name_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/select_history_names_tests.rs"]
+mod select_history_names_tests;

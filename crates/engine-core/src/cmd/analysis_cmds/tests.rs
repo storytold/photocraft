@@ -1281,3 +1281,13 @@ fn grayscale_16_measurements_match_photoshop_32768_levels() {
     assert_eq!(edge["grayMean"].as_f64(), Some(193.0));
     assert_eq!(edge["histogram"][0][1].as_u64(), Some(16));
 }
+
+#[test]
+fn gray_image_converts_channel_levels_only_for_the_histogram() {
+    let s = half_transparent_red();
+    let doc = d(&s);
+    let r = doc.bounds();
+    let n = (r.width() * r.height()) as usize;
+    assert!(gray_image(&doc, r, n, s.color(), false).unwrap().1.is_none(), "no histogram wanted, no channel conversion");
+    assert_eq!(gray_image(&doc, r, n, s.color(), true).unwrap().1.map(|p| p.len()), Some(3));
+}

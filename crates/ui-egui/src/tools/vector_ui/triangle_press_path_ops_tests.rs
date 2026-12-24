@@ -414,11 +414,11 @@ fn a_press_holding_the_command_modifier_keeps_the_options_bar_rule() {
 }
 
 #[test]
-fn a_press_holding_shift_with_the_rectangle_tool_still_makes_a_new_layer() {
-    // The Rectangle row of the epic (#13335) is open, so the Rectangle tool keeps today's rule:
-    // Shift at the press constrains the box and starts a layer of its own.
+fn a_press_holding_shift_with_the_star_tool_still_makes_a_new_layer() {
+    // The Star remains outside the press-operation opt-in: Shift constrains its geometry and
+    // starts a separate layer. Rectangle's own press-operation coverage lives in #13335's tests.
     let mut app = app();
-    app.ui.tool = Tool::Rectangle;
+    app.ui.tool = Tool::Star;
     drag(&mut app, [300.0, 200.0], [500.0, 300.0], Modifiers::NONE, Modifiers::NONE);
     let (before, layers) = (history_len(&app), shape_layers(&app));
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);

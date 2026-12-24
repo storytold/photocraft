@@ -374,6 +374,28 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
+    /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
+    /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
+    Grain {
+        #[serde(default = "grain_default_amount")]
+        amount: f32,
+        #[serde(default = "grain_default_size")]
+        size: f32,
+        #[serde(default = "grain_default_roughness")]
+        roughness: f32,
+        /// An unassigned seed renders as 0. An explicit 0 remains assigned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<i32>,
+    },
     /// RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, applied to
     /// the composite below and editable later. Boxed: the settings are far larger than any other
     /// adjustment's.
@@ -411,6 +433,8 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
+            Adjustment::Grain { .. } => "Grain",
             Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
         }
@@ -438,6 +462,28 @@ impl Adjustment {
     pub fn identity_levels() -> Self {
         Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: ToneSpace::Rgb, black: LevelsChannel::default() }
     }
+
+    /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
+    pub fn default_grain() -> Self {
+        let (amount, size, roughness) = GRAIN_DEFAULTS;
+        Adjustment::Grain { amount, size, roughness, seed: None }
+    }
+}
+
+/// A new Grain layer's Amount, Size and Roughness (percent); also what a `.pcraft`
+/// Grain record without the field reads.
+pub const GRAIN_DEFAULTS: (f32, f32, f32) = (0.0, 25.0, 50.0);
+
+fn grain_default_amount() -> f32 {
+    GRAIN_DEFAULTS.0
+}
+
+fn grain_default_size() -> f32 {
+    GRAIN_DEFAULTS.1
+}
+
+fn grain_default_roughness() -> f32 {
+    GRAIN_DEFAULTS.2
 }
 
 #[cfg(test)]
@@ -472,6 +518,8 @@ mod tests {
         assert!(matches!(c, Adjustment::Curves { space: ToneSpace::Rgb, pencil: false, .. }));
         let g: Adjustment = serde_json::from_str(r#"{"GradientMap":{"stops":[],"reverse":true}}"#).unwrap();
         assert!(matches!(g, Adjustment::GradientMap { dither: false, .. }));
+        let grain: Adjustment = serde_json::from_str(r#"{"Grain":{}}"#).unwrap();
+        assert_eq!(grain, Adjustment::default_grain());
     }
 
     #[test]

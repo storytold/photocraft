@@ -1117,6 +1117,15 @@ pub struct Metadata {
     pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
+/// See [`Document::gray_before_linear`].
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct GrayBeforeLinear {
+    /// The linear gray tag widening wrote.
+    pub linear: Arc<Vec<u8>>,
+    /// The gray profile the document held before.
+    pub own: Arc<Vec<u8>>,
+}
+
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Document {
     pub id: DocId,
@@ -1126,6 +1135,11 @@ pub struct Document {
     pub mode: ColorMode,
     pub depth: SampleType,
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// A gray document widened to 32 bits: the linear tag widening wrote and the gray profile the
+    /// document held before, so narrowing can convert the colours the model holds (still in that
+    /// gray's encoding) like the pixels. Used only while `icc_profile` is still that linear tag.
+    /// Not saved: a reopened 32-bit document has no record of it.
+    pub gray_before_linear: Option<GrayBeforeLinear>,
     /// Bottom-to-top.
     pub layers: layer_tree::LayerTree,
     pub channels: Vec<AlphaChannel>,
@@ -1242,6 +1256,7 @@ impl Document {
             mode,
             depth,
             icc_profile: None,
+            gray_before_linear: None,
             layers: Default::default(),
             channels: Vec::new(),
             guides: Guides::default(),

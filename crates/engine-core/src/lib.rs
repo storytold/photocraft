@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
@@ -159,6 +160,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
@@ -170,7 +172,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, Opening, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -211,6 +213,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
+
+/// A package folder's name for a document name ([`Session::package_folder_name`]).
+pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 #[derive(Default)]
 pub struct Session {
@@ -256,6 +261,15 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
+    /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
+    /// (#28115). On a type layer that covers its `move` too, also in a box opened on a layer
+    /// already hidden, as Free Transform moves one. No command, action, script or automation
+    /// request sets it.
+    pub committing_warp_box: bool,
+    /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
+    /// UI sets it before each command it runs.
+    pub type_mask_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -292,8 +306,9 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
-    /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
-    pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
+    /// to a document (#27923). New type does not start from them.
+    pub default_type_styles: photocraft_doc::TextStyles,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
@@ -334,6 +349,16 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do. It is a closure, not a function, so it
+    /// carries the language it was made for: Batch hands it to its background worker thread, where
+    /// the app's per-thread current language would be English.
+    pub package_folder_name: Option<PackageFolderName>,
+    /// The layers the app's Layers panel lists while its filter is on, set for one `select.allLayers`, which takes
+    /// only these (#27747). It is no param, so the recorded step stays `{}` and follows the filter it is played under.
+    /// `None` without a panel or a filter: every layer.
+    pub listed_layers: Option<std::collections::HashSet<LayerId>>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
@@ -419,6 +444,8 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
+mod extrude_script_values_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
@@ -432,5 +459,9 @@ pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod black_white_layer_unclamped_weights_tests;
+#[cfg(test)]
+mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;

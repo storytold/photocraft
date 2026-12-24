@@ -814,6 +814,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         reported_clipping: Arc::new(Mutex::new(None)),
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
+        curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
     }
 }
 
@@ -1299,12 +1300,14 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     {
         shared.stale = stale;
     }
-    // The preset the gear's Delete row acts on can change while the dialog is open — another
-    // dialog's gear, the control channel, the CLI: what the editor reads follows the session.
+    // The preset the gear's Delete row acts on, and the document's depth the Input and Output fields count in, can
+    // change while the dialog is open — another dialog's gear, the control channel, the CLI: what the editor reads
+    // follows the session.
     if open.kind == "curves"
         && let Ok(mut shared) = open.setup.lock()
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
+        shared.curve_field_levels = app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth));
     }
     if open.unresolved {
         if resolved.is_err() {
