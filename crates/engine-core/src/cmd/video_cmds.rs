@@ -45,22 +45,33 @@ fn check_gif_budget(w: u64, h: u64, frames: u64) -> std::result::Result<(), Stri
     Ok(())
 }
 
-/// Set every video layer's displayed content to its frame at the playhead.
+/// Set every video layer's displayed content to its frame at the playhead, or to nothing where
+/// the playhead is past the end of the layer's clip.
 pub fn sync(doc: &mut Document) {
     let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
     sync_layers(&mut doc.layers, cur);
 }
 
+/// Whether timeline frame `cur` is past the end of the clip of `v`. The clip starts at frame 0 and
+/// is as long as the layer's frames, as `photocraft_doc::layer_tracks` reports it. A layer with no
+/// frames has no clip that could end: it keeps the content it has.
+fn clip_ended(v: &VideoData, cur: usize) -> bool {
+    !v.frames.is_empty() && cur >= v.frames.len()
+}
+
 fn sync_layers(layers: &mut [Layer], cur: usize) {
     for l in layers.iter_mut() {
-        let frame = l.video.as_ref().and_then(|v| {
-            let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
-            visible.get(cur.min(visible.len().saturating_sub(1))).cloned()
-        });
-        if let Some(f) = frame
-            && let LayerContent::Raster(s) = &mut l.content
-        {
-            *s = f;
+        if let (Some(v), LayerContent::Raster(s)) = (&l.video, &mut l.content) {
+            if clip_ended(v, cur) {
+                // The layer shows nothing here; it does not hold its last frame (#27131).
+                *s = Surface::new(s.format());
+            } else {
+                let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
+                // Inside the clip the limit only matters for a footage stack shorter than the frames.
+                if let Some(f) = visible.get(cur.min(visible.len().saturating_sub(1))) {
+                    *s = f.clone();
+                }
+            }
         }
         if let Some(ch) = l.children_mut() {
             sync_layers(ch, cur);
@@ -69,7 +80,8 @@ fn sync_layers(layers: &mut [Layer], cur: usize) {
 }
 
 /// Keep edits made to every video layer's displayed content (paint, fills, filters) by writing it
-/// back into its frame at the playhead. Call before moving the playhead or re-syncing.
+/// back into its frame at the playhead. Call before moving the playhead or re-syncing. Past the
+/// end of a layer's clip there is no frame at the playhead, and nothing is written.
 pub fn store(doc: &mut Document) {
     let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
     store_layers(&mut doc.layers, cur);
@@ -78,11 +90,12 @@ pub fn store(doc: &mut Document) {
 fn store_layers(layers: &mut [Layer], cur: usize) {
     for l in layers.iter_mut() {
         if let (Some(v), LayerContent::Raster(s)) = (&mut l.video, &l.content) {
-            let at = cur.min(v.frames.len().saturating_sub(1));
             // When showing the original, the layer's displayed surface is a preview,
-            // not an edit to write over the altered frame (#3060).
+            // not an edit to write over the altered frame (#3060). The index is not limited to
+            // the last frame: past the end of the clip `sync_layers` shows nothing, and that
+            // empty picture would be written over the last frame (#27131).
             if (v.show_altered || v.original_frames.is_none())
-                && let Some(f) = v.frames.get_mut(at)
+                && let Some(f) = v.frames.get_mut(cur)
             {
                 *f = s.clone();
             }
@@ -971,6 +984,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod clip_end_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]

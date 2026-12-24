@@ -1,0 +1,125 @@
+//! #27131: past the end of its clip a video layer shows nothing, instead of holding its last frame
+//! for the rest of the timeline.
+
+use super::*;
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+/// Frames of the video layer's clip.
+const CLIP: usize = 3;
+/// Frames of the timeline the clip sits on, so the last ones are past the clip's end.
+const TIMELINE: usize = 5;
+
+/// The colour at the middle of the canvas.
+fn middle(surface: &Surface) -> Vec<f32> {
+    surface.pixel(4, 3)
+}
+
+/// Whether two pixels are the same colour to the eye of an 8-bit file.
+fn same(a: &[f32], b: &[f32]) -> bool {
+    a.iter().zip(b).take(3).all(|(x, y)| (x - y).abs() < 1.5 / 255.0)
+}
+
+/// The middle of the document's composite at the playhead.
+fn composite(s: &Session) -> Vec<f32> {
+    let doc = &s.active().unwrap().doc;
+    middle(&photocraft_compose::flatten_to_surface(doc, doc.pixel_format(), None))
+}
+
+fn video(s: &Session, id: LayerId) -> &VideoData {
+    s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap()
+}
+
+/// What the video layer shows at the playhead.
+fn shown(s: &Session, id: LayerId) -> Surface {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Raster(surface) => surface.clone(),
+        _ => panic!("a video layer is raster"),
+    }
+}
+
+fn go_to(s: &mut Session, frame: usize) {
+    s.execute("timeline.setFrame", json!({"frame": frame})).unwrap();
+}
+
+/// A white Background under a video layer whose clip of [`CLIP`] frames ends before the
+/// [`TIMELINE`]-frame timeline does. Every frame of the clip is painted over the whole canvas in
+/// its own grey, as the issue's document was. Returns the session with the playhead on frame 0,
+/// the video layer, and the composite of the Background alone.
+fn short_clip() -> (Session, LayerId, Vec<f32>) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    let background = composite(&s);
+    s.execute("timeline.create", json!({"duration": CLIP, "fps": 30})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    for n in 0..CLIP {
+        go_to(&mut s, n);
+        let grey = 0.2 * (n + 1) as f32;
+        s.edit("Paint", |doc, _| {
+            if let Some(Layer { content: LayerContent::Raster(r), .. }) = doc.layer_mut(id) {
+                r.fill_rect(photocraft_geom::Rect::from_xywh(0, 0, 8, 6), &[grey, grey, grey, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    s.execute("timeline.setProps", json!({"duration": TIMELINE})).unwrap();
+    go_to(&mut s, 0);
+    assert_eq!(video(&s, id).frames.len(), CLIP, "setup: the clip is shorter than the timeline");
+    assert!(video(&s, id).frames.iter().all(|f| !same(&middle(f), &background)), "setup: every frame of the clip covers the Background");
+    (s, id, background)
+}
+
+#[test]
+fn past_the_end_of_its_clip_a_video_layer_adds_nothing_to_the_composite() {
+    let (mut s, _, background) = short_clip();
+    go_to(&mut s, CLIP - 1);
+    assert!(!same(&composite(&s), &background), "the clip's last frame is still shown on its own frame");
+    go_to(&mut s, CLIP);
+    assert!(same(&composite(&s), &background), "one frame later only the Background is visible");
+}
+
+/// `store_layers` runs before every playhead move. From a frame past the end it must not write
+/// the empty picture the layer shows there over a frame of the clip.
+#[test]
+fn coming_back_from_past_the_end_finds_every_frame_of_the_clip_unchanged() {
+    let (mut s, id, _) = short_clip();
+    let before = video(&s, id).frames.clone();
+    go_to(&mut s, CLIP);
+    go_to(&mut s, CLIP - 1);
+    assert!(video(&s, id).frames == before, "no frame was overwritten");
+    assert!(shown(&s, id) == before[CLIP - 1], "the layer shows its last frame again");
+}
+
+/// Render Video stores once and shows each frame on a copy of the document. Started with the playhead
+/// past the end, it still writes the clip's last frame, and only the Background after it.
+#[test]
+fn render_video_writes_only_the_background_past_the_end_of_the_clip() {
+    let (mut s, _, background) = short_clip();
+    go_to(&mut s, TIMELINE - 1);
+    let mut rendered = Vec::new();
+    render_video_with(
+        &s,
+        &json!({"format": "png", "range": {"start": CLIP - 1, "end": CLIP}}),
+        |_, bytes| {
+            let doc = photocraft_io::import("frame.png", bytes).unwrap().document;
+            rendered.push(middle(&photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None)));
+            Ok(())
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    assert_eq!(rendered.len(), 2, "the clip's last frame and the one after it");
+    assert!(!same(&rendered[0], &background), "the clip's last frame is rendered with its picture");
+    assert!(same(&rendered[1], &background), "the frame after it is the Background alone");
+}
+
+/// Without a timeline there is no playhead to be past the end: the layer shows its first frame,
+/// also when the timeline is deleted while the layer shows nothing.
+#[test]
+fn without_a_timeline_the_layer_shows_its_first_frame() {
+    let (mut s, id, _) = short_clip();
+    go_to(&mut s, CLIP);
+    s.execute("timeline.delete", json!({})).unwrap();
+    assert!(shown(&s, id) == video(&s, id).frames[0], "the first frame is back");
+}
