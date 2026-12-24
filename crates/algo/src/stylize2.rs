@@ -41,8 +41,8 @@ fn darken_or_lighten(px: &mut [f32], nb: &[f32], alpha: bool, darken: bool) {
 
 /// Diffuse: every pixel is swapped for a random neighbour (within 1 px);
 /// Darken/Lighten Only take the smaller/larger value of each channel of the
-/// two instead ([`darken_or_lighten`]), or in CMYK and Lab, where the
-/// reference application was not measured, the whole neighbour when it is
+/// two instead ([`darken_or_lighten`]), or outside RGB and Grayscale, where
+/// the reference application was not measured, the whole neighbour when it is
 /// darker/lighter; Anisotropic picks the most similar neighbour, softening
 /// noise.
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
@@ -77,7 +77,7 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 let dx = (hash01(x, y, 1, seed) * 3.0) as i32 - 1;
                 let dy = (hash01(x, y, 2, seed) * 3.0) as i32 - 1;
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
-                if mode != DiffuseMode::Normal && !matches!(ctx.mode, ColorMode::Cmyk | ColorMode::Lab) {
+                if mode != DiffuseMode::Normal && matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale) {
                     darken_or_lighten(px, &nb[..n], ctx.alpha, mode == DiffuseMode::DarkenOnly);
                     continue;
                 }

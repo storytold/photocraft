@@ -9,6 +9,7 @@ use crate::{DiffuseMode, FilterParams, apply_in};
 
 const AREA: Rect = Rect { x0: 0, y0: 0, x1: 60, y1: 100 };
 const GREY: [u8; 4] = [128, 128, 128, 255];
+const BLUE: [u8; 4] = [0, 128, 255, 255];
 const ORANGE: [u8; 4] = [255, 128, 0, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 /// A mode with the value it picks of two.
@@ -51,6 +52,22 @@ fn every_channel_takes_the_extreme_of_the_pixel_and_one_neighbour() {
     }
 }
 
+/// All channels take the same neighbour: one of three stripes never gets its red from one side and its blue from the other.
+#[test]
+fn the_channels_share_the_neighbour() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    for (x, colour) in (0..AREA.x1).map(|x| (x, [ORANGE, GREY, BLUE][x as usize % 3])) {
+        s.fill_rect(Rect::new(x, AREA.y0, x + 1, AREA.y1), &unit(colour));
+    }
+    for ((mode, _), torn) in BOTH.into_iter().zip([[0, 128, 0, 255], [255, 128, 255, 255]]) {
+        let out = diffuse(&s, mode);
+        for (x, y) in pixels(AREA).filter(|(x, _)| x % 3 == 1) {
+            assert_ne!(at(&out, x, y), torn, "{mode:?} at {x},{y}");
+        }
+        assert!(pixels(AREA).filter(|(x, _)| x % 3 == 1).any(|(x, y)| at(&out, x, y) != GREY), "{mode:?} mixes in both sides");
+    }
+}
+
 #[test]
 fn an_opaque_shape_shrinks_or_grows_and_keeps_its_colour() {
     // Another colour is stored in the transparent pixels, which must not show.
@@ -64,7 +81,7 @@ fn an_opaque_shape_shrinks_or_grows_and_keeps_its_colour() {
         for (x, y) in pixels(AREA) {
             let got = at(&out, x, y);
             assert!(got == RED || got[3] == 0, "{mode:?} at {x},{y}: {got:?}");
-            // A transparency lock puts the old alpha back over these colours.
+            // Also where the pixel turns transparent: a transparency lock puts the old alpha back over the colour.
             if square.contains(x, y) {
                 assert_eq!(got[..3], RED[..3], "{mode:?} at {x},{y} keeps its colour");
             }
@@ -75,8 +92,8 @@ fn an_opaque_shape_shrinks_or_grows_and_keeps_its_colour() {
 }
 
 #[test]
-fn cmyk_and_lab_still_take_a_whole_neighbour() {
-    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+fn other_modes_still_take_a_whole_neighbour() {
+    for mode in [ColorMode::Cmyk, ColorMode::Lab, ColorMode::Multichannel] {
         let format = PixelFormat::new(mode, SampleType::U8, false);
         let mut s = Surface::new(format);
         let (left, right) = ([0.2, 0.8, 0.6, 0.4], [0.8, 0.2, 0.4, 0.6]);
