@@ -6,7 +6,9 @@ use photocraft_doc::{ColorTable, Document, Layer, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
-pub use photocraft_engine_core::history_source::{SourceRefusal, checked_source, fill_source_usable, paint_source, same_mode_and_depth};
+pub use photocraft_engine_core::history_source::{
+    SourceRefusal, checked_source, fill_path_source_usable, fill_source_usable, paint_source, same_mode_and_depth,
+};
 
 use crate::{DocState, EngineError, Result};
 

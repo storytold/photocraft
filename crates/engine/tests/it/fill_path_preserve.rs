@@ -46,7 +46,15 @@ fn pixels(s: &Session) -> Surface {
 
 /// The square (5, 5) to (55, 35) filled through a path and through a selection.
 fn filled_both_ways(document: Document, fill: &Value) -> [Surface; 2] {
+    filled_with_colors(document, &json!({}), fill)
+}
+
+/// [`filled_both_ways`] with the Foreground and Background Color set to `colors`.
+fn filled_with_colors(document: Document, colors: &Value, fill: &Value) -> [Surface; 2] {
     let (mut path, mut selection) = (session(document), session(document));
+    for s in [&mut path, &mut selection] {
+        s.execute("tools.setColors", colors.clone()).unwrap();
+    }
     let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
     path.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
     path.execute("path.fill", fill.clone()).unwrap_or_else(|e| panic!("path.fill {fill}: {e}"));
@@ -67,10 +75,10 @@ fn a_path_fill_matches_edit_fill() {
             if name == "Indexed" && mode == "multiply" {
                 continue; // Refused, below.
             }
-            for opacity in [100, 60, 40] {
-                let fill = json!({"color": "#c81e1e", "mode": mode, "opacity": opacity, "preserveTransparency": true});
+            for (color, opacity) in [("#c81e1e", 100.0), ("#c81e1e", 60.0), ("#c81e1e", 40.0), ("#c81e1e", 0.49), ("#c81e1e", 50.6), ("#99999999", 100.0)] {
+                let fill = json!({"color": color, "mode": mode, "opacity": opacity, "preserveTransparency": true});
                 let [path, selection] = filled_both_ways(document, &fill);
-                assert_eq!(path, selection, "{name}, {mode} at {opacity} %");
+                assert_eq!(path, selection, "{name}, {color} in {mode} at {opacity} %");
             }
         }
     }
@@ -93,6 +101,25 @@ fn each_contents_entry_matches_edit_fill() {
                 let [path, selection] = filled_both_ways(document, &fill);
                 assert_eq!(path, selection, "{name}: {fill}");
             }
+        }
+    }
+}
+
+/// The two colours look the same and were picked with different inks.
+#[test]
+fn the_foreground_and_background_keep_their_picked_inks() {
+    let cmyk = DOCUMENTS[4];
+    let (red, inks) = ([0.8, 0.2, 0.2], [[0.1, 0.9, 0.9, 0.1], [0.0, 0.8, 0.8, 0.3]]);
+    let colors = json!({"foreground": red, "background": red, "foregroundCmyk": inks[0], "backgroundCmyk": inks[1]});
+    for preserve in [true, false] {
+        for opacity in [100, 60] {
+            let filled = |contents| filled_with_colors(cmyk, &colors, &json!({"contents": contents, "opacity": opacity, "preserveTransparency": preserve}));
+            let [foreground, background] = ["foreground", "background"].map(|contents| {
+                let [path, selection] = filled(contents);
+                assert_eq!(path, selection, "{contents} at {opacity} %, Preserve Transparency {preserve}");
+                path
+            });
+            assert_ne!(foreground, background);
         }
     }
 }

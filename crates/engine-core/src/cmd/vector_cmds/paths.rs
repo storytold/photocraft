@@ -5,7 +5,7 @@ use super::{
     json, parse_blend, sel, vector,
 };
 use crate::history_source;
-use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, table_color};
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -715,8 +715,14 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 blend_into(surf, area, &history_pixels(source, id, background)?, Some(&sel::mask_to_surface(&cov, area)), blend)?;
                 surf.prune();
             }
-            FillContents::Color(_, source) if keep_alpha => {
+            FillContents::Color(_, source) | FillContents::Inks(source) if keep_alpha => {
                 photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), table.as_ref()))?
+            }
+            FillContents::Inks(source) => {
+                let blend = Blend { mode, opacity, keep_alpha: lock, restore: false, threshold: false, mask_target: false };
+                let coverage = sel::mask_to_surface(&cov, area);
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || blend_into(surf, area, source, Some(&coverage), blend))?;
+                surf.prune();
             }
             FillContents::Color(src, _) => paint_coverage(surf, area, &cov, *src, opacity, mode, lock),
         }
@@ -737,17 +743,18 @@ fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<b
     Ok(true)
 }
 
-/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked inks in CMYK.
-fn edit_fill_source(s: &Session, color: [f32; 4]) -> Source<'static> {
+/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked `inks` in CMYK.
+fn edit_fill_source(s: &Session, color: [f32; 4], inks: Option<[f32; 4]>) -> Source<'static> {
     let rgba = crate::color_cmds::swatch_in_doc(s, color);
-    match s.tools.matching_cmyk([color[0], color[1], color[2]]) {
+    match inks {
         Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
         _ => Source::Color(rgba),
     }
 }
 
 /// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
-/// document (`table`) a pixel is filled or left, never mixed.
+/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed. Dissolve takes a
+/// whole percent.
 fn fill_keeping_alpha(
     surf: &mut Surface,
     area: Rect,
@@ -760,8 +767,14 @@ fn fill_keeping_alpha(
     let opacity = match threshold {
         true if opacity >= 0.5 => 1.0,
         true => 0.0,
+        false if mode == BlendMode::Dissolve => (opacity * 100.0).round() / 100.0,
         false => opacity,
     };
+    let nearest = match (table, source) {
+        (Some(table), Source::Color(rgba) | Source::Cmyk { rgba, .. }) => Some(Source::Color(table_color(table, *rgba))),
+        _ => None,
+    };
+    let source = nearest.as_ref().unwrap_or(source);
     let in_table = table.map(|table| (table, surf.clone()));
     let blend = Blend { mode, opacity, keep_alpha: true, restore: false, threshold, mask_target: false };
     blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
@@ -776,6 +789,8 @@ fn fill_keeping_alpha(
 enum FillContents {
     /// A colour, and the same one as Edit › Fill takes it.
     Color([f32; 4], Source<'static>),
+    /// The Foreground or Background Color with the CMYK inks it was picked with.
+    Inks(Source<'static>),
     /// The layer as it is in this history state or snapshot.
     History(std::sync::Arc<Document>),
 }
@@ -788,15 +803,22 @@ fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents
         Some(v) => v.as_str().ok_or_else(|| refused(format!("`contents` must be a string, not {v}")))?,
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let picked = |color| Ok(FillContents::Color(color, edit_fill_source(s, color)));
+    let swatch = |role, color| match edit_fill_source(s, color, s.tools.picked_role_cmyk(role)) {
+        inks @ Source::Cmyk { .. } => FillContents::Inks(inks),
+        source => FillContents::Color(color, source),
+    };
     let gray = |v| Ok(FillContents::Color([v, v, v, 1.0], Source::Color([v, v, v, 1.0])));
     match contents.to_ascii_lowercase().as_str() {
-        "foreground" => picked(s.tools.foreground),
-        "background" => picked(s.tools.background),
-        "color" => picked(p.get("color").and_then(color).map_or(s.tools.foreground, |c| {
-            let [r, g, b, ..] = c.to_rgb();
-            [r, g, b, c.alpha]
-        })),
+        "foreground" => Ok(swatch(0, s.tools.foreground)),
+        "background" => Ok(swatch(1, s.tools.background)),
+        "color" => Ok(match p.get("color").and_then(color) {
+            Some(c) => {
+                let [r, g, b, ..] = c.to_rgb();
+                let rgba = [r, g, b, c.alpha];
+                FillContents::Color(rgba, edit_fill_source(s, rgba, s.tools.matching_cmyk([r, g, b])))
+            }
+            None => FillContents::Color(s.tools.foreground, edit_fill_source(s, s.tools.foreground, s.tools.picked_role_cmyk(0))),
+        }),
         "history" => fill_history(st, p, mode).map(FillContents::History),
         "black" => gray(0.0),
         "gray" if st.doc.mode == ColorMode::Bitmap => Err(refused("50% Gray is not available in Bitmap documents".into())),

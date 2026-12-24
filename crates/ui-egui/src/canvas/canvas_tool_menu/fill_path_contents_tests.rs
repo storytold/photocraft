@@ -127,7 +127,10 @@ type Case<'a> = (&'a [(&'a str, Value)], &'a [&'a str]);
 /// The list greys an entry exactly when the command refuses it.
 #[test]
 fn the_list_greys_what_the_command_refuses() {
-    let cases: [Case; 5] = [
+    let rasterized_since =
+        [("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})), ("layer.rasterize", json!({})), ("history.setSource", json!({"state": 2}))];
+    let cases: [Case; 6] = [
+        (&rasterized_since, &["history"]),
         (&[], &[]),
         (&[("image.mode.bits16", json!({}))], &["history"]),
         (&[("image.canvasSize", json!({"width": 50, "height": 40}))], &["history"]),

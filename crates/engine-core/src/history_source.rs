@@ -49,11 +49,19 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
 }
 
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
-/// the document's colour mode and bit depth. The Fill and Fill Path dialogs grey History in Contents when not
+/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not
 /// (#17464); asking the checks the commands run ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and
 /// the command from disagreeing.
 pub fn fill_source_usable(st: &DocState) -> bool {
     matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+}
+
+/// [`fill_source_usable`] for Fill Path, which also needs the active layer to have pixels in the source: a fill layer
+/// rasterized since has none there. A layer the source lacks fills as empty.
+pub fn fill_path_source_usable(st: &DocState) -> bool {
+    let Ok(Ok(source)) = checked_source(st, &Value::Null, "path.fill") else { return false };
+    let layer = st.active_layer.and_then(|id| source.layer(id));
+    same_mode_and_depth(st, &source) && layer.is_none_or(|layer| layer.surface().is_some())
 }
 
 /// Fill › History's rule beyond the canvas size: the source must have the document's colour mode

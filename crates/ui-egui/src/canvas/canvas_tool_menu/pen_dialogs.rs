@@ -111,7 +111,7 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 /// The Contents list, greyed as in Edit › Fill. Color… opens the Color Picker at the colour under `color`.
 fn fill_contents(app: &PhotocraftApp) -> Param {
     let options = FILL_CONTENTS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let history = app.session.active().is_some_and(photocraft_engine::history_source::fill_source_usable);
+    let history = app.session.active().is_some_and(photocraft_engine::history_source::fill_path_source_usable);
     let mode = app.session.active().map(|st| st.doc.mode);
     let greyed = mode.map_or(&[][..], photocraft_engine::fill_cmds::greyed_contents);
     let greyed = FILL_CONTENTS.iter().map(|(key, _)| *key).filter(|key| greyed.contains(key) || *key == "history" && !history);
