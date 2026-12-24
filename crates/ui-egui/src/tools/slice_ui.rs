@@ -491,11 +491,15 @@ fn take_options(app: &mut PhotocraftApp) {
 }
 
 /// The width and height `slice.divide` cuts for `target`: a stored slice's own rectangle, which its visible pieces can
-/// be smaller than, or an auto slice's resolved one. No limit for a slice that is gone, which the command reports.
+/// be smaller than, or an auto slice's resolved one (the stored one when its number now names a stored slice). No limit for a slice that is gone, which the command reports.
 fn target_size(app: &PhotocraftApp, target: SliceTarget) -> (u32, u32) {
     let rect = match target {
         SliceTarget::Stored(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|slice| slice.rect),
-        SliceTarget::Auto(n) => resolved(app, n).map(|slice| slice.rect),
+        // A number can name a piece of a stored slice by the time the dialog closes: the command cuts the stored rectangle.
+        SliceTarget::Auto(n) => resolved(app, n).and_then(|slice| match slice.id {
+            Some(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|stored| stored.rect),
+            None => Some(slice.rect),
+        }),
     };
     rect.map_or((u32::MAX, u32::MAX), |rect| (rect.width(), rect.height()))
 }

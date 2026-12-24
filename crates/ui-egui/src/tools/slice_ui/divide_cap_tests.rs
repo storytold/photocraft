@@ -72,6 +72,29 @@ fn a_partly_covered_user_slice_is_capped_at_its_own_size() {
     assert_eq!(rects(&app)[..20], (10..30).map(|y| Rect::new(10, y, 50, y + 1)).collect::<Vec<_>>());
 }
 
+/// An auto target's number can name a piece of a stored slice once the dialog closes: the cap is that slice's own height.
+#[test]
+fn an_auto_target_that_became_a_covered_user_slice_is_capped_at_its_stored_size() {
+    let mut app = app(100, 80);
+    app.run("slice.new", json!({"rect": [0, 10, 10, 20]})).unwrap();
+    app.ui.slices.selected = Some(3);
+    assert!(resolved(&app, 3).unwrap().id.is_none());
+    let id = open_divide(&mut app).unwrap();
+    assert!(matches!(app.ui.slices.divide, Some((_, SliceTarget::Auto(3)))));
+    app.run("slice.new", json!({"rect": [10, 10, 40, 20]})).unwrap();
+    app.run("slice.new", json!({"rect": [10, 15, 40, 30]})).unwrap();
+    let covered = app.session.active().unwrap().doc.slices.list[1].id;
+    let shown = resolved(&app, 3).unwrap();
+    assert_eq!(shown.id, Some(covered));
+    assert!(shown.rect.height() < 20, "{:?}", shown.rect);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "rows", json!(100)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let cut = rects(&app).into_iter().filter(|r| r.width() == 40 && r.height() == 1 && r.x0 == 10).count();
+    assert_eq!(cut, 20);
+}
+
 #[test]
 fn a_pixel_size_is_not_capped_as_a_count() {
     // 40 px per slice down a slice 30 px wide and 100 px high.
