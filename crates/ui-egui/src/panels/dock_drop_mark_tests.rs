@@ -78,8 +78,9 @@ fn a_drop_under_the_documents_is_marked_with_a_line_as_wide_as_the_new_row() {
 #[test]
 fn a_drop_beside_a_dock_column_is_marked_with_a_line_as_tall_as_the_new_column() {
     let mut h = harness();
-    let edge = group(&h, "channels").right();
-    let [from, to] = line(drop_channels(&mut h, Pos2::new(edge - 3.0, group(&h, "channels").center().y)));
+    let before = group(&h, "channels");
+    let edge = before.right();
+    let [from, to] = line(drop_channels(&mut h, Pos2::new(edge - 3.0, before.center().y)));
     let column = group(&h, "channels");
     assert_eq!(probe::group_of(h.state(), "channels"), ["channels"], "a column of its own");
     assert!((from.x - edge).abs() <= SLACK && from.x == to.x, "along the edge at {edge}: {from:?} {to:?}");
