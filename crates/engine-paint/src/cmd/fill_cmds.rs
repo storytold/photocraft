@@ -361,7 +361,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     // The reference writes a colour's one grey into every ink channel; it is not split into inks.
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
-    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
+    // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
             Source::Color(multichannel_grey(s, c))
@@ -666,7 +667,8 @@ fn half_gray(doc: &photocraft_doc::Document, p: &Value) -> f32 {
 }
 
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B, #17485, #28216). None
+/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B on the depth's own grid,
+/// #17485, #28216, #28220; see `rgb_quick_mask_gray`). None
 /// elsewhere: other 32-bit documents and the remaining modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
@@ -681,9 +683,11 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-/// An RGB colour's grey in the Quick Mask: 0.30 R + 0.59 G + 0.11 B, so pure red gives 77 where the channel's own
-/// Rec.601 conversion gives 76 (#17485). 8 and 16 bit work in whole levels, so the .5 cases round up. 32 bit keeps the
-/// sum of the sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: 0.30 R + 0.59 G + 0.11 B. 8 and 16 bit
+/// round in whole levels, so the .5 cases round up. 8 bit weighs on the 0..=255 grid, so pure red gives 77 where the
+/// channel's own Rec.601 conversion gives 76 (#17485). 16 bit weighs on the 0..=32768 grid and scales the result to
+/// the 16-bit level, so pure red gives 9830/32768 = 19660/65535, a selection of 76 (#28220). 32 bit keeps the sum of the
+/// sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
@@ -691,8 +695,11 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
         }
         SampleType::U16 => {
-            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
-            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+            // Weighed on the 0..=32768 grid, as measured: red is 9830/32768, just under 76.5/255, and selects 76 (#28220).
+            // Scaled to the 16-bit level in integers: grey 128 lies so near a half that float error rounds it up.
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 32768.0).round() as u32;
+            let w = (30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100;
+            ((w * 65535 + 16384) / 32768) as f32 / 65535.0
         }
         SampleType::F32 => {
             let [r, gr, b, _] = c;
@@ -755,6 +762,10 @@ mod duotone_grey_value_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_mode_gray_tests.rs"]
 mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_red_16_bit_tests.rs"]
+mod fill_quick_mask_red_16_bit_tests;
 
 #[cfg(test)]
 mod target_kind_rounding_tests;
