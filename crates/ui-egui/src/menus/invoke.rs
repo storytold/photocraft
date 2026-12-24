@@ -1471,6 +1471,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
                     crate::transform_tool::begin_distorting(app, ctx)?;
+                } else if matches!(id, "edit.transform.scale" | "edit.transform.rotate") {
+                    crate::transform_tool::begin_scaling(app, ctx)?;
                 } else {
                     crate::transform_tool::begin(app, ctx)?;
                 }

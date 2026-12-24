@@ -267,8 +267,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
     }
     let background = app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::background_among(&st.doc, st.selected_layers()).is_some());
     if background {
-        // PLAN: assumed `dialogs::alerts::alert(app: &mut PhotocraftApp, message: &str)` (dialogs-w21).
-        crate::dialogs::alerts::alert(app, tl!(CONTROLS_LOCKED));
+        crate::transform_tool::refuse_locked(app, CONTROLS_LOCKED);
         return ControlsPress::Refused;
     }
     match crate::transform_tool::begin_from_controls(app, ctx) {
