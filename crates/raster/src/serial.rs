@@ -1,5 +1,7 @@
-//! Lets a caller keep the work it asks for on its own thread. Code here and in the crates above
-//! that spreads work over cores asks [`parallel_allowed`] first; the result is the same either way.
+//! Lets a caller keep the work it asks for on its own thread. Only the parallel paths that call
+//! [`parallel_allowed`] follow it: the vector crate's feather blur, rasterizer and shape bands, and
+//! the raster crate's surface byte copy. Other parallel loops in this crate (tile conversion,
+//! fills, translating a surface) ignore it. The result is the same either way.
 use std::cell::Cell;
 
 thread_local! {

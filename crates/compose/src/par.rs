@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static MULTITHREADED: AtomicBool = AtomicBool::new(true);
 
-/// Turn multithreaded compositing on or off for renders that start from now on.
+/// Turn multithreaded compositing on or off. Each parallel loop reads it as it starts, so it
+/// applies from the next loop on: work already handed to other threads is not stopped, and a render
+/// that is running can switch part-way (the pixels are the same either way). The setting is
+/// process-wide: the last session to apply its preferences decides it.
 pub fn set_multithreaded(on: bool) {
     MULTITHREADED.store(on, Ordering::Relaxed);
 }
