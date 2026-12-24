@@ -1732,4 +1732,6 @@ mod view_menu_no_document_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod blur_gallery_row_name_tests;
+#[cfg(test)]
 mod save_copy_extension_case_tests;
