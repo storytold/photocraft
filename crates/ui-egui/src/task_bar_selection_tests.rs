@@ -91,12 +91,12 @@ fn click(h: &mut AppHarness, label: &str) {
 }
 
 #[test]
-fn bar_shows_under_the_selection_left_aligned_in_place_of_the_image_bar() {
+fn bar_shows_under_the_selection_in_place_of_the_image_bar() {
     let mut h = harness();
     let rect = bar_rect(&mut h);
-    let (bottom_left, centre) = (to_screen(&h, 50.0, 140.0), to_screen(&h, 200.0, 150.0));
-    assert!(rect[1] > bottom_left.y, "below the selection: bar top {} vs selection bottom {}", rect[1], bottom_left.y);
-    assert!((rect[0] - bottom_left.x).abs() < (rect[0] - centre.x).abs(), "left-aligned with the selection {}: {rect:?}", bottom_left.x);
+    let bottom = to_screen(&h, 110.0, 140.0);
+    assert!(rect[1] > bottom.y, "below the selection: bar top {} vs selection bottom {}", rect[1], bottom.y);
+    assert!(((rect[0] + rect[2]) / 2.0 - bottom.x).abs() <= 1.0, "centred under the selection's middle {}: {rect:?}", bottom.x);
     assert!(h.query_by_label(IMAGE_BAR).is_none(), "the image layer bar steps aside");
     assert!(h.query_by_label("Deselect").is_some(), "the selection bar draws");
 

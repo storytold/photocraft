@@ -1,5 +1,5 @@
-//! The selection's contextual task bar (#16752): while a pixel selection is active, a bar under the selection's
-//! bottom edge, left-aligned with it (under the canvas and centred when the selection covers the whole canvas).
+//! The selection's contextual task bar (#16752): while a pixel selection is active, a bar centred under
+//! the selection's bottom edge (#28378), so under the canvas when the selection covers all of it.
 //! Left to right:
 //!
 //! 1. the grip (the bar's);
@@ -112,13 +112,13 @@ pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
     let _ = anchor(app);
 }
 
-/// The selection's part on the canvas and whether that is the whole canvas, for the active document.
-fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)> {
+/// The active document's id and the selection's part on its canvas.
+fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect)> {
     let st = app.session.active()?;
     let (doc, canvas) = (st.doc.id.0, st.doc.bounds());
     let selection = st.doc.selection.clone()?;
     let bounds = on_canvas(&selection, app.cached_bounds(bounds_key(doc), &selection), canvas);
-    (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
+    (!bounds.is_empty()).then_some((doc, bounds))
 }
 
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
@@ -128,11 +128,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
-    let Some((doc, b, whole)) = anchor(app) else { return false };
+    let Some((doc, b)) = anchor(app) else { return false };
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
-    // A whole-canvas selection puts the bar under the canvas, centred, as the image layer bar sits.
-    let align = if whole { Align::Center } else { Align::Start };
     // A new or changed selection is a new context: an unpinned bar that was moved goes back under it.
     app.ui.enter_task_bar_context(TaskBarContext::Selection { doc, bounds: [b.x0, b.y0, b.x1, b.y1] });
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
@@ -143,7 +141,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         FILLS.iter().map(|(label, contents)| Entry::new(*contents, tl!(label).to_string()).enabled(fill && !greyed.contains(contents))).collect();
     let mut fill_picked = None;
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, Align::Center).show(ui, area, |ui, cx| {
         let mut picked = None;
         let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);
         picked = Menu::new(tl!("Modify selection").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &modify).picked.or(picked);
