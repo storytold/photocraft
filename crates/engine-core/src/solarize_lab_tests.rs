@@ -67,3 +67,40 @@ fn a_targeted_alpha_channel_in_lab_is_filtered_as_before() {
     assert!(s.is_enabled(SOLARIZE), "an alpha channel is not the colour channels");
     s.execute(SOLARIZE, json!({})).unwrap();
 }
+
+/// A type layer with one colour channel targeted: the reason names the colour mode, not a layer to rasterize first, and
+/// asking for the rasterize step leaves the type layer in place.
+#[test]
+fn a_type_layer_in_lab_is_refused_for_the_mode_not_the_layer() {
+    let mut s = session("lab");
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    for params in [json!({}), json!({"target": {"color": 0}}), json!({"rasterize": true})] {
+        let why = s.disabled_reason_with(SOLARIZE, &params).expect("greyed");
+        assert!(why.contains("Lab"), "{params}: {why}");
+        let err = s.execute(SOLARIZE, params.clone()).expect_err("refused").to_string();
+        assert!(err.contains("Lab"), "{params}: {err}");
+        assert!(s.active().unwrap().doc == doc, "{params}: the document is unchanged");
+    }
+}
+
+/// Last Filter repeats Solarize on a shown filter mask, as Solarize itself runs on it, so it isn't greyed there.
+#[test]
+fn last_filter_repeats_solarize_on_a_shown_filter_mask_in_lab() {
+    let mut s = session("lab");
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("setup", |doc, _| {
+        crate::smart_cmds::filter_mask_surface(doc, id)?;
+        crate::smart_cmds::refresh_after_filter_mask_edit(doc, id)
+    })
+    .unwrap();
+    s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
+    s.execute(SOLARIZE, json!({})).unwrap();
+    assert!(s.is_enabled("filter.lastFilter"), "Last Filter runs on the shown filter mask");
+    let past = s.active().unwrap().history.past_len();
+    s.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(s.active().unwrap().history.past_len() > past, "the repeat is its own step");
+    assert!(!s.is_enabled_with("filter.lastFilter", &json!({"target": "layer"})), "the smart object's pixels stay refused");
+}
