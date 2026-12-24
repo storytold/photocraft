@@ -19,9 +19,9 @@
 //!
 //! The same file holds the dialog's row table (#14526): [`rows`] builds it in the reference
 //! application's order, from the framework's own row kinds. The `image.calculations` arm of
-//! `menus::view_cmds::dialogs` hands it the Channel options it lists for the source and the
-//! Blending options it shares with the other channel forms; the arm keeps opening the hosted
-//! parameter form it opened before.
+//! `menus::view_cmds::dialogs` hands it the Blending options it shares with the other channel
+//! forms and puts the two source groups in front; the arm keeps opening the hosted parameter form
+//! it opened before.
 
 use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamKind};
@@ -36,12 +36,11 @@ use crate::PhotocraftApp;
 /// The command whose dialog carries the Preview box and the grey channel preview.
 pub(crate) const COMMAND: &str = "image.calculations";
 
-/// The rows of the Calculations form, in the reference application's order (#14526): a Source 1 group
-/// (Channel, Invert), a Source 2 group, then Blending, Opacity, Scale and Offset, the Mask group and
-/// Result last. The Source and Layer dropdowns of the two groups come with #14520; the section heads
-/// hold their places meanwhile, and no row here gains a control that item owns. `channels` and
-/// `channel_default` are the Channel options of the source the form reads (#14521); `blending` is the
-/// form's Blending row (#14523) and `mask` its Mask group (#14528).
+/// The rows of the Calculations form after its two source groups, in the reference application's order
+/// (#14526): Blending, Opacity, Scale and Offset, the Mask group and Result last. The source groups
+/// (Source, Layer, Channel, Invert) depend on the chosen documents, so `view_cmds::calculations_sources`
+/// builds them in front of these rows on every pass (#14520). `blending` is the form's Blending row
+/// (#14523) and `mask` its Mask group (#14528).
 ///
 /// Every row is one of the pinned framework's own row kinds, no drawn layout of the app's: Opacity is
 /// a `Range` row over 0..100 at whole numbers with a percent unit and a
@@ -53,20 +52,11 @@ pub(crate) const COMMAND: &str = "image.calculations";
 ///
 /// Blending is remembered for every document; every other row comes back only on the document the
 /// last OK ran on (#14531), so they are left out of the dialog's own memory.
-pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blending: Param, mask: Vec<Param>) -> Vec<Param> {
-    let channel = |key: &str| Param::new(key, tl!("Channel"), ParamKind::choice(channels.clone(), Some(channel_default.to_owned())));
+pub(crate) fn rows(blending: Param, mask: Vec<Param>) -> Vec<Param> {
     let percent =
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider();
     let for_add_and_subtract = |row: Param| row.visible_when_in("blending", ["add", "subtract"]);
     let mut rows = vec![
-        Param::section(tl!("Source 1")),
-        channel("source1Channel").not_remembered(),
-        Param::new("source1Invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
-        Param::section(tl!("Source 2")),
-        channel("source2Channel").not_remembered(),
-        Param::new("source2Invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
-        // Ends the Source 2 group: Blending and the rows after it are not part of it (#24857).
-        Param::section_end("__source2End"),
         blending,
         percent.not_remembered(),
         for_add_and_subtract(Param::new("scale", tl!("Scale"), ParamKind::range(1.0, 2.0, 1.0, SliderScale::Linear)).decimals(3)).not_remembered(),
@@ -95,12 +85,15 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blendi
 /// computes the same result channel, and that run's document holds it for [`preview_picture`] -
 /// nothing else of the dialog's answer is previewed, which keeps the New Document and Selection
 /// results at their measured behaviour.
-pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> (String, Value) {
+pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> Option<(String, Value)> {
     let mut params = crate::filter_dialog::params_of(fields);
     if let Some(object) = params.as_object_mut() {
+        crate::menus::view_cmds::dialogs::nest_calculations_sources(object);
         object.insert("result".to_owned(), json!("newDocument"));
     }
-    (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))
+    let captured = crate::dialogs::params::captured(app, COMMAND);
+    crate::menus::view_cmds::dialogs::resolve_calculations_sources(app, &captured, &mut params).ok()?;
+    Some((COMMAND.to_owned(), app.with_mask_target(COMMAND, params)))
 }
 
 /// The grey picture the reference shows, from the document [`preview_request`]'s run made: a
