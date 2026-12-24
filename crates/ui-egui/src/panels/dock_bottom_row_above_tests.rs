@@ -71,7 +71,11 @@ fn a_panel_dropped_between_the_documents_and_the_bottom_dock_adds_a_row_above() 
     let (channels, below) = (group(&h, "channels"), group(&h, "paths"));
     assert!((below.top() - paths.top()).abs() <= SLACK && (below.bottom() - paths.bottom()).abs() <= SLACK, "Paths keeps its place: {paths:?}, {below:?}");
     assert!(channels.bottom() <= below.top() + SLACK && channels.top() < below.top(), "above Paths: {channels:?}, {below:?}");
-    assert!((channels.width() - paths.width()).abs() <= SLACK, "as wide as the row and the documents: {channels:?}, {paths:?}");
+    assert!((channels.width() - paths.width()).abs() <= SLACK, "as wide as the row: {channels:?}, {paths:?}");
+    assert!(
+        (channels.left() - documents.left()).abs() <= SLACK && (channels.right() - documents.right()).abs() <= SLACK,
+        "as wide as the documents: {channels:?}, {documents:?}"
+    );
     let shrunk = h.state().last_canvas_rect;
     assert!(shrunk.bottom() < documents.bottom() && shrunk.bottom() <= channels.top() + SLACK, "the documents give the room: {shrunk:?}");
 }
