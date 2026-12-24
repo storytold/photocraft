@@ -73,15 +73,30 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     }
 }
 
-/// The menu's reason for greying Edit › Transform on a hidden smart object (#25418).
-pub const HIDDEN_SMART_OBJECT: &str = "This command is unavailable because the target layer is hidden.";
+/// The menu's reason for greying Edit › Transform on a hidden pixel layer or smart object (#25418, #28115).
+pub const HIDDEN_LAYER: &str = "This command is unavailable because the target layer is hidden.";
 
-/// A flip or rotation of a hidden smart object (#25418) or of one locked in place (#25417) is refused before it
-/// runs: the menu greys Edit › Transform for both, and a script or agent is refused the same way (#26504), as a
-/// disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
-/// the layer, and with several layers selected (none named) neither applies. Transform Again, greyed by the same
-/// rule, is refused the same way.
-pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Result<()> {
+/// Whether Edit › Transform is greyed on `layer` for being hidden: a pixel layer or a smart object. Type, shape, fill
+/// and group layers, and a layer only its group hides, were not measured and keep transforming.
+pub fn hidden_blocks_transform(layer: &Layer) -> bool {
+    !layer.visible && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+}
+
+/// A flip or rotation of a hidden pixel layer or smart object (#25418, #28115), or of a smart object locked in place
+/// (#25417), is refused before it runs: the menu greys Edit › Transform for them, and a script or agent is refused the
+/// same way (#26504), as a disabled command. As the menu's rules: a targeted alpha channel or the Quick Mask turns instead
+/// of the layer, and with several layers selected (none named) neither applies. The layer's masks, vector mask and
+/// colour channels belong to it and are refused with it, as in the reference. Transform Again, greyed by the same
+/// rule, is refused the same way, and so is a warp of a hidden one, which always works on the layer whatever is
+/// targeted. A Warp box opened while the layer was shown still commits ([`Session::committing_warp_box`]).
+pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "edit.transform.warp" {
+        let layer = crate::commands::layer_param(s, p).ok().and_then(|l| s.active()?.doc.layer(l));
+        return match layer {
+            Some(layer) if !s.committing_warp_box && hidden_blocks_transform(layer) => Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into())),
+            _ => Ok(()),
+        };
+    }
     let again = id == "edit.transform.again";
     if !again && !PRESETS.contains(&id) {
         return Ok(());
@@ -89,18 +104,19 @@ pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Res
     let Some(st) = s.active() else { return Ok(()) };
     // Transform Again takes no params: it moves the selected layers, or the panel's alpha channel or Quick Mask.
     let p = if again { with_panel_target(s, &Value::Null) } else { crate::channel_cmds::inject_target(s, id, p.clone()) };
-    if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
+    if crate::channel_cmds::is_channel_target(&p) {
         return Ok(());
     }
     let named = crate::commands::explicit_layer(s, &p)?;
     if named.is_none() && st.selected_layers().len() > 1 {
         return Ok(());
     }
-    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)).filter(|l| matches!(l.content, LayerContent::Smart(_))) else {
+    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)) else { return Ok(()) };
+    if hidden_blocks_transform(layer) {
+        return Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into()));
+    }
+    if !matches!(layer.content, LayerContent::Smart(_)) {
         return Ok(());
-    };
-    if !layer.visible {
-        return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
     }
     // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (by
     // itself too, with a selection) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.
@@ -486,8 +502,9 @@ pub fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>
 }
 
 /// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) on a layer that is
-/// locked in place ([`locked_for_transform`])? The mask moves in the layer's place then, so it is refused as
-/// the layer is. An unlinked mask moves by itself whatever the layer's locks, as before.
+/// locked in place, by itself or by a group? The mask moves in the layer's place then, so Lock position and Lock
+/// all refuse it also with a selection, which lets only the layer's own pixels move ([`locks_refuse`]). An
+/// unlinked mask moves by itself whatever the layer's locks.
 pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
     use crate::channel_cmds::Target;
     let Some(id) = layer else { return false };
@@ -495,7 +512,7 @@ pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> 
     matches!(crate::channel_cmds::target_of(p), Target::Mask)
         && linked
         && lone_target(doc, layer, p).is_ok_and(|t| t.is_some())
-        && locked_for_transform(doc, id)
+        && locked_moving(doc, id, false)
 }
 
 /// [`lone_target`], mutably.
@@ -544,16 +561,34 @@ pub(crate) fn transform_locks(l: &Layer, group: Locks, background: bool) -> Lock
     own.union(group)
 }
 
+/// Do `locks` stop a transform or warp of `l`? Lock all always does. A pixel layer that a selection limits
+/// (`selected`) keeps its place and gets its pixels changed, so there Lock image pixels stops it and Lock
+/// position doesn't; everything else moves whole, so Lock position does (#28136, measured). A selection on a
+/// fill or adjustment layer wasn't measured and counts as moving whole. A linked vector mask has no selected
+/// part: its path moves whole whatever is selected, so a layer that has one doesn't keep its place and Lock
+/// position stops it as well (a pixel layer with one is stopped by either lock).
+pub(crate) fn locks_refuse(locks: Locks, l: &Layer, selected: bool) -> bool {
+    let part = selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l);
+    let path_moves = l.vector_mask.as_ref().is_some_and(|vm| vm.linked);
+    locks.all || (part && locks.pixels) || ((!part || path_moves) && locks.position)
+}
+
 /// Would a transform of the layer `id` be refused because it, a group around it, or (for a group)
-/// a layer inside it is locked in place? The same rule [`transform_layer`] applies at commit, so
-/// Free Transform can refuse before its box opens, as Photoshop does.
+/// a layer inside it is locked ([`locks_refuse`])? The same rule [`transform_layer`] applies at commit,
+/// so Free Transform can refuse before its box opens, as Photoshop does.
 pub fn locked_for_transform(doc: &Document, id: LayerId) -> bool {
+    locked_moving(doc, id, doc.selection.is_some())
+}
+
+/// [`locked_for_transform`], where `selected` says whether a selection limits the layer itself.
+fn locked_moving(doc: &Document, id: LayerId, selected: bool) -> bool {
     let Some(l) = doc.layer(id) else { return false };
     // An explicit stack rather than recursion: documents can nest deeply.
     let mut stack = vec![(l, group_locks(doc, id), doc.is_background(id))];
     while let Some((l, group, background)) = stack.pop() {
         let locks = transform_locks(l, group, background);
-        if locks.position || locks.all {
+        // What is inside a group moves whole: only the layer itself is limited by the selection.
+        if locks_refuse(locks, l, selected && l.id == id) {
             return true;
         }
         if let LayerContent::Group(g) = &l.content {
@@ -887,7 +922,7 @@ fn apply_transform(
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
     let locks = transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
-    if locks.position || locks.all {
+    if locks_refuse(locks, l, lift.is_some()) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     if h.is_identity() {
@@ -1665,6 +1700,10 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_selection_lock_tests.rs"]
+mod transform_selection_lock_tests;
 
 #[cfg(test)]
 #[path = "transform_cmds/transform_interpolation_tests.rs"]
