@@ -69,7 +69,7 @@ pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
 
 /// The styles a new Type-tool layer will receive. Use the same command parameters for the
 /// panels and creation so defaults also survive action recording/replay. The older options-bar
-/// fields remain authoritative, and text colour continues to follow the foreground colour. `o` is
+/// fields remain authoritative, and text colour is [`new_type_color`]. `o` is
 /// the options-bar state to read: today's live one for a panel or a plain gesture, a snapshot taken
 /// when the Paragraph Text Size dialog opened for its OK (#12044).
 pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOptions) -> serde_json::Value {
@@ -105,8 +105,34 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = document_color(app.session.active().map(|st| &*st.doc), app.session.tools.foreground);
+    p["color"] = document_color(app.session.active().map(|st| &*st.doc), new_type_color(app, o));
     p
+}
+
+/// The colour of new type: the one a tool preset set (#31825), else the foreground colour.
+pub(crate) fn new_type_color(app: &PhotocraftApp, o: &crate::state::ToolOptions) -> [f32; 4] {
+    let foreground = app.session.tools.foreground;
+    o.type_color.filter(|set| set.foreground == foreground && set.color.iter().all(|v| v.is_finite())).map_or(foreground, |set| set.color)
+}
+
+/// Give new type `color` and leave the foreground colour alone, until the foreground changes.
+pub(crate) fn set_new_type_color(app: &mut PhotocraftApp, color: [f32; 4]) {
+    app.ui.tool_options.type_color = Some(crate::state::TypeColor { color, foreground: app.session.tools.foreground });
+}
+
+/// The foreground colour is the colour of new type again.
+pub(crate) fn forget_new_type_color(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.type_color.is_some() {
+        app.ui.tool_options.type_color = None;
+    }
+}
+
+/// After a command: a changed foreground colour is the colour of new type again, also once the
+/// earlier foreground comes back.
+pub(crate) fn follow_foreground(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.type_color.is_some_and(|set| set.foreground != app.session.tools.foreground) {
+        forget_new_type_color(app);
+    }
 }
 
 /// The `type.create` keys a new Type Mask takes from the document's active text layer (#12077):
@@ -379,6 +405,8 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
         crate::color_picker_ui::open_for(app, "Color Picker (Text Color)", craft::theme::Srgba::from_rgb_array(rgb), None, target)
     } else if let Some(params) = formatting_params(app) {
         crate::color_picker_ui::open_for_command(app, "Color Picker (Text Color)", rgb, "type.setStyle", params)
+    } else if new_type_color(app, &app.ui.tool_options) != app.session.tools.foreground {
+        crate::color_picker_ui::open_foreground_at(app, rgb)
     } else {
         crate::color_picker_ui::open(app, "foreground")
     }
@@ -388,6 +416,7 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 /// panels, the Color Picker) recolours them, in the editing session's history step. A Type Mask
 /// edit has no colour: the foreground changes and its characters do not (#12081).
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    forget_new_type_color(app);
     if !super::options_bar::colour_applies(app) {
         return;
     }

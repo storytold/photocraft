@@ -341,6 +341,14 @@ pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 /
 /// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
 pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
 
+/// A colour of new type set by a tool preset (#31825). It holds while the foreground colour is the one it was set
+/// over: a new foreground colour is the colour of new type again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+pub struct TypeColor {
+    pub color: [f32; 4],
+    pub foreground: [f32; 4],
+}
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
@@ -488,6 +496,8 @@ pub struct ToolOptions {
     #[serde(default)]
     #[plain_data(assume = "a JSON map of owned values: no interior mutability")]
     pub type_style_defaults: serde_json::Map<String, serde_json::Value>,
+    /// Type tool: the colour of new type a tool preset set; `None`: the foreground colour.
+    pub type_color: Option<TypeColor>,
     /// Type tool: paragraph direction of new type, "auto" (from the first strong character),
     /// "ltr" or "rtl" (TYPE-218-2).
     pub type_direction: String,
@@ -1090,6 +1100,7 @@ impl Default for ToolOptions {
             type_aa: "sharp".into(),
             type_align: "left".into(),
             type_style_defaults: serde_json::Map::new(),
+            type_color: None,
             type_direction: "auto".into(),
             clone_aligned: true,
             healing_aligned: false,

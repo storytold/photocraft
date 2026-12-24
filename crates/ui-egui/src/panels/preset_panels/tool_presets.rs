@@ -15,6 +15,9 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
+/// The colour of new type, RGBA: a type preset stores the colour itself, not [`crate::state::TypeColor`] (#31825).
+const TYPE_COLOR: &str = "type_color";
+
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
@@ -180,6 +183,12 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
     let keys = tool.map(crate::tool_reset::option_keys);
+    // A preset saved without a colour, or with a damaged one, leaves the colour of new type alone.
+    let type_color = stored
+        .as_object_mut()
+        .and_then(|options| options.remove(TYPE_COLOR))
+        .and_then(|value| serde_json::from_value::<[f32; 4]>(value).ok())
+        .filter(|color| tool.is_some_and(Tool::is_type) && color.iter().all(|v| v.is_finite()));
     // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
     let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
     let show_reference_point = stored
@@ -232,6 +241,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             let size = app.ui.tool_options.type_size;
             crate::type_tool::remember_size_choice(app, size);
         }
+        if let Some(color) = type_color {
+            crate::type_tool::set_new_type_color(app, color);
+        }
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);
         }
@@ -259,6 +271,9 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     {
         own.insert("type_size".into(), json!(size));
     }
+    if tool.is_type() {
+        own.insert(TYPE_COLOR.into(), json!(crate::type_tool::new_type_color(app, &app.ui.tool_options)));
+    }
     if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
         transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
     }
@@ -278,6 +293,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
 #[cfg(test)]
 #[path = "gradient_preset_classic_mode_tests.rs"]
 mod gradient_preset_classic_mode_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_type_color_tests.rs"]
+mod tool_presets_type_color_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_select_command_tests.rs"]

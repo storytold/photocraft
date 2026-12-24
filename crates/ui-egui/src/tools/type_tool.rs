@@ -44,6 +44,7 @@ use defaults::apply;
 pub(crate) use defaults::{apply_to_target, formatting_params, formatting_targets, target, target_text};
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
+pub(crate) use defaults::{follow_foreground, forget_new_type_color, new_type_color, set_new_type_color};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;

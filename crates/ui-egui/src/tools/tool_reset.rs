@@ -365,7 +365,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             anti_alias
         ),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
-            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
+            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults, type_color)
         }
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),

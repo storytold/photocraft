@@ -211,7 +211,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
-/// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
+/// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
@@ -464,7 +464,8 @@ fn brush(app: &PhotocraftApp) -> (u64, u64) {
 /// with nothing targeted changes the defaults and runs no command.
 fn type_defaults(app: &PhotocraftApp) -> impl Hash + '_ {
     let o = &app.ui.tool_options;
-    (&o.type_font, &o.type_style, o.type_size.to_bits(), &o.type_aa, &o.type_align, &o.type_direction, &o.type_style_defaults)
+    let color = crate::type_tool::new_type_color(app, o).map(f32::to_bits);
+    (&o.type_font, &o.type_style, o.type_size.to_bits(), &o.type_aa, &o.type_align, &o.type_direction, &o.type_style_defaults, color)
 }
 
 /// The Type tool's computed size for new type, which the options bar and the Character panel show in place of the

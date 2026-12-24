@@ -483,6 +483,13 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     launch(app, domain.configure(dialog), None, if background { PickTarget::Background } else { PickTarget::Foreground })
 }
 
+/// Opens the foreground colour's picker on `rgb` instead of the foreground: the colour of new type a tool preset set.
+pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> DialogId {
+    let dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    launch(app, domain.configure(dialog), None, PickTarget::Foreground)
+}
+
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
 pub(crate) fn open_for(app: &mut PhotocraftApp, label: &str, color: Srgba, kept: Option<ModelValues>, target: PickTarget) -> DialogId {
     let mut dialog = ColorPickerDialog::new(target.key(), label.to_owned(), color);
