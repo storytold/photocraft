@@ -1312,12 +1312,20 @@ pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: Colo
     for l in &mut doc.layers {
         convert_layer_colors(l, from, separation.as_ref(), &mut |c| convert_color(c, from, to, t));
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to, t));
 }
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, to, t);
+}
+
+/// Type keeps the RGB colour it was given in a Grayscale document, which draws it as a gray. That
+/// gray is what converts with the pixels: the RGB colour would come back on the next edit (#27090).
+fn drawn_type_color(c: &mut Color, from: ColorMode) {
+    if from == ColorMode::Grayscale {
+        *c = c.in_mode(from);
+    }
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
@@ -1417,9 +1425,9 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, separation: Option<&Sepa
     match &mut l.content {
         LayerContent::Fill(f) => convert_fill(f, from, separation, cc),
         LayerContent::Text(tx) => {
-            cc(&mut tx.color);
-            for r in &mut tx.runs {
-                cc(&mut r.style.color);
+            for c in std::iter::once(&mut tx.color).chain(tx.runs.iter_mut().map(|r| &mut r.style.color)) {
+                drawn_type_color(c, from);
+                cc(c);
             }
         }
         LayerContent::Shape(sh) => {
@@ -1441,8 +1449,8 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, separation: Option<&Sepa
 
 /// Applies `cc` to every colour a type style sets (character styles, paragraph styles and Basic
 /// Paragraph), so type converted with its document still matches its styles instead of showing
-/// a local override.
-fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
+/// a local override. `from` as for [`convert_layer_colors`].
+fn convert_style_colors(st: &mut TextStyles, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let sets = st
         .character
         .iter_mut()
@@ -1451,6 +1459,7 @@ fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
     for attrs in sets {
         for v in attrs.values_mut().filter(|v| v.is_object()) {
             let Ok(mut c) = serde_json::from_value::<Color>(v.clone()) else { continue };
+            drawn_type_color(&mut c, from);
             cc(&mut c);
             if let Ok(n) = serde_json::to_value(c) {
                 *v = n;
@@ -1523,7 +1532,7 @@ fn ink_duotone(doc: &mut Document) {
             }
         });
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| {
+    convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
             let [r, g, b] = d.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
