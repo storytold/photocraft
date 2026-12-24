@@ -150,6 +150,7 @@ fn file_is_gone(path: &str, error: &EngineError) -> bool {
 fn reason(error: &EngineError) -> String {
     match error {
         EngineError::BadParams { msg, .. } => msg.clone(),
+        EngineError::Disabled(_, why) => why.clone(),
         other => other.to_string(),
     }
 }
@@ -227,6 +228,6 @@ fn report_pick(app: &mut PhotocraftApp, picked: Result<Value, String>) {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[path = "tool_preset_set_errors_tests.rs"]
 mod tool_preset_set_errors_tests;

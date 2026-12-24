@@ -99,3 +99,33 @@ fn load_and_replace_name_a_damaged_file_without_the_command() {
         assert_eq!(app.session.presets().tool_presets, before, "the list is unchanged");
     }
 }
+
+/// A job on the active document refuses every set: the alert names the job to wait for.
+#[test]
+fn a_running_job_refuses_a_set_without_the_command() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for source in [Source::Defaults, Source::Bundled("type"), Source::Saved("/sets/Mine.pcpresets".into())] {
+        let mut app = app(&Arc::new(ScriptedFiles::held()));
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let before = app.session.presets().tool_presets.clone();
+        let gate = Arc::new(AtomicBool::new(false));
+        let open = gate.clone();
+        let work = move |ctx: &photocraft_engine::jobs::JobCtx| {
+            while !open.load(Ordering::Relaxed) {
+                ctx.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        let started = app.session.start_job("test.hold", json!({}), "Radial Blur", true, work, |_, ()| Ok(json!({}))).unwrap();
+        let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
+        ask_replace(&mut app, source);
+        answer::<ReplaceQuestion>(&mut app, "alternate");
+        let message = message(&app);
+        assert!(message.contains("Radial Blur") && message.contains("still running"), "{message}");
+        assert_eq!(app.session.presets().tool_presets, before, "the list is unchanged");
+        gate.store(true, Ordering::Relaxed);
+        app.session.cancel_job(job);
+        app.session.join_cancelled_jobs();
+    }
+}
