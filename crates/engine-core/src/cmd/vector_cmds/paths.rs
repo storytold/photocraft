@@ -671,9 +671,12 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
     let fg = s.tools.foreground;
-    let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
+    let given = p.get("color").and_then(color);
+    let c = given.unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
+    // The foreground has its own picked inks; a given colour has them when it is one of the two swatches.
+    let inks = if given.is_none() { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([rgb[0], rgb[1], rgb[2]]) };
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
@@ -683,7 +686,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency.
     let percent = if keep_alpha && mode == BlendMode::Dissolve { percent.round() } else { percent };
     let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
-    let kept_alpha_source = keep_alpha.then(|| edit_fill_source(s, src));
+    let kept_alpha_source = keep_alpha.then(|| edit_fill_source(s, src, inks));
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -737,10 +740,10 @@ fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<b
     Ok(true)
 }
 
-/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked inks in CMYK.
-fn edit_fill_source(s: &Session, color: [f32; 4]) -> Source<'static> {
+/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked `inks` in CMYK.
+fn edit_fill_source(s: &Session, color: [f32; 4], inks: Option<[f32; 4]>) -> Source<'static> {
     let rgba = crate::color_cmds::swatch_in_doc(s, color);
-    match s.tools.matching_cmyk([color[0], color[1], color[2]]) {
+    match inks {
         Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
         _ => Source::Color(rgba),
     }

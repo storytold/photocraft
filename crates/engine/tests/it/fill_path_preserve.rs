@@ -70,6 +70,23 @@ fn a_path_fill_matches_edit_fill() {
     }
 }
 
+/// Without `color` the foreground's own inks are used, also when the background has the same RGB with other inks.
+#[test]
+fn the_foreground_fills_with_its_own_inks() {
+    let red = [0.8, 0.2, 0.2];
+    let colors = json!({"foreground": red, "background": red, "foregroundCmyk": [0.1, 0.9, 0.9, 0.1], "backgroundCmyk": [0.0, 0.8, 0.8, 0.3]});
+    let [mut path, mut selection] = [DOCUMENTS[4]; 2].map(session);
+    for s in [&mut path, &mut selection] {
+        s.execute("tools.setColors", colors.clone()).unwrap();
+    }
+    let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
+    path.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
+    path.execute("path.fill", json!({"preserveTransparency": true})).unwrap();
+    selection.execute("select.rect", json!({"x": 5, "y": 5, "width": 50, "height": 30})).unwrap();
+    selection.execute("edit.fill", json!({"contents": "foreground", "preserveTransparency": true})).unwrap();
+    assert_eq!(pixels(&path), pixels(&selection));
+}
+
 #[test]
 fn a_mode_edit_fill_refuses_is_refused_and_changes_nothing() {
     let mut s = session(DOCUMENTS[6]);
