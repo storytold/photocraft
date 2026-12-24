@@ -262,6 +262,20 @@ pub struct AnalysisState {
 // ---------------------------------------------------------------------------------------------
 // File menu (`automate_cmds`)
 
+/// A file that Image Assets wrote in this session, to remove it once its layer names another one (#29958).
+#[derive(Clone, Debug)]
+pub struct WrittenAsset {
+    pub doc: DocId,
+    /// The assets folder, and the file in it.
+    pub dir: String,
+    pub file: String,
+    /// The layer, and the file name in its own name, which a `default` layer adds a folder or suffix to.
+    pub layer: photocraft_doc::LayerId,
+    pub asset: String,
+    /// Size and time of the file when it was written. A file that differs was changed by another program.
+    pub stamp: Option<(u64, std::time::SystemTime)>,
+}
+
 /// Session state of the File-menu commands (not saved, not history).
 #[derive(Clone, Debug, Default)]
 pub struct FileMenuState {
@@ -269,6 +283,8 @@ pub struct FileMenuState {
     pub slices_locked: bool,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
+    /// The files Image Assets wrote for them in this session.
+    pub written_assets: Vec<WrittenAsset>,
     /// File › Print settings used last (Print One Copy repeats them).
     pub last_print: Option<Value>,
     /// Save for Web settings used last.
