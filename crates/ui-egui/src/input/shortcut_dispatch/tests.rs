@@ -1273,6 +1273,34 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
 }
 
+/// #27773: the shortcut goes to the canvas past the menus, and shows the open transform's box as the menu row does.
+#[test]
+fn fit_shortcut_shows_every_handle_of_an_open_free_transform() {
+    let mut h = harness();
+    for (id, params) in [
+        ("prefs.set", json!({"path": "general.animatedZoom", "value": false})),
+        ("file.new", json!({"width": 2400, "height": 1500})),
+        ("layer.new.layer", json!({})),
+        ("edit.fill", json!({"contents": "color", "color": "#28a046"})),
+        ("image.canvasSize", json!({"width": 800, "height": 500, "anchor": "topLeft"})),
+    ] {
+        h.state_mut().run(id, params).unwrap();
+    }
+    h.state_mut().ui.tool_options.move_show_transform = false;
+    h.run_steps(4);
+    press(&mut h, "Cmd+0");
+    let canvas_alone = zoom(&h);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Cmd+0");
+    assert!(zoom(&h) < canvas_alone, "the shortcut zooms out to the box: {} vs {canvas_alone}", zoom(&h));
+    let view = crate::canvas::testing::view(h.state()).expect("the canvas shows the document");
+    let quad = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
+    let on_screen = |[x, y]: [f64; 2]| view.rect.contains(view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
+    assert!(quad.into_iter().all(on_screen), "every corner of the box is on screen: {quad:?} in {:?}", view.rect);
+}
+
 /// #27039: a fit the app placed (a committed crop's) and Ctrl+0 in one pass: the user's fit still enlarges.
 #[test]
 fn fit_shortcut_in_the_pass_of_a_placed_fit_still_enlarges() {

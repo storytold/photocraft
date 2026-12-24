@@ -145,6 +145,26 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
 }
 
+/// The upright bounds, in document units, of the transform box on document `idx`: the open Free Transform's as it stands
+/// now, else the one Move tool › Show Transform Controls shows. `None` without a box.
+pub(crate) fn shown_box(app: &mut PhotocraftApp, idx: usize) -> Option<kurbo::Rect> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let active = app.session.active()?.doc.id;
+    let quad = match &app.ui.transform {
+        // Another document's box, whose commit still runs, is not shown on this one.
+        Some(_) if crate::transform_tool::transform_document(app).is_some_and(|document| document != active) => return None,
+        Some(transform) => transform.session.quad(),
+        None => {
+            let bounds = frame(app)?;
+            pressed_box_start(app, bounds, false).1.quad
+        }
+    };
+    let [a, b, c, d] = quad;
+    Some(kurbo::Rect::from_points(a, b).union(kurbo::Rect::from_points(c, d)))
+}
+
 /// A lone point type layer's text box (#24195). Font changes can affect layout
 /// without editing the document.
 #[derive(Clone, Copy)]
