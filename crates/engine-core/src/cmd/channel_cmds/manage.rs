@@ -310,7 +310,8 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel, the Quick Mask or a layer mask is shown with them. With nothing else shown they stay. The target doesn't
 /// change. A layer mask shown by itself switches between its overlay and its gray view, which draws no colour channel.
 pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // Decide through `active()`: `active_mut()` moves the document's revision, and a press that changes nothing must not.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     let colors = color_count(&st.doc);
     let mask = crate::mask_view_cmds::current(st);
     let gray = mask.is_some_and(|m| m.mode == MaskViewMode::Gray);
@@ -321,6 +322,9 @@ pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
     if nothing_else && mask.is_none() {
         return Ok(list(s));
     }
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // A view change moves the revision a floating piece is valid for; the piece stays floating through it.
+    let floating = crate::float_cmds::floating(st).is_some();
     let v = &mut st.channel_view;
     if !nothing_else {
         v.color_hidden = vec![all; colors];
@@ -330,6 +334,9 @@ pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
         v.layer_mask = mask.map(|m| LayerMaskView { mode, ..m });
     }
     fix_view_now(st);
+    if floating && let Some(f) = st.floating.as_mut() {
+        f.revision = st.revision;
+    }
     Ok(list(s))
 }
 

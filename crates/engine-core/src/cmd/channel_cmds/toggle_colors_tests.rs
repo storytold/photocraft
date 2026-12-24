@@ -47,6 +47,28 @@ fn colour_channels_with_nothing_else_shown_never_go_dark() {
 }
 
 #[test]
+fn a_press_that_changes_nothing_leaves_the_tracked_revision_alone() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let rev = |s: &Session| s.active_tracked().unwrap().revision();
+    let before = rev(&s);
+    assert_eq!(toggle(&mut s), [true; 3]);
+    assert_eq!(rev(&s), before, "nothing changed, so the revision didn't move");
+}
+
+#[test]
+fn a_floating_selection_stays_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let steps = s.active().unwrap().history.past_len();
+    toggle(&mut s);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece is still floating");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no step for the move");
+}
+
+#[test]
 fn a_shown_layer_mask_switches_between_overlay_and_gray() {
     let mut s = session();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
