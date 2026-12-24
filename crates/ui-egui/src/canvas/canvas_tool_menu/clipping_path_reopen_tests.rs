@@ -89,6 +89,17 @@ fn reopening_in_another_document_uses_its_own_flatness() {
     assert_eq!(flatness(h.state()), Some(6.0), "the first document");
 }
 
+/// A PSD stores flatness as truncated 16.16 fixed point, so a reopened value is a little off its decimal. The
+/// field still opens at that decimal.
+#[test]
+fn a_flatness_read_back_from_a_psd_is_kept() {
+    // 0.2, 2.3 and 99.9 as import reads them.
+    for (fixed, shown) in [(13107u32, 0.2f32), (150_732, 2.3), (6_547_046, 99.9)] {
+        let h = confirm(app(f64::from(fixed) / 65536.0));
+        assert_eq!(flatness(h.state()), Some(shown), "{shown}");
+    }
+}
+
 /// Values the one-decimal field does not take from the document still open at 0.
 #[test]
 fn a_flatness_the_field_cannot_show_opens_at_zero() {
