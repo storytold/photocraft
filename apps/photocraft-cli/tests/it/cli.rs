@@ -2838,3 +2838,17 @@ fn run_photomerge_warns_which_input_could_not_be_aligned() {
     assert!(output.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn perf_report_writes_a_file_that_names_nobody() {
+    let dir = tmp("perf-report");
+    let path = dir.join("report.json");
+    ok(bin().args(["perf-report", "--quick", "--out"]).arg(&path).env("USER", "SecretPerson").env("USERNAME", "SecretPerson"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let rows = report["engine"]["rows"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.get("error").is_none()), "{text}");
+    assert!(report["environment"]["machine"]["threads"].as_u64() >= Some(1));
+    assert!(!text.contains("SecretPerson"));
+}

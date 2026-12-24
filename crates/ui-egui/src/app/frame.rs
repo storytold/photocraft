@@ -20,6 +20,8 @@ impl PhotocraftApp {
         }
         let stages = std::mem::take(&mut self.perf.stage);
         let stages = self.slow_frames.finish(stages, gpu_canvas::now_ms(), self.perf.gpu, self.perf.gpu_ms);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::record(self, ctx, &stages);
         let info = &self.perf.gpu_info;
         self.stroke_trace.frame(&stages, stages.stroking, || {
             let gpu = format!("{} {}", info.backend, info.adapter).trim().to_string();
@@ -96,6 +98,8 @@ impl PhotocraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.drain_control(ctx);
         crate::agent_panel::tick(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::tick(self, ctx);
         view_cmds::leave_full_screen_without_document(self);
         // A box drag that ended without a release reaching the Type tool keeps its box, before
         // the commit below can end the edit.
@@ -334,6 +338,8 @@ impl PhotocraftApp {
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::overlay(self, ui);
         updates_ui::show(self, &ctx);
         // The Keyboard Shortcuts dialog draws while its session is open.
         prefs_ui::show_shortcuts(self, ui);

@@ -653,6 +653,8 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     contact_sheet_ui::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
 ];

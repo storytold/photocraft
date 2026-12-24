@@ -386,11 +386,11 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
-        let before = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about").unwrap_or(rows.len());
+        let before = rows.iter().position(|i| matches!(i.command.id.as_str(), "help.performanceReport" | "help.systemInfo" | "help.about")).unwrap_or(rows.len());
         rows.insert(before, update);
     }
     // Help: the link items and update check, a separator, then System Info and About.
-    if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
+    if let Some(at) = rows.iter().position(|i| matches!(i.command.id.as_str(), "help.performanceReport" | "help.systemInfo" | "help.about")) {
         rows.insert(at, Row::separator(&["Help"]));
     }
     // Window: number the documents in opening order and keep their commands keyed to current tab positions.

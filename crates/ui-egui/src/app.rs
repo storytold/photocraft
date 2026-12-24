@@ -110,6 +110,8 @@ impl PhotocraftApp {
             control: None,
             agent: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            perf_report: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             full_screen_wait_reply: None,
             live_adjust: None,
             #[cfg(test)]
