@@ -847,6 +847,158 @@ fn an_entry_that_could_not_be_read_is_removed_later() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Makes `key`'s manifest unreadable until the returned function is called.
+fn unreadable(dir: &std::path::Path, key: &str) -> impl FnOnce() + use<> {
+    let (manifest, aside) = (dir.join(format!("{key}.pcraft")).join("manifest.json"), dir.join("aside"));
+    std::fs::rename(&manifest, &aside).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+    move || {
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::rename(&aside, &manifest).unwrap();
+    }
+}
+
+/// A store that has offered the entry `work` while its lock didn't work, which it does now.
+fn offered_without_a_lock(dir: &std::path::Path) -> RecoveryStore {
+    std::fs::create_dir(dir.join("work.lock")).unwrap();
+    let mut store = RecoveryStore::new(dir);
+    assert!(store.claim().0.iter().any(|e| e.info.key == "work"));
+    std::fs::remove_dir(dir.join("work.lock")).unwrap();
+    store
+}
+
+/// An entry that can't be read when its document is opened may be this store's or not. It goes with
+/// the document, unless another PhotoCraft has taken it over by then.
+#[test]
+fn an_entry_that_could_not_be_read_when_opened_goes_with_its_document() {
+    for (autosaved, taken_over) in [(false, false), (true, false), (false, true), (true, true)] {
+        let dir = temp_dir("adopt-unreadable");
+        save_once(&dir, "work", marked(1, 3));
+        let mut store = offered_without_a_lock(&dir);
+        let readable = unreadable(&dir, "work");
+        assert!(!store.adopt(2, "work"), "nothing is known to hold a copy of it");
+        readable();
+        let mut other = RecoveryStore::new(&dir);
+        if taken_over {
+            assert_eq!(other.claim().0.len(), 1);
+            assert!(other.adopt(5, "work"));
+            other.autosave(&Arc::new(marked(5, 7)), 9, None);
+            assert!(other.flush().iter().all(|(.., r)| r.is_ok()));
+        }
+        if autosaved {
+            store.autosave(&Arc::new(marked(2, 5)), 2, None);
+            assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        }
+        store.discard(2).unwrap();
+        let left = list_recovery(&dir);
+        let theirs = if taken_over { vec![("work", 9)] } else { vec![] };
+        assert_eq!(left.iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), theirs, "{autosaved}");
+        drop((store, other));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// After a crash, both entries of a document are offered, and each goes with the document it is
+/// opened as.
+#[test]
+fn both_entries_of_a_document_are_offered_after_a_crash() {
+    let dir = temp_dir("two-entries-crash");
+    save_once(&dir, "work", marked(1, 3));
+    let mut store = offered_without_a_lock(&dir);
+    let readable = unreadable(&dir, "work");
+    assert!(!store.adopt(2, "work"));
+    store.autosave(&Arc::new(marked(2, 5)), 2, None);
+    assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+    readable();
+    // The crash: its locks are gone, its entries are not.
+    drop(store);
+    let mut store = RecoveryStore::new(&dir);
+    let keys: Vec<String> = store.claim().0.into_iter().map(|e| e.info.key).collect();
+    assert_eq!(keys.len(), 2);
+    for (id, key) in (10..).zip(&keys) {
+        assert!(store.adopt(id, key));
+    }
+    store.discard(10).unwrap();
+    assert_eq!(list_recovery(&dir).iter().map(|e| &e.info.key).collect::<Vec<_>>(), [&keys[1]]);
+    store.discard(11).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A document with two entries takes both along, and leaves another document's alone.
+#[test]
+fn a_document_with_two_entries_leaves_the_others_alone() {
+    let dir = temp_dir("two-entries-beside");
+    save_once(&dir, "work", marked(1, 3));
+    save_once(&dir, "beside", marked(4, 1));
+    let mut store = offered_without_a_lock(&dir);
+    assert!(store.adopt(3, "beside"));
+    let readable = unreadable(&dir, "work");
+    assert!(!store.adopt(2, "work"));
+    for (id, revision) in [(2, 2), (3, 5)] {
+        store.autosave(&Arc::new(marked(id, 5)), revision, None);
+    }
+    assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+    readable();
+    assert_eq!(list_recovery(&dir).len(), 3);
+    store.discard(2).unwrap();
+    assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [("beside", 5)]);
+    store.discard(3).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An entry that can't be read when its document is autosaved may be this store's or not. The
+/// document autosaves to another entry then, and once it is saved neither is offered again.
+#[test]
+fn an_entry_that_could_not_be_read_for_an_autosave_is_removed_with_its_document() {
+    for (adopted, flushed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = temp_dir("autosave-unreadable");
+        let mut store = RecoveryStore::new(&dir);
+        let finish = |store: &mut RecoveryStore| assert!(store.flush().iter().all(|(.., r)| r.is_ok()), "{adopted}, {flushed}");
+        let key = if adopted {
+            save_once(&dir, "work", marked(1, 3));
+            std::fs::create_dir(dir.join("work.lock")).unwrap();
+            assert_eq!(store.claim().0.len(), 1);
+            assert!(store.adopt(2, "work"));
+            "work".to_string()
+        } else {
+            // The store's keys end in the document's id, so another document's tells this one's.
+            store.autosave(&Arc::new(marked(1, 1)), 1, None);
+            finish(&mut store);
+            let first = list_recovery(&dir)[0].info.key.clone();
+            store.discard(1).unwrap();
+            let key = format!("{}2", first.strip_suffix('1').unwrap());
+            std::fs::create_dir(dir.join(format!("{key}.lock"))).unwrap();
+            store.autosave(&Arc::new(marked(2, 3)), 1, None);
+            while store.take_completed().is_empty() {
+                std::thread::yield_now();
+            }
+            key
+        };
+        std::fs::remove_dir(dir.join(format!("{key}.lock"))).unwrap();
+        let readable = unreadable(&dir, &key);
+        store.autosave(&Arc::new(marked(2, 5)), 2, None);
+        if flushed {
+            finish(&mut store);
+        }
+        readable();
+        store.autosave(&Arc::new(marked(2, 7)), 3, None);
+        if flushed {
+            finish(&mut store);
+            let entries = list_recovery(&dir);
+            assert_eq!(entries.len(), 2, "{adopted}: it stays with its other entry");
+            assert_eq!(entries.iter().map(|e| e.info.revision).max(), Some(3));
+        }
+        store.discard(2).unwrap();
+        assert!(list_recovery(&dir).is_empty(), "{adopted}, {flushed}: the saved document is offered again");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A lock that can't be taken for any other reason than an owner never hides an entry.
 #[test]
 fn an_entry_is_recovered_when_its_lock_file_is_unusable() {
