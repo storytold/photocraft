@@ -708,7 +708,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if linked {
         return begin(app, ctx);
     }
-    let params = if selection { json!({}) } else { json!({"inPlace": true}) };
+    let params = if selection { json!({"pixels": true}) } else { json!({"inPlace": true}) };
     app.run(if selection { "layer.new.layerViaCopy" } else { "layer.duplicate" }, params)?;
     let made = app.session.active().and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer)));
     if let Err(e) = begin(app, ctx) {
