@@ -109,7 +109,7 @@ enum Lost {
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
-    // Crst carries ClSz only; replay seeds the pattern from 0 (#7668).
+    // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
     // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
     ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
