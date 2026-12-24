@@ -306,6 +306,12 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     grid.square().map(|square| (square, grid.colors()))
 }
 
+/// The checkerboard mixed under the opened image of a comparison, as the picture of `doc` mixes its own.
+fn compared_checker(app: &PhotocraftApp, doc: &Document, view: &CanvasView, ppp: f32) -> Option<BakedChecker> {
+    let (cell, colors) = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32)?;
+    BakedChecker::of(view, ppp, cell, colors)
+}
+
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
 /// as the reference application measures it.
 const FIT_MARGIN_PX: f32 = 11.0;
@@ -668,6 +674,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
+        let scroll_bar = scroll_bar_thickness(app, ui);
+        let canvas = super::compare_split::CompareCanvas {
+            shows: primary && app.session.active_index() == Some(idx),
+            rect: body.rect,
+            view: &space.view,
+            output,
+            label: &label,
+            grid: checker.is_some(),
+            checker: compared_checker(app, doc, &space.view, ppp).filter(|_| !pattern),
+            gpu: !on_cpu,
+            scroll_bar,
+        };
+        let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+        super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -1223,6 +1243,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
     // Cancel and Done close the box inside show, and the selection's bar waits a pass, as after Free Transform.
     if app.ui.transform.is_none() && crate::cam_transform::active(app) {
         crate::transform_task_bar::show(app, ui, bar_area);
+        return;
+    }
+    // Its buttons edit, which waits for the comparison's end.
+    if super::compare_split::on(app) {
         return;
     }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);

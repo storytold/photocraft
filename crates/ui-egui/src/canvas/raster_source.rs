@@ -176,29 +176,28 @@ impl<'a> Picture<'a> {
         let r = r.intersect(&self.doc.bounds());
         Some(if r.is_empty() { PixelRect::default() } else { PixelRect::new(r.x0, r.y0, r.x1, r.y1) })
     }
+}
 
-    /// Writes what `render` draws of `region` at `factor` into `out`. `render` gets the part of `region` inside the
-    /// document, starting on a whole texel of `region`'s grid, and returns its row width in texels and its texels;
-    /// texels before the document's start and past its end are left as they are.
-    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage, render: impl FnOnce(DRect, u32) -> Option<(usize, Vec<Color32>)>) {
-        let factor = factor.max(1);
-        let f = i32::try_from(factor).unwrap_or(i32::MAX);
-        let b = self.doc.bounds();
-        let skip = |start: i32, lo: i32| if start >= lo { 0 } else { (lo - start + f - 1) / f };
-        let (tx, ty) = (skip(region.x0, b.x0), skip(region.y0, b.y0));
-        let area = DRect::new(region.x0 + tx * f, region.y0 + ty * f, region.x1.min(b.x1), region.y1.min(b.y1));
-        if area.is_empty() {
-            return;
-        }
-        let Some((w, px)) = render(area, factor) else { return };
-        let h = px.len() / w.max(1);
-        let (tx, ty) = (tx as usize, ty as usize);
-        let [out_w, out_h] = out.size;
-        for row in 0..h.min(out_h.saturating_sub(ty)) {
-            let n = w.min(out_w.saturating_sub(tx));
-            let at = (ty + row) * out_w + tx;
-            out.pixels[at..at + n].copy_from_slice(&px[row * w..row * w + n]);
-        }
+/// Writes what `render` draws of `region` at `factor`, of a document of `bounds`, into `out`. `render` gets the part of
+/// `region` inside the document, starting on a whole texel of `region`'s grid, and returns its row width in texels and
+/// its texels; texels before the document's start and past its end are left as they are.
+pub(super) fn write_region(b: DRect, region: PixelRect, factor: u32, out: &mut ColorImage, render: impl FnOnce(DRect, u32) -> Option<(usize, Vec<Color32>)>) {
+    let factor = factor.max(1);
+    let f = i32::try_from(factor).unwrap_or(i32::MAX);
+    let skip = |start: i32, lo: i32| if start >= lo { 0 } else { (lo - start + f - 1) / f };
+    let (tx, ty) = (skip(region.x0, b.x0), skip(region.y0, b.y0));
+    let area = DRect::new(region.x0 + tx * f, region.y0 + ty * f, region.x1.min(b.x1), region.y1.min(b.y1));
+    if area.is_empty() {
+        return;
+    }
+    let Some((w, px)) = render(area, factor) else { return };
+    let h = px.len() / w.max(1);
+    let (tx, ty) = (tx as usize, ty as usize);
+    let [out_w, out_h] = out.size;
+    for row in 0..h.min(out_h.saturating_sub(ty)) {
+        let n = w.min(out_w.saturating_sub(tx));
+        let at = (ty + row) * out_w + tx;
+        out.pixels[at..at + n].copy_from_slice(&px[row * w..row * w + n]);
     }
 }
 
@@ -350,7 +349,7 @@ impl RasterSource for PhotoComposite<'_> {
         let sampled = self.picture.shown.sampled;
         let (x, y) = self.part.map_or((0, 0), |part| (part.x0, part.y0));
         let region = PixelRect::new(region.x0 + x, region.y0 + y, region.x1 + x, region.y1 + y);
-        self.picture.read(region, factor, out, |area, factor| {
+        write_region(self.picture.doc.bounds(), region, factor, out, |area, factor| {
             let kept = self.unmixed.and_then(|unmixed| unmixed.lock().ok()?.copy(area, factor));
             let mut img = kept.unwrap_or_else(|| {
                 let buf =
@@ -490,7 +489,7 @@ impl RasterSource for ChannelOverlay<'_> {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let doc = &self.picture.doc;
-        self.picture.read(region, factor, out, |area, factor| {
+        write_region(self.picture.doc.bounds(), region, factor, out, |area, factor| {
             let w = area.width().div_ceil(factor) as usize;
             let px = self.overlay.as_ref().and_then(|o| o.render(doc, area, factor));
             let px = match &self.tint {

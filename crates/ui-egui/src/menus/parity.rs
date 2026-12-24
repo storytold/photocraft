@@ -20,6 +20,7 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("type.dynamicText.circle", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
     ("type.dynamicText.arch", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
     ("type.dynamicText.bow", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
+    ("view.compareWithOriginal", "no", "window", "a view mode of the desktop canvas"),
     ("type.languageOptions.tateChuYoko", "no", "engine-gap", "no tate-chu-yoko setting yet; the row is greyed (#12039)"),
     ("type.languageOptions.standardVerticalRomanAlignment", "partial", "engine-gap", "`rotateRoman` of `type.setStyle` sets it"),
     ("type.languageOptions.ltrArabicDigits", "partial", "engine-gap", "`digits` `western` of `type.setStyle` sets it"),
