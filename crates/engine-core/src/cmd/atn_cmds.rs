@@ -221,6 +221,9 @@ mod layer_effects_set_tests;
 mod layer_list_tests;
 
 #[cfg(test)]
+mod expand_canvas_bounds_tests;
+
+#[cfg(test)]
 mod automate_tests;
 
 #[cfg(test)]
