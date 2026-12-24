@@ -863,13 +863,17 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                let last = last_filter(s);
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
                     crate::lens_cmds::raw_mode(s)?;
                 }
-                has_filterable_layer(s)?;
-                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;

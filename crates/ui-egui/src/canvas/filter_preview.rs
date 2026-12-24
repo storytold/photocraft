@@ -12,6 +12,8 @@ use photocraft_doc::LayerContent;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod duotone_preview_tests;
 #[cfg(test)]
+mod every_ink_tests;
+#[cfg(test)]
 mod tests;
 
 /// The proxy factor of a live preview of filter `cmd` with `params` on `doc`, the active document:
@@ -134,7 +136,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
-    let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
+    let refused =
+        crate::automation_preview::refusal(app, id, &cmd, &params).or_else(|| photocraft_engine::channel_cmds::ink_filter_refusal(&app.session, &cmd, &params));
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
@@ -148,6 +151,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         k
     };
     let params = with_round_corner_layers(app, idx, &cmd, params);
+    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
+    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
+    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
+    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -155,7 +162,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         dialog: id,
         open: app.framework.dialogs.open_serial(id).unwrap_or(0),
         active: st.active_layer,
-        target: st.channel_view.target,
+        target: if every_ink { photocraft_engine::channel_cmds::ChannelTarget::Composite } else { st.channel_view.target },
         command: cmd,
         params,
         k,

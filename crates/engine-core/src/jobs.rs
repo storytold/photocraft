@@ -2334,6 +2334,10 @@ impl Session {
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
+        let fade = self.edit_state.fade.clone();
+        // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
+        let provenance =
+            self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -2348,6 +2352,12 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
+                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
+                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
+                    self.edit_state.fade = None;
+                }
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2355,12 +2365,34 @@ impl Session {
                     // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
                     **slot = checkpoint.into_inner();
                     self.action_history = action_history;
+                    // The inks that ran left a Fade of their own; the one from before fits the document again.
+                    self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
+                if let Some((idx, automation)) = provenance {
+                    let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
+                }
                 Err(e)
             }
         }
+    }
+
+    /// A filter that ran on every ink is one step without a channel: played in another document it
+    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+        if self.journal.len() <= mark {
+            return;
+        }
+        let Some((id, mut params)) = self.journal.pop() else { return };
+        if let Some(object) = params.as_object_mut() {
+            object.remove("target");
+            if own_key {
+                object.remove("coalesce");
+            }
+        }
+        self.journal.truncate(mark);
+        self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2784,6 +2816,10 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "box_blur_multichannel_tests.rs"]
+mod box_blur_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
