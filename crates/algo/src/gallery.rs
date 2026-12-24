@@ -11,12 +11,16 @@ use photocraft_geom::Rect;
 mod field_bands;
 mod sample;
 mod spin_plan;
+mod streak;
 
 pub(crate) use field_bands::{BAND_BUDGET, Bands, Layer, apply as apply_field_bands};
 
 use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, premul_window, smoothstep, unpremul_px, xy};
 use crate::image::{Image, premultiply};
 use crate::{BlurPath, Ctx, FieldPin, IrisPin, SpinPin};
+
+#[cfg(test)]
+mod path_streak_tests;
 
 #[cfg(test)]
 mod tests;
@@ -381,8 +385,8 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
 }
 
 /// Path Blur: motion blur whose direction follows the nearest paths
-/// (inverse-distance weighted tangents) and whose length is the path speed,
-/// optionally tapering toward each path's end.
+/// (inverse-distance weighted tangents) and whose length is the path speed.
+/// Taper lets the streak of every pixel fade toward both its ends.
 pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
     if src.ch == 4 { path_impl::<4>(src, out, ctx, paths) } else { path_impl::<0>(src, out, ctx, paths) }
 }
@@ -391,62 +395,42 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
     let (bw, bh) = (b.width() as f32, b.height() as f32);
-    // Segments in document space: (ax, ay, bx, by, path index, t0, t1 along path).
+    // Segments in document space: (ax, ay, bx, by, path).
     let mut segs = Vec::new();
-    for (pi, p) in paths.iter().enumerate() {
+    for p in paths {
         let pts: Vec<(f32, f32)> = p.points.iter().map(|q| (b.x0 as f32 + q[0] * bw, b.y0 as f32 + q[1] * bh)).collect();
-        let total: f32 = pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum::<f32>().max(1e-3);
-        let mut run = 0.0;
-        for w in pts.windows(2) {
-            let l = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
-            segs.push((w[0].0, w[0].1, w[1].0, w[1].1, pi, run / total, (run + l) / total));
-            run += l;
-        }
+        segs.extend(pts.windows(2).map(|w| (w[0].0, w[0].1, w[1].0, w[1].1, p)));
     }
     let mut res = src.crop(out);
     let clip = b.intersect(&src.rect);
     if segs.is_empty() || clip.is_empty() {
         return res;
     }
+    let source = streak::Source { image: src, clip, alpha: ctx.alpha };
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        let (mut dx, mut dy, mut len, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for &(ax, ay, bx, by, pi, t0, t1) in &segs {
+        let (mut dx, mut dy, mut len, mut taper, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &(ax, ay, bx, by, p) in &segs {
             let (sx, sy) = (bx - ax, by - ay);
             let l2 = (sx * sx + sy * sy).max(1e-6);
             let t = (((fx - ax) * sx + (fy - ay) * sy) / l2).clamp(0.0, 1.0);
             let d2 = (fx - ax - sx * t).powi(2) + (fy - ay - sy * t).powi(2);
             let w = 1.0 / (d2 + 1.0);
             let l = l2.sqrt();
-            let p = &paths[pi];
-            let along = t0 + (t1 - t0) * t;
             dx += w * sx / l;
             dy += w * sy / l;
-            len += w * p.speed.abs() * (1.0 - p.taper.clamp(0.0, 100.0) / 100.0 * along);
+            len += w * p.speed.abs();
+            taper += w * p.taper.clamp(0.0, 100.0) / 100.0;
             ws += w;
         }
-        let m = (dx * dx + dy * dy).sqrt();
-        let len = len / ws;
-        if m < 1e-6 || len < 0.5 {
-            continue;
-        }
-        let (ux, uy) = (dx / m, dy / m);
-        // Samples ~1.5 px apart (bilinear fills the gaps), capped for very long blurs.
-        let steps = ((len / 1.5).ceil() as usize + 1).clamp(2, 64);
-        acc[..n].fill(0.0);
-        for j in 0..steps {
-            let o = len * (j as f32 / (steps - 1) as f32 - 0.5);
-            let (sx, sy) = (fx + ux * o, fy + uy * o);
-            if N == 0 {
-                add_sample_premul(src, sx, sy, clip, ctx.alpha, &mut acc[..n]);
-            } else {
-                sample::accumulate::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
-            }
-        }
+        // No command asks for more than 500 px.
+        let Some(streak) = streak::Streak::new((dx, dy), (len / ws).min(1000.0), taper / ws) else { continue };
+        acc.fill(0.0);
+        let total = streak.add_to::<N>(&mut acc, &source, (x, y));
         for v in acc.iter_mut().take(n) {
-            *v /= steps as f32;
+            *v /= total;
         }
         unpremul_px(&mut acc[..n], ctx.alpha);
         px.copy_from_slice(&acc[..n]);

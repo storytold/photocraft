@@ -278,7 +278,7 @@ pub struct BlurPath {
     pub points: Vec<[f32; 2]>,
     /// Blur length in px.
     pub speed: f32,
-    /// 0–100: how much the blur fades toward the path's end.
+    /// 0–100: how fast the streak of a pixel fades toward both its ends.
     pub taper: f32,
 }
 
