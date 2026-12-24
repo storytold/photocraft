@@ -663,7 +663,15 @@ fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
         }
     }
     let mut out = Rect::EMPTY;
-    if walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) { Some(out) } else { None }
+    if !walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) {
+        return None;
+    }
+    // A Clarity and Dehaze layer shows an edit beneath it up to its reach beyond the edit.
+    let spatial = photocraft_compose::spatial_reach_in(&a.layers).max(photocraft_compose::spatial_reach_in(&b.layers));
+    if spatial > 0 && !out.is_empty() {
+        out = out.inflate(spatial).intersect(&a.bounds().union(&b.bounds()));
+    }
+    Some(out)
 }
 
 /// The layers both sibling lists hold that changed places (`None` when the lists are too long to
@@ -754,6 +762,8 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
             return hint.union(&doc.bounds());
         }
         walk(&doc.layers, 0, hint, &mut out);
+        // Spatial adjustment layers (Clarity and Dehaze) show a change beneath them that far out.
+        out = out.inflate(photocraft_compose::spatial_reach_in(&doc.layers));
     }
     out
 }

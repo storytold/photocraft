@@ -182,14 +182,14 @@ pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing:
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
     let tools = &mut app.session.tools;
-    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    tools.tool_presets.retain(|(t, ..)| *t != outgoing);
     if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
+        tools.tool_presets.push((outgoing, name, tools.current_preset_occurrence));
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
-    tools.current_preset_occurrence = 0;
+    let own = tools.tool_presets.iter().position(|(t, ..)| *t == incoming).map(|i| tools.tool_presets.remove(i));
+    // The incoming tool's own preset of a shared name, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = own.as_ref().map_or(0, |(_, _, nth)| *nth);
+    tools.current_preset = own.map(|(_, name, _)| name);
     tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
@@ -248,8 +248,11 @@ fn healing_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
     brush.shape_dynamics
 }
 
+/// The outgoing brush, its preset's name and which of the presets of that name it is.
+pub(crate) type BrushBeforeDefine = (BrushSettings, Option<String>, usize);
+
 /// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
-pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<BrushBeforeDefine> {
     if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
         return None;
     }
@@ -264,16 +267,17 @@ pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings,
     {
         return None;
     }
-    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+    let tools = &app.session.tools;
+    Some(((*tools.brush).clone(), tools.current_preset.clone(), tools.current_preset_occurrence))
 }
 
 /// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
-pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
-    let (previous_brush, previous_preset) = previous;
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: BrushBeforeDefine) {
+    let (previous_brush, previous_preset, previous_occurrence) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
     // Which same-named entry was defined: the tool switch resets it.
-    let occurrence = app.session.tools.current_preset_occurrence;
+    let occurrence = std::mem::replace(&mut app.session.tools.current_preset_occurrence, previous_occurrence);
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
