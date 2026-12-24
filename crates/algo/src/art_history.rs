@@ -829,7 +829,8 @@ pub struct StampParams<'a> {
     pub lock_transparent: bool,
     pub alpha: Option<usize>,
     /// White in the destination's colour channels: a stroke also starts where the destination is
-    /// closer to it than Tolerance. `None` leaves that rule out.
+    /// closer to it than Tolerance, and see-through pixels are compared as they look over it.
+    /// `None` leaves both out.
     pub white: Option<&'a [f32]>,
 }
 
@@ -999,7 +1000,7 @@ struct StartDiff {
     /// changes may also meet it.
     colour: bool,
     /// Mean Euclidean distance between the destination and white, `None` where the near-white rule
-    /// does not apply: no white given, or pixels that are not opaque on both sides.
+    /// does not apply: no white given, or see-through pixels that are not composited over it.
     white: Option<f32>,
 }
 
@@ -1024,10 +1025,23 @@ fn white_distance(px: &[f32], white: &[f32], alpha: Option<usize>) -> Option<f32
     Some(sum.sqrt())
 }
 
+/// Composite the colour channels of `px` over `white` and make it opaque (#28460).
+fn flatten_over(px: &mut [f32], white: &[f32], alpha: usize) {
+    let Some(coverage) = px.get(alpha).copied() else { return };
+    for ((_, v), w) in px.iter_mut().enumerate().filter(|(i, _)| *i != alpha).zip(white) {
+        *v = *v * coverage + w * (1.0 - coverage);
+    }
+    if let Some(a) = px.get_mut(alpha) {
+        *a = 1.0;
+    }
+}
+
 /// Mean differences around the dab's centre, where its stroke starts (working-space peak is 1).
-/// Per pixel the difference between `src` and `dest` is the larger of the scaled Euclidean colour
-/// distance and the alpha change. Fully transparent source samples are left out; an entirely
-/// transparent start has a mean of `0.0`.
+/// Both pixels are composited over [`StampParams::white`] first, so transparency counts as the
+/// colour it shows there. Without a white, or with transparent pixels locked, the difference
+/// between `src` and `dest` is instead the larger of the scaled Euclidean colour distance and the
+/// alpha change. Fully transparent source samples are left out; an entirely transparent start has
+/// a mean of `0.0`.
 fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     if !(dab.x.is_finite() && dab.y.is_finite()) {
         return None;
@@ -1037,6 +1051,9 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     let x1 = floor_i32(dab.x + START_RADIUS).saturating_add(1);
     let y1 = floor_i32(dab.y + START_RADIUS).saturating_add(1);
     let mut sampled = vec![0.0f32; p.ch];
+    let mut current = vec![0.0f32; p.ch];
+    // Locked transparency was not measured and keeps its alpha threshold.
+    let over = p.alpha.zip(p.white).filter(|(_, white)| !p.lock_transparent && white.len() >= p.ch.saturating_sub(1));
     // Avoid summation drift turning equal per-pixel distances into a larger neighbourhood mean.
     let mut sum = 0.0f64;
     let mut white_sum = p.white.map(|_| 0.0f64);
@@ -1064,7 +1081,15 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
                 white_sum = None;
                 continue;
             }
-            // Partly transparent pixels keep the source rule alone.
+            let dst = if let Some((alpha, white)) = over {
+                current.copy_from_slice(dst);
+                flatten_over(&mut current, white, alpha);
+                flatten_over(&mut sampled, white, alpha);
+                current.as_slice()
+            } else {
+                dst
+            };
+            // Partly transparent pixels that are not composited keep the source rule alone.
             let opaque = p.alpha.is_none_or(|a| [dst.get(a), sampled.get(a)].into_iter().flatten().all(|&v| v >= OPAQUE));
             let to_white = p.white.filter(|_| opaque).and_then(|white| white_distance(dst, white, p.alpha));
             white_sum = white_sum.zip(to_white).map(|(sum, d)| sum + f64::from(d));
@@ -1235,3 +1260,5 @@ mod tolerance_distance_tests;
 mod tolerance_near_white_tests;
 #[cfg(test)]
 mod tolerance_tests;
+#[cfg(test)]
+mod tolerance_transparency_tests;

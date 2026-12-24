@@ -78,14 +78,14 @@ fn light_pixels_still_start_at_the_highest_tolerance() {
 }
 
 #[test]
-fn partly_transparent_pixels_keep_the_source_rule_alone() {
+fn partly_transparent_light_pixels_are_close_to_white_too() {
     let white = [1.0f32; 3];
     let light = |a: f32| [240.0, 240.0, 240.0, a];
     let grey = |a: f32| [200.0, 200.0, 200.0, a];
     assert!(written(grey(1.0), light(1.0), 0.70, Some(&white)).iter().all(|&n| n > 0));
     for (source, current) in [(grey(1.0), light(0.9)), (grey(0.9), light(1.0)), (grey(0.9), light(0.9)), (grey(1.0), light(0.9996))] {
-        assert_eq!(written(source, current, 0.70, Some(&white)), written(source, current, 0.70, None), "{source:?}, {current:?}");
-        assert_eq!(written(source, current, 0.70, Some(&white)), [0, 0]);
+        assert!(written(source, current, 0.70, Some(&white)).iter().all(|&n| n > 0), "{source:?}, {current:?}");
+        assert_eq!(written(source, current, 0.70, None), [0, 0], "{source:?}, {current:?}");
     }
 }
 
