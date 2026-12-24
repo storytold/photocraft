@@ -444,7 +444,7 @@ use contents::{
 };
 use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
-use filters::{blending_options, bool_param, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
+use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
@@ -637,7 +637,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_smart_filters,
             |s, p| {
-                let enabled = bool_param("layer.smartFilter.disableSmartFilters", p, "enabled")?;
+                let enabled = filters::bool_param("layer.smartFilter.disableSmartFilters", p, "enabled")?;
                 edit_filters(s, p, "Disable Smart Filters", |sm| {
                     sm.filters_enabled = enabled.unwrap_or(!sm.filters_enabled);
                     Ok(())
@@ -651,7 +651,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)}"##,
             has_filter_mask,
             |s, p| {
-                if bool_param("layer.smartFilter.deleteFilterMask", p, "ifPresent")? == Some(true) {
+                if filters::bool_param("layer.smartFilter.deleteFilterMask", p, "ifPresent")? == Some(true) {
                     let id = layer_param(s, p)?;
                     if smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.filter_mask.is_none() {
                         return Ok(Value::Null);
@@ -670,7 +670,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_filter_mask,
             |s, p| {
-                let enabled = bool_param("layer.smartFilter.disableFilterMask", p, "enabled")?;
+                let enabled = filters::bool_param("layer.smartFilter.disableFilterMask", p, "enabled")?;
                 edit_filters(s, p, "Disable Filter Mask", |sm| {
                     if let Some(m) = &mut sm.filter_mask {
                         m.enabled = enabled.unwrap_or(!m.enabled);
