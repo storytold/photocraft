@@ -1388,6 +1388,8 @@ mod layers_thumbnail_sizes_tests;
 mod layers_thumbnail_tests;
 
 #[cfg(test)]
+mod character_styles_first_open_tests;
+#[cfg(test)]
 mod color_panel_tests;
 #[cfg(test)]
 mod color_tab_theme_tests;
