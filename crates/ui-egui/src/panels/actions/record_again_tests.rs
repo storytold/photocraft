@@ -310,3 +310,16 @@ fn record_again_convert_to_frame_takes_its_name() {
         assert_eq!(h.state().session.actions().list.action(0).unwrap().steps[0].params["name"], kept, "{case}");
     }
 }
+
+/// A step recorded for a layer it names converts that layer, not the active one, and keeps naming it.
+#[test]
+fn record_again_convert_to_frame_keeps_the_layer_the_step_names() {
+    let mut h = frame_step(json!({"layer": "Badge"}));
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [2, 2, 7, 5], "fill": "#2070e0"})).unwrap();
+    let id = open(&mut h);
+    assert_eq!(confirm(&mut h, id), Ok(()));
+    let app = h.state();
+    let frames = app.session.active().unwrap().doc.layers.iter().filter(|l| l.frame.is_some()).map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(frames, ["Badge"]);
+    assert_eq!(app.session.actions().list.action(0).unwrap().steps[0].params["layer"], "Badge");
+}

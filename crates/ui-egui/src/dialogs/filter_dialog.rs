@@ -399,12 +399,14 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let hidden: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.frame.convert" => &["layer"],
+        _ => &[],
+    };
+    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -527,8 +529,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer's rows, from action playback and Record Again too: the menu dialog's
-            // Name text (#29647) and the 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
+            // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
                 && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
             {

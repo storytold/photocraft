@@ -181,10 +181,8 @@ fn document_ppi(doc: &photocraft_doc::Document) -> f64 {
     if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 }
 }
 
-/// The Convert to Frame dialog's `key` row (`name`, `width` or `height`) for `layer`, else the active
-/// layer, so action playback and Record Again open the same Name text (#29647) and 4 to 32000 px fields
-/// with units as the menu (#20578), `%` reading the layer the step converts. `None` for another key; without a
-/// layer `%` reads against a 1 px extent and the length units still at the document's resolution.
+/// The menu dialog's `key` row (`name`, `width` or `height`) for a recorded Convert to Frame step (#20578, #29647), `%`
+/// reading `layer`, else the active one. Without a layer `%` reads against 1 px.
 pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_doc::LayerId>, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
     use craft::ui::runtime::env::Env;
     let (extent, ppi) = match app.session.active() {
