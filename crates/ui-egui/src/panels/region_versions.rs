@@ -304,10 +304,11 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             ),
         ),
         // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
-        // from the library's patterns.
+        // from the library's patterns. Its stroke strip is drawn anew when a pen appears (#27465).
         "brushSettings" => {
             let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
-            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+            let patterns = super::preset_browser::pattern_picker_key(app);
+            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, patterns, app.stylus.pen_seen()))
         }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),

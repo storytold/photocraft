@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, control, tool_event};
-use crate::panels::brush_settings::brush_settings;
+use crate::panels::region_versions::show_panel;
 use crate::state::Tool;
 use crate::stylus::PenSample;
 use crate::theme::AppTheme;
@@ -31,14 +31,14 @@ fn sized_by_pressure(brush: &mut BrushSettings) {
     brush.shape_dynamics.size.control = Control::PenPressure;
 }
 
-/// Shows the panel for a few frames: the picture the strip uploaded meanwhile, `None` when it kept the one it had.
+/// Shows the docked panel, which replays while nothing it shows changed, for a few frames: the picture the strip uploaded meanwhile, `None` when it kept the one it had.
 fn redrawn(app: &mut PhotocraftApp) -> Option<Arc<ColorImage>> {
     let ctx = app.ctx().clone();
     let mut picture = None;
     for _ in 0..4 {
         let input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 820.0))), focused: true, ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| brush_settings(app, ui));
+        let mut out = ctx.run_ui(input, |ui| show_panel(app, ui, "brushSettings"));
         let uploads = out.textures_delta.set.iter().flat_map(|(id, deltas)| deltas.iter().map(move |delta| (id, delta)));
         for (id, delta) in uploads {
             // The strip is the panel's one long picture; the font atlas is texture 0.
