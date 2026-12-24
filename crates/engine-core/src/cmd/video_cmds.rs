@@ -541,12 +541,20 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
             *surf = first.clone();
         }
         l.video = Some(v);
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
+        let place = place_beside(doc, *active);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         *active = Some(id);
         sync(doc);
         Ok(id)
     })?;
     Ok(json!({"layer": id.0, "frames": n, "warnings": warnings}))
+}
+
+/// Beside an active group the new layer goes above it, not inside it (#31253). An active artboard
+/// or any other layer keeps the place of a layer that is edited right away.
+fn place_beside(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crate::layer_place::Place {
+    let on_group = active.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.children().is_some() && layer.artboard().is_none());
+    if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
 }
 
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
@@ -975,6 +983,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod render_video_range_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod new_from_file_group_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
