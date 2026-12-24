@@ -740,6 +740,11 @@ pub struct ImportOptions {
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
+    /// Open a `.pcraft` file although some of its pixels are damaged, with those areas blank, a
+    /// warning for each part they belong to and [`ImportResult::source_read_only`] set, so a save
+    /// can't replace the file with less than it holds. Off by default: a caller that sets it must
+    /// ask the user first ([`import_for_open`]'s flag); elsewhere such a file is an error.
+    pub salvage_pcraft: bool,
 }
 
 impl Default for ImportOptions {
@@ -756,6 +761,7 @@ impl Default for ImportOptions {
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
             ignore_rotation: false,
+            salvage_pcraft: false,
         }
     }
 }
@@ -775,9 +781,11 @@ pub fn import_with_options_and_interrupt(name: &str, bytes: &[u8], opts: &Import
     import_for_open_with(name, bytes, opts, ctl).map(|(result, _)| result)
 }
 
-/// The ordinary import result plus whether PSD/PSB decoding encountered damaged data.
+/// The ordinary import result plus whether PSD/PSB decoding, or that of a `.pcraft` file under
+/// [`ImportOptions::salvage_pcraft`], encountered damaged data.
 /// Interactive callers can ask whether to continue before adding the document. This is
-/// information, not a save policy: accepting it opens an ordinary, writable document.
+/// information, not a save policy: accepting it opens an ordinary, writable document (a
+/// `.pcraft` one is `source_read_only`, so its file stays as it is).
 /// Non-interactive callers keep using [`import`], which still returns readable content
 /// and warnings without requiring confirmation.
 ///
@@ -1217,13 +1225,20 @@ fn import_stages(
     };
     match selected {
         Route::Pcraft => {
-            let mut document = photocraft_format::load_from_bytes(bytes)?;
+            let (mut document, damage) = if opts.salvage_pcraft {
+                photocraft_format::load_from_bytes_salvaging(bytes, &Default::default())?
+            } else {
+                (photocraft_format::load_from_bytes(bytes)?, Vec::new())
+            };
             // The file's own name, as every other format gives it: a renamed or copied bundle
             // still carries the name it was saved under (#13412).
             if let Some(file) = opened_file_name(name) {
                 document.name = file.to_string();
             }
-            Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
+            *damaged = !damage.is_empty();
+            let mut warnings = pcraft_damage_warnings(&damage);
+            warnings.extend(open_warnings(&document));
+            Ok(ImportResult { warnings, document, source_read_only: *damaged, preview_only: false })
         }
         Route::Psd | Route::NamedPsd => import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight(bytes, want, recover)),
         Route::Affinity => affinity::import(name, bytes, ctl),
@@ -1244,6 +1259,17 @@ fn import_stages(
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
     }
+}
+
+/// A line for each part of a `.pcraft` document that a salvaging load left blank in places.
+pub fn pcraft_damage_warnings(damage: &[photocraft_format::Damage]) -> Vec<String> {
+    damage
+        .iter()
+        .map(|d| match d.tiles {
+            1 => format!("{}: one area of 256×256 pixels is damaged and left blank", d.part),
+            n => format!("{}: {n} areas of 256×256 pixels are damaged and left blank", d.part),
+        })
+        .collect()
 }
 
 /// Decode Smart Object contents without silently accepting omitted SVG images.
