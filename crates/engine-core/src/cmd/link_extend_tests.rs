@@ -28,10 +28,16 @@ fn a_new_layer_joins_the_link_group() {
     link(&mut s, &[base, top]);
     let before = s.active().unwrap().history.past_len();
     link(&mut s, &[top, clip]);
-    let [b, c, t, other] = groups(&s, ids);
+    let joined = groups(&s, ids);
+    let [b, c, t, other] = joined;
     assert!(b.is_some() && b == c && c == t, "{b:?} {c:?} {t:?}");
     assert_eq!(other, None);
     assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    let [b, c, t, _] = groups(&s, ids);
+    assert!(b.is_some() && b == t && c.is_none(), "one undo brings the old pair back");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(groups(&s, ids), joined);
     // All of them selected are one link group: the same command unlinks them.
     link(&mut s, &[base, clip, top]);
     assert_eq!(groups(&s, ids), [None; 4]);
