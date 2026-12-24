@@ -55,6 +55,14 @@ fn mask_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
     active(app).mask.as_ref().expect("a mask").surface.sample_channel(x, y, 0)
 }
 
+const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
+const ADD: &str = "Add to mask areas to apply adjustment to more of the image";
+
+/// Whether the options bar picks the control named `label`.
+fn lit(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
 /// The messages of the open framework alerts.
 fn alerts(app: &PhotocraftApp) -> Vec<String> {
     app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
@@ -258,8 +266,6 @@ fn indexed_color_alerts_at_the_press_and_changes_nothing() {
 /// so X switches between the two (#31172).
 #[test]
 fn x_switches_an_existing_layers_strokes_between_add_and_subtract() {
-    const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
-    const ADD: &str = "Add to mask areas to apply adjustment to more of the image";
     let mut app = app();
     stroke(&mut app, 100.0);
     assert!(mask_at(&app, 100, 100) > 0.98);
@@ -267,7 +273,6 @@ fn x_switches_an_existing_layers_strokes_between_add_and_subtract() {
     app.run("tools.swapColors", json!({})).unwrap();
     let swatches = (app.session.tools.foreground, app.session.tools.background);
     let mut h = bar(app);
-    let lit = |h: &Harness<'static, Box<PhotocraftApp>>, label| h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
     assert!(lit(&h, SUBTRACT) && !lit(&h, ADD), "a black foreground is Subtract");
 
     stroke(h.state_mut(), 100.0);
@@ -295,4 +300,26 @@ fn a_grey_foreground_paints_that_grey_into_an_existing_layers_mask() {
     let painted = mask_at(&app, 100, 150);
     assert!((painted - grey[0]).abs() < 0.02, "{painted}");
     assert_eq!(app.session.tools.foreground, grey);
+}
+
+/// With a grey foreground on a mask neither Subtract nor Add is picked, and a click on either sets its colours, which
+/// the next stroke paints (#31172).
+#[test]
+fn a_click_on_either_mask_mode_replaces_a_grey_foreground() {
+    let mut app = app();
+    stroke(&mut app, 30.0);
+    let mut h = bar(app);
+    // Add where the mask is still black, Subtract where the first stroke left it white.
+    for (label, value, y) in [(ADD, 1.0, 150.0), (SUBTRACT, 0.0, 30.0)] {
+        h.state_mut().run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+        h.run_steps(2);
+        assert!(!lit(&h, ADD) && !lit(&h, SUBTRACT), "a grey is neither");
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert!(lit(&h, label), "{label}");
+        assert_eq!(h.state().session.tools.foreground, [value, value, value, 1.0], "{label}");
+        stroke(h.state_mut(), y);
+        let painted = mask_at(h.state(), 100, y as i32);
+        assert!((painted - value).abs() < 0.02, "{label}: {painted}");
+    }
 }

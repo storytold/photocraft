@@ -3,8 +3,8 @@
 //! the stroke, or paints into the mask of the active adjustment layer of that kind. The stroke
 //! shows as the painting tools' trail while it is drawn and is applied on release.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::{IconId, Mixed};
 use craft::imaging::ui::select::SelectWords;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::canvas::ToolContext;
@@ -69,13 +69,21 @@ fn paints_with_foreground(app: &PhotocraftApp) -> bool {
 }
 
 /// Whether the tool subtracts: on an existing layer's mask Subtract and a black foreground are the same state (#31172),
-/// so X switches it too; elsewhere it is the button's own. A grey foreground counts as Add (not measured).
+/// so X switches it too; elsewhere it is the button's own. A grey or coloured foreground doesn't subtract (not measured).
 pub fn subtracts(app: &PhotocraftApp) -> bool {
     if paints_with_foreground(app) {
         let [r, g, b, _] = app.session.tools.foreground;
         return r <= 0.0 && g <= 0.0 && b <= 0.0;
     }
     app.ui.tool_options.adjustment_brush_subtract
+}
+
+/// Whether a stroke now paints a grey or a colour into the mask: neither Subtract's black nor Add's white. The options
+/// bar then picks neither, so a click on either sets its colours (#31172).
+fn paints_neither(app: &PhotocraftApp) -> bool {
+    let [r, g, b, _] = app.session.tools.foreground;
+    let white = r >= 1.0 && g >= 1.0 && b >= 1.0;
+    paints_with_foreground(app) && !subtracts(app) && !white
 }
 
 /// Subtract (black over white) or Add (white over black): the mode and the colours the stroke
@@ -362,10 +370,9 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
     ];
-    let subtract = subtracts(app);
-    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(subtract), &modes).show(ui).value().copied()
-        && next != subtract
-    {
+    let held = if paints_neither(app) { Mixed::Mixed } else { Mixed::Same(subtracts(app)) };
+    // The row writes only the pick of a segment it does not hold.
+    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(held), &modes).show(ui).value().copied() {
         set_subtract(app, next);
     }
     Divider::vertical().show(ui);
