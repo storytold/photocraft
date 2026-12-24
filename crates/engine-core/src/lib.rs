@@ -458,6 +458,8 @@ mod new_layer_cmyk_neutral_tests;
 mod clone_source_link_tests;
 pub mod command_hints;
 #[cfg(test)]
+mod crystallize_script_values_tests;
+#[cfg(test)]
 mod menu_sets_tests;
 
 #[cfg(test)]

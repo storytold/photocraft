@@ -205,6 +205,13 @@ fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    planned_factor(command, params, k, true)
+}
+
+/// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
+/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// they scale, instead of falling back to the full-size copy (#27718).
+fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
     // the document's other filter layers in document pixels: full resolution.
     if command == photocraft_engine::filter_layer::SET {
@@ -240,15 +247,31 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
-    // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
-    // Divide the cell size evenly instead.
+    // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
+    // 3 proxy px = 12 px. Divide the cell size evenly instead.
+    // Crystallize runs a stored size out of 3 to 300 as the closest one: divide that size, not the stored one.
     match params.get("cellSize").and_then(Value::as_f64) {
+        Some(v) if command == "filter.pixelate.crystallize" && !v.is_nan() => {
+            let cell = crystallize_cell(v) as u32;
+            // The reduced copy has cells of at least 3 px too, also for a stored size out of range.
+            let k = k.min(cell / 3);
+            match (1..=k).rev().find(|d| cell.is_multiple_of(*d)) {
+                Some(d) if d > 1 || exact_cells => d,
+                // No divisor above 1 (a prime size): an approximate reduced preview, not the full-size one.
+                _ => k,
+            }
+        }
         Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
             let cell = v.round().min(f64::from(u32::MAX)) as u32;
             (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
         }
         _ => k,
     }
+}
+
+/// The whole size Crystallize runs a cell size of `v` as: the nearest, from 3 to 300 (#27718).
+fn crystallize_cell(v: f64) -> f64 {
+    v.round().clamp(3.0, 300.0)
 }
 
 fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
@@ -2619,22 +2642,46 @@ fn is_smart_edit(command: &str) -> bool {
     matches!(command, "layer.smartFilter.setParams" | "layer.smartFilter.blendingOptions")
 }
 
-/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview.
-pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32) -> u32 {
+/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview. `exact_cells` is
+/// false where a full-size preview freezes the page (the web build): see [`planned_factor`].
+pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     if !is_smart_edit(command) {
-        return preview_factor(command, params, k);
+        return planned_factor(command, params, k, exact_cells);
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
-    let mut factor = sm.smart_filters.iter().fold(k, |k, f| preview_factor(&f.command, &f.params, k));
-    if command == "layer.smartFilter.setParams"
-        && let Some(index) = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
-        && let Some(f) = sm.smart_filters.get(index)
-        && let Some(p) = params.get("params")
-    {
-        factor = preview_factor(&f.command, p, factor);
+    // The edited filter runs with the parameters the edit leaves it (merged into the stored ones, or replacing
+    // them), not with its stored ones: its old settings no longer constrain the factor.
+    let edited = (command == "layer.smartFilter.setParams")
+        .then(|| params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()))
+        .flatten()
+        .and_then(|index| sm.smart_filters.get(index).map(|f| (index, f)))
+        .zip(params.get("params"))
+        .map(|((index, f), new)| {
+            let merged = match (&f.params, new) {
+                (Value::Object(old), Value::Object(n)) if params.get("replace").and_then(Value::as_bool) != Some(true) => {
+                    let mut all = old.clone();
+                    all.extend(n.clone());
+                    Value::Object(all)
+                }
+                _ => new.clone(),
+            };
+            (index, merged)
+        });
+    // A later stage can lower the factor to one an earlier stage does not accept (Crystallize 20 px, then
+    // Pointillize 9 px: 4, then 3, which does not divide 20): go through the stack again until every stage
+    // returns the factor it was given (#27718). Each pass only lowers it, so this ends at 1 at the latest.
+    let mut factor = k;
+    loop {
+        let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
+            Some((index, merged)) if *index == i => planned_factor(&f.command, merged, k, exact_cells),
+            _ => planned_factor(&f.command, &f.params, k, exact_cells),
+        });
+        if next >= factor {
+            return factor;
+        }
+        factor = next;
     }
-    factor
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.
@@ -2661,6 +2708,8 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
                 let floor = minimum.unwrap_or(0.0).max(if key == "cellSize" { 1.0 } else { 0.1 });
                 // Negative lengths (Offset's left/up shift, Displace's inverted scale) keep their
                 // sign: the floor that keeps a radius positive turned them into +0.1 (#2063).
+                // Crystallize divides the size it runs, not the stored one (#27718).
+                let x = if command == "filter.pixelate.crystallize" && key == "cellSize" && !x.is_nan() { crystallize_cell(x) } else { x };
                 let x = x / k as f64;
                 *v = json!(if x > 0.0 { x.max(floor) } else { minimum.map_or(x, |m| x.max(m)) });
             }
