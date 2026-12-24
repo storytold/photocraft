@@ -71,6 +71,7 @@ fn fill_path_remembers_its_settings_until_the_panel_button_resets_them() {
     assert_eq!(settings_on_open(&mut app), (Some(BLUE), Some(50.0), Some(12.3), Some(false)), "a picked colour is kept");
 
     open(&mut app);
+    assert_eq!(hosted(&mut app).fields().text("contents"), Some("color"), "and so is the choice");
     hosted(&mut app).set_field("opacity", FieldValue::Number(10.0));
     cancel(&mut app);
     assert_eq!(settings_on_open(&mut app), (Some(BLUE), Some(50.0), Some(12.3), Some(false)), "Cancel keeps nothing");

@@ -678,8 +678,9 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     let keep_alpha = keeps_alpha(s, p, id, mode)?;
     let percent = f64p(p, "opacity").unwrap_or(100.0);
-    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency.
-    let percent = if keep_alpha && mode == BlendMode::Dissolve { percent.round() } else { percent };
+    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency and with History.
+    let as_edit_fill = keep_alpha || matches!(contents, FillContents::History(_));
+    let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
     let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
