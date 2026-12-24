@@ -162,6 +162,7 @@ fn paint(g: &Generated, w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3]
             white: None,
         },
         &g.strokes,
+        &TipShape::computed(1.0, 0.0),
         None,
     )
     .unwrap();

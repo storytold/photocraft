@@ -31,7 +31,7 @@ fn written(source: [f32; 4], current: [f32; 4], tolerance: f32, white: Option<&[
             alpha: Some(3),
             white,
         };
-        if generated { stamp_strokes(&mut p, &strokes, None) } else { stamp(&mut p) }.unwrap()
+        if generated { stamp_strokes(&mut p, &strokes, &TipShape::computed(1.0, 0.0), None) } else { stamp(&mut p) }.unwrap()
     })
 }
 

@@ -1,6 +1,6 @@
 //! #18333: a lighter pen press paints smaller Art History Brush dabs.
 
-use super::{Generated, PressureFor, RNG_SEED, StampParams, Style, Tip, generate_strokes, place_dabs_with_pressure_for, stamp, stamp_strokes};
+use super::{Generated, PressureFor, RNG_SEED, StampParams, Style, Tip, TipShape, generate_strokes, place_dabs_with_pressure_for, stamp, stamp_strokes};
 
 const SIZE_ONLY: PressureFor = PressureFor { size: true, opacity: false };
 
@@ -115,6 +115,7 @@ fn stamped(g: &Generated, w: usize, h: usize) -> Vec<f32> {
             white: None,
         },
         &g.strokes,
+        &TipShape::computed(1.0, 0.0),
         None,
     )
     .unwrap();

@@ -8,6 +8,9 @@
 
 use photocraft_color::{BlendMode, ColorMode, blend::blend_rgb};
 
+mod tip_shape;
+pub use tip_shape::{Ellipse, Picture, TipMask, TipShape};
+
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
@@ -401,12 +404,13 @@ fn turn_step(size: f32) -> f32 {
     (0.7 * size).max(1.0)
 }
 
-/// The round tip generated strokes are painted with.
+/// The size and Spacing of the tip generated strokes are painted with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tip {
     /// Diameter in pixels.
     pub size: f32,
-    /// Distance between the dabs along a stroke, as a fraction of the diameter (#31192).
+    /// Distance between the dabs along a stroke, as a fraction of the diameter (#31192). For a
+    /// flattened tip that is its Spacing times its roundness, as with the other brushes.
     pub spacing: f32,
 }
 
@@ -1016,7 +1020,7 @@ fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i
 /// Paints one generated stroke's `dabs` into `rect` of the destination in `colour` (one pixel of
 /// its channels). The dabs build up the stroke's own coverage first, which is then mixed in once, so
 /// overlapping dabs never paint past the Opacity (#31192).
-fn stamp_stroke_on_rect(p: &mut StampParams<'_>, dabs: &[Dab], rect: (i32, i32, i32, i32), blend: Option<NativeBlend>, colour: &[f32]) -> u32 {
+fn stamp_stroke_on_rect(p: &mut StampParams<'_>, dabs: &[Dab], tip: &TipShape, rect: (i32, i32, i32, i32), blend: Option<NativeBlend>, colour: &[f32]) -> u32 {
     let (x0, y0, x1, y1) = rect;
     let (Ok(w), Ok(h)) = (usize::try_from(i64::from(x1) - i64::from(x0)), usize::try_from(i64::from(y1) - i64::from(y0))) else { return 0 };
     // A fully transparent colour leaves the pixels as they are.
@@ -1029,12 +1033,12 @@ fn stamp_stroke_on_rect(p: &mut StampParams<'_>, dabs: &[Dab], rect: (i32, i32, 
     let mut coverage = vec![0.0f32; w.saturating_mul(h)];
     let flow = p.flow.clamp(0.0, 1.0);
     for dab in dabs {
-        let Some((bx0, by0, bx1, by1)) = dab_bounds(dab) else { continue };
+        let Some((bx0, by0, bx1, by1)) = tip.bounds(dab) else { continue };
         let (cx0, cx1) = (bx0.max(x0), bx1.min(x1));
         for y in by0.max(y0)..by1.min(y1) {
             for x in cx0..cx1 {
                 let Some(c) = coverage.get_mut((y - y0) as usize * w + (x - x0) as usize) else { continue };
-                *c += (1.0 - *c) * coverage_at(dab, x, y, p.hardness) * flow;
+                *c += (1.0 - *c) * tip.coverage(dab, x, y, p.hardness) * flow;
             }
         }
     }
@@ -1069,12 +1073,12 @@ fn stamp_stroke_on_rect(p: &mut StampParams<'_>, dabs: &[Dab], rect: (i32, i32, 
 }
 
 /// The smallest rectangle around the bounds of `dabs`.
-fn stroke_bounds(dabs: &[Dab]) -> Option<(i32, i32, i32, i32)> {
-    dabs.iter().filter_map(dab_bounds).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+fn stroke_bounds(dabs: &[Dab], tip: &TipShape) -> Option<(i32, i32, i32, i32)> {
+    dabs.iter().filter_map(|d| tip.bounds(d)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
-fn dab_intersects(dab: &Dab, tile: (i32, i32, i32, i32)) -> bool {
-    let Some((x0, y0, x1, y1)) = dab_bounds(dab) else { return false };
+fn intersects(bounds: Option<(i32, i32, i32, i32)>, tile: (i32, i32, i32, i32)) -> bool {
+    let Some((x0, y0, x1, y1)) = bounds else { return false };
     x0 < tile.2 && x1 > tile.0 && y0 < tile.3 && y1 > tile.1
 }
 
@@ -1222,7 +1226,7 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
         if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|d| !d.starts(p.tolerance)) {
             continue;
         }
-        let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| dab_intersects(dab, *t)).collect();
+        let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| intersects(Some(bounds), *t)).collect();
         if overlapping.is_empty() {
             continue;
         }
@@ -1283,10 +1287,11 @@ fn stroke_colour(p: &StampParams<'_>, at: [f32; 2], sigma: f32) -> Option<Vec<f3
 }
 
 /// Stamp generated `strokes` (their dabs are `p.dabs`, see [`generate_strokes`]) into `dest`,
-/// each in one colour: the source averaged around the stroke's start (#18336). Tolerance is
+/// each in one colour: the source averaged around the stroke's start (#18336), and with dabs of
+/// the `tip`'s shape (`p.hardness` is that of a computed one, #31944). Tolerance is
 /// decided once per stroke, where it starts; `blend` works as in [`stamp_blended`]. Returns how
 /// many destination pixels were written.
-pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<NativeBlend>) -> Result<u32, StampError> {
+pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], tip: &TipShape, blend: Option<NativeBlend>) -> Result<u32, StampError> {
     dest_pixels(p)?;
     if p.src_w == 0 || p.src_h == 0 || p.dabs.is_empty() || strokes.is_empty() {
         return Err(StampError::Empty);
@@ -1306,11 +1311,11 @@ pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<
             continue;
         }
         let Some(colour) = stroke_colour(p, stroke.start, stroke.sigma) else { continue };
-        let Some((bx0, by0, bx1, by1)) = stroke_bounds(dabs) else { continue };
+        let Some((bx0, by0, bx1, by1)) = stroke_bounds(dabs, tip) else { continue };
         for tile in &tiles {
             let rect = (tile.0.max(bx0), tile.1.max(by0), tile.2.min(bx1), tile.3.min(by1));
-            if rect.0 < rect.2 && rect.1 < rect.3 && dabs.iter().any(|d| dab_intersects(d, rect)) {
-                written = written.saturating_add(stamp_stroke_on_rect(p, dabs, rect, blend, &colour));
+            if rect.0 < rect.2 && rect.1 < rect.3 && dabs.iter().any(|d| intersects(tip.bounds(d), rect)) {
+                written = written.saturating_add(stamp_stroke_on_rect(p, dabs, tip, rect, blend, &colour));
             }
         }
     }
