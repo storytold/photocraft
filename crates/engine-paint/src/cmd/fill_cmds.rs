@@ -238,7 +238,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         "black" => Source::Color([0.0, 0.0, 0.0, 1.0]),
-        "gray" => Source::Color([128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]),
+        "gray" => {
+            let g = half_gray(&st.doc, p);
+            Source::Color([g, g, g, 1.0])
+        }
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
             let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
@@ -647,6 +650,17 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
     Ok(())
 }
 
+/// The level 50% Gray writes: 128/255, but exactly half in the Quick Mask of a 32-bit RGB document and the nearest
+/// 16-bit level to half in a 16-bit one (#28267). Other targets and modes were not measured and keep 128/255.
+fn half_gray(doc: &photocraft_doc::Document, p: &Value) -> f32 {
+    let quick_mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask;
+    match doc.depth {
+        SampleType::F32 if quick_mask && doc.mode == ColorMode::Rgb => 0.5,
+        SampleType::U16 if quick_mask && doc.mode == ColorMode::Rgb => 32768.0 / 65535.0,
+        _ => 128.0 / 255.0,
+    }
+}
+
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
 /// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
 /// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
@@ -741,6 +755,10 @@ mod artboard_area_tests;
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_half_gray_tests.rs"]
+mod fill_quick_mask_half_gray_tests;
 
 #[cfg(test)]
 mod indexed_palette_tests;
