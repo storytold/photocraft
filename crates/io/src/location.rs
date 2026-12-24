@@ -14,6 +14,10 @@ const ENTRY: usize = 12;
 const COUNT: usize = 2;
 /// The PSD image resource that holds the IPTC fields.
 const IPTC_RESOURCE: u16 = 1028;
+/// The PSD image resource with a second EXIF block, beside the one the document keeps.
+const EXIF_RESOURCE_3: u16 = 1059;
+/// The layer block whose items can hold the layer's XMP packet.
+const LAYER_METADATA: &[u8; 4] = b"shmd";
 /// IPTC application record: content location, city, sublocation, state, country code and country.
 const IPTC_PLACES: [u8; 7] = [26, 27, 90, 92, 95, 100, 101];
 
@@ -55,14 +59,15 @@ fn remove_from(meta: &mut Metadata) -> Vec<&'static str> {
         });
     }
     meta.psd_resources.retain_mut(|(id, _, data)| {
-        if *id != IPTC_RESOURCE {
-            return true;
-        }
-        let clean = iptc_without_places(data);
+        let (name, clean) = match *id {
+            IPTC_RESOURCE => ("IPTC", iptc_without_places(data).map(|clean| Some(Arc::new(clean)))),
+            EXIF_RESOURCE_3 => ("EXIF", exif_without_gps(data)),
+            _ => return true,
+        };
         if clean.is_err() {
-            left_out.push("IPTC");
+            left_out.push(name);
         }
-        clean.map(|clean| *data = Arc::new(clean)).is_ok()
+        clean.ok().flatten().map(|clean| *data = clean).is_some()
     });
     if meta.text.iter().any(|(key, _)| holds_a_whole_block(key)) {
         left_out.push("text profile");
@@ -80,10 +85,23 @@ fn remove_from_layers(layers: &mut [Layer], left_out: &mut Vec<&'static str>) {
                 None
             });
         }
+        // Opening a file moves a packet it can read out of this block: one that is left can't be checked.
+        let blocks = layer.psd_blocks.len();
+        layer.psd_blocks.retain(|(key, data)| key != LAYER_METADATA || !may_hold_xmp(data));
+        if layer.psd_blocks.len() < blocks {
+            left_out.push("layer XMP");
+        }
         if let Some(children) = layer.children_mut() {
             remove_from_layers(children, left_out);
         }
     }
+}
+
+/// Whether a layer's metadata block is damaged, or has an item that names a GPS position or an XMP packet.
+fn may_hold_xmp(block: &[u8]) -> bool {
+    let Ok(items) = craft_psd::metadata::parse_shmd(block) else { return true };
+    let names = |data: &[u8], word: &[u8]| data.windows(word.len()).any(|bytes| bytes.eq_ignore_ascii_case(word));
+    items.iter().any(|item| names(&item.data, b"gps") || names(&item.data, b"layerXMP"))
 }
 
 /// Whether the document holds whole files: in its smart objects, or left from ones it had before.
@@ -101,7 +119,7 @@ fn exif_without_gps(exif: &Arc<Vec<u8>>) -> Result<Option<Arc<Vec<u8>>>, Unreada
     if before.bigtiff {
         return Err(Unreadable);
     }
-    if before.ifds.first().is_some_and(|ifd| ifd.entries.iter().all(|e| e.tag == GPS_IFD)) {
+    if before.ifds.iter().flat_map(|ifd| &ifd.entries).all(|e| e.tag == GPS_IFD) {
         return Ok(None);
     }
     let mut out = body.to_vec();

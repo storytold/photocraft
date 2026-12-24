@@ -78,6 +78,19 @@ fn exif_with_nothing_but_gps_goes() {
     assert_eq!(exif_without_gps(&exif), Ok(None));
 }
 
+/// Only the main directory is empty then: what a later one says is kept.
+#[test]
+fn exif_whose_first_directory_only_names_gps_keeps_the_others() {
+    let mut main = IfdBuilder::new();
+    main.set_child(GPS_IFD, gps_directory());
+    let second = IfdBuilder::new().with(MAKE, Value::Ascii("TestMake".into()));
+    let exif = Arc::new(TiffWriter::new(ByteOrder::Little, false).write(&[main, second]).unwrap());
+    let out = exif_without_gps(&exif).unwrap().unwrap();
+    let tiff = Tiff::parse(&out).unwrap();
+    assert!(!names_gps(&tiff) && !holds(&out, ByteOrder::Little, LATITUDE[2].0));
+    assert_eq!(tiff.ifds[1].string(MAKE).as_deref(), Some("TestMake"));
+}
+
 /// Cut short anywhere, a block either loses its GPS directory or is refused; it never keeps it.
 #[test]
 fn damaged_exif_never_keeps_a_location() {
@@ -195,4 +208,37 @@ fn layers_lose_the_places_in_their_own_xmp() {
     let xmp = copy.layers[1].children().unwrap()[0].xmp.as_deref().unwrap();
     assert!(!xmp.contains("GPS") && xmp.contains("200"), "{xmp}");
     assert_eq!(warnings, Vec::<String>::new());
+}
+
+/// A PSD can hold a second EXIF block, which is kept as it was read.
+#[test]
+fn a_psd_copy_loses_the_gps_of_its_second_exif_block() {
+    let mut doc = Document::with_background("photo", Size::new(4, 4), ColorMode::Rgb, SampleType::U8, Color::rgba(0.2, 0.4, 0.6, 1.0));
+    doc.metadata.psd_resources.push((EXIF_RESOURCE_3, String::new(), Arc::new(photo_exif(ByteOrder::Big))));
+    let block = |remove_location| {
+        let saved = export(&doc, "a.psd", &ExportOptions { remove_location, ..Default::default() }).unwrap();
+        let resources = import("a.psd", &saved.bytes).unwrap().document.metadata.psd_resources;
+        let (.., exif) = resources.into_iter().find(|(id, ..)| *id == EXIF_RESOURCE_3).unwrap();
+        exif
+    };
+    assert!(holds(&block(false), ByteOrder::Big, LATITUDE[2].0));
+    let clean = block(true);
+    assert!(!holds(&clean, ByteOrder::Big, LATITUDE[2].0));
+    assert_eq!(Tiff::parse(&clean).unwrap().ifds[0].string(MAKE).as_deref(), Some("TestMake"));
+}
+
+/// The layer block that holds a packet the reader could not take out goes whole; one without a packet stays.
+#[test]
+fn a_layer_packet_that_cannot_be_read_is_left_out_with_a_warning() {
+    use craft_psd::metadata::{MetadataItem, write_shmd};
+    let mut doc = Document::with_background("photo", Size::new(4, 4), ColorMode::Rgb, SampleType::U8, Color::rgba(0.2, 0.4, 0.6, 1.0));
+    let blocks = [
+        write_shmd(&[MetadataItem::new(*b"cust", b"damaged exif:GPSLatitude=45,26N".to_vec())]),
+        b"damaged".to_vec(),
+        write_shmd(&[MetadataItem::new(*b"mlst", vec![0; 8])]),
+    ];
+    doc.layers[0].psd_blocks = blocks.iter().map(|block| (*LAYER_METADATA, Arc::new(block.clone()))).collect();
+    let (copy, warnings) = without_location(&doc, true);
+    assert_eq!(copy.layers[0].psd_blocks, [(*LAYER_METADATA, Arc::new(blocks[2].clone()))]);
+    assert_eq!(warnings, ["layer XMP metadata left out: its location could not be removed"]);
 }

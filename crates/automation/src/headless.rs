@@ -536,10 +536,10 @@ impl Headless {
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
         // JPEG, …), or an OpenRaster file that drops part of it, is a copy and leaves both alone
-        // (#1547, #3806).
+        // (#1547, #3806). A file without the location is a copy too.
         let ext =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()));
-        if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
+        if !opts.remove_location && ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
                 this.session.saved_to(target.to_string_lossy().into_owned());

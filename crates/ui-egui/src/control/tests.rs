@@ -1470,6 +1470,8 @@ fn app_save_without_the_location_is_a_copy() {
     assert_eq!((&st.path, st.is_dirty()), (&own, dirty), "the copy is not the document's file");
     let r = call(&mut app, &ctx, "app.save", json!({"removeLocation": true}));
     assert!(r["error"].as_str().unwrap().contains("needs a `path`"), "{r}");
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "own.psd", "removeLocation": true}));
+    assert!(r["error"].as_str().unwrap().contains("another `path`"), "the document's own file keeps its location: {r}");
 }
 
 /// `app.save` takes JPEG Options (`quality` 0–12, `jpegFormat`) and never stops at the prompt;
