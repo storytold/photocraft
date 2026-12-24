@@ -223,8 +223,14 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // is what a refused letter gives back and what an operator starts from. A press inside the field (a text selection)
     // and values typed or stepped there keep the value from before the edit.
     let drag_id = field_id.with("label-drag");
-    let (pressed, down, released, at) =
-        ui.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.primary_released(), input.pointer.interact_pos()));
+    let (pressed, down, released, at) = ui.input(|input| {
+        // The press event's own position: `interact_pos()` follows a move that arrives in the same pass.
+        let at = input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        });
+        (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.primary_released(), at)
+    });
     if pressed {
         let outside = area.zip(at).is_some_and(|(area, at)| !area.contains(at));
         ui.data_mut(|data| data.insert_temp(drag_id, outside));
