@@ -3127,6 +3127,9 @@ fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
     assert_eq!(h.get_by_label("Horizontal skew").value().as_deref(), Some("0 °"));
 }
 
+#[path = "warp_toggle_guides_tests.rs"]
+mod warp_toggle_guides_tests;
+
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
 

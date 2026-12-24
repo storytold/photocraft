@@ -284,7 +284,7 @@ fn guide_gear(guides: &mut WarpGuideOptions, alert: &mut Option<RangeAlert>, ui:
                 .value()
                 .cloned();
             if let Some(picked) = picked {
-                guides.show = picked;
+                guides.set_show(picked);
             }
         });
     });

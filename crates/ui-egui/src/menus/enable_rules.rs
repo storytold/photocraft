@@ -395,6 +395,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
     }
+    // Toggle Guides only changes how the open Warp grid is drawn, so no layer rule applies to it (#28970).
+    // With no grid drawn there is nothing to toggle: the reference greys it over type, and a cylinder has its own editor.
+    // While the Warp commits in the background its grid is hidden too, and this command is not held back by the commit gate.
+    if id == "edit.transform.toggleWarpGuides" {
+        let grid_drawn = app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some_and(crate::state::SessionWarp::draws_grid));
+        return !grid_drawn || crate::transform_tool::committing(app).is_some();
+    }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.

@@ -94,6 +94,11 @@ impl SessionWarp {
 }
 
 impl SessionWarp {
+    /// Whether Warp draws its grid over this warp: not for a cylinder (its own editor) and not over type (#12499).
+    pub fn draws_grid(&self) -> bool {
+        self.warp.style != photocraft_geom::warp::WarpStyle::Cylinder && !self.on_type
+    }
+
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
