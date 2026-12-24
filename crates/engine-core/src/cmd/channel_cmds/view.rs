@@ -284,6 +284,8 @@ pub(crate) enum RedoView {
     /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
     /// that view back.
     Whole(Box<ChannelView>),
+    /// Steps that share one history row (the same `coalesce` key): redo makes each change in turn.
+    Sequence(Vec<RedoView>),
 }
 
 impl RedoView {
@@ -302,17 +304,31 @@ impl RedoView {
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
+                // Its index is checked once redo is done: a later step of the same row can still move it.
                 if let Some(ink) = ink
                     && v.target == ChannelTarget::Composite
                     && doc.mode == ColorMode::Multichannel
-                    && matches!(ink, ChannelTarget::Alpha(i) if i < doc.channels.len())
                 {
                     v.target = ink;
                     v.all_inks = every_ink;
                 }
             }
             Self::Whole(ref view) => v.clone_from(view),
+            Self::Sequence(ref steps) => steps.iter().for_each(|step| step.apply(v, doc)),
         }
+    }
+
+    /// This change, then `next`, as one change.
+    fn then(self, next: Self) -> Self {
+        let mut steps = match self {
+            Self::Sequence(steps) => steps,
+            one => vec![one],
+        };
+        match next {
+            Self::Sequence(more) => steps.extend(more),
+            one => steps.push(one),
+        }
+        Self::Sequence(steps)
     }
 }
 
@@ -322,8 +338,23 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
-    let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
-    let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    let (Some(st), Some((mut from, view))) = (s.active_mut(), before) else { return };
+    let past = st.history.past_len();
+    let Some(to) = st.history.row_id(past) else { return };
+    // A step that coalesced into the row before it (`from` is that row) leaves the view the row
+    // started from to undo, and redo makes both changes.
+    if from == to {
+        if let Some(kept) = st.undo_channel_views.iter_mut().find(|(_, kept_to, ..)| *kept_to == to) {
+            kept.3 = match (kept.3.take(), redo) {
+                (Some(first), Some(next)) => Some(first.then(next)),
+                (first, next) => first.or(next),
+            };
+            return;
+        }
+        // The steps it joined kept no view: undo leaves their row for the one before it.
+        let Some(start) = past.checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
+        from = start;
+    }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_channel_views.push((from, to, view, redo));

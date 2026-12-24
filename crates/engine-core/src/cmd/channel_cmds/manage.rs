@@ -154,7 +154,11 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
             let prev = s.active_index();
+            // A copy made inside the document becomes its active channel; copying the Quick Mask leaves the target as it is
+            // (#27478).
+            let activates = prev == Some(di) && r != ChanRef::QuickMask;
             s.set_active(di);
+            let before = if activates { view_before_step(s) } else { None };
             let r = s.edit("Duplicate Channel", |doc, _| {
                 let fmt = channel_format(doc);
                 if ch.surface.format() != fmt {
@@ -163,6 +167,16 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.channels.push(ch);
                 Ok(doc.channels.len() - 1)
             });
+            if let (true, Ok(copy)) = (activates, &r) {
+                keep_view_for_undo(s, before);
+                if let Some(st) = s.active_mut() {
+                    // Unlike `target`, which shows a channel alone: no eye changes, so the copy's stays off.
+                    let v = &mut st.channel_view;
+                    (v.target, v.all_inks, v.adjustment_icon) = (ChannelTarget::Alpha(*copy), false, None);
+                    fix_view_now(st);
+                }
+                s.set_tools_mask_target(false);
+            }
             if let Some(i) = prev {
                 s.set_active(i);
             }
