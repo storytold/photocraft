@@ -107,6 +107,12 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // Checked here and not in the precondition, which menus ask while they draw.
+        if id == "file.revert"
+            && let Some(why) = crate::file_cmds::revert_refusal(self)
+        {
+            return Err(EngineError::Disabled(id.to_string(), why));
+        }
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

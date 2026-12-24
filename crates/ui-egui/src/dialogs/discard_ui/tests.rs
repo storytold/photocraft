@@ -352,6 +352,56 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
     assert!(documents[1].is_dirty());
 }
 
+/// A Revert of a missing file is refused as it is chosen (#30124), by F12 and by a control client's menu click: no
+/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper.
+#[test]
+fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
+    for dirty in [false, true] {
+        let mut app = app_with_docs(1);
+        let ctx = app.ctx().clone();
+        if dirty {
+            make_dirty(&mut app, 0);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("gone.png").to_string_lossy().into_owned();
+        app.session.active_mut().unwrap().path = Some(path.clone());
+        let reason = format!("{path} is not a file on disk");
+
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(app.ui.status, reason, "dirty {dirty}");
+        assert!(app.ui.status_error, "dirty {dirty}");
+
+        let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
+        assert_eq!(reply["ok"], false, "dirty {dirty}: {reply}");
+        assert_eq!(reply["errorCode"], "command_disabled", "dirty {dirty}: {reply}");
+        assert_eq!(reply["reason"], reason.as_str(), "dirty {dirty}: {reply}");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+    }
+}
+
+/// A file that goes while the Revert question is up is refused by the answer, which gives the reason alone.
+#[test]
+fn a_file_removed_under_the_revert_question_gives_the_reason() {
+    let mut app = app_with_docs(1);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("gone.png");
+    std::fs::write(&file, b"there while the question opens").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    make_dirty(&mut app, 0);
+    app.session.active_mut().unwrap().path = Some(path.clone());
+    let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
+    std::fs::remove_file(&file).unwrap();
+    answer(&mut h, "dontSave", false);
+
+    let app = h.state();
+    assert!(app.discard.is_none());
+    assert!(app.session.documents()[0].is_dirty(), "the changes are kept");
+    assert_eq!(app.ui.status, format!("{path} is not a file on disk"));
+    assert!(app.ui.status_error);
+}
+
 /// A save that was cancelled or failed brings its document back: asking again beats retrying forever.
 #[test]
 fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {
