@@ -872,8 +872,8 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, WINDOWS_ONLY, check_value, choices, gpu_adapter_matches, gridline_range, is_color,
+    is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -1632,11 +1632,20 @@ pub struct EnhancedControls {
     pub touch_gestures: bool,
     pub zoom_with_trackpad_pinch: bool,
     pub rotate_view_with_trackpad: bool,
+    /// Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move). Windows' own
+    /// haptic signals switch and intensity still apply on top.
+    pub haptic_feedback: bool,
 }
 
 impl Default for EnhancedControls {
     fn default() -> Self {
-        Self { scrubby_slider_acceleration: true, touch_gestures: true, zoom_with_trackpad_pinch: true, rotate_view_with_trackpad: false }
+        Self {
+            scrubby_slider_acceleration: true,
+            touch_gestures: true,
+            zoom_with_trackpad_pinch: true,
+            rotate_view_with_trackpad: false,
+            haptic_feedback: true,
+        }
     }
 }
 

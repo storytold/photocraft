@@ -55,7 +55,7 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
     }
     app.ui.tool_options.adjustment_brush_followed = active;
     // Light is the one kind that may be unusable here: a Brightness/Contrast layer without a mask in 8 or 16 bit
-    // RGB can't be painted and Light can't make a layer there, so the chosen adjustment stays, as for Grain.
+    // RGB can't be painted and Light can't make a layer there, so the chosen adjustment stays.
     if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }

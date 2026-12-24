@@ -82,7 +82,7 @@ use extents::mask_vals;
 pub use extents::{
     Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped, effect_outline,
     effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds,
-    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame, transparent_outside,
+    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_path_frame, siblings_of, soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
@@ -103,8 +103,9 @@ use render::in_blend_space;
 use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
-    BAND_PIXELS, MAX_RENDER_PIXELS, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt, flatten,
-    flatten_to_surface, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled, try_render_bands,
+    BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
+    flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
+    retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
