@@ -420,7 +420,8 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
-            _ => page.info(),
+            // History Log is titled History & Content Credentials (#16838).
+            _ => page_info(page),
         })
         .collect();
     // The reference application's page order puts Notifications between Workspace and Tools (#17388); the framework
@@ -692,6 +693,30 @@ mod find_replace_empty_tests {
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
 
+/// The framework's page, under the title PhotoCraft gives it: History Log is History & Content Credentials, as the
+/// page also holds the Content Credentials settings (#16838). Translated under the same `settingsPage.<id>` key.
+fn page_info(page: StandardPage) -> PageInfo {
+    let mut info = page.info();
+    if info.id == "historyLog" {
+        info.title = "History & Content Credentials".into();
+    }
+    info
+}
+
+#[cfg(test)]
+mod page_title_tests {
+    use super::{StandardPage, page_info};
+
+    #[test]
+    fn the_history_log_page_reads_history_and_content_credentials() {
+        let info = page_info(StandardPage::HistoryLog);
+        assert_eq!((info.id.as_str(), info.title.as_str()), ("historyLog", "History & Content Credentials"));
+        // The other pages keep the framework's titles.
+        for page in StandardPage::ALL.into_iter().filter(|p| *p != StandardPage::HistoryLog) {
+            assert_eq!(page_info(page), page.info());
+        }
+    }
+}
 #[cfg(test)]
 #[path = "transparency_live_preview_tests.rs"]
 mod transparency_live_preview_tests;

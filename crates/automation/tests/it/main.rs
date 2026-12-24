@@ -5,6 +5,7 @@ mod agent_tasks_extended;
 mod agent_tasks_more;
 mod bridge;
 mod bridge_token;
+mod content_credentials_save;
 mod gpu_backend;
 mod ignore_rotation;
 mod inactive_save;

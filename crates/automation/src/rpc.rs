@@ -185,6 +185,9 @@ impl Headless {
                     pcraft_full_composite: photocraft_engine::file_cmds::pcraft_full_composite_param(&p, "doc.save")
                         .map_err(|e| bad(e.to_string()))?
                         .unwrap_or(false),
+                    // A document save, like the desktop's Save and Save As: says when Content Credentials could not be
+                    // attached (#16838).
+                    document_save: true,
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = photocraft_engine::file_cmds::dpx_bits_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;

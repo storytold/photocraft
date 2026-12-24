@@ -1044,16 +1044,17 @@ impl PhotocraftMcp {
         The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
         `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
     async fn doc_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
-        self.save_impl(p).await
+        self.save_impl(p, true).await
     }
 
     #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode. \
-        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
+        Unlike doc_save this is an export: it gives no Content Credentials warning.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
             return Ok(invalid_parameters("doc_export needs `path`"));
         }
-        self.save_impl(p).await
+        self.save_impl(p, false).await
     }
 
     #[tool(description = "Document state as JSON: layer tree (top to bottom), history, selection, active layer.")]
@@ -1387,7 +1388,9 @@ impl PhotocraftMcp {
         if read { to_result(b.call_read(method, params).await) } else { to_result(b.call(method, params).await) }
     }
 
-    async fn save_impl(&self, p: SaveParams) -> Result<CallToolResult, McpError> {
+    /// `document_save`: `doc_save`, a document save that says when Content Credentials could not be attached (#16838);
+    /// `doc_export` is an export and says nothing.
+    async fn save_impl(&self, p: SaveParams, document_save: bool) -> Result<CallToolResult, McpError> {
         let tga_bits = match p.tga_bits.map(|b| (b, photocraft_io::TgaBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
@@ -1457,6 +1460,11 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            // `app.save` is a document save unless told otherwise: `doc_export` says it is an export, so the app
+            // reports nothing about Content Credentials, as headless `doc_export` does (#16838).
+            if !document_save {
+                params["documentSave"] = json!(false);
+            }
             return to_result(b.call("app.save", params).await);
         }
         let Some(r) = self
@@ -1467,6 +1475,7 @@ impl PhotocraftMcp {
                     tga_bits,
                     pdf_spot_plates: p.pdf_spot_plates.unwrap_or(true),
                     pcraft_full_composite: p.pcraft_full_composite.unwrap_or(false),
+                    document_save,
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = dpx_bits;
