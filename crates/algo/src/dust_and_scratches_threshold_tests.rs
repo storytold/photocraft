@@ -17,7 +17,7 @@ fn check(pairs: &[(f32, f32)], threshold: f32, kept: bool) {
     }
     for radius in [1.0, 2.0] {
         let row = median(&img, Rect::new(0, 2, rect.x1, 3), radius, Some(threshold));
-        for (block, &(background, speck)) in row.chunks_exact(5).zip(pairs) {
+        for (block, &(background, speck)) in row.as_chunks::<5>().0.iter().zip(pairs) {
             let expected = if kept { speck } else { background };
             assert_eq!(block[2], expected, "background {background} speck {speck} threshold {threshold} radius {radius}");
         }
@@ -38,6 +38,12 @@ fn a_difference_of_exactly_the_threshold_is_kept() {
         check(&pairs(255, t, 1), t as f32, true);
         check(&pairs(65535, t * 257, 257), t as f32, true);
     }
+}
+
+#[test]
+fn threshold_zero_replaces_the_smallest_32_bit_difference() {
+    let (background, speck) = (0.5, 0.5f32.next_up());
+    check(&[(background, speck), (speck, background)], 0.0, false);
 }
 
 #[test]

@@ -63,8 +63,9 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<f32>
         return src.crop(out);
     }
     // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
-    // larger. The slack is far below one 16-bit step.
-    let t = threshold.map(|t| t / 255.0 + 1e-6);
+    // larger. The slack is far below one 16-bit step. Threshold 0 takes none: it replaces every
+    // differing value, however close (32-bit samples).
+    let t = threshold.map(|t| if t > 0.0 { t / 255.0 + 1e-6 } else { t });
     if r >= 2 {
         return median_ranked(src, out, r, t);
     }
