@@ -454,6 +454,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
     // Alt can go down in the same pass as the press.
     crate::eraser_ui::track_history_option(app, mods.alt);
+    app.block_eraser_history_changed = false;
     let from = if mods.shift && connects {
         super::strokes::previous_stroke_end(app, tool).map(|p| {
             let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);

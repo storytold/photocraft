@@ -205,13 +205,15 @@ pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
     let before = std::mem::replace(&mut app.block_eraser_history, now);
     if before.is_some() && now.is_some() && before != now && history_available(app) {
         app.last_stroke_end = None;
+        app.block_eraser_history_changed = true;
     }
 }
 
-/// Whether ⌥ went down or up between the press and the release of the Block Eraser's `stroke`: Erase to History has
-/// changed since the stroke took it, so its end starts no line (#28494).
-pub(crate) fn history_reversed_since_press(app: &PhotocraftApp, stroke: &crate::canvas::paint_tool::PaintStroke) -> bool {
-    block_mode(app, app.ui.tool) && stroke.modifiers.alt != stroke.live.alt && history_available(app)
+/// Whether Erase to History changed between the press and the release of the Block Eraser's `stroke`, also when it is
+/// back at the press's value: the stroke's end then starts no line (#28494). ⌥ can change in the release's own pass,
+/// which [`track_history_option`] sees only in the next one.
+pub(crate) fn history_changed_since_press(app: &PhotocraftApp, stroke: &crate::canvas::paint_tool::PaintStroke) -> bool {
+    block_mode(app, app.ui.tool) && (app.block_eraser_history_changed || (stroke.modifiers.alt != stroke.live.alt && history_available(app)))
 }
 
 /// The measured Erase to History availability on layer pixels without a selection. This does

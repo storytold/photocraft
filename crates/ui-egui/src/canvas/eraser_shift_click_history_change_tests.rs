@@ -170,6 +170,18 @@ fn alt_released_before_the_button_starts_a_separate_block() {
     assert_marks(&app, Restored, Erased, "Alt released first");
 }
 
+/// The option is back at its first value when the button goes up, but it did change after the press.
+#[test]
+fn alt_tapped_while_the_button_is_down_starts_a_separate_block() {
+    let mut app = document("block", false);
+    testing::press(&mut app, START, Modifiers::NONE);
+    testing::modifiers(&mut app, Modifiers::ALT);
+    testing::modifiers(&mut app, Modifiers::NONE);
+    testing::release(&mut app, START, Modifiers::NONE);
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert_marks(&app, Erased, Erased, "Alt tapped during the first click");
+}
+
 #[test]
 fn alt_held_through_both_clicks_keeps_the_line() {
     for option in [false, true] {
