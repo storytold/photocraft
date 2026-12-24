@@ -838,6 +838,8 @@ fn image_processor_section(number: &'static str, title: impl Into<Label>) -> Par
                         });
                     })
                     .checker(false)
+                    // The label names the badge for a screen reader; as a tooltip it would only repeat the number.
+                    .tooltip("")
                     .show(ui);
                     TitleRow::new(title.clone()).strength(HeaderStrength::Section).show(ui);
                 });

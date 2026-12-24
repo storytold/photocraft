@@ -130,6 +130,10 @@ fn the_source_controls_explain_the_folder_and_subfolder_choices_on_hover() -> Re
         h.run_steps(45);
         assert!(h.query_by_role_and_label(Role::Tooltip, help).is_some(), "hovering {label} shows {help}");
     }
+    let badge = h.get_by_role_and_label(Role::Image, "1").rect().center();
+    h.hover_at(badge);
+    h.run_steps(45);
+    assert!(h.query_all_by_role(Role::Tooltip).next().is_none(), "a number badge has no tooltip");
     Ok(())
 }
 
