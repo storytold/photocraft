@@ -16,11 +16,15 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A two-layer document in a window that draws its own menu bar.
 fn two_layers() -> AppHarness {
+    two_layers_in(Session::new())
+}
+
+fn two_layers_in(session: Session) -> AppHarness {
     let ctx = egui::Context::default();
     let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
-    let mut app = PhotocraftApp::with_context(ctx, Session::new(), Default::default());
+    let mut app = PhotocraftApp::with_context(ctx, session, Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
@@ -137,19 +141,24 @@ fn a_opens_the_submenu_titled_transform_points_too() {
     assert!(h.query_by_label("Skew").is_some(), "A opens Edit › Transform Points");
 }
 
-/// #27033: no two rows of the Edit menu share a letter, also with the legacy undo rows, which add three with an S.
+/// #27033: no two rows of the Edit menu share a letter, also in a run with the legacy undo rows: Step Forward and Step
+/// Backward take the place of Undo and Redo, and Step Forward takes the S before Paste Special can.
 #[test]
 fn no_two_edit_rows_share_a_letter() {
     let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
     for legacy in [false, true] {
-        let mut h = two_layers();
-        h.state_mut().session.prefs.edit(|prefs| prefs.legacy_undo_keys = legacy);
+        let mut session = Session::new();
+        session.prefs.edit(|prefs| prefs.use_legacy_undo_shortcuts = legacy);
+        // The rows are chosen when a run starts.
+        session.prefs.launch();
+        let mut h = two_layers_in(session);
         // Tall enough for the whole menu: rows scrolled out of view have no place on screen.
         h.set_size(egui::vec2(1440.0, 1400.0));
         h.run_steps(3);
         alt(&mut h, Key::E);
         let rows = open_rows(&h);
         assert!(rows.len() > 30, "the whole Edit menu: {rows:?}");
+        assert_eq!(rows.iter().any(|(label, _)| label == "Step Forward"), legacy, "the legacy undo rows: {rows:?}");
         let mut letters: Vec<&str> = rows.iter().filter_map(|(_, key)| key.as_deref()).collect();
         let held = letters.len();
         letters.sort_unstable();
@@ -184,26 +193,38 @@ fn a_translated_edit_menu_holds_no_letter_for_its_submenus() {
     assert_eq!(access_key(&h, "Transform"), None, "every letter of the label is taken by a row above it");
 }
 
-/// Every preferred row exists where the list says: a renamed command id would silently drop its letter.
+/// Every preferred row exists where the list says: a renamed command id would silently drop its letter. A held letter is
+/// underlined where the label has it first, so one that starts a word must not come up in an earlier word: held, the S of
+/// "Paste Special" would move to the s of "Paste".
 #[test]
 fn every_preferred_row_is_in_the_menu() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     // The macOS layout has Preferences in the application menu.
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
     let bar = super::fresh_bar(&app);
-    fn has(nodes: &[craft::menu::Node], key: &str) -> bool {
-        nodes.iter().any(|node| match node {
-            craft::menu::Node::Item(item) => item.command.id == key,
-            craft::menu::Node::Submenu { label, children, .. } => label == key || has(children, key),
-            _ => false,
+    fn label_of<'a>(nodes: &'a [craft::menu::Node], key: &str) -> Option<&'a str> {
+        nodes.iter().find_map(|node| match node {
+            craft::menu::Node::Item(item) => (item.command.id == key).then_some(item.label.as_str()),
+            craft::menu::Node::Submenu { label, children, .. } => {
+                if label == key {
+                    Some(label.as_str())
+                } else {
+                    label_of(children, key)
+                }
+            }
+            _ => None,
         })
     }
     // Transform has its other title only while anchors are selected.
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     select_an_anchor(&mut app);
     let anchors_bar = super::fresh_bar(&app);
-    for (key, _) in super::bar::PREFERRED {
+    for (key, letter) in super::bar::PREFERRED {
         let bar = if key == TRANSFORM_POINTS { &anchors_bar } else { &bar };
-        assert!(bar.menus.iter().any(|menu| menu.title == key || has(&menu.children, key)), "{key} is not in the menu bar");
+        let label = bar.menus.iter().find_map(|menu| if menu.title == key { Some(key) } else { label_of(&menu.children, key) });
+        let label = label.unwrap_or_else(|| panic!("{key} is not in the menu bar"));
+        let mut starts_a_word = label.char_indices().filter(|(_, c)| c.eq_ignore_ascii_case(&letter)).map(|(at, _)| at == 0 || label[..at].ends_with(' '));
+        let first = starts_a_word.next().unwrap_or_else(|| panic!("{label} has no {letter}"));
+        assert!(first || !starts_a_word.any(|start| start), "{letter} starts a later word of {label}");
     }
 }

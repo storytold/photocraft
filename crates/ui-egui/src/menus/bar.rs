@@ -12,7 +12,7 @@ use super::menu_gate;
 /// Replace Text hold one so that no row without a shortcut loses its letter to them. Titles and submenus are named by
 /// their English label, rows by their command id. A preferred letter is held before any row takes its first free
 /// letter, so it only falls back when the shown label lacks it or an earlier row prefers the same letter.
-pub(super) const PREFERRED: [(&str, char); 25] = [
+pub(super) const PREFERRED: [(&str, char); 24] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -30,7 +30,6 @@ pub(super) const PREFERRED: [(&str, char); 25] = [
     ("Smart Objects", 'B'),
     ("layer.linkLayers", 'K'),
     ("layer.flattenImage", 'F'),
-    ("Paste Special", 'S'),
     ("Transform", 'A'),
     ("Transform Points", 'A'),
     ("Purge", 'G'),
