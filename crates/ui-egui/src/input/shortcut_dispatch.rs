@@ -649,6 +649,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
+    load_keys_give_way(app, rows, &mut overrides);
     legacy_channel_keys(app, rows, &taken, &mut overrides);
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
@@ -657,6 +658,38 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), Vec::new());
     }
     overrides
+}
+
+/// The default ⌥⌘-digit keys of the channel load commands (#27554) give way to a chord the user assigned to another
+/// command of the app, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both
+/// commands hold the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing.
+/// A chord inside a workspace, such as Hide Sampling Area's, takes nothing away. A load command the user gave a main
+/// key of its own keeps it, and its further keys stay as `overrides` has them.
+fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
+    let prefs = app.session.prefs();
+    let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
+    // A command with parameters is saved under its whole key, and a Window › <panel> item under its own id, which runs
+    // the shell command that has the row (`menus::panel_alias`).
+    let in_app = |id: &str| {
+        let owner = crate::menus::panel_alias(id).unwrap_or(id);
+        is_bridged(id) || rows.iter().any(|row| (id.starts_with(row.command.id.as_str()) && row.command.key() == id) || row.command.id == owner)
+    };
+    let given: Vec<(&String, Chord)> =
+        prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id)).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
+    for row in rows {
+        let id = row.command.id.as_str();
+        if !id.starts_with("channel.load.slot") || prefs.shortcuts.contains_key(id) {
+            continue;
+        }
+        let Some(main) = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()) else { continue };
+        let Ok(chord) = Chord::parse(&main) else { continue };
+        if !given.iter().any(|(other, key)| other.as_str() != id && *key == chord) {
+            continue;
+        }
+        let mut keys = overrides.get(id).map_or_else(|| prefs.alternates(id, Some(&main)), <[String]>::to_vec);
+        keys.retain(|key| *key != main);
+        overrides.insert(id, keys);
+    }
 }
 
 /// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
