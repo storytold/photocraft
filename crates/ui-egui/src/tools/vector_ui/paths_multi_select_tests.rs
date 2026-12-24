@@ -41,10 +41,10 @@ fn names(app: &PhotocraftApp) -> Vec<String> {
 fn the_first_selected_path_stays_the_target_until_it_is_taken_out() {
     let mut app = app();
     apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(1))));
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(0), PathRef::Saved(1)]));
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(0), PathRef::Saved(1), PathRef::Work]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(1)], None));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(1), PathRef::Work], None));
     assert_eq!(selected(&app), (Some("B"), vec![PathRef::Saved(0), PathRef::Work]));
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(0), PathRef::Work]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Work], None));
     assert_eq!(selected(&app), (Some("A"), vec![PathRef::Work]), "the first of the rest takes over");
 }
 
@@ -52,7 +52,7 @@ fn the_first_selected_path_stays_the_target_until_it_is_taken_out() {
 #[test]
 fn another_target_forgets_the_other_selected_paths() {
     let mut app = app();
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(0), PathRef::Saved(1)]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(1)], None));
     app.ui.selected_path = Some("C".into());
     assert_eq!(selected(&app), (Some("C"), vec![]));
     app.sync_views();
@@ -66,12 +66,15 @@ fn a_layers_own_path_is_never_selected_with_others() {
     let mut app = app();
     let mask = layer(&app);
     apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(2))));
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(2), PathRef::Work, mask]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(2), PathRef::Work, mask], None));
     assert_eq!(selected(&app), (Some("C"), vec![PathRef::Work]), "the range leaves it out");
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(2), PathRef::Work, mask]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(2), PathRef::Work, mask], Some(mask)));
     assert_eq!(selected(&app), (Some("layer"), vec![]), "clicked in addition it is alone");
-    apply(&mut app, PathsEvent::SelectSeveral(vec![PathRef::Saved(0), mask]));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), mask], None));
     assert_eq!(selected(&app), (Some("A"), vec![]), "and a path clicked in addition to it is alone too");
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Work)));
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Work, mask], None));
+    assert_eq!(selected(&app), (Some("work"), vec![]), "a range of a path and the layer's keeps the path");
 }
 
 #[test]
@@ -79,7 +82,7 @@ fn the_trash_button_deletes_all_selected_paths_in_one_step() {
     let mut app = app();
     let (before, steps) = (names(&app), app.session.active().unwrap().history.past_len());
     let rows = vec![PathRef::Saved(0), PathRef::Saved(2), PathRef::Work];
-    apply(&mut app, PathsEvent::SelectSeveral(rows.clone()));
+    apply(&mut app, PathsEvent::select_several(rows.clone(), None));
     apply(&mut app, PathsEvent::footer(PathsFooterButton::Delete, rows, Default::default()));
     assert_eq!(names(&app), ["B"], "{}", app.ui.status);
     let history = &app.session.active().unwrap().history;
@@ -95,8 +98,44 @@ fn a_one_path_button_takes_the_target_path() {
     app.run("path.set", json!({"name": "C", "path": {"subpaths": [{"closed": true, "knots": [[100, 100], [150, 100], [150, 150], [100, 150]]}]}})).unwrap();
     apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(2))));
     let rows = vec![PathRef::Saved(0), PathRef::Saved(2)];
-    apply(&mut app, PathsEvent::SelectSeveral(rows.clone()));
+    apply(&mut app, PathsEvent::select_several(rows.clone(), None));
     apply(&mut app, PathsEvent::footer(PathsFooterButton::Load, rows, Default::default()));
     let bounds = app.run("document.inspect", json!({})).unwrap()["selectionBounds"].clone();
     assert_eq!(bounds, json!([100, 100, 50, 50]), "the selection is C's square");
+}
+
+/// New paths take the names of deleted ones, and are not selected in their place.
+#[test]
+fn deleted_paths_are_not_selected_again_through_new_ones_with_their_names() {
+    let mut app = app();
+    let path = json!({"subpaths": [{"knots": [[20, 20], [120, 160]]}]});
+    let rows = vec![PathRef::Saved(0), PathRef::Saved(1), PathRef::Saved(2)];
+    apply(&mut app, PathsEvent::select_several(rows.clone(), None));
+    app.run("path.delete", json!({"name": "B"})).unwrap();
+    app.sync_views();
+    app.run("path.set", json!({"name": "B", "path": path})).unwrap();
+    assert_eq!(selected(&app), (Some("A"), vec![PathRef::Saved(1)]), "C is still selected with A, the new B is not");
+
+    apply(&mut app, PathsEvent::footer(PathsFooterButton::Delete, vec![PathRef::Saved(0), PathRef::Saved(1)], Default::default()));
+    app.sync_views();
+    for name in ["A", "C"] {
+        app.run("path.set", json!({"name": name, "path": path})).unwrap();
+    }
+    app.ui.selected_path = Some("A".into());
+    assert_eq!(selected(&app), (Some("A"), vec![]));
+}
+
+/// Every tool that shows the target path shows the paths selected with it.
+#[test]
+fn all_selected_paths_show_with_the_path_tools() {
+    let mut app = app();
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(2)], None));
+    let doc = app.session.active().unwrap().doc.id;
+    let tools = [Tool::Move, Tool::PathSelection, Tool::DirectSelection, Tool::ConvertPoint, Tool::AddAnchorPoint, Tool::DeleteAnchorPoint, Tool::Pen];
+    for tool in tools {
+        app.ui.tool = tool;
+        let shown: Vec<PathRef> = super::overlay::overlay_paths(&app, doc).into_iter().map(|(key, ..)| key).collect();
+        let has = |i| shown.contains(&PathRef::Saved(i));
+        assert!(has(0) && has(2) && !has(1), "{tool:?}: {shown:?}");
+    }
 }

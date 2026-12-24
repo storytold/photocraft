@@ -425,6 +425,15 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         }
         _ => active_paths(app).into_iter().take(1).collect(),
     };
+    // The paths selected with the target path show and take edits too, behind it (#29911). ⌘/Ctrl on a Pen path being
+    // drawn still edits only that one.
+    if !(bezier == BezierTool::Direct && app.ui.tool != Tool::DirectSelection && drafted(app).is_some()) {
+        for (r, path) in crate::vector_ui::also_selected_paths(app) {
+            if !front.iter().any(|(have, _)| *have == r) {
+                front.push((r, path.clone()));
+            }
+        }
+    }
     front.retain(|(r, _)| (draft_shown || *r != PathRef::Pen) && writable(app, r));
     let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());

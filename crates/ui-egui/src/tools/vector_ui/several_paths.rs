@@ -24,11 +24,12 @@ impl AlsoSelectedPaths {
     }
 }
 
-/// The name of a saved path or the work path in the engine's `"paths"` lists, where "layer" is always a saved path.
+/// The name of a saved path or the work path in the engine's `"paths"` lists, where "layer" is always a saved path and
+/// "work" never is: a saved path called exactly that has none.
 fn listed_name(app: &PhotocraftApp, key: &PathRef) -> Option<String> {
     match key {
         PathRef::Work => Some("work".into()),
-        PathRef::Saved(i) => app.session.active()?.doc.paths.get(*i).map(|p| p.name.clone()),
+        PathRef::Saved(i) => app.session.active()?.doc.paths.get(*i).map(|p| p.name.clone()).filter(|name| name != "work"),
         _ => None,
     }
 }
@@ -56,16 +57,12 @@ pub(super) fn target_row(app: &PhotocraftApp) -> Option<PathRef> {
     }
 }
 
-/// Selects `keys`, two rows or more of the Paths panel. The target path stays the target while it is among them, else
-/// the first of them is. A layer's own path is not selected with others: clicked in addition it is selected alone, and
-/// a range leaves it out.
-pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef]) {
-    let before: Vec<PathRef> = target_row(app).into_iter().chain(also_selected(app).map(|(key, _)| key)).collect();
-    let mut added = keys.iter().filter(|key| !before.contains(key));
-    if let (Some(layer @ PathRef::Layer(_)), None) = (added.next(), added.next())
-        && !before.is_empty()
-    {
-        super::paths_panel::select_one(app, Some(*layer));
+/// Selects `keys`, two rows or more of the Paths panel, to which a Cmd/Ctrl-click added `added`. The target path stays
+/// the target while it is among them, else the first of them is. A layer's own path is not selected with others:
+/// clicked in addition it is selected alone, and a range leaves it out.
+pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef], added: Option<PathRef>) {
+    if let Some(PathRef::Layer(_)) = added {
+        super::paths_panel::select_one(app, added);
         return;
     }
     let listed: Vec<(PathRef, String)> = keys.iter().filter_map(|key| Some((*key, listed_name(app, key)?))).collect();
@@ -85,11 +82,13 @@ pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef]) {
     app.ui.also_selected_paths = (!names.is_empty()).then_some(AlsoSelectedPaths { target: (name, app.ui.selected_path_saved), names });
 }
 
-/// Forgets the other selected paths once their target is no longer selected, so selecting it again later does not bring
-/// them back.
+/// Forgets the other selected paths once their target is no longer selected or is gone, and each of them that is gone,
+/// so selecting the target again later, or a new path with an old name, does not bring them back.
 pub(crate) fn forget_stale(app: &mut PhotocraftApp) {
-    if app.ui.also_selected_paths.as_ref().is_some_and(|also| !also.holds(app)) {
-        app.ui.also_selected_paths = None;
+    let Some(mut also) = app.ui.also_selected_paths.take() else { return };
+    if also.holds(app) && listed_path(app, &also.target.0).is_some() {
+        also.names.retain(|name| listed_path(app, name).is_some());
+        app.ui.also_selected_paths = (!also.names.is_empty()).then_some(also);
     }
 }
 

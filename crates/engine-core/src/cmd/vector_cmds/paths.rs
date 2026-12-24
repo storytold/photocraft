@@ -29,7 +29,9 @@ pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
 }
 
 /// The paths a command's `"paths"` list names, each once: `"work"` or a saved path's name, where "layer" is a saved
-/// path called that. `None` without the list. Every named path must be there, and the params must not name one path too.
+/// path called that. The work path's other spellings, such as "Work Path", stand for it only where no saved path has
+/// exactly that name, as an imported one may. `None` without the list. Every named path must be there, and the params
+/// must not name one path too.
 fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>> {
     let Some(list) = p.get("paths") else { return Ok(None) };
     if let Some(key) = ["name", "saved", "layer", "vectorMask", "anchors"].into_iter().find(|key| p.get(*key).is_some()) {
@@ -42,7 +44,7 @@ fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>
     let mut names: Vec<String> = Vec::with_capacity(list.len());
     for name in list {
         let name = name.as_str().ok_or_else(|| bad(cmd, "`paths` must list path names"))?;
-        let name = if is_work(Some(name)) { "work" } else { name };
+        let name = if is_work(Some(name)) && !doc.paths.iter().any(|q| q.name == name) { "work" } else { name };
         listed_path(doc, name)?;
         if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
@@ -53,10 +55,18 @@ fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>
 
 /// The path a name of [`listed_paths`] stands for.
 fn listed_path<'a>(doc: &'a Document, name: &str) -> Result<&'a Path> {
-    if is_work(Some(name)) {
+    if name == "work" {
         return doc.work_path.as_ref().ok_or_else(|| EngineError::Other("no work path".into()));
     }
     doc.paths.iter().find(|q| q.name == name).map(|q| &q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
+/// [`listed_path`], to change it.
+fn listed_path_mut<'a>(doc: &'a mut Document, name: &str) -> Result<&'a mut Path> {
+    if name == "work" {
+        return doc.work_path.as_mut().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter_mut().find(|q| q.name == name).map(|q| &mut q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
 }
 
 fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
@@ -249,7 +259,7 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
         let symmetry = names.iter().find_map(|name| crate::symmetry_cmds::symmetry_before_path_delete(s, name));
         s.edit(if names.len() > 1 { "Delete Path Set" } else { "Delete Path" }, |doc, _| {
             for name in &names {
-                if is_work(Some(name)) {
+                if name == "work" {
                     doc.work_path = None;
                     continue;
                 }
@@ -597,10 +607,11 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    let listed = several.is_some();
     let names = several.unwrap_or_else(|| vec![name]);
     s.edit(label, |doc, _| {
         for name in &names {
-            let path = path_mut(doc, name, layer_id)?;
+            let path = if listed { listed_path_mut(doc, name)? } else { path_mut(doc, name, layer_id)? };
             *path = match &anchors {
                 Some(anchors) => map_selected_points(path, anchors, &map)?,
                 None => match &map {

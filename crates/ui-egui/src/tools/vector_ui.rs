@@ -54,7 +54,7 @@ use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use several_paths::AlsoSelectedPaths;
-pub(crate) use several_paths::forget_stale as forget_stale_paths;
+pub(crate) use several_paths::{also_selected as also_selected_paths, forget_stale as forget_stale_paths};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 

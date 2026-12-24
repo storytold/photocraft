@@ -64,3 +64,37 @@ fn a_bad_list_is_refused_whole() {
         }
     }
 }
+
+/// An imported saved path may be called like the work path. The list then means the saved one, with a work path or not.
+#[test]
+fn a_saved_path_named_like_the_work_path_is_the_one_listed() {
+    for alias in ["WORK", "Work Path"] {
+        for with_work in [true, false] {
+            let start = || {
+                let mut s = session();
+                s.edit("Import", |doc, _| {
+                    let mut imported = doc.paths[0].clone();
+                    imported.name = alias.into();
+                    doc.paths.push(imported);
+                    if !with_work {
+                        doc.work_path = None;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                s
+            };
+            let list = json!(["A", alias]);
+            let mut s = start();
+            let before = s.active().unwrap().doc.clone();
+            s.execute("path.transform", json!({"paths": list, "translateX": 10})).unwrap();
+            let doc = &s.active().unwrap().doc;
+            assert_eq!(doc.work_path, before.work_path, "{alias}: the work path stays");
+            assert!(doc.paths.iter().zip(&before.paths).all(|(now, old)| now.path != old.path), "{alias}: both saved paths moved");
+            let mut s = start();
+            s.execute("path.delete", json!({"paths": list})).unwrap();
+            let doc = &s.active().unwrap().doc;
+            assert!(doc.paths.is_empty() && doc.work_path == before.work_path, "{alias}: only the listed paths are gone");
+        }
+    }
+}

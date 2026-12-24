@@ -294,7 +294,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::Select(key) => {
             select_one(app, key);
         }
-        PathsEvent::SelectSeveral(keys) => super::several_paths::select(app, &keys),
+        PathsEvent::SelectSeveral { rows, added, .. } => super::several_paths::select(app, &rows, added),
         PathsEvent::LoadSelection { key, operation, .. } => {
             let mode = match operation {
                 SelectionOperation::Add => "add",
