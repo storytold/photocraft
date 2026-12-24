@@ -1,18 +1,18 @@
 name: SonarCloud
 
+# Main only: the analysis of each push to main feeds the project's quality gate and the nightly's
+# candidate check. Pull requests run no analysis, which leaves the shared runners to CI.
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && format('sonarcloud-main-{0}', github.sha) || format('sonarcloud-{0}', github.ref) }}
-  # A push to main is the run that publishes coverage; superseded runs there would never finish.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # One group per commit: every push to main publishes its own coverage, and none waits for another.
+  group: sonarcloud-main-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   sonarcloud:
