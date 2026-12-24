@@ -126,3 +126,42 @@ fn a_drag_previews_the_pixels_past_the_canvas_too() {
         assert_eq!(crate::transform_tool::moving_texel(&app, at).0, blue, "{at:?}");
     }
 }
+
+#[test]
+fn hidden_controls_frame_no_video_layer() {
+    let hide: [fn(&mut PhotocraftApp); 4] = [
+        |app| app.ui.tool_options.move_show_transform = false,
+        |app| app.ui.view.extras = false,
+        |app| app.ui.tool = Tool::Brush,
+        |app| {
+            let id = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.hideLayers", json!({"layer": id.0})).unwrap();
+        },
+    ];
+    for (case, hide) in hide.iter().enumerate() {
+        let mut app = video_app();
+        assert_eq!(framed(&app), Some(CANVAS));
+        hide(&mut app);
+        assert_eq!(framed(&app), None, "case {case}");
+    }
+}
+
+/// Warp stretches the texels over its mesh, so the mesh takes the area they cover; the box comes back on the canvas.
+#[test]
+fn warp_from_the_controls_keeps_the_pixels_past_the_canvas_in_place() {
+    let mut app = video_app();
+    app.run("layer.translate", json!({"dx": 250, "dy": 0})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin_from_controls(&mut app, &ctx).unwrap();
+    crate::transform_tool::begin_warp(&mut app, &ctx).unwrap();
+    let bounds = app.ui.transform.as_ref().unwrap().session.warp().expect("Warp mode").warp.bounds;
+    assert_eq!(bounds, [0.0, 0.0, 900.0, 600.0]);
+    let (texel, _) = crate::transform_tool::moving_texel(&app, [850, 350]);
+    assert_eq!(texel, Some(egui::Color32::from_rgb(0x29, 0x50, 0xb3)));
+
+    crate::transform_tool::leave_warp(&mut app);
+    let t = app.ui.transform.as_ref().unwrap();
+    assert!(t.session.warp().is_none());
+    assert_eq!(t.rect_array(), CANVAS);
+    assert_eq!(t.quad_array(), [[0.0, 0.0], [800.0, 0.0], [800.0, 600.0], [0.0, 600.0]]);
+}
