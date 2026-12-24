@@ -640,6 +640,10 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
             [g, g, g, c[3]]
         });
     }
+    // An 8-bit Grayscale document draws the greys a Bitmap document draws (#27767).
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8) {
+        return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
+    }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
     // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
     // keep the stored colours.
@@ -650,9 +654,7 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if one_channel {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
     }
-    let grey_document =
-        app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap || (st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8));
-    if !grey_document {
+    if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
     }
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
@@ -741,10 +743,6 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 mod toolbar_bitmap_swatch_tests;
 
 #[cfg(test)]
-#[path = "../toolbar_grayscale_swatch_tests.rs"]
-mod toolbar_grayscale_swatch_tests;
-
-#[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
 
@@ -812,3 +810,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_grayscale_swatch_tests.rs"]
+mod toolbar_grayscale_swatch_tests;
