@@ -59,9 +59,9 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
-        // #17708 measured only Lock All on a pixel layer's mask. Other Eraser targets
-        // keep their existing refusal path.
-        Tool::Eraser if layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
+        // Measured on a pixel layer: its pixels while it is hidden or has Lock All (#28506), its mask with
+        // Lock All (#17708). Other Eraser targets keep their existing refusal path.
+        Tool::Eraser if eraser_hidden_pixels(app) || layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
         Tool::Blur => Some(tl!("blur tool")),
         // The Magic Eraser's click (#12020).
         Tool::MagicEraser => Some(tl!("magic eraser")),
@@ -191,7 +191,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     }
     // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
     // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
-    // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.
+    // Checked before `tool_name`, which names the Eraser for a pixel layer's alerts only.
     if tool == Tool::Eraser
         && adjustment_content_targeted(app)
         && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|layer| {
@@ -322,8 +322,9 @@ fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
     (pixel_layer && layer_refusal(app, Tool::Remove) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string())
 }
 
-/// The Pencil's, the Eraser's and the Healing Brush's alerts over a shown group's pixels (#13090). The first two are
-/// kept out of [`tool_name`], which would also turn on their hidden and locked alerts.
+/// The Pencil's, the Eraser's and the Healing Brush's alerts over a shown group's pixels (#13090). The Pencil is kept
+/// out of [`tool_name`], which would also turn on its hidden and locked alerts; the Eraser has a name there only for a
+/// pixel layer (#28506).
 fn named_group_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden || !group_pixels_targeted(app) {
         return None;
@@ -409,13 +410,29 @@ fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
+/// Whether the Eraser targets the pixels of a pixel layer whose own eye is off (#28506). A layer hidden only by a group
+/// around it was not measured and keeps the status bar.
+fn eraser_hidden_pixels(app: &PhotocraftApp) -> bool {
+    pixels_target(&crate::canvas::paint_target(app))
+        && app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(st.active_layer?))
+            .is_some_and(|l| !l.visible && matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+}
+
 /// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush and the Art
 /// History Brush on a locked layer mask (#18337).
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
     let target = crate::canvas::paint_target(app);
-    if target != json!("pixels") || tool == Tool::Eraser {
+    // The Eraser's Lock All alert on a pixel layer's pixels (#28506) reads the layer's own lock: a locked group around
+    // it has its own reason, which stays on the status bar. Lock Image Pixels alone was not measured either.
+    if tool == Tool::Eraser && pixels_target(&target) {
+        return (layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))).then_some(LOCKED);
+    }
+    if target != json!("pixels") {
         // Lock All protects the mask; pixel, transparency and position locks do not.
         // The Eraser was measured only on a shown raster layer's mask (#17708).
         let measured_tool = tool == Tool::Brush
@@ -619,6 +636,10 @@ mod paint_bucket_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../eraser_locked_mask_alert_tests.rs"]
 mod eraser_locked_mask_alert_tests;
+
+#[cfg(test)]
+#[path = "eraser_layer_alert_tests.rs"]
+mod eraser_layer_alert_tests;
 
 #[cfg(test)]
 #[path = "history_brush_format_alert_tests.rs"]
