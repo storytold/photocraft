@@ -448,10 +448,80 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
-        F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + gs(g("edgeWidth") * 0.4) + 2,
+        // Twice: hidden pixels within one spread take their colour from up to one spread further.
+        F::GlowingEdges => 2 * glowing_edges_spread(e),
         F::Craquelure => 0,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
         F::StainedGlass => (glass_cell(e) * 2.5).ceil() as i32 + 2,
+    }
+}
+
+/// How far Glowing Edges carries one pixel into another: both blurs and the gradient.
+fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
+    gs(0.3 + e.get("smoothness") * 0.25) + gs(e.get("edgeWidth") * 0.4) + 2
+}
+
+/// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
+fn hidden_mask(src: &Image, r: Rect, ctx: &Ctx) -> Vec<bool> {
+    if !ctx.alpha {
+        return Vec::new();
+    }
+    (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| src.get(x, y, src.ch - 1) <= 0.0)).collect()
+}
+
+/// Gives each hidden pixel within `rings` of a visible one the mean colour of its already known
+/// neighbours, ring by ring, so the colour stored under transparency never reads as an edge.
+fn bleed_into_hidden(c: &mut [Px], hidden: &[bool], w: usize, h: usize, rings: i32) {
+    if !hidden.contains(&true) {
+        return;
+    }
+    let mut known: Vec<bool> = hidden.iter().map(|&v| !v).collect();
+    for (p, _) in c.iter_mut().zip(&known).filter(|(_, k)| !**k) {
+        *p = [0.0; 3];
+    }
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(w)).map(move |nx| ny * w + nx))
+    };
+    // The pixels that may take a colour in the next ring: the hidden neighbours of the last
+    // ring's pixels (all visible pixels for the first), each once.
+    let mut queued = vec![false; known.len()];
+    let mut frontier = Vec::new();
+    for i in (0..known.len()).filter(|&i| !known[i]) {
+        if neighbours(i).any(|j| known[j]) {
+            queued[i] = true;
+            frontier.push(i);
+        }
+    }
+    for _ in 0..rings {
+        if frontier.is_empty() {
+            break;
+        }
+        // Every pixel of a ring averages only colours known before the ring.
+        let ring: Vec<(usize, Px)> = frontier
+            .iter()
+            .map(|&i| {
+                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                for j in neighbours(i).filter(|&j| known[j]) {
+                    sum = [sum[0] + c[j][0], sum[1] + c[j][1], sum[2] + c[j][2]];
+                    n += 1.0;
+                }
+                (i, map(sum, |v| v / n))
+            })
+            .collect();
+        for &(i, v) in &ring {
+            c[i] = v;
+            known[i] = true;
+        }
+        frontier.clear();
+        for &(i, _) in &ring {
+            for j in neighbours(i) {
+                if !known[j] && !queued[j] {
+                    queued[j] = true;
+                    frontier.push(j);
+                }
+            }
+        }
     }
 }
 
@@ -548,9 +618,10 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
+    let hidden = hidden_mask(src, r, ctx);
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, ctx);
+        apply(&e, &mut win, &hidden, ctx);
     }
     finish(&win, src, out, ctx)
 }
@@ -577,8 +648,9 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
+        let hidden = hidden_mask(src, r, ctx);
         for e in effects.get(..last).unwrap_or_default() {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, &hidden, ctx);
         }
         let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -592,8 +664,9 @@ impl Prepared {
             return src.crop(out);
         }
         let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let hidden = hidden_mask(src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, &hidden, ctx);
         }
         finish(&win, src, out, ctx)
     }
@@ -618,9 +691,12 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 
 /// Applies one gallery effect to the working window in place. Each category handles its own
 /// filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) {
-    let handled =
-        apply_artistic(e, win) || apply_brush_strokes(e, win) || apply_distort(e, win) || apply_sketch(e, win, ctx) || apply_stylize_texture(e, win, ctx);
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) {
+    let handled = apply_artistic(e, win)
+        || apply_brush_strokes(e, win)
+        || apply_distort(e, win)
+        || apply_sketch(e, win, ctx)
+        || apply_stylize_texture(e, win, hidden, ctx);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
@@ -1208,12 +1284,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
 }
 
 /// Stylize and Texture filters.
-fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::GlowingEdges => {
+            bleed_into_hidden(&mut win.c, hidden, w, h, glowing_edges_spread(e));
             blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
             let mut e3 = vec![[0.0f32; 3]; win.c.len()];
             for c in 0..3 {
@@ -1224,8 +1301,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
             blur3(&mut e3, w, h, g("edgeWidth") * 0.4);
             let k = 2.0 + g("edgeBrightness") * 1.2;
-            for (p, q) in win.c.iter_mut().zip(&e3) {
-                *p = map(*q, |v| clamp01(v * k));
+            for (i, (p, q)) in win.c.iter_mut().zip(&e3).enumerate() {
+                *p = if hidden.get(i) == Some(&true) { [0.0; 3] } else { map(*q, |v| clamp01(v * k)) };
             }
         }
         F::Craquelure => {
