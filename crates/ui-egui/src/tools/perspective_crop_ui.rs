@@ -88,9 +88,12 @@ pub(crate) fn playback_params(app: &PhotocraftApp, params: &Value) -> Option<Val
 pub(crate) fn open_playback(app: &mut PhotocraftApp, token: u64, stored: &Value) {
     let Some(corners) = stored.get("corners").and_then(|c| serde_json::from_value::<[[f64; 2]; 4]>(c.clone()).ok()) else { return };
     crate::tool_memory::select(app, Tool::PerspectiveCrop);
-    let tool = &mut app.canvas_tools.perspective.tool;
-    tool.clear();
-    tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    let state = &mut app.canvas_tools.perspective;
+    state.tool.clear();
+    state.tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    // The Info panel's hint and size are this quad's, not those of the step before (#27203).
+    state.zone = None;
+    state.drag_from = None;
     let number = |key: &str| stored.get(key).and_then(Value::as_f64);
     let fields = &mut app.ui.tool_options.perspective_crop;
     fields.width = number("width").map(|px| CropLength::new(px, UnitKind::Pixels));

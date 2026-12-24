@@ -205,3 +205,42 @@ fn a_quad_the_crop_refuses_shows_no_size_and_not_the_selections() {
     h.run_steps(2);
     assert_eq!(values(&mut h).0, None);
 }
+
+#[test]
+fn a_size_over_the_commits_memory_limit_shows_none() {
+    let mut h = harness();
+    set_quad(&mut h, BOX);
+    let fields = &mut h.state_mut().ui.tool_options.perspective_crop;
+    fields.width = Some(CropLength::new(60_000.0, UnitKind::Pixels));
+    fields.height = Some(CropLength::new(60_000.0, UnitKind::Pixels));
+    h.run_steps(2);
+    assert_eq!(values(&mut h).0, None);
+    crate::perspective_crop_ui::apply(h.state_mut());
+    assert_eq!(h.state().session.active().unwrap().doc.size.width, 240, "the commit refuses it too");
+}
+
+/// A played action's next step puts its quad in place of the last one without a frame between them.
+#[test]
+fn a_played_steps_quad_takes_neither_the_hint_nor_the_size_of_the_last_one() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let small = [[20.0, 20.0], [60.0, 20.0], [60.0, 50.0], [20.0, 50.0]];
+    let stored = json!({"corners": small});
+    // The pointer left the canvas from a corner.
+    let mut h = harness();
+    set_quad(&mut h, BOX);
+    pointer(&mut h, CORNER, None);
+    h.event(Event::PointerGone);
+    h.run_steps(4);
+    assert_hint(&h, Some(SKEW), "off the canvas");
+    crate::perspective_crop_ui::open_playback(h.state_mut(), 1, &stored);
+    assert_eq!(crate::perspective_crop_ui::info_hint(h.state()), None);
+    let expected = size(&mut h);
+    // A corner is held.
+    let mut h = harness();
+    set_quad(&mut h, BOX);
+    pointer(&mut h, CORNER, Some(true));
+    pointer(&mut h, [190.0, 130.0], None);
+    assert_ne!(size(&mut h), expected);
+    crate::perspective_crop_ui::open_playback(h.state_mut(), 1, &stored);
+    assert_eq!(size(&mut h), expected);
+}

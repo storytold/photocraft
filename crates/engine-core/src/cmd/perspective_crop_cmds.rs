@@ -383,7 +383,9 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
 pub fn output_size(doc: &Document, p: &Value) -> Option<(u32, u32)> {
     let q = corners(p).ok()?;
     let center = crop_center(p, Some(doc)).ok()?;
-    out_size(p, &q, center).ok()
+    let (w, h) = out_size(p, &q, center).ok()?;
+    crate::image_cmds::check_resample_budget(CMD, doc, w, h, "").ok()?;
+    Some((w, h))
 }
 
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
