@@ -1218,28 +1218,42 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
-/// The `edit.transform` the newest Rotate or Flip ran on layers (#29730). Such a command journals
-/// its own id alone, so Again finds the matrix here.
+/// The `edit.transform` that each Rotate or Flip of layers ran (#29730), the oldest first. Such a
+/// command journals its own id alone, so Again finds the matrix here.
 #[derive(Default)]
-struct PresetTransform(Option<Preset>);
+struct PresetTransforms(Vec<Preset>);
 
 struct Preset {
     /// Where the journal holds the command.
     at: usize,
     command: String,
     params: Value,
+    /// The document it ran in, and that one's canvas.
+    doc: DocId,
+    canvas: Rect,
+}
+
+/// Where the journal will hold the Rotate or Flip that starts now. What was noted for entries taken
+/// back out of the journal, as a batch does with its steps, is dropped, so it can't pass for this one.
+pub(crate) fn preset_transform_place(s: &mut Session) -> usize {
+    let at = s.journal.len();
+    s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.at < at);
+    at
 }
 
 /// Remembers the `edit.transform` with `params` that the Rotate or Flip `command` ran, for Again.
-/// `at` is the journal's length when that command started.
+/// `at` is its [`preset_transform_place`].
 pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String, params: Value) {
-    s.slot_or_default_mut::<PresetTransform>().0 = Some(Preset { at, command, params });
+    let Some((doc, canvas)) = s.active().map(|d| (d.doc.id, d.doc.bounds())) else { return };
+    s.slot_or_default_mut::<PresetTransforms>().0.push(Preset { at, command, params, doc, canvas });
 }
 
-/// The params of the newest transform of the session: a box's, or a Rotate's or Flip's.
+/// The params of the newest transform of the session: a box's, or a Rotate's or Flip's. A document of
+/// another size than the one of the Rotate or Flip was not measured and does not take that one's point.
 fn last_transform(s: &Session) -> Result<&Value> {
-    let preset = s.slot_or_default::<PresetTransform>().0.as_ref();
-    let preset = preset.filter(|preset| s.journal.get(preset.at).is_some_and(|(id, _)| *id == preset.command));
+    let journaled = |preset: &Preset| s.journal.get(preset.at).is_some_and(|(id, _)| *id == preset.command);
+    let here = |preset: &Preset| s.active().is_some_and(|d| d.doc.id == preset.doc || d.doc.bounds() == preset.canvas);
+    let preset = s.slot_or_default::<PresetTransforms>().0.iter().rev().find(|preset| journaled(preset) && here(preset));
     let newer = preset.map_or(0, |preset| preset.at + 1);
     let boxed = s.journal.iter().skip(newer).rev().find(|(id, _)| id == "edit.transform").map(|(_, params)| params);
     boxed.or(preset.map(|preset| &preset.params)).ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))

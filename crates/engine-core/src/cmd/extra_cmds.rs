@@ -335,7 +335,7 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
 /// mirrors across the canvas (#6928); otherwise the content's bounds.
 fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
-    let journaled = s.journal.len();
+    let journaled = crate::edit_cmds::preset_transform_place(s);
     // A targeted vector mask turns its own path, not the layer's pixels (and whether or not the
     // mask is linked): reuse `path.transform` for its geometry and History step.
     if let Some((id, [x0, y0, x1, y1])) = targeted_vector_mask(s, p)? {
@@ -400,7 +400,10 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             _ => ROTATE,
         });
         let turned = s.execute("edit.transform", params.clone())?;
-        crate::edit_cmds::note_preset_transform(s, journaled, format!("edit.transform.{kind}"), params);
+        // Again would take a colour channel named as the target for the whole layer.
+        if !p.get("target").is_some_and(Value::is_object) {
+            crate::edit_cmds::note_preset_transform(s, journaled, format!("edit.transform.{kind}"), params);
+        }
         return Ok(turned);
     }
     s.execute("edit.transform", params)

@@ -97,6 +97,19 @@ fn the_newest_transform_wins() {
     assert_eq!(bounds(&s, a), moved.translate(10, 0), "Again moves");
 }
 
+/// A batch takes its steps back out of the journal and keeps their edits.
+#[test]
+fn a_turn_taken_out_of_the_journal_gives_way_to_the_one_before() {
+    let (mut s, _, b) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": b.0})).unwrap();
+    let journal = s.journal.len();
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    s.journal.truncate(journal);
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, b), Rect::new(100, 600, 200, 700), "turned about the middle of A");
+}
+
 /// Again after a turned mask was not measured: it repeats what it did before.
 #[test]
 fn a_turned_mask_is_not_repeated() {
@@ -109,6 +122,34 @@ fn a_turned_mask_is_not_repeated() {
         Ok(())
     })
     .unwrap();
+    // Nor does it pass for a turn of the layer whose place in the journal it takes.
+    let journal = s.journal.len();
+    s.execute("edit.transform.rotate90Cw", json!({"target": "pixels"})).unwrap();
+    assert!(s.is_enabled(AGAIN));
+    s.journal.truncate(journal);
     s.execute("edit.transform.rotate90Cw", json!({"target": "mask"})).unwrap();
     assert!(!s.is_enabled(AGAIN));
+}
+
+/// Nor was Again in a document of another size, where the point would be another one.
+#[test]
+fn a_document_of_another_size_does_not_repeat_the_turn() {
+    let (mut s, a, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    for (size, repeats) in [((1000, 700), true), ((500, 700), false)] {
+        s.execute("file.new", json!({"width": size.0, "height": size.1})).unwrap();
+        assert_eq!(s.is_enabled(AGAIN), repeats, "{size:?}");
+    }
+    s.execute("document.activate", json!({"document": 0})).unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, a), A, "back in the first document");
+}
+
+#[test]
+fn a_turn_of_a_named_colour_channel_is_not_repeated() {
+    for target in [json!({"color": 0}), json!({"colors": [0]})] {
+        let (mut s, _, _) = session();
+        s.execute("edit.transform.rotate90Cw", json!({"target": target})).unwrap();
+        assert!(!s.is_enabled(AGAIN), "{target}");
+    }
 }
