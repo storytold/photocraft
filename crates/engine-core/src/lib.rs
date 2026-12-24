@@ -448,6 +448,8 @@ mod extrude_script_values_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
+mod sharpen_edges_32_bit_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
