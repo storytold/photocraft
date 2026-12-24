@@ -835,6 +835,8 @@ pub struct CopiedStyle {
     /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
     /// adds the ones the target document lacks, so the effects there still find them.
     pub patterns: Vec<photocraft_doc::Pattern>,
+    /// The resolution of the document it was copied in: Paste Layer Style keeps the printed size of the effects.
+    pub resolution_dpi: f32,
 }
 
 /// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that
