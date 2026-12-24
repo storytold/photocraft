@@ -225,6 +225,9 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit_prefs(|p| *p = next);
         }
     }
+    if path.is_none_or(|path| matches!(path, "performance" | MEMORY_MB | MEMORY_PERCENT)) {
+        s.prefs.forget_stored_memory();
+    }
     s.prefs.edit(|_| ());
     if path.is_none_or(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         photocraft_compose::psblend::set_text_gamma(s.color().settings.text_gamma());
@@ -279,6 +282,7 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
             Ok::<(), String>(())
         })
         .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.prefs.forget_stored_memory();
     s.color_mut().settings = Default::default();
     Ok(true)
 }

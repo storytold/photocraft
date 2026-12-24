@@ -160,3 +160,69 @@ fn a_limit_in_mb_inside_the_whole_section_becomes_the_percent() {
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
     assert_eq!(p.performance.history_budget_bytes(), budget(ram / 100 * 80), "no MB limit stays behind");
 }
+
+/// The file keeps an older limit in MB until Memory Usage changes: neither an older build nor an instance of one still
+/// running on the same file loses it.
+#[test]
+fn the_settings_file_keeps_the_limit_in_mb_until_memory_usage_changes() {
+    let Some(ram) = ram() else { return };
+    let (mb, percent) = quarter(ram);
+    let dir = tempfile::tempdir().unwrap();
+    let location = craft::settings::Location::Dir(dir.path().to_path_buf());
+    let open = || craft::settings::SettingsStore::<crate::prefs::SavedPrefs>::open_with(craft::settings::OpenOptions::new(location.clone())).0;
+    let in_file = || {
+        let p = open().get().prefs.performance.clone();
+        (p.memory_usage_mb, p.memory_usage_percent)
+    };
+    // The older instance writes the file as it is, without this build's conversion.
+    let mut old = open();
+    old.update(|p| (p.prefs.performance.memory_usage_mb, p.prefs.performance.memory_usage_percent) = (mb, Some(percent)));
+    old.flush().unwrap();
+    let mut store = open();
+    let mut s = crate::session();
+    s.set_saved_prefs(store.get().clone());
+
+    old.update(|p| p.prefs.performance.memory_usage_percent = Some(70));
+    old.flush().unwrap();
+    // Twice: the merge of the first save must not turn the second into a change of Memory Usage.
+    for _ in 0..2 {
+        s.edit_prefs(|p| p.general.beep_when_done = !p.general.beep_when_done);
+        store.update(|p| *p = s.saved_prefs());
+        store.flush().unwrap();
+        assert_eq!(in_file(), (mb, Some(70)));
+        if store.take_merged_change() {
+            s.set_saved_prefs(store.get().clone());
+        }
+        assert_eq!(s.prefs().performance.memory_usage_percent, Some(percent.min(70)), "the limit in MB still holds");
+    }
+
+    s.execute("prefs.set", json!({"path": "performance.memoryUsagePercent", "value": 80})).unwrap();
+    store.update(|p| *p = s.saved_prefs());
+    store.flush().unwrap();
+    assert_eq!(in_file(), (8192, Some(80)), "a chosen percent replaces both keys");
+
+    s.execute("prefs.set", json!({"path": "performance.memoryUsagePercent", "value": percent.min(70)})).unwrap();
+    store.update(|p| *p = s.saved_prefs());
+    store.flush().unwrap();
+    assert_eq!(in_file(), (8192, Some(percent.min(70))), "setting it back is a choice too");
+}
+
+/// A reset is a choice too, also where the older limit converts to the default percent.
+#[test]
+fn a_reset_drops_the_stored_limit_in_mb() {
+    if ram().is_none() {
+        return;
+    }
+    let older = json!({"performance": {"memoryUsageMb": 1_048_576, "memoryUsagePercent": 70}}).to_string();
+    for reset in [json!({}), json!({"path": "performance"}), json!({"path": "performance.memoryUsageMb"}), json!({"path": "performance.memoryUsagePercent"})] {
+        let mut s = crate::session();
+        s.load_prefs_json(&older).unwrap();
+        s.execute("prefs.reset", reset.clone()).unwrap();
+        assert_eq!(s.saved_prefs().prefs.performance.memory_usage_mb, 8192, "{reset}");
+    }
+    let mut s = crate::session();
+    s.load_prefs_json(&older).unwrap();
+    s.execute("prefs.resetOnQuit", json!({})).unwrap();
+    assert!(super::finish_preferences_on_quit(&mut s).unwrap());
+    assert_eq!(s.saved_prefs().prefs.performance.memory_usage_mb, 8192);
+}

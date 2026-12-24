@@ -1098,8 +1098,9 @@ fn effect_cache_budget_bytes_for(stored: u32, small: bool) -> u64 {
 #[serde(default, rename_all = "camelCase")]
 pub struct Performance {
     /// Memory PhotoCraft may use, in MB, where the machine's memory is unknown (the browser). Elsewhere it is the
-    /// setting of older installs: loading or setting it stores the nearest [`Performance::memory_usage_percent`]
-    /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default.
+    /// setting of older installs: loading or setting it turns it into the nearest [`Performance::memory_usage_percent`]
+    /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default. The settings file
+    /// keeps a loaded limit until Memory Usage is changed or reset.
     pub memory_usage_mb: u32,
     /// Memory PhotoCraft may use, in percent of the memory it can reach (the installed RAM, or the memory cgroup's limit
     /// where that is lower: [`crate::memory::reachable_memory`]): bounds the process, each document's pixels plus its

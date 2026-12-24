@@ -15,8 +15,9 @@ the setting limits, and the Preferences page, take their share of this one total
 (`performance.memoryUsageMb`) becomes the nearest whole percent, at least 1%, when it is loaded or
 set, so a limit below 1% of the memory grows to 1%; 8192, its default, counts as no limit. Resetting
 that key restores 70%. It stays the limit in MB where the installed
-RAM is unknown. Other applications, non-tile process memory and bounded
-working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
+RAM is unknown. The settings file keeps a loaded limit in MB until Memory Usage is changed or reset,
+so an older PhotoCraft, also one still running on the same file, does not lose it. Other
+applications, non-tile process memory and bounded working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,
 not a measurement of committed memory or a substitute for scratch storage.
 
