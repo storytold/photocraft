@@ -33,6 +33,20 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
         return;
     }
+    // What the written files could not hold; the notices about opening the inputs stay in the reply.
+    let files = result["files"].as_array();
+    let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
+    let lost: Vec<String> = result["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(written)
+        .flat_map(|notice| {
+            let file = notice["file"].as_str().unwrap_or_default();
+            notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |warning| format!("{file}: {warning}"))
+        })
+        .collect();
+    crate::notices::io_warnings(app, tl!("Batch"), &lost);
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
         crate::notices::error(app, error.to_owned());
         alerts::show(

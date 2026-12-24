@@ -1540,6 +1540,28 @@ fn batch_open_source_edits_each_live_document_and_restores_the_active_one() {
     assert!(std::path::Path::new(&join(&dir, "02_SECOND.PNG")).is_file());
 }
 
+/// A PDF/X has no plate for a spot ink. An Opened Files batch and the layer export automation runs
+/// say which it left out.
+#[test]
+fn exports_of_several_files_name_the_spot_channels_a_pdf_x_leaves_out() {
+    let dir = tmp("exports-name-lost-spots");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "Card", "width": 8, "height": 6})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    let x4 = json!({"format": "pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"});
+    let report = export_layers_report_with(&s, &x4, |_, _| Ok(())).unwrap();
+    assert!(report.files.iter().all(|file| report.warnings.iter().any(|w| w.starts_with(file) && w.contains("Varnish"))), "{report:?}");
+    let mut batch = x4;
+    batch["source"] = json!("open");
+    batch["steps"] = json!([["image.imageRotation.90cw", {}]]);
+    batch["output"] = json!(dir);
+    let r = s.execute("file.automate.batch", batch).unwrap();
+    assert_eq!((&r["errors"], r["files"].as_array().map(Vec::len)), (&json!([]), Some(1)), "{r}");
+    assert_eq!(r["notices"][0]["file"], r["files"][0], "{r}");
+    assert!(r["notices"][0]["warnings"].to_string().contains("Varnish"), "{r}");
+}
+
 #[test]
 fn batch_open_source_exports_later_edits_if_saved_document_stays_active() {
     let dir = tmp("batch-open-save-point");

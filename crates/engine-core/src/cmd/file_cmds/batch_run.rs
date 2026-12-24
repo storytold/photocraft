@@ -1853,6 +1853,8 @@ struct OpenedBatch {
     save: SaveOpts,
     files: Vec<String>,
     errors: Vec<Value>,
+    /// What the written files could not hold, as the folder run lists it.
+    notices: Vec<Value>,
     done: usize,
     /// Each document whose own copy this run wrote, with the revision that copy holds.
     closed: Vec<(u64, u64)>,
@@ -1906,6 +1908,7 @@ impl OpenedBatch {
             save,
             files: Vec::new(),
             errors: Vec::new(),
+            notices: Vec::new(),
             done: 0,
             closed: Vec::new(),
             written: OutputClaims::default(),
@@ -1987,7 +1990,10 @@ impl OpenedBatch {
             };
             ensure_opened_output_does_not_replace_another_document(s, *id, out)?;
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
-            save_doc_as(&doc, out, &ext, self.save.clone())?;
+            let warnings = save_doc_as(&doc, out, &ext, self.save.clone())?;
+            if !warnings.is_empty() {
+                self.notices.push(json!({"file": out, "warnings": warnings}));
+            }
             wrote = Some((doc.id.0, revision));
             self.written.record(out, path);
             self.files.push(out.clone());
@@ -2075,6 +2081,9 @@ impl OpenedBatch {
         // matching the folder-source report of the plan checked by the log guard.
         if let Some(paths) = &self.planned {
             result["plannedOutputs"] = json!(paths);
+        }
+        if !self.notices.is_empty() {
+            result["notices"] = json!(self.notices);
         }
         result["documents"] = json!(self.originals.len());
         mark_script_limit(s, &mut result);

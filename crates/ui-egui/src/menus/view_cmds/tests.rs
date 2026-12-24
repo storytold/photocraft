@@ -988,6 +988,7 @@ fn batch_writes_the_actions_pdf_x() {
     let (input, output) = (dir.path().join("in"), dir.path().join("out"));
     std::fs::create_dir(&input).unwrap();
     app.session.execute("file.new", json!({"width": 72, "height": 72})).unwrap();
+    app.session.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
     app.session.execute("file.saveACopy", json!({"path": input.join("source.psd").to_string_lossy()})).unwrap();
     let recorded = json!({"path": "r.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
     app.session.actions_mut().list.push(Action::new("Print", vec![ActionStep::new("file.saveAs", recorded)])).unwrap();
@@ -1006,6 +1007,9 @@ fn batch_writes_the_actions_pdf_x() {
     let has = |text: &str| pdf.windows(text.len()).any(|window| window == text.as_bytes());
     assert!(has("GTS_PDFX") && has("/ICCBased"), "PDF/X-4 with the colour kept");
     assert!(has("/TrimBox [8.50"), "the 3 mm bleed is outside the trim");
+    // The spot ink has no plate there, and the window says so.
+    crate::dialogs::batch_result(&mut app, &result);
+    assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish"))));
 }
 
 /// A fresh form leaves the documented `same` default when an action has multiple save points.

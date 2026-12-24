@@ -382,6 +382,24 @@ fn a_print_standard_is_not_dropped_for_the_documents_own_file() {
     assert_eq!(writes.borrow().len(), 1, "a step without a standard saves the PSD");
 }
 
+/// File › Save that asked for a name and got the document's own PDF is recorded as Save, without
+/// the path, though the write waits for the dialog: a replay writes the file it is played on.
+#[test]
+fn a_save_over_the_documents_own_pdf_is_recorded_without_its_path() {
+    let (mut h, writes) = pdf_app("own.pdf");
+    h.state_mut().session.active_mut().unwrap().path = Some("own.pdf".into());
+    h.state_mut().save_dialog_flow(None, FormatChoices::default(), true, true).unwrap();
+    h.run_steps(3);
+    assert!(open(&h) && writes.borrow().is_empty());
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    h.get_by_label("Save PDF").click();
+    h.run_steps(3);
+    assert_eq!(writes.borrow().len(), 1);
+    let last = h.state().session.journal.last().cloned().unwrap();
+    assert_eq!(last, ("file.save".to_string(), json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk"})));
+}
+
 /// Save As writes the document as it is at Save PDF: a page that changed under the dialog would get
 /// another trim than the one approved, so the save asks again. A copy holds the document as asked.
 #[test]

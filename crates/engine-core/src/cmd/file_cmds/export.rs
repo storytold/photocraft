@@ -35,7 +35,11 @@ pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let report = export_layers_report_with(s, p, |name, bytes| write_file(&join(&dir, name), bytes))?;
     let files: Vec<String> = report.files.iter().map(|name| join(&dir, name)).collect();
-    Ok(json!({"files": files, "skipped": report.skipped}))
+    let mut result = json!({"files": files, "skipped": report.skipped});
+    if !report.warnings.is_empty() {
+        result["warnings"] = json!(report.warnings);
+    }
+    Ok(result)
 }
 
 /// The bodies of `file.export.layersToFiles`, streamed to `write` as a single-component filename
@@ -62,6 +66,8 @@ pub struct SkippedExportLayer {
 pub struct LayerExportReport {
     pub files: Vec<String>,
     pub skipped: Vec<SkippedExportLayer>,
+    /// What a file could not hold, each naming the file.
+    pub warnings: Vec<String>,
 }
 
 /// A batch exporter's `format` as the extension of every file it writes: leading dots dropped,
@@ -181,8 +187,9 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
             one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
             save.tiff_transparency = Some(false);
         }
-        let (bytes, _warnings) = encode(&one, &name, save)?;
+        let (bytes, warnings) = encode(&one, &name, save)?;
         write(&name, &bytes)?;
+        report.warnings.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
         report.files.push(name);
     }
     Ok(report)
