@@ -125,8 +125,8 @@ fn a_fade_still_fades_and_a_pen_does_not_change_it() {
         brush.shape_dynamics.size.fade_steps = 60;
     });
     let picture = redrawn(&mut app).expect("the strip draws");
-    let [start, end] = ends(&picture);
-    assert!(start > 1.2 && end < 0.8, "{start} {end}");
+    let [start, end] = [0.08, 0.92].map(|at| cover(&picture, at));
+    assert!(start > 0.0 && end < start * 0.5, "{start} {end}");
     pen_arrives(&app);
     assert!(redrawn(&mut app).is_none());
 }
