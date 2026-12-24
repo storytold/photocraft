@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use craft::host::Host;
-use craft::i18n::Lang;
+use craft::i18n::matcher::Matcher;
+use craft::i18n::{Collator, Folder, Lang};
 use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
@@ -18,7 +19,7 @@ use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog,
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
-    StandardPage,
+    StandardPage, Suggestion, results,
 };
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
@@ -143,6 +144,8 @@ pub(crate) struct PrefsDialog {
     saved_rev: u64,
     /// The language the document's labels are in: the draft's language, which previews before Apply.
     labels: Lang,
+    /// The app's own language, whose rules the window's search matches and sorts by whatever the draft previews.
+    host_lang: Lang,
     /// Cached framework words for that same draft language, including the footer and window title.
     words: Arc<Words>,
     /// What the custom rows read from the app, as of the last `feed`.
@@ -179,6 +182,14 @@ impl PrefsDialog {
         }
     }
 
+    /// Every setting the search text matches, in the order the search's results panel lists them.
+    fn results(&self) -> Vec<Suggestion> {
+        let Some(doc) = self.doc.as_ref().filter(|_| !self.state.search.trim().is_empty()) else { return Vec::new() };
+        let code = crate::i18n::framework_i18n().code(self.host_lang);
+        let collator = Collator::new(code);
+        results(&doc.pages(), &Matcher::new(&Folder::new(code), self.state.search.trim()), |a, b| collator.compare(a, b))
+    }
+
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
@@ -200,10 +211,11 @@ impl PrefsDialog {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
+        self.host_lang = host.lang();
         // The draft's language previews inside the window; the main window keeps the committed one.
         let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
-            doc = doc.pages(preference_pages(wanted));
+            doc = doc.pages(pages_with_agents(wanted, &self.custom, host));
             doc.relabel(&host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
@@ -277,6 +289,8 @@ impl StackDialog for PrefsDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
+        let results: Vec<Value> =
+            self.results().iter().map(|found| json!({"page": found.page, "key": found.key, "label": found.label, "description": found.description})).collect();
         let mut values = self.doc.as_ref()?.draft().to::<Value>()?;
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
@@ -287,7 +301,7 @@ impl StackDialog for PrefsDialog {
             notifications.remove("intro");
             notifications.remove("systemAlerts");
         }
-        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search, "results": results}))
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
@@ -308,6 +322,15 @@ impl StackDialog for PrefsDialog {
             }
             "search" => {
                 value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
+                Ok(())
+            }
+            // One of `results`, by its key: what a pick in the search's results panel does (#25898).
+            "result" => {
+                let key = value.as_str().ok_or("`result` is not valid: not text")?;
+                let found = self.results().into_iter().find(|found| found.key == key);
+                let found = found.ok_or_else(|| format!("`{key}` is not one of the `results` of the search"))?;
+                self.state.pick_result(&found.page, &found.key);
+                ctx.request_repaint();
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -429,7 +452,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         }
     };
     let host = Arc::clone(app.framework.host());
-    let doc = doc.pages(preference_pages(host.lang())).rules(rules(app.ctx())).custom_page("cursors");
+    let custom = PrefsCustom::new(app, false);
+    let doc = doc.pages(pages_with_agents(host.lang(), &custom, &host)).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -437,7 +461,6 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
-    let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog {
@@ -445,6 +468,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         state,
         saved_rev,
         labels: host.lang(),
+        host_lang: host.lang(),
         words,
         custom,
         pick: None,
@@ -454,6 +478,20 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         edits: Vec::new(),
     };
     app.framework.dialogs.open(dialog);
+}
+
+/// [`preference_pages`] with the settings the Agents page draws in this app, for the search.
+fn pages_with_agents(lang: Lang, custom: &PrefsCustom, host: &Host) -> Vec<PageInfo> {
+    let pages = preference_pages(lang);
+    // The web build shows that page's settings as rows.
+    #[cfg(not(target_arch = "wasm32"))]
+    let pages = pages
+        .into_iter()
+        .map(|page| if page.id == super::custom_rows::AGENTS_PAGE { page.settings(custom.agents_settings(host.app().name)) } else { page })
+        .collect();
+    #[cfg(target_arch = "wasm32")]
+    let _ = (custom, host);
+    pages
 }
 
 pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
@@ -466,7 +504,9 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                     .search_words([Word::plain("AI Integrations")])
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
-            StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            StandardPage::Cursors => {
+                page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()).settings(super::custom_rows::cursors_settings())
+            }
             _ => page.info(),
         })
         .collect();
@@ -770,7 +810,6 @@ mod interface_show_menu_colors_tests;
 #[cfg(test)]
 mod language_preview_tests {
     use super::*;
-    use craft::i18n::{Folder, matcher::Matcher};
     use craft::ui::patterns::preferences::list_pages;
 
     #[test]
