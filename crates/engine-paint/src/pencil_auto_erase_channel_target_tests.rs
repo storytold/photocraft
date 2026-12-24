@@ -138,6 +138,8 @@ fn the_composite_masks_and_three_of_four_channels_compare_the_whole_pixel() {
             s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
             json!({"channel": 0})
         };
+        // Masks and channels keep a colour pair of their own.
+        s.execute("tools.setColors", json!({"foreground": RED, "background": WHITE})).unwrap();
         let mut paint = || {
             s.execute("paint.pencil", json!({"points": [[12, 12]], "size": 3, "autoErase": true, "target": target})).unwrap();
             let st = s.active().unwrap();
