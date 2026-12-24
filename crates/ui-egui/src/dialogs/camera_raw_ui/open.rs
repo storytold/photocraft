@@ -424,6 +424,7 @@ fn finish_open_raw(
         let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no layer to develop")?;
         let mut p = non_defaults(&rest);
         p["layer"] = json!(layer.0);
+        p[photocraft_engine::lens_cmds::OPEN_DEVELOP] = json!(true);
         let r = app.run("filter.cameraRaw", p)?;
         if r.get("pending").and_then(Value::as_bool) == Some(true)
             && let Some(job) = r.get("job").and_then(Value::as_u64)
