@@ -3,7 +3,7 @@
 //! Adjustment Brush's mask tint, which a second display draws over the composite or the GPU picture.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft::behavior::PixelSize;
 use craft::ui::canvas::{PixelRect, RasterSource};
@@ -20,6 +20,9 @@ use photocraft_geom::Rect as DRect;
 /// How many of the revisions a source handed out it can still tell damage since: a display's whole-document and
 /// detail textures may each lag a few passes behind.
 const LOG_LEN: usize = 8;
+
+mod unmixed;
+use unmixed::Unmixed;
 
 #[cfg(test)]
 mod tests;
@@ -42,7 +45,8 @@ pub(crate) struct Shown {
     /// Reduced reads sample one document pixel per texel instead of averaging (View › Pixel Art Preview, #9831), so a
     /// switch gives the source another revision and the display keeps no texels read the other way.
     sampled: bool,
-    /// The checkerboard mixed into the texels, so other cells or colours give another revision.
+    /// The checkerboard mixed into the texels, so other cells or colours give another revision; the composite under
+    /// them is kept ([`Unmixed`]).
     checker: Option<BakedChecker>,
 }
 
@@ -98,6 +102,8 @@ impl<S: Copy> SourceLog<S> {
 pub(crate) struct SourceLogs {
     composite: SourceLog<Shown>,
     overlay: SourceLog<OverlayShown>,
+    /// The CPU canvas's composite before the checkerboard is mixed into it.
+    unmixed: Mutex<Unmixed>,
 }
 
 impl SourceLogs {
@@ -120,6 +126,18 @@ impl SourceLogs {
             if was_preview(shown.picture.key) {
                 shown.picture.key = 0;
             }
+        }
+        if let Ok(unmixed) = self.unmixed.get_mut() {
+            unmixed.shown_as_document(display_key, was_preview);
+        }
+    }
+
+    /// Lets go of the unmixed composite, unless a canvas has read from it since the pass before `pass`.
+    pub(crate) fn release_unmixed(&mut self, pass: u64) {
+        if let Ok(unmixed) = self.unmixed.get_mut()
+            && unmixed.used.saturating_add(1) < pass
+        {
+            *unmixed = Unmixed::default();
         }
     }
 }
@@ -192,6 +210,8 @@ pub(crate) struct PhotoComposite<'a> {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log: Option<&'a SourceLog<Shown>>,
+    /// Where the composite is kept without the cells, for a view that mixes a checkerboard into it.
+    unmixed: Option<&'a Mutex<Unmixed>>,
 }
 
 /// A [`PhotoComposite`] prepared for this pass with the app borrowed mutably (the picture brought up to date, the
@@ -203,17 +223,20 @@ pub(crate) struct CompositePrep {
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
     shown: Shown,
+    /// The pass, when the composite is kept without the cells.
+    keep: Option<u64>,
 }
 
 impl CompositePrep {
     /// Document `idx`'s picture on `output` (`None`: the main window's display); `None` when no such document is open.
     /// `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
-        Self::over_checker(app, ctx, idx, output, live, None)
+        Self::over_checker(app, ctx, idx, output, live, None, false)
     }
 
     /// [`Self::new`] with `checker`, the checkerboard under the picture, mixed into its full-resolution texels, which
-    /// are then opaque. A picture in other pixels than the document's leaves it out.
+    /// are then opaque. A picture in other pixels than the document's leaves it out. With `keep`, for a view that draws
+    /// a checkerboard, the composite is kept as read before the mix, so other cells need no new one.
     pub(crate) fn over_checker(
         app: &mut PhotocraftApp,
         ctx: &egui::Context,
@@ -221,6 +244,7 @@ impl CompositePrep {
         output: Option<u32>,
         live: LiveProposal<'_>,
         checker: Option<BakedChecker>,
+        keep: bool,
     ) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
@@ -229,14 +253,28 @@ impl CompositePrep {
         let revision = shown.revision(p.id, 0);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown })
+        let keep = keep.then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown, keep })
+    }
+
+    /// Whether the source keeps its composite without the cells.
+    pub(crate) fn keeps_unmixed(&self) -> bool {
+        self.keep.is_some()
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
-        let log = app.raster_logs.get(&self.log_key).map(|l| &l.composite);
+        let logs = app.raster_logs.get(&self.log_key);
         let display_key = self.picture.display_key;
-        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key, self.shown), display: self.display, revision: self.revision, log }
+        let picture = Picture::new(app, self.idx, self.picture, display_key, self.shown);
+        let unmixed = logs.zip(self.keep).map(|(logs, pass)| {
+            if let Ok(mut unmixed) = logs.unmixed.lock() {
+                unmixed.follow(&picture);
+                unmixed.used = pass;
+            }
+            &logs.unmixed
+        });
+        PhotoComposite { picture, display: self.display, revision: self.revision, log: logs.map(|l| &l.composite), unmixed }
     }
 }
 
@@ -270,8 +308,16 @@ impl RasterSource for PhotoComposite<'_> {
         // pixels per texel, not their average, as the display then samples it (#9831).
         let sampled = self.picture.shown.sampled;
         self.picture.read(region, factor, out, |area, factor| {
-            let buf = if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
-            let mut img = display_image(self.display.as_deref(), &buf);
+            let kept = self.unmixed.and_then(|unmixed| unmixed.lock().ok()?.copy(area, factor));
+            let mut img = kept.unwrap_or_else(|| {
+                let buf =
+                    if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
+                let img = display_image(self.display.as_deref(), &buf);
+                if let Some(Ok(mut unmixed)) = self.unmixed.map(Mutex::lock) {
+                    unmixed.keep(area, factor, &img);
+                }
+                img
+            });
             // A reduced texel covers several cells: it stays translucent over the checkerboard the canvas draws.
             if let Some(checker) = self.picture.shown.checker.filter(|_| factor == 1) {
                 checker.mix_under(&mut img, [area.x0, area.y0]);

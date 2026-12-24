@@ -392,6 +392,17 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
+/// A view that mixes no cells into its texels (`prepared` keeps none) lets the composite kept for document `doc` on
+/// `output` go, unless another view still reads it.
+fn release_unmixed(app: &mut PhotocraftApp, ctx: &egui::Context, (doc, output): (photocraft_doc::DocId, Option<u32>), prepared: Option<&Prepared>) {
+    if matches!(prepared, Some(Prepared::Cpu(prep)) if prep.keeps_unmixed()) {
+        return;
+    }
+    if let Some(logs) = app.raster_logs.get_mut(&super::display::cache_key(doc, output)) {
+        logs.release_unmixed(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    }
+}
+
 /// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
 /// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
 fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
@@ -654,8 +665,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let baked = cells.filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
-            None => CompositePrep::over_checker(app, ctx, idx, output, live.as_ref(), baked).map(Prepared::Cpu),
+            None => CompositePrep::over_checker(app, ctx, idx, output, live.as_ref(), baked, cells.is_some()).map(Prepared::Cpu),
         };
+        release_unmixed(app, ctx, (doc.id, output), prepared.as_ref());
         if prepared.is_some() {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
         }
