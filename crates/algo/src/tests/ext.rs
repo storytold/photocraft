@@ -379,11 +379,11 @@ fn trace_contour_draws_line_at_level_crossing() {
     let mut s = flat(SampleType::F32, R, [0.2, 0.2, 0.2, 1.0]);
     s.fill_rect(Rect::new(20, 0, 40, 30), &[0.8, 0.8, 0.8, 1.0]);
     let up = run(&s, &FilterParams::TraceContour { level: 128.0, upper: true });
-    assert_eq!(up.pixel(20, 10)[0], 0.0, "line on the bright side");
-    assert_eq!(up.pixel(19, 10)[0], 1.0);
+    assert_eq!(up.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(up.pixel(20, 10)[0], 1.0);
     assert_eq!(up.pixel(30, 10)[0], 1.0);
     let lo = run(&s, &FilterParams::TraceContour { level: 128.0, upper: false });
-    assert_eq!(lo.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(lo.pixel(20, 10)[0], 0.0, "line on the bright side");
 }
 
 #[test]
