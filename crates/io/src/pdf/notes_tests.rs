@@ -85,7 +85,9 @@ fn the_saved_notes_read_back_unchanged() {
             for k in 0..2 {
                 assert!((g.position[k] * s - w.position[k]).abs() < 1.0, "{dpi} ppi: {:?} vs {:?}", g.position, w.position);
             }
-            assert_eq!((g.text.as_str(), g.author.as_str(), g.open, g.modified.as_str()), (w.text.as_str(), w.author.as_str(), w.open, w.modified.as_str()));
+            // The app's line break is LF: the saved CR comes back as LF.
+            let want_text = w.text.replace('\r', "\n");
+            assert_eq!((g.text.as_str(), g.author.as_str(), g.open, g.modified.as_str()), (want_text.as_str(), w.author.as_str(), w.open, w.modified.as_str()));
             let (gc, wc) = (g.color.to_rgb(), w.color.to_rgb());
             assert!(gc.iter().zip(wc).all(|(a, b)| (a - b).abs() < 1.0 / 512.0), "{gc:?} vs {wc:?}");
         }
@@ -239,4 +241,76 @@ fn bom_less_strings_are_read_as_pdfdocencoding() {
     assert_eq!(decode_text_string(&[0xFE, 0xFF, 0x00, 0x41]), "A", "a UTF-16 string is unchanged");
     assert_eq!(decode_text_string(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA9]), "é", "a UTF-8 string is unchanged");
     assert_eq!(decode_text_string(b"plain ASCII"), "plain ASCII");
+}
+
+/// A text annotation's line breaks come back as LF, whether the other program wrote CR, CRLF or LF.
+#[test]
+fn line_breaks_of_another_program_come_back_as_lf() {
+    let pdf = hand_made(b"<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents (one\\rtwo\\r\\nthree\\nfour) >>");
+    let (notes, _) = read_notes(&pdf).unwrap();
+    assert_eq!(notes[0].text, "one\ntwo\nthree\nfour");
+}
+
+/// A hidden annotation and a review-status record (with a /StateModel) are no notes; PhotoCraft's own flags (28) are.
+#[test]
+fn hidden_annotations_and_status_records_are_not_notes() {
+    let annots = |objects: &[&str]| {
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>";
+        let mut all: Vec<&str> = vec!["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page];
+        all.extend_from_slice(objects);
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in all.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", all.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", all.len() + 1).as_bytes());
+        out
+    };
+    let pdf = annots(&[
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (shown) /F 28 >>",
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (hidden) /F 2 >>",
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (Accepted set by Rev) /F 30 /State (Accepted) /StateModel (Review) /IRT 4 0 R >>",
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (status without flags) /State (Marked) /StateModel (Marked) /IRT 4 0 R >>",
+    ]);
+    let (notes, _) = read_notes(&pdf).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "shown");
+}
+
+/// /C with one number is grey, three RGB, four CMYK; an empty or other-length array is the default colour.
+#[test]
+fn grey_and_cmyk_colours_are_read() {
+    let color = |c: &str| {
+        let pdf = hand_made(format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /C {c} >>").as_bytes());
+        read_notes(&pdf).unwrap().0[0].color.to_rgb()
+    };
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1.0 / 512.0);
+    assert!(near(color("[0.5]"), [0.5; 3]));
+    assert!(near(color("[0.2 0.4 0.6]"), [0.2, 0.4, 0.6]));
+    assert!(near(color("[0 0 0 1]"), [0.0; 3]));
+    assert!(near(color("[0 0 0 0]"), [1.0; 3]));
+    assert!(near(color("[1 0 0.5 0.5]"), [0.0, 0.5, 0.25]));
+    let default = Note::default().color.to_rgb();
+    for c in ["[]", "[0.1 0.2]", "[0.1 0.2 0.3 0.4 0.5]", "[1 (x) 2]"] {
+        assert!(near(color(c), default), "{c}");
+    }
+}
+
+/// A note without a usable popup gets the app's default popup, 240 x 140 document pixels, whatever the resolution.
+#[test]
+fn the_fallback_popup_is_240_by_140_document_pixels() {
+    for dpi in [72.0, 300.0] {
+        let note = Note { text: "no popup".into(), position: [100.0, 100.0], popup: [0.0; 4], ..Default::default() };
+        let (notes, _) = read_notes(&pdf_of(&doc_with(vec![note], dpi))).unwrap();
+        let s = f64::from(dpi) / 72.0;
+        let p = notes[0].popup;
+        assert!(((p[2] - p[0]) * s - 240.0).abs() < 1.0, "{dpi} ppi: width {:?}", p);
+        assert!(((p[3] - p[1]) * s - 140.0).abs() < 1.0, "{dpi} ppi: height {:?}", p);
+    }
 }

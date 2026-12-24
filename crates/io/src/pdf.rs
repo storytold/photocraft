@@ -389,7 +389,8 @@ const NOTE_ICON_PT: f64 = 20.0;
 /// the page again with `/Annots`, and a cross-reference section chained to the original by
 /// `/Prev`, so the bytes the writer produced stay untouched. `scale` is points per document pixel
 /// and `page_height` the page height in points (PDF's y axis points up). A note with a position
-/// that isn't a finite number is left out.
+/// that isn't a finite number is left out. A note without a usable popup rectangle gets the app's
+/// default popup, 240 x 140 document pixels, in points.
 fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page_height: f64) -> Result<Vec<u8>, IoError> {
     let broken = || IoError::Unsupported("the PDF writer's output has no page to put the notes on".into());
     let (prev, size, root) = trailer_of(&pdf).ok_or_else(broken)?;
@@ -433,7 +434,8 @@ fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page
         let rect = if [l, t, rr, bb].iter().all(|v| v.is_finite()) && rr > l && bb > t {
             [x(l), y(bb), x(rr), y(t)]
         } else {
-            [left + NOTE_ICON_PT, top - 140.0, left + NOTE_ICON_PT + 240.0, top]
+            // The app's default popup, 240 x 140 document pixels, in points.
+            [left + NOTE_ICON_PT, top - 140.0 * scale, left + NOTE_ICON_PT + 240.0 * scale, top]
         };
         let p = format!(
             "<< /Type /Annot /Subtype /Popup /Parent {annot} 0 R /Rect [{} {} {} {}] /F 28 /Open {} >>",
@@ -525,7 +527,9 @@ const MAX_READ_NOTE_BYTES: usize = 16 << 20;
 /// height. Positions are in points from the page's top-left (its crop box), y down, so
 /// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
 /// Text, author, colour, open state and date come from `/Contents`, `/T`, `/C`, `/Open` and `/M`;
-/// the popup rectangle from the annotation's `/Popup`. Other annotation types are skipped. A PDF
+/// the popup rectangle from the annotation's `/Popup`. The text's line breaks (CR, CRLF) become LF, the
+/// app's own. `/C` may hold one number (grey), three (RGB) or four (CMYK). Other annotation types, hidden
+/// annotations and review-status records (with a `/StateModel`) are skipped. A PDF
 /// that can't be read is an error ([`IoError::OutOfMemory`] when it is for lack of memory), and so
 /// is one with more than 10,000 notes or 16 MiB of their strings; one without text annotations
 /// gives no notes.
@@ -557,16 +561,27 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
         if a.get::<Name>(b"Subtype").is_none_or(|s| s.as_ref() != b"Text") {
             continue;
         }
+        // Not notes: a hidden annotation (/F bit 2, value 2) and a review-status record (it has a /StateModel and refers
+        // to the comment it answers).
+        if a.get::<i64>(b"F").is_some_and(|f| f & 2 != 0) || a.contains_key(b"StateModel") {
+            continue;
+        }
         let Some(rect) = a.get::<Rect>(b"Rect") else { continue };
         let [x0, y0, ..] = to_note_space(&rect);
         if !x0.is_finite() || !y0.is_finite() {
             continue;
         }
         let text = |key: &[u8]| a.get::<PdfString>(key).map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
-        let color = a.get::<Vec<f64>>(b"C").filter(|c| c.len() == 3 && c.iter().all(|v| v.is_finite())).map_or_else(
-            || photocraft_doc::Note::default().color,
-            |c| photocraft_color::Color::rgb(c[0].clamp(0.0, 1.0) as f32, c[1].clamp(0.0, 1.0) as f32, c[2].clamp(0.0, 1.0) as f32),
-        );
+        // /C holds one number (grey), three (RGB) or four (CMYK); an empty or invalid array is the default colour. A typed
+        // iterator ends at the first entry that is not a number, so a short result is an invalid array.
+        let color = a
+            .get::<Array>(b"C")
+            .and_then(|c| {
+                let numbers: Vec<f64> = c.iter::<f64>().collect();
+                (numbers.len() == c.raw_iter().count() && numbers.iter().all(|v| v.is_finite())).then_some(numbers)
+            })
+            .and_then(|c| annotation_color(&c))
+            .unwrap_or_else(|| photocraft_doc::Note::default().color);
         let popup = a.get::<Dict>(b"Popup").and_then(|p| p.get::<Rect>(b"Rect")).map(|r| to_note_space(&r)).filter(|r| r.iter().all(|v| v.is_finite()));
         let (author, contents, modified) = (text(b"T"), text(b"Contents"), text(b"M"));
         string_bytes = string_bytes.saturating_add(author.len()).saturating_add(contents.len()).saturating_add(modified.len());
@@ -576,7 +591,7 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
         notes.push(photocraft_doc::Note {
             author,
             color,
-            text: contents,
+            text: contents.replace("\r\n", "\n").replace('\r', "\n"),
             position: [x0, y0],
             popup: popup.unwrap_or([x0, y0, x0, y0]),
             open: a.get::<bool>(b"Open").unwrap_or(false),
@@ -584,6 +599,19 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
         });
     }
     Ok((notes, height))
+}
+
+/// An annotation's `/C` array as a colour: one number is grey, three are RGB, four are CMYK (the simple
+/// `(1 - c)(1 - k)` conversion); any other length is `None`. Components are clamped to 0..=1.
+fn annotation_color(c: &[f64]) -> Option<photocraft_color::Color> {
+    let u = |i: usize| c[i].clamp(0.0, 1.0);
+    let [r, g, b] = match c.len() {
+        1 => [u(0); 3],
+        3 => [u(0), u(1), u(2)],
+        4 => [(1.0 - u(0)) * (1.0 - u(3)), (1.0 - u(1)) * (1.0 - u(3)), (1.0 - u(2)) * (1.0 - u(3))],
+        _ => return None,
+    };
+    Some(photocraft_color::Color::rgb(r as f32, g as f32, b as f32))
 }
 
 /// PDFDocEncoding's code points that differ from Latin-1 (ISO 32000-1 Annex D): 0x18–0x1F, 0x80–0x9E
