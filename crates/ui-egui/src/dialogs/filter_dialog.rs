@@ -71,16 +71,72 @@ fn round_corners_default(command: &str, p: &mut Param) {
 const DUST_RADIUS_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (100.0, 0.55), (200.0, 0.8), (500.0, 1.0)];
 const DUST_THRESHOLD_TRACK: &[(f64, f64)] = &[(0.0, 0.0), (128.0, 0.7), (160.0, 0.85), (255.0, 1.0)];
 
-fn dust_and_scratches_scale(command: &str, p: &mut Param) {
-    if command == "filter.noise.dustAndScratches"
-        && let ParamKind::Range { scale, .. } = &mut p.kind
-    {
-        match p.key.as_str() {
-            "radius" => *scale = SliderScale::Table(DUST_RADIUS_TRACK),
-            "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
-            _ => {}
-        }
-    }
+/// The tracks of the filters below, from the places where the reference application puts these values.
+const MEDIAN_RADIUS_TRACK: &[(f64, f64)] =
+    &[(1.0, 0.0), (2.0, 0.005), (10.0, 0.05), (25.0, 0.13), (50.0, 0.27), (100.0, 0.54), (175.0, 0.75), (250.0, 0.87), (375.0, 0.95), (500.0, 1.0)];
+const EMBOSS_AMOUNT_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (48.0, 0.25), (94.0, 0.5), (178.0, 0.75), (261.0, 0.88), (500.0, 1.0)];
+/// Motion Blur's Distance and Box Blur's Radius, 1 to 2000 px, were measured within 1 % of each other.
+const LONG_BLUR_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (46.0, 0.25), (190.0, 0.5), (654.0, 0.75), (2000.0, 1.0)];
+/// The Radius of Gaussian Blur, High Pass and Unsharp Mask, 0.1 to 1000 px: the places measured for each lie on one curve.
+const RADIUS_TRACK: &[(f64, f64)] = &[
+    (0.1, 0.0),
+    (1.0, 0.05),
+    (2.4, 0.125),
+    (4.6, 0.25),
+    (8.9, 0.375),
+    (10.0, 0.4),
+    (36.0, 0.5),
+    (90.0, 0.625),
+    (100.0, 0.64),
+    (159.0, 0.75),
+    (187.0, 0.8),
+    (250.0, 0.82),
+    (425.0, 0.875),
+    (500.0, 0.88),
+    (705.0, 0.94),
+    (1000.0, 1.0),
+];
+const UNSHARP_AMOUNT_TRACK: &[(f64, f64)] =
+    &[(1.0, 0.0), (23.0, 0.125), (46.0, 0.25), (92.0, 0.5), (130.0, 0.625), (175.0, 0.75), (194.0, 0.8), (252.0, 0.875), (338.0, 0.94), (500.0, 1.0)];
+/// Unsharp Mask's Threshold and Trace Contour's Level, 0 to 255, which lie on one curve as well.
+const LEVEL_TRACK: &[(f64, f64)] = &[
+    (0.0, 0.0),
+    (22.0, 0.125),
+    (45.0, 0.25),
+    (92.0, 0.5),
+    (114.0, 0.625),
+    (136.0, 0.75),
+    (146.0, 0.8),
+    (152.0, 0.83),
+    (169.0, 0.875),
+    (192.0, 0.94),
+    (223.0, 0.98),
+    (255.0, 1.0),
+];
+/// Above 10 px Gaussian Blur's slider sets whole pixels (#30272). The field keeps the tenths of a typed radius.
+const GAUSSIAN_BLUR_RADIUS: SliderScale = SliderScale::custom(
+    |radius, low, high| SliderScale::Table(RADIUS_TRACK).position(&(low..=high), radius),
+    |place, low, high| {
+        let radius = SliderScale::Table(RADIUS_TRACK).value_at(&(low..=high), place);
+        if radius > 10.0 { radius.round() } else { radius }
+    },
+);
+
+/// Gives the slider of a filter's row its own scale, where the reference application has one.
+fn filter_slider_scale(command: &str, p: &mut Param) {
+    let ParamKind::Range { scale, .. } = &mut p.kind else { return };
+    *scale = match (command, p.key.as_str()) {
+        ("filter.blur.boxBlur", "radius") | ("filter.blur.motionBlur", "distance") => SliderScale::Table(LONG_BLUR_TRACK),
+        ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
+        ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
+        ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
+        ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
+        ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
+        ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
+        ("filter.stylize.emboss", "amount") => SliderScale::Table(EMBOSS_AMOUNT_TRACK),
+        _ => return,
+    };
 }
 
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
@@ -589,7 +645,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
-            dust_and_scratches_scale(command, &mut p);
+            filter_slider_scale(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
