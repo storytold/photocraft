@@ -45,11 +45,11 @@ fn click(app: &mut PhotocraftApp, p: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: p[0], y: p[1] }, Modifiers::NONE);
 }
 
-/// Zooms in on `at`, so that points some 60 document pixels from the box are past its zone of 200 screen points.
+/// Zooms in on `at`, so that points at least 50 document pixels from the box are past its zone of 200 screen points.
 fn zoom_in_on(app: &mut PhotocraftApp, at: [f64; 2]) {
     let index = app.session.active_index().unwrap();
     let pixels_per_point = app.ctx().pixels_per_point();
-    app.ui.views[index].set_zoom(4.0, pixels_per_point);
+    app.ui.views[index].set_zoom(5.0, pixels_per_point);
     app.ui.views[index].center = at.map(|v| v as f32);
     app.ui.views[index].clear_pending();
     crate::canvas::testing::shown(app);
