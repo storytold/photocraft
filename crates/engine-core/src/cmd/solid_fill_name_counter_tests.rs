@@ -54,7 +54,7 @@ fn names_that_are_not_exactly_color_fill_n_do_not_count() {
 }
 
 #[test]
-fn a_new_gradient_fill_keeps_the_first_free_number() {
+fn a_new_gradient_fill_counts_from_the_highest_number_too() {
     let mut s = doc();
     let r = s.execute("layer.newFillLayer.gradient", json!({})).unwrap();
     let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
@@ -62,5 +62,5 @@ fn a_new_gradient_fill_keeps_the_first_free_number() {
     s.execute("layer.setProps", json!({"name": first.replace(" 1", " 5")})).unwrap();
     let r = s.execute("layer.newFillLayer.gradient", json!({})).unwrap();
     let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
-    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, first, "Gradient Fill still takes the first free number");
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, first.replace(" 1", " 6"), "#27118");
 }
