@@ -4,6 +4,7 @@
 //! writes it back into the playhead's frame before anything re-syncs. Headless and scriptable. Frame persistence in `.pcraft` is a
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
+use photocraft_color::ColorMode;
 use photocraft_doc::{Document, Layer, LayerContent, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -104,6 +105,15 @@ fn active_video(s: &Session) -> std::result::Result<(), String> {
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
+}
+
+/// Indexed Color and Bitmap documents can't hold video layers (#31255).
+fn takes_video_from_file(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document")?.doc.mode {
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
 }
 
 /// Render Video needs a layer other than the Background, in any mode and depth (#18258).
@@ -950,7 +960,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, active_video, |s, p| show_altered(s, p)),
         spec!("layer.videoLayers.rasterize", "Rasterize", vl, active_video, |s, p| rasterize(s, p)),
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
-        spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
+        spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, takes_video_from_file, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,
             ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p))
@@ -979,6 +989,9 @@ mod tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+mod new_from_file_modes_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
