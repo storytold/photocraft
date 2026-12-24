@@ -755,9 +755,9 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 }
 
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
-/// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
-/// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// its alpha and spot channels ([`stamp_flat_channels`]), guides and measurement scale. Off, the
+/// image is matted over white and keeps no transparency; on, it keeps it next to the channels;
+/// unset, it keeps it only when there are no channels.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
@@ -772,8 +772,30 @@ pub(crate) fn flat_transparency_and_channels(
         }
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
+    write_tiff_guides(doc, &mut img.meta.photoshop_resources)?;
     crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
     Ok(warnings)
+}
+
+/// Merge the document's guides into TIFF metadata as resource 1032 (Grid and Guides), the
+/// resource a flat TIFF import reads them back from, without replacing channel or other image
+/// resources. A document without guides strips any stale 1032 left in the bundle (mirroring
+/// `write_tiff_scale`); with no stale resource its file is unchanged.
+fn write_tiff_guides(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), IoError> {
+    let guides_empty = doc.guides.horizontal.is_empty() && doc.guides.vertical.is_empty();
+    let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
+        Some(data) => resources_from_bytes(data)?.0,
+        None => Vec::new(),
+    };
+    if guides_empty && !resources.iter().any(|r| r.id == 1032) {
+        return Ok(());
+    }
+    resources.retain(|r| r.id != 1032);
+    if !guides_empty {
+        resources.push(ImageResource::new(1032, crate::psd_export::guides_resource(doc)));
+    }
+    *bytes = if resources.is_empty() { None } else { Some(resources_to_bytes(&resources)?) };
+    Ok(())
 }
 
 /// In-place writes refuse the same matting decision the flat encoder is about to take.
@@ -1024,6 +1046,59 @@ mod tests {
         doc.channels.clear();
         doc.quick_mask = Some(channel());
         assert!(super::stamp_flat_channels(&doc, &mut image(), false, true).is_err());
+    }
+
+    /// A flat TIFF import reads guides from Photoshop resource 1032, but a flat export wrote
+    /// only the channel and measurement-scale resources, so the guides were silently lost on
+    /// a round trip. They now merge into the same resource bundle, beside the channels; a
+    /// document without guides (or channels, or a scale) still writes no resource tag.
+    #[test]
+    fn a_flat_tiff_roundtrips_its_guides_beside_its_channels() {
+        use photocraft_color::{ColorMode, PixelFormat, SampleType};
+        use photocraft_doc::AlphaChannel;
+        let mut doc = Document::new("guides.tif", photocraft_geom::Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        let mut s = Surface::new(fmt);
+        s.write_interleaved(photocraft_geom::Rect::new(0, 0, 8, 6), &vec![96u8; 8 * 6 * fmt.bytes_per_pixel()]);
+        doc.layers.push(Layer::new("Background", LayerContent::Raster(s)));
+        doc.guides.vertical.push(2.5);
+        doc.guides.horizontal.push(3.0);
+        doc.channels.push(AlphaChannel::new("Mask", Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false))));
+
+        let saved = export(&doc, "guides.tif", &ExportOptions::default()).expect("export flat TIFF");
+        let back = crate::import("guides.tif", &saved.bytes).expect("reopen flat TIFF").document;
+        assert_eq!(back.guides.vertical, [2.5]);
+        assert_eq!(back.guides.horizontal, [3.0]);
+        assert_eq!(back.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Mask"]);
+
+        doc.guides.vertical.clear();
+        doc.guides.horizontal.clear();
+        doc.channels.clear();
+        let plain = export(&doc, "plain.tif", &ExportOptions::default()).expect("export guideless TIFF");
+        assert!(photocraft_codecs::tiff_photoshop_tags(&plain.bytes).0.is_none(), "no guides, no resource tag");
+    }
+
+    /// Clearing every guide must also clear a stale 1032 already in the bundle, or the deleted
+    /// guides would come back on reopen; other resources beside it survive, and a bundle with
+    /// no 1032 is left byte-identical.
+    #[test]
+    fn clearing_guides_strips_a_stale_1032_resource() {
+        let doc = Document::new("guides.tif", photocraft_geom::Size::new(8, 6), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let stale = || super::ImageResource::new(1032, vec![1, 2, 3]);
+        let mut bytes = Some(super::resources_to_bytes(&[stale()]).unwrap());
+        super::write_tiff_guides(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, None, "a lone stale 1032 leaves no resource bundle");
+        let other = super::ImageResource::new(4000, vec![4, 5, 6]);
+        let original = super::resources_to_bytes(std::slice::from_ref(&other)).unwrap();
+        let mut bytes = Some(super::resources_to_bytes(&[other, stale()]).unwrap());
+        super::write_tiff_guides(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, Some(original.clone()), "resources beside the stale 1032 survive");
+        let mut bytes = Some(original.clone());
+        super::write_tiff_guides(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, Some(original), "no guides and no stale 1032 leaves the bundle alone");
+        let mut bytes = None;
+        super::write_tiff_guides(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, None);
     }
 
     /// Hidden solid fills on a 2048² canvas: counted as canvas-sized planes (16 MiB each at 8
