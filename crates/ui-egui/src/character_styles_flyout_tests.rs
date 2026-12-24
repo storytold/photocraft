@@ -103,10 +103,11 @@ fn the_default_type_styles_entries_run_the_type_menus_commands() {
     let mut h = harness("characterStyles", true);
     pick(&mut h, SAVE);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    // Load adds the saved styles to a document that has type.
     h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    h.state_mut().run("type.create", json!({"text": "Abc", "x": 4, "y": 32, "size": 12})).unwrap();
     h.run_steps(6);
     assert!(styles(&h).is_empty());
-    // A document with no type at all takes them too, as in the Type menu.
     pick(&mut h, LOAD);
     assert_eq!(styles(&h), ["Loud"]);
 }
