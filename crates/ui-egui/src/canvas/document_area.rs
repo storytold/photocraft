@@ -455,16 +455,16 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 mod arrange_keeps_zoom_tests;
 
 #[cfg(test)]
+#[path = "document_tab_consolidate_enabled_tests.rs"]
+mod document_tab_consolidate_enabled_tests;
+
+#[cfg(test)]
 #[path = "status_bar_in_document_area_tests.rs"]
 mod status_bar_in_document_area_tests;
 
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
-
-#[cfg(test)]
-#[path = "document_tab_consolidate_enabled_tests.rs"]
-mod document_tab_consolidate_enabled_tests;
 
 #[cfg(test)]
 #[path = "close_command_one_view_tests.rs"]
