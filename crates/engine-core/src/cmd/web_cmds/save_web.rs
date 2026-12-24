@@ -96,13 +96,8 @@ fn html_table_edges(rects: impl Iterator<Item = Rect>) -> (Vec<i32>, Vec<i32>) {
     (xs, ys)
 }
 
-/// What ends the lines of the page on this platform (#28226).
+/// What ends the lines of the page on this platform (#28226). The text of a slice keeps its own line ends.
 const PAGE_EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
-
-/// `markup` written with `\n`, as lines of the page. Not for a slice's own text, which stays as it is.
-pub(super) fn page_lines(markup: &str, eol: &str) -> String {
-    markup.replace('\n', eol)
-}
 
 /// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
 /// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
@@ -112,7 +107,6 @@ fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spa
 
 /// [`html_table`] with `eol` at the end of its lines.
 pub(super) fn html_table_with(eol: &str, title: &str, (w, h): (u32, u32), cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
-    let lines = |markup: &str| page_lines(markup, eol);
     let (xs, ys) = html_table_edges(cells.iter().map(|(r, _, _)| *r));
     // Sorted and deduplicated: bisect, so a document of many slices is laid out in n log n.
     let col = |x: i32| xs.binary_search(&x).unwrap_or(0);
@@ -140,32 +134,32 @@ pub(super) fn html_table_with(eol: &str, title: &str, (w, h): (u32, u32), cells:
         td.push_str(attrs);
         td.push('>');
         td.push_str(body);
-        td.push_str(&lines("</td>\n"));
+        td.push_str(&format!("</td>{eol}"));
         by_row[r0].push((c0, td));
     }
-    let mut s = lines(&format!(
-        "<html>\n<head>\n<title>{t}</title>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n</head>\n<body bgcolor=\"#FFFFFF\" leftmargin=\"0\" topmargin=\"0\" marginwidth=\"0\" marginheight=\"0\">\n<!-- Save for Web Slices ({t}) -->\n<table id=\"Table_01\" width=\"{w}\" height=\"{h}\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">\n",
+    let mut s = format!(
+        "<html>{eol}<head>{eol}<title>{t}</title>{eol}<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">{eol}</head>{eol}<body bgcolor=\"#FFFFFF\" leftmargin=\"0\" topmargin=\"0\" marginwidth=\"0\" marginheight=\"0\">{eol}<!-- Save for Web Slices ({t}) -->{eol}<table id=\"Table_01\" width=\"{w}\" height=\"{h}\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">{eol}",
         t = html_escape(title)
-    ));
+    );
     for (j, mut tds) in by_row.into_iter().enumerate() {
         tds.sort_by_key(|(c, _)| *c);
-        s.push_str(&lines("\t<tr>\n"));
+        s.push_str(&format!("\t<tr>{eol}"));
         for (_, td) in tds {
             s.push_str(&td);
         }
         if let Some(sp) = spacer {
-            s.push_str(&lines(&format!("\t\t<td>\n\t\t\t<img src=\"{}\" width=\"1\" height=\"{}\" alt=\"\"></td>\n", html_escape(sp), ys[j + 1] - ys[j])));
+            s.push_str(&format!("\t\t<td>{eol}\t\t\t<img src=\"{}\" width=\"1\" height=\"{}\" alt=\"\"></td>{eol}", html_escape(sp), ys[j + 1] - ys[j]));
         }
-        s.push_str(&lines("\t</tr>\n"));
+        s.push_str(&format!("\t</tr>{eol}"));
     }
     if let Some(sp) = spacer {
-        s.push_str(&lines("\t<tr>\n"));
+        s.push_str(&format!("\t<tr>{eol}"));
         for i in 0..nc {
-            s.push_str(&lines(&format!("\t\t<td>\n\t\t\t<img src=\"{}\" width=\"{}\" height=\"1\" alt=\"\"></td>\n", html_escape(sp), xs[i + 1] - xs[i])));
+            s.push_str(&format!("\t\t<td>{eol}\t\t\t<img src=\"{}\" width=\"{}\" height=\"1\" alt=\"\"></td>{eol}", html_escape(sp), xs[i + 1] - xs[i]));
         }
-        s.push_str(&lines("\t\t<td></td>\n\t</tr>\n"));
+        s.push_str(&format!("\t\t<td></td>{eol}\t</tr>{eol}"));
     }
-    s.push_str(&lines("</table>\n<!-- End Save for Web Slices -->\n</body>\n</html>\n"));
+    s.push_str(&format!("</table>{eol}<!-- End Save for Web Slices -->{eol}</body>{eol}</html>{eol}"));
     s
 }
 
@@ -444,15 +438,15 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         total += o.bytes.len();
         files.push(out);
         let alt = stored.map_or(String::new(), |s| html_escape(&s.alt));
-        let img = format!("\n\t\t\t<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{alt}\">", html_escape(&rel), piece.width(), piece.height());
+        let img = format!("{PAGE_EOL}\t\t\t<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{alt}\">", html_escape(&rel), piece.width(), piece.height());
         let body = match stored.filter(|s| safe_slice_url(&s.url)) {
             Some(s) => {
                 let target = if s.target.is_empty() { String::new() } else { format!(" target=\"{}\"", html_escape(&s.target)) };
-                format!("\n\t\t\t<a href=\"{}\"{target}>{img}</a>", html_escape(&s.url))
+                format!("{PAGE_EOL}\t\t\t<a href=\"{}\"{target}>{img}</a>", html_escape(&s.url))
             }
             None => img,
         };
-        cells.push((piece, String::new(), page_lines(&body, PAGE_EOL)));
+        cells.push((piece, String::new(), body));
     }
     let mut html_path = None;
     if html {
