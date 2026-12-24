@@ -90,6 +90,9 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 /// The decimals of Gaussian Blur's Radius: its smallest radius is 0.1 px.
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
+/// The decimals of Feather's radius, as typed, shown and sent (#27210).
+const FEATHER_RADIUS_DECIMALS: usize = 1;
+
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 /// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
@@ -635,6 +638,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
             }
+            p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
             }
@@ -1533,6 +1537,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             }
         }
     }
+    apply_shown_feather_radius(command, fields, &mut map);
     // An empty name in these settings editors keeps the command's generated name.
     if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
@@ -1727,6 +1732,21 @@ fn apply_match_color_selection_params(command: &str, fields: &DialogFields, para
             let (enabled, checked) = match_color_selection_checkbox(fields, key);
             params.insert(key.into(), json!(enabled && checked));
         }
+    }
+}
+
+/// Feather keeps typed tenths of a pixel; its arrow keys still move whole pixels (#27210).
+fn feather_radius_row(command: &str, p: Param) -> Param {
+    if command == "select.modify.feather" && p.key == "radius" { p.typed_decimals(FEATHER_RADIUS_DECIMALS) } else { p }
+}
+
+/// The slider and remembered values hold more digits than Feather's field shows: OK sends the shown ones (#27210).
+fn apply_shown_feather_radius(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "select.modify.feather"
+        && let Some(radius) = fields.number("radius")
+        && let Ok(shown) = format!("{radius:.FEATHER_RADIUS_DECIMALS$}").parse::<f64>()
+    {
+        params.insert("radius".into(), json!(shown));
     }
 }
 
@@ -2875,6 +2895,9 @@ mod warp_text_styles_tests;
 #[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
 mod color_settings_preview_tests;
+#[cfg(test)]
+#[path = "feather_selection_decimals_tests.rs"]
+mod feather_selection_decimals_tests;
 
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
