@@ -86,6 +86,7 @@ fn reset_returns_to_the_found_settings_before_the_defaults() {
     assert_eq!(adjustment(&h, id), DEFAULTS, "second Reset: the defaults");
     assert_eq!(steps(&h), edited + 1, "a history step of its own");
     assert!(disabled(&h), "all four values are 0");
+    assert!(h.query_by_role_and_label(Role::Button, RESET_OPENED).is_none(), "a dimmed Reset offers nothing to return to");
 }
 
 #[test]
