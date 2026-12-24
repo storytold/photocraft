@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
 use craft::ui::docking::{
-    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey,
-    PanelSpec, PanelSpecs, actions, move_actions, request_actions,
+    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, DropMarks, FloatSpace, GroupAt, HidePanels,
+    PanelKey, PanelSpec, PanelSpecs, actions, move_actions, request_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
@@ -843,6 +843,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .group_order_items(true)
         .tab_context_menu(true)
         .tab_group_item(true)
+        // A line marks the edge a panel docks at, and nothing one that will only float (#28297).
+        .drop_marks(DropMarks::Lines)
         .native_windows(cfg!(not(target_arch = "wasm32")))
         .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
@@ -1710,6 +1712,10 @@ mod window_character_paragraph_group_tests;
 #[cfg(test)]
 #[path = "dock_collapsed_column_names_tests.rs"]
 mod dock_collapsed_column_names_tests;
+
+#[cfg(test)]
+#[path = "dock_drop_mark_tests.rs"]
+mod dock_drop_mark_tests;
 
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
