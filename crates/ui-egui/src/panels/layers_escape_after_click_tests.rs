@@ -167,14 +167,23 @@ fn a_click_below_the_rows_still_deselects_all_layers() {
     assert_eq!((names(&h), steps(&h)), (Vec::new(), n), "Escape after that changes nothing");
 }
 
-/// Not measured, so unchanged: rows reached with the keyboard keep their Escape.
+/// Not measured, so unchanged: rows reached with the keyboard keep their Escape, also after a click on the panel.
 #[test]
 fn escape_on_rows_reached_with_the_keyboard_still_clears_the_selection() {
-    let mut h = window();
-    let at = name_point(&h, "A");
-    click(&mut h, at, Modifiers::NONE);
-    // The same focus without a click's mark is what Tab gives.
-    h.state_mut().layers_rows_clicked = false;
-    press(&mut h, Key::Escape);
-    assert_eq!(names(&h), Vec::<String>::new());
+    for (key, name_edit) in [(Key::F6, false), (Key::Tab, true)] {
+        let mut h = window();
+        let at = name_point(&h, "A");
+        click(&mut h, at, Modifiers::NONE);
+        let rows = h.ctx.memory(|m| m.focused());
+        if name_edit {
+            h.state_mut().layers_rename = Some(selected(&h)[0]);
+            h.run_steps(4);
+            assert!(h.ctx.text_edit_focused(), "the name edit is open");
+        }
+        press(&mut h, key);
+        assert_eq!(h.ctx.memory(|m| m.focused()), rows, "{key:?} leaves the key focus on the rows");
+        assert_eq!(names(&h), ["A"], "{key:?} keeps the selection");
+        press(&mut h, Key::Escape);
+        assert_eq!(names(&h), Vec::<String>::new(), "Escape after {key:?}");
+    }
 }
