@@ -27,12 +27,14 @@ fn window(values: Value) -> H {
     window_on(&files, values)
 }
 
+/// The number as shown, with a decimal point whatever the system's language writes.
 fn number(h: &H, label: &str) -> String {
     h.query_all_by_role(Role::SpinButton)
         .map(|node| node.accesskit_node())
         .find(|node| node.label().is_some_and(|name| name.trim_end_matches(':') == label))
         .and_then(|node| node.value())
         .unwrap_or_else(|| panic!("no number field {label}"))
+        .replace(',', ".")
 }
 
 fn unit(h: &H, label: &str) -> String {
