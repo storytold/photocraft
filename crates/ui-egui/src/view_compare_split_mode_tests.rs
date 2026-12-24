@@ -234,6 +234,61 @@ fn the_pens_eraser_end_gives_the_earlier_tool_back() {
     assert_eq!((on(h.state()), h.state().stylus.tool_before_eraser), (false, Some(Tool::Brush)));
 }
 
+/// Starting takes the tool away, which would lose what waits for Enter or Esc.
+#[test]
+fn it_waits_for_an_open_edit() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::PerspectiveCrop;
+    h.run_steps(2);
+    let corner = Pos2::new(image_x(&h, 40.0), canvas(&h).center().y);
+    click(&mut h, corner);
+    assert!(crate::perspective_crop_ui::pending(h.state()) && crate::perspective_crop_ui::quad(h.state()).is_none(), "one corner is set");
+    assert!(!enabled(&h, COMMAND), "a started Perspective Crop");
+    crate::perspective_crop_ui::cancel(h.state_mut());
+    h.run_steps(2);
+    assert!(enabled(&h, COMMAND));
+
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    assert!(crate::cam_transform::begin(h.state_mut(), [40, 0]));
+    assert!(!enabled(&h, COMMAND), "a Content-Aware Move box");
+    crate::cam_transform::cancel(h.state_mut());
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
+    assert!(h.state().distort.perspective.is_some());
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err());
+    assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
+}
+
+#[test]
+fn picking_hand_again_does_not_bring_it_back() {
+    let mut h = compared();
+    for tool in [Tool::Eraser, Tool::Hand] {
+        crate::tool_memory::select(h.state_mut(), tool);
+    }
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand));
+}
+
+#[test]
+fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("refused".into()))));
+    h.state_mut().automation_input = true;
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err());
+    assert!(on(h.state()), "a refused Close");
+    h.state_mut().automation_input = false;
+
+    let _ = invoke(&mut h, "file.close", json!({"document": 0}));
+    assert!(on(h.state()), "another document's Close");
+}
+
 #[test]
 fn another_document_ends_it_and_does_not_show_it() {
     let mut h = harness();
@@ -253,6 +308,33 @@ fn another_document_ends_it_and_does_not_show_it() {
         h.state_mut().run("document.activate", json!({"document": document})).unwrap();
     }
     assert!(!on(h.state()));
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    for item in ["window.document.0", "window.document.1"] {
+        crate::menus::invoke(h.state_mut(), &ctx, item, json!({})).unwrap();
+    }
+    assert!(!on(h.state()), "the Window menu's documents");
+}
+
+/// A font that arrives after its layer was deleted changes only the opened image, which the canvas must draw again.
+#[test]
+fn a_late_font_for_the_opened_image_alone_redraws_the_canvas() {
+    let mut h = harness();
+    let layer = h.state_mut().run("type.create", json!({"text": "Hello", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    let doc = (*h.state().session.active().unwrap().doc).clone();
+    h.state_mut().session.add_document(doc, None);
+    h.state_mut().sync_views();
+    h.state_mut().run("layer.delete", json!({"layer": layer})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let key = |h: &H| (crate::panels::region_versions::canvas(h.state()), h.state().session.active().unwrap().revision);
+    let before = key(&h);
+    let doc = h.state().session.active().unwrap().doc.id;
+    let late = photocraft_engine::TypeLayerRef { doc, layer: photocraft_doc::LayerId(layer), first_snapshot: true };
+    h.state_mut().session.refresh_type_layers(&[late]);
+    let after = key(&h);
+    assert_ne!(after.0, before.0);
+    assert_eq!(after.1, before.1, "the current document has not changed");
 }
 
 #[test]
