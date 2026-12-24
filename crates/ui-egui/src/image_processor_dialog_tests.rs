@@ -122,8 +122,8 @@ fn arrows_stay_on_source_radios_and_tab_reaches_the_folder_picker() -> Result<()
 fn the_source_controls_explain_the_folder_and_subfolder_choices_on_hover() -> Result<(), String> {
     let (mut h, _, _) = harness(true)?;
     for (role, label, help) in [
-        (Role::CheckBox, "Include All sub-folders", "Process all the folders within the source folder"),
-        (Role::Button, "Select Folder…", "Select the images to process"),
+        (Role::CheckBox, "Include All sub-folders", "Also process images in nested source folders"),
+        (Role::Button, "Select Folder…", "Choose the folder containing source images"),
     ] {
         let center = h.get_by_role_and_label(role, label).rect().center();
         h.hover_at(center);

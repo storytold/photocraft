@@ -859,7 +859,7 @@ fn image_processor_folder_picker(ui: &mut egui::Ui, fields: &DialogFields, folde
         .fill()
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
-                if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Select the images to process")).show(ui)) {
+                if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
                     image_processor_ui::request_source_folder(ui.ctx());
                 }
                 let path = fields
@@ -890,7 +890,7 @@ fn image_processor_source(subfolders: Label) -> Param {
                         let check = Checkbox::new(Bind::given(fields.bool("includeSubfolders").unwrap_or(false)))
                             .label(subfolders.clone())
                             .enabled(folder)
-                            .tooltip(tl!("Process all the folders within the source folder"));
+                            .tooltip(tl!("Also process images in nested source folders"));
                         let check = if let Some(key) = cx.part_key("includeSubfolders") { check.automation_key(key) } else { check };
                         let shown = check.show(ui);
                         cx.gesture(&shown.events);
