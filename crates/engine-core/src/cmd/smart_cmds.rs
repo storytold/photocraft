@@ -819,6 +819,8 @@ mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
+mod edit_history_name_tests;
+#[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]
 mod history_names_tests;

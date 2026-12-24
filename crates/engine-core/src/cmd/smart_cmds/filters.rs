@@ -254,7 +254,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params) = {
+    let (displace, edited_params, label) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
@@ -270,7 +270,14 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
-        (f.command == DISPLACE, edited_params)
+        let name = if f.params["__mockupSurface"] == true {
+            "Mockup Settings".to_string()
+        } else if f.command == "image.adjustments.vibrance" {
+            "Color and vibrance".to_string()
+        } else {
+            crate::filter_layer::filter_name(&f.command)
+        };
+        (f.command == DISPLACE, edited_params, format!("Edit Filter Effect ( {name} )"))
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -287,7 +294,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    edit_filters(s, p, "Edit Smart Filter", |sm| {
+    edit_filters(s, p, &label, |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
         if crate::commands::find(&f.command).is_none() {

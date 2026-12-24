@@ -154,7 +154,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// The name of filter `command` as its menu item reads, without the ellipsis.
-fn filter_name(command: &str) -> String {
+pub(crate) fn filter_name(command: &str) -> String {
     crate::commands::find(command).map_or_else(|| command.to_string(), |spec| spec.label.trim_end_matches('…').to_string())
 }
 
