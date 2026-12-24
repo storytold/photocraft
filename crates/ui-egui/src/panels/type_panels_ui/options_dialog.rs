@@ -224,9 +224,9 @@ impl StackDialog for CharacterStyleOptions {
             .opening(opening.clone())
             .button_place(ButtonPlace::Side)
             .shaped(|dialog| {
-                dialog.id(dialog_id(KEY)).overlay(|overlay| {
-                    // design: allow[literal-size/vec2](Character Style Options' fixed size in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 540.0))
+                dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
+                    // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
+                    overlay.size(egui::vec2(760.0, 540.0)).min_size(egui::vec2(640.0, 540.0))
                 })
             })
             .show(ui, |ui, _, pending| {
