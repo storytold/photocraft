@@ -1268,8 +1268,11 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                         [p[0] + (vnoise(fx, fy, 213) - 0.5) * it, p[1] + (vnoise(fx, fy, 214) - 0.5) * it, p[2] + (vnoise(fx, fy, 215) - 0.5) * it]
                     }
                     "stippled" => {
-                        let st = if lum(&p) > hash01(x, y, 5, 211) { bg } else { fg };
-                        mix(p, st, 0.3 + it * 0.7)
+                        // Two colours only. The share of background dots follows the middle of the
+                        // largest and smallest channel: a few even in black, all from 3/4 up.
+                        let mid = (p[0].max(p[1]).max(p[2]) + p[0].min(p[1]).min(p[2])) / 2.0;
+                        let share = 0.08 + 0.92 * clamp01((mid - 0.25) * 2.0);
+                        if hash01(x, y, 5, 211) < share { bg } else { fg }
                     }
                     "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
                     "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
