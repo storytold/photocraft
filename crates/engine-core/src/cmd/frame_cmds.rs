@@ -615,9 +615,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     // Transparent margins belong to the image. Reading the Smart Object's source canvas
     // keeps repeated fitting from zooming an image in on its painted pixels each time.
     let smart_source = match &child.content {
-        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => {
-            crate::smart_cmds::source_box(&st.doc, smart).map(|bounds| (crate::smart_cmds::pixel_transform(&st.doc, smart), bounds))
-        }
+        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => crate::smart_cmds::pixel_transform_and_box(&st.doc, smart),
         _ => None,
     };
     // A selected portion of a raster layer already has its own transform semantics.

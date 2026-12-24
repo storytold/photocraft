@@ -26,12 +26,22 @@ pub fn placement(sm: &SmartObject) -> Homography {
 /// type, frames), for a warped object (its box is the warp's), when the source can't be read, or
 /// when the placement is degenerate or not finite.
 pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2]; 4])> {
+    placed_box_with_placement(doc, layer).map(|(s, quad, _)| (s, quad))
+}
+
+/// [`placed_box`] with the [`pixel_placement`] its corners come from, all made from one measurement
+/// of the source: a linked file that changes between two reads can't give the box and the map two
+/// sizes.
+pub fn placed_box_with_placement(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2]; 4], Homography)> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     if layer.frame.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return None;
     }
     let s = source_box(doc, sm)?;
-    let h = pixel_placement(doc, sm);
+    let h = match super::contents::psd_units_fit_measured(doc, sm, s) {
+        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+        None => placement(sm),
+    };
     let corners = [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])];
     let quad = corners.map(|(x, y)| {
         let (px, py) = h.apply(x, y);
@@ -40,7 +50,7 @@ pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2];
     let finite = s.iter().chain(quad.iter().flatten()).all(|v| v.is_finite());
     // Twice the signed area: a collapsed box (a zero scale) has none.
     let area: f64 = (0..4).map(|i| quad[i][0] * quad[(i + 1) % 4][1] - quad[(i + 1) % 4][0] * quad[i][1]).sum();
-    (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad))
+    (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad, h))
 }
 
 /// Where the pixels of the smart object's contents land in the document: its [`placement`], restated
@@ -52,9 +62,13 @@ pub fn pixel_placement(doc: &Document, sm: &SmartObject) -> Homography {
     }
 }
 
-/// [`pixel_placement`] of an object without Distort or Perspective, as the affine it is.
-pub(crate) fn pixel_transform(doc: &Document, sm: &SmartObject) -> Affine {
-    super::contents::psd_units_fit(doc, sm).map_or(sm.transform, |(m, _)| sm.transform.mul(&m))
+/// The [`pixel_placement`] of an object without Distort or Perspective, as the affine it is, with
+/// the box of its source, both from one measurement of the source (a linked file read twice may
+/// have changed between the reads). `None` when the source can't be read.
+pub(crate) fn pixel_transform_and_box(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
+    let b = source_box(doc, sm)?;
+    let pose = super::contents::psd_units_fit_measured(doc, sm, b).map_or(sm.transform, |(m, _)| sm.transform.mul(&m));
+    Some((pose, b))
 }
 
 /// The box of the smart object's contents in the units its [`placement`] and warp are in: the
