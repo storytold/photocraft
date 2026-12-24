@@ -39,6 +39,9 @@ const DESCRIPTION_PENDING_DOC: &str = "descriptionPendingDoc";
 /// The document Edit... was pressed on, kept while Edit Description is open: its text belongs to that document even if
 /// another becomes active meanwhile.
 const DESCRIPTION_EDIT_DOC: &str = "descriptionEditDoc";
+/// The File Info description Edit Description opened on, kept while it is open and absent when it opened on a staged
+/// draft: an OK on exactly that text is no edit, even if File Info's description has changed since.
+const DESCRIPTION_EDIT_SHOWN: &str = "descriptionEditShown";
 /// 1 when an automation client answered Edit Description with OK: the write at Print or Done then goes through the
 /// automation policy for `file.fileInfo`, as that client's own write would, whoever presses Print.
 const DESCRIPTION_PENDING_AUTOMATION: &str = "descriptionPendingAutomation";
@@ -986,7 +989,15 @@ fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
     if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
         dialog.fields_mut().set(DESCRIPTION_EDIT_DOC, FieldValue::Number(doc as f64));
     }
-    let description = pending_description(app).unwrap_or_else(|| document_description(app));
+    let staged = pending_description(app);
+    let description = staged.clone().unwrap_or_else(|| document_description(app));
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+        if staged.is_some() {
+            dialog.fields_mut().remove(DESCRIPTION_EDIT_SHOWN);
+        } else {
+            dialog.fields_mut().set(DESCRIPTION_EDIT_SHOWN, FieldValue::Text(description.clone()));
+        }
+    }
     let rows = vec![Param::new("description", tl!("Description"), ParamKind::text("")).multiline(5)];
     let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
         ParamDialog::new(DESCRIPTION_KEY, tl!("Edit Description"), rows.clone()).values(Bind::bound(fields))
@@ -1011,6 +1022,13 @@ fn take_description(app: &mut PhotocraftApp) {
     let text = result.fields.text("description").unwrap_or_default().to_string();
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
+    // The text the editor opened on, handed back as it was, is no edit even when File Info's description moved on while
+    // it was open: staging it would overwrite that newer description at Print or Done.
+    let shown = dialog.fields().text(DESCRIPTION_EDIT_SHOWN).map(str::to_owned);
+    dialog.fields_mut().remove(DESCRIPTION_EDIT_SHOWN);
+    if shown.as_deref() == Some(text.as_str()) {
+        return;
+    }
     let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));
     // The text is an automation client's when OK came from one, or when the client set the field and a person pressed OK.
     let automated = app.automation_input || result.fields.number(DESCRIPTION_SET_BY_CLIENT) == Some(1.0);
@@ -1152,8 +1170,16 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC | DESCRIPTION_PENDING_AUTOMATION | DESCRIPTION_EDIT_DOC)
-            || PRINT_SIZE_KEYS.contains(&k)
+        if matches!(
+            k,
+            "paperWidth"
+                | "paperHeight"
+                | DESCRIPTION_PENDING
+                | DESCRIPTION_PENDING_DOC
+                | DESCRIPTION_PENDING_AUTOMATION
+                | DESCRIPTION_EDIT_DOC
+                | DESCRIPTION_EDIT_SHOWN
+        ) || PRINT_SIZE_KEYS.contains(&k)
         {
             continue;
         }

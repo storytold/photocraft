@@ -287,3 +287,15 @@ fn a_print_the_policy_refuses_leaves_the_description_unwritten() {
     h.state_mut().automation_input = false;
     assert_eq!(description(&h), "Harbour at dawn", "the refused print wrote nothing");
 }
+
+/// File Info's description changes while Edit Description is open, and the field is accepted as it was shown: that is no
+/// edit, so Done does not write the old text over the newer description (CodeRabbit on #26337).
+#[test]
+fn an_untouched_ok_after_the_description_changed_meanwhile_does_not_overwrite_it() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    press_edit(&mut h);
+    h.state_mut().run("file.fileInfo", json!({ "description": "Newer text" })).expect("File Info on the same document");
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Newer text", "the field's untouched text is not staged");
+}
