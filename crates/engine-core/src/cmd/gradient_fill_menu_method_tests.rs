@@ -162,6 +162,27 @@ fn a_recorded_step_plays_as_smooth_and_keeps_that_through_an_atn_file() {
 }
 
 #[test]
+fn a_recorded_step_keeps_the_toolbox_colours_its_method_was_chosen_for() {
+    let mut s = session();
+    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    s.tools.background = [0.0, 0.0, 1.0, 1.0];
+    s.execute("actions.record", json!({"name": "A"})).unwrap();
+    s.execute(MENU, json!({"stops": [[0, "foreground"], [1, "background"]], "angle": 0, "dither": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let (recorded, look) = (fill(doc(&s)).clone(), pixels(doc(&s)));
+    assert_eq!(step(&s).params["method"], "smooth");
+    assert_eq!(step(&s).params["stops"], json!([[0, "#ff0000"], [1, "#0000ff"]]));
+
+    // Colours with different alphas would not have got Smooth: the step must not take them.
+    s.execute("file.new", json!({"width": 100, "height": 20, "background": "white"})).unwrap();
+    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    s.tools.background = [0.0, 0.0, 1.0, 0.0];
+    let r = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!((fill(doc(&s)), pixels(doc(&s))), (&recorded, look));
+}
+
+#[test]
 fn a_step_without_a_method_keeps_its_plain_stops() {
     for p in [
         black_to_white(json!({})),

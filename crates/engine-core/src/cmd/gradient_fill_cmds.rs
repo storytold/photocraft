@@ -73,7 +73,8 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
 /// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
 /// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
 /// saves as an `.atn` step. A layer that got the Smooth method by default records it, as a step without
-/// a method plays its plain stops ([`played_new_layer`], #27124). Each colour is the one the command used, at its precision: a given
+/// a method plays its plain stops ([`played_new_layer`], #27124); its `foreground` and `background`
+/// stops become the colours they were, as the method was chosen for those. Each colour is the one the command used, at its precision: a given
 /// hex string as given, else `#rrggbb` when that is exact and opaque, else `[r, g, b, a]` (the
 /// `.atn` writer rounds that to 8 bits, and refuses one with alpha).
 pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
@@ -86,10 +87,25 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
     // Runs after the command: the new layer is the active one.
     let made = s.active().and_then(|d| d.doc.layer(d.active_layer?)).map(|l| &l.content);
     let smooth = gradient_bake::Method::Smooth.name();
-    if names_no_method(&o) && matches!(made, Some(LayerContent::Fill(Fill::Gradient { interpolation: Some(i), .. })) if i.method == smooth) {
+    let got_smooth = names_no_method(&o) && matches!(made, Some(LayerContent::Fill(Fill::Gradient { interpolation: Some(i), .. })) if i.method == smooth);
+    if got_smooth {
         o.insert("method".into(), smooth.into());
     }
     if o.get("stops").is_some_and(|v| !v.is_null()) {
+        // The method was chosen for the toolbox colours of now: a recorded `foreground` or `background` stop would
+        // play with the colours of then, and Smooth would be a given method that is never checked against them.
+        if got_smooth && let Some(stops) = o.get_mut("stops").and_then(Value::as_array_mut) {
+            for stop in stops {
+                if let Some(c) = stop.as_array_mut().and_then(|s| s.get_mut(1)) {
+                    let used = match c.as_str() {
+                        Some("foreground") => s.tools.foreground,
+                        Some("background") => s.tools.background,
+                        _ => continue,
+                    };
+                    *c = used_colour(used);
+                }
+            }
+        }
         return Value::Object(o);
     }
     // The command reads a null as absent; the `.atn` writer would refuse it.
@@ -102,8 +118,7 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
             return Some(v.clone());
         }
         let c = crate::cmd::color_param(ID, &given, key, toolbox).ok()?;
-        let byte = |v: f32| (0.0..=1.0).contains(&v) && (v * 255.0).round() / 255.0 == v;
-        Some(if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) })
+        Some(used_colour(c))
     };
     let (Some(from), Some(to)) = (colour("from", s.tools.foreground), colour("to", s.tools.background)) else { return given };
     // Stops clamp their colours to 0..1 where the endpoints don't, so a `from` outside that range
@@ -122,6 +137,12 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
         o.insert("to".into(), to);
     }
     Value::Object(o)
+}
+
+/// A colour a recording keeps: `#rrggbb` when that is exact and opaque, else `[r, g, b, a]`.
+fn used_colour(c: [f32; 4]) -> Value {
+    let byte = |v: f32| (0.0..=1.0).contains(&v) && (v * 255.0).round() / 255.0 == v;
+    if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) }
 }
 
 /// Whether the params of `layer.newFillLayer.gradient` leave its method to the default.

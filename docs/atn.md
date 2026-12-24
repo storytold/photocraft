@@ -926,7 +926,7 @@ differences that do not change what a step does.
   transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
   missing `from` or `to` becomes the toolbox colour it used. The step then plays the same fill
   whatever the toolbox colours are when it plays. It also names `method` smooth when the new layer got
-  that by default; a step that names neither a method nor a `smoothness` plays its plain stops
+  that by default, and then keeps a `foreground` or `background` stop as the colour it was; a step that names neither a method nor a `smoothness` plays its plain stops
   (#27124). Each colour is kept at the precision it was used with (`#rrggbb` when that is exact, else
   `[r, g, b, a]`); Save writes an opaque one as 8-bit
   values and refuses a translucent one, as a stop of the event has no alpha.
