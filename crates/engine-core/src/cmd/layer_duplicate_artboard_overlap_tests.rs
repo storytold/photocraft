@@ -287,6 +287,28 @@ fn a_layer_on_an_artboard_activated_while_the_copy_is_made_does_not_change_the_r
     }
 }
 
+/// What a linked mask shows of the layer decides, as for centring: the whole layer is so large that no board takes a
+/// tenth of it.
+#[test]
+fn the_part_a_mask_shows_picks_the_artboard() {
+    let mut scene = scene();
+    scene.s.set_active(0);
+    let layer = add(&mut scene.s, "Copy", Rect::from_xywh(0, 0, 4000, 4000));
+    let shown = Rect::from_xywh(350, 150, 20, 20);
+    scene
+        .s
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.surface.fill_rect(shown, &[1.0]);
+            doc.layer_mut(layer).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+    assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
+    assert_eq!(bounds(&scene.s, id), shown);
+}
+
 #[test]
 fn undo_takes_the_copy_back_in_one_step() {
     let mut scene = scene();

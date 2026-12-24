@@ -1252,6 +1252,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
@@ -1398,6 +1414,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]

@@ -1265,7 +1265,11 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
-    let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
+    let mut p = json!({});
+    // A transform that named no method repeats without one, so it finds the same default.
+    if let Some(method) = last.get("interpolation") {
+        p["interpolation"] = method.clone();
+    }
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
             let h = transform_again_homography(r, q)?;

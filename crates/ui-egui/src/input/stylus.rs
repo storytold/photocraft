@@ -280,7 +280,14 @@ impl Stylus {
                     app.last_stroke_end = None;
                     true
                 }
-                _ => false,
+                // A letter held since the eraser end was down gives back this tool, not the Eraser (#27037).
+                Some(t) => {
+                    if let Some(s) = app.ui.spring.as_mut().filter(|s| s.previous == Tool::Eraser) {
+                        s.previous = t;
+                    }
+                    false
+                }
+                None => false,
             },
             _ => false,
         }

@@ -87,6 +87,45 @@ choice!(
     /// --socket=x11 ai.storyteller.photocraft` does it instead. Other platforms ignore it.
     LinuxDisplayServer { Auto = "auto", X11 = "x11" } default Auto
 );
+choice!(
+    /// Preferences › Performance › Cache Tile Size (#25958), as the reference application lists it. Each entry stands
+    /// for a side of the GPU canvas texture tiles ([`CacheTileSize::tile_side`]); 1028K is today's tile.
+    CacheTileSize { K128 = "128K", K132 = "132K", K1024 = "1024K", K1028 = "1028K" } default K1028
+);
+
+impl CacheTileSize {
+    /// The side of the GPU canvas texture tiles, in pixels: smaller for the two small entries than for the two large
+    /// ones.
+    pub fn tile_side(self) -> u32 {
+        match self {
+            Self::K128 | Self::K132 => 4096,
+            Self::K1024 | Self::K1028 => 8192,
+        }
+    }
+
+    /// The entry nearest a tile side in pixels, as earlier versions stored it; of two entries with the same tile
+    /// side, the later one (the reference's own picks, 132K and 1028K).
+    pub fn nearest(pixels: u64) -> Self {
+        let distance = |entry: &Self| u64::from(entry.tile_side()).abs_diff(pixels);
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).rev().min_by_key(distance).unwrap_or_default()
+    }
+}
+
+/// [`CacheTileSize`] as stored: an entry's name, or the tile side in pixels earlier versions saved.
+fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<CacheTileSize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Name(String),
+        Pixels(u64),
+        Fraction(f64),
+    }
+    match Stored::deserialize(d)? {
+        Stored::Name(name) => CacheTileSize::parse(&name).ok_or_else(|| serde::de::Error::unknown_variant(&name, CacheTileSize::NAMES)),
+        Stored::Pixels(pixels) => Ok(CacheTileSize::nearest(pixels)),
+        Stored::Fraction(pixels) => Ok(CacheTileSize::nearest(pixels.max(0.0) as u64)),
+    }
+}
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
@@ -813,7 +852,10 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
+pub use cmds::{
+    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
+    specs,
+};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -830,8 +872,8 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, WINDOWS_ONLY, check_value, choices, gpu_adapter_matches, gridline_range, is_color,
+    is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -1062,8 +1104,9 @@ pub struct Performance {
     /// the web build, which counts on the UI thread, reduces documents from a quarter of the size
     /// the desktop does. Uncached Refresh always counts at level 1.
     pub cache_levels: u32,
-    /// Side of the GPU canvas texture tiles, in pixels (applies at next launch).
-    pub cache_tile_size: u32,
+    /// Cache Tile Size: the GPU canvas texture tiles' side ([`CacheTileSize::tile_side`]; applies at next launch).
+    #[serde(deserialize_with = "cache_tile_size_compat")]
+    pub cache_tile_size: CacheTileSize,
     /// Draw the canvas with the GPU (applies at next launch).
     pub use_gpu: bool,
     /// Explicit rendering policy. None preserves older useGpu/gpuBackend preferences.
@@ -1170,7 +1213,7 @@ impl Default for Performance {
             memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
-            cache_tile_size: 8192,
+            cache_tile_size: CacheTileSize::K1028,
             use_gpu: true,
             rendering_mode: None,
             gpu_backend: GpuBackend::Auto,
@@ -2779,6 +2822,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_on_quit_tests.rs"]
+mod reset_on_quit_tests;
 
 #[cfg(test)]
 #[path = "prefs/transparency_preset_colors_tests.rs"]

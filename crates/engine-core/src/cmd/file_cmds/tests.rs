@@ -2048,6 +2048,22 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     assert!(s.execute("file.saveACopy", json!({})).is_err());
 }
 
+/// #17197: a Save a Copy recorded with a `folder` and an `extension` writes the document's own
+/// name there, the way a recorded Save As does, and leaves the document's path and unsaved state.
+#[test]
+fn save_a_copy_into_a_folder_uses_the_documents_own_name() {
+    let dir = tmp("copy-folder");
+    let mut s = session(20, 10, 8);
+    let name = std::path::Path::new(&s.active().unwrap().doc.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let rev = s.active().unwrap().revision;
+    s.execute("file.saveACopy", json!({"folder": dir, "extension": "png"})).unwrap();
+    let written = std::path::Path::new(&dir).join(format!("{name}.png"));
+    assert!(std::fs::metadata(&written).unwrap().len() > 0, "{written:?}");
+    assert_eq!((s.active().unwrap().path.clone(), s.active().unwrap().revision), (None, rev));
+    // A folder without an extension names no file.
+    assert!(s.execute("file.saveACopy", json!({"folder": dir})).is_err());
+}
+
 /// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
 /// the open document stays in Quick Mask with no new history step.
 #[test]
@@ -3979,6 +3995,42 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(holds_at(&adjusted, "a.psd") && !holds_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.ora").iter().any(|l| l.contains("adjustment layers")), "{:?}", losses_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.psd").is_empty());
+}
+
+/// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
+#[test]
+fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    let adjusted = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif", "a.ora"] {
+        assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&adjusted, "a.pcraft"));
+
+    // A PSD holds a smart object's native contents converted, so they lose the layer too.
+    let smart = |contents: &photocraft_doc::Document| {
+        let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+        d.layers.push(photocraft_doc::Layer::new(
+            "smart",
+            photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+        ));
+        d
+    };
+    let inside = smart(&adjusted);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
+    // The export writes contents nested past its limit as pixels, whatever they hold.
+    let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
+    assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
+    assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
+    let mut both = nested(9);
+    both.layers.extend(adjusted.layers.iter().cloned());
+    assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
 }
 
 #[test]
