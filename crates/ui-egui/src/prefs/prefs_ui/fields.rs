@@ -958,11 +958,12 @@ const TOOLS_HELP: [(&str, &str); 21] = [
 ];
 
 /// English hover text of the Workspace rows the window draws.
-const WORKSPACE_HELP: [(&str, &str); 6] = [
+const WORKSPACE_HELP: [(&str, &str); 7] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
     ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
     ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
     ("largeTabs", "Increases the size of document tabs."),
+    ("alignUiToOsSettings", "Opens the menus of the menu bar toward the left when Windows is set to right-handed menus."),
     ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
     ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),
 ];
@@ -1087,6 +1088,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         // Interface › Options, the name the Menus tab's hint points to (#25065).
         "showMenuColors" => "Show Menu Colors",
+        // Workspace, as the reference application writes it (#26021).
+        "alignUiToOsSettings" => "Align UI according to OS settings",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
