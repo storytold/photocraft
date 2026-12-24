@@ -1,7 +1,8 @@
 //! #27345: Filter › Pixelate › Color Halftone on a pixel layer with nothing on it stops with "Could
 //! not complete the command because the selected area is empty.", as the reference application
 //! does, instead of adding a step that changes nothing and replacing the filter Last Filter
-//! repeats. A layer with pixels and a targeted mask, alpha channel or Quick Mask keep working.
+//! repeats. A layer with pixels, an opaque default, one targeted colour channel and a targeted mask,
+//! alpha channel or Quick Mask keep working.
 
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
@@ -94,5 +95,34 @@ fn a_mask_alpha_channel_or_quick_mask_target_on_an_empty_layer_keeps_working() {
     s.execute("channel.target.composite", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    runs(&mut s, json!({}));
+}
+
+#[test]
+fn a_floating_selection_on_an_empty_layer_stays_floating() {
+    let (mut s, _, _) = session();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    refused(&mut s, HALFTONE, json!({}));
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the refusal dropped the floating selection");
+}
+
+#[test]
+fn one_targeted_colour_channel_on_an_empty_layer_keeps_working() {
+    let (mut s, _, _) = session();
+    runs(&mut s, json!({"target": {"color": 0}}));
+    s.execute("channel.target", json!({"channel": {"color": 1}})).unwrap();
+    runs(&mut s, json!({}));
+}
+
+#[test]
+fn an_opaque_default_with_no_stored_tiles_is_not_empty() {
+    let (mut s, _, _) = session();
+    s.edit("default pixels", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[0.8, 0.2, 0.2, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     runs(&mut s, json!({}));
 }

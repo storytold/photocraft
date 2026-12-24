@@ -82,6 +82,23 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 /// The reference application's error for Color Halftone on an empty pixel layer (#27345).
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
+/// Color Halftone stops on a pixel layer with nothing on it, before an edit that would change
+/// nothing and replace the filter Last Filter repeats (#27345). Only the composite of the layer's
+/// pixels is judged: a targeted colour channel, mask, alpha channel or Quick Mask runs as before,
+/// and a surface whose default pixel is opaque shows everywhere, so it is not empty.
+pub(crate) fn color_halftone_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || !matches!(crate::color_channels::target(s, p), Ok(None)) {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    let empty = s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| match &l.content {
+        LayerContent::Raster(surface) => {
+            surface.format().alpha && surface.default_pixel().last().is_none_or(|a| *a <= 0.0) && surface.content_bounds().is_empty()
+        }
+        _ => false,
+    });
+    if empty { Err(EngineError::Other(SELECTED_AREA_EMPTY.into())) } else { Ok(()) }
+}
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -461,13 +478,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    // Color Halftone stops on a pixel layer with nothing on it, before an edit that would change
-    // nothing and replace the filter Last Filter repeats (#27345).
-    if id == COLOR_HALFTONE
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && crate::damage::layer_bounds(l).is_none())
-    {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+    if id == COLOR_HALFTONE {
+        color_halftone_refusal(s, p)?;
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
