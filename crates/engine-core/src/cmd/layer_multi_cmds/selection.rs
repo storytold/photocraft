@@ -388,6 +388,26 @@ pub(super) fn select_linked(s: &mut Session) -> Result<Value> {
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| l.link_group.is_some_and(|g| groups.contains(&g))).map(|(_, _, l)| l.id).collect();
     let active = d.active_layer.filter(|a| ids.contains(a)).or(ids.last().copied());
     let n = ids.len();
+    let prior = (d.selected_layers() != ids).then(|| d.layer_target());
+    if prior.is_some() {
+        crate::actions_cmds::before_action_edit(s);
+    }
     set_selection(s, ids, active, active)?;
+    if let Some(prior) = prior {
+        // Only the layer target changed. Share the document across this step so undo and
+        // redo restore the selection without marking a clean document modified.
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let from = st.history.row_id(st.history.past_len());
+        st.history.set_current_layers(prior);
+        st.history.record("Select Linked Layers", st.doc.clone(), st.layer_target());
+        st.trim_history();
+        st.coalesce = None;
+        crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.bump_view_revision(!st.is_dirty());
+    }
     Ok(json!({"selected": n}))
 }
+
+#[cfg(test)]
+#[path = "../select_linked_history_tests.rs"]
+mod select_linked_history_tests;
