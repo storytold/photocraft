@@ -431,7 +431,25 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+pub const EMBOSS_EMPTY: &str = "Emboss cannot run because this pixel layer is empty.";
+
+pub(crate) fn emboss_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some_and(|colors| colors.len() == 1)
+    {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = s.active().ok_or(EngineError::NoDocument)?.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+        return Err(EngineError::Other(EMBOSS_EMPTY.into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+    if id == "filter.stylize.emboss" {
+        emboss_empty_refusal(s, p)?;
+    }
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
     }

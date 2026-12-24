@@ -120,6 +120,12 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        if crate::float_cmds::drops_for(self, id)
+            && (id == "filter.stylize.emboss"
+                || (id == "filter.lastFilter" && crate::filters::last_filter(self).is_some_and(|(filter, _)| filter == "filter.stylize.emboss")))
+        {
+            crate::filters::emboss_empty_refusal(self, &run_params)?;
+        }
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
