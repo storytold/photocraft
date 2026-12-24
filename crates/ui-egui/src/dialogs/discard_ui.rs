@@ -164,7 +164,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
-    if id == EXIT && crate::dialogs::quit_exports_prompt::ask_before_quit(app) {
+    // A quit already at its unsaved-changes question had its answer about exports: it keeps that question (below).
+    let quitting = app.discard.as_ref().is_some_and(|open| open.id == EXIT);
+    if id == EXIT && !quitting && crate::dialogs::quit_exports_prompt::ask_before_quit(app) {
         return true;
     }
     let (target, docs) = discarded(app, id, params);

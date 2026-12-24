@@ -144,6 +144,35 @@ fn quit_anyway_still_asks_about_unsaved_changes() {
     }
 }
 
+/// Quitting again at the unsaved-changes question keeps that question; once it is cancelled, the
+/// next quit asks about the export again.
+#[test]
+fn quitting_again_keeps_the_unsaved_question_until_it_is_cancelled() {
+    for command in EXPORTS {
+        let (dir, gate) = (tempfile::tempdir().unwrap(), Arc::new(AtomicBool::new(false)));
+        let mut h = app();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        export(&mut h, command, dir.path(), &gate);
+        assert!(close_held(&mut h), "{command}");
+        h.run_steps(3);
+        h.get_by_label(QUIT).click();
+        step_until(&mut h, "the answer is taken", |h| !asked(h));
+        assert!(close_held(&mut h), "{command}");
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.exit", json!({})).unwrap();
+        assert!(!asked(&h), "{command}: File › Exit asks nothing more");
+        assert!(close_held(&mut h) && !asked(&h), "{command}: nor does the close button");
+        assert!(h.state().discard.is_some(), "{command}: the unsaved question stays");
+        h.run_steps(3);
+        h.get_by_label("Cancel").click();
+        step_until(&mut h, "the unsaved question is cancelled", |h| h.state().discard.is_none());
+        assert!(close_held(&mut h) && asked(&h), "{command}: a new quit asks about the export again");
+        assert!(h.state().discard.is_none(), "{command}: one question at a time");
+        gate.store(true, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn escape_answers_the_question_and_leaves_the_export_running() {
     for command in EXPORTS {
