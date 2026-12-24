@@ -7,9 +7,13 @@ use super::*;
 
 /// A one-frame GIF whose name looks nothing like "Layer N".
 fn footage(test: &str) -> String {
+    footage_of_gray(test, 9)
+}
+
+fn footage_of_gray(test: &str, gray: u8) -> String {
     use photocraft_codecs::web::{GifFrame, encode_gif_animated};
     let path = std::env::temp_dir().join(format!("pc-video-name-{}-{test}.gif", std::process::id()));
-    let frame = GifFrame { indices: vec![0; 64], palette: vec![[9, 9, 9]], transparent: None, delay_cs: 10 };
+    let frame = GifFrame { indices: vec![0; 64], palette: vec![[gray; 3]], transparent: None, delay_cs: 10 };
     std::fs::write(&path, encode_gif_animated(8, 8, &[frame], true).unwrap()).unwrap();
     path.to_string_lossy().into_owned()
 }
@@ -22,6 +26,11 @@ fn session() -> Session {
 
 fn add_video(s: &mut Session, path: &str) -> LayerId {
     LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].as_u64().unwrap())
+}
+
+fn first_frame_red(s: &Session, id: LayerId) -> f32 {
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.clone().unwrap();
+    video.frames[0].pixel(1, 1)[0]
 }
 
 fn name(s: &Session, id: LayerId) -> String {
@@ -69,5 +78,9 @@ fn a_layer_named_after_its_file_keeps_its_name_and_the_new_one_still_reloads() {
     .unwrap();
     let new = add_video(&mut s, &path);
     assert_eq!((name(&s, old), name(&s, new)), ("vf30 1".to_string(), "Layer 1".to_string()));
+    let before = first_frame_red(&s, new);
+    footage_of_gray("reload", 200);
     s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert!(first_frame_red(&s, new) > before, "the new footage is shown");
+    assert_eq!(first_frame_red(&s, old), before, "the other layer keeps its frame");
 }
