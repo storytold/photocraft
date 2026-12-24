@@ -310,6 +310,59 @@ fn write_sidecar(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+const MAX_SIDECAR_BYTES: usize = 1 << 20;
+
+fn read_sidecar(path: &Path) -> Option<Vec<u8>> {
+    read_sidecar_bounded(path, MAX_SIDECAR_BYTES)
+}
+
+/// Reads sidecars for one listing, or for all the claims of one [`RecoveryStore`]. A file that is there but can't be read (a virus scanner has it
+/// open, say) is tried again after a short pause: its document would lose its original path for good
+/// with the next autosave. The pauses are limited, since a launch lists on the UI thread.
+struct Sidecars<'a> {
+    read: Box<ReadFile<'a>>,
+    pause: Box<dyn FnMut(std::time::Duration) + 'a>,
+    /// Pauses spent on each sidecar, however often it is read.
+    paused: std::collections::BTreeMap<PathBuf, u32>,
+}
+
+type ReadFile<'a> = dyn FnMut(&Path) -> Option<Vec<u8>> + 'a;
+
+impl Sidecars<'_> {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    /// The most pauses for one sidecar and for all of them.
+    const ENTRY_PAUSES: u32 = 5;
+    const PAUSES: u32 = 15;
+
+    fn new() -> Sidecars<'static> {
+        Sidecars::with(read_sidecar, std::thread::sleep)
+    }
+
+    fn with<'a>(read: impl FnMut(&Path) -> Option<Vec<u8>> + 'a, pause: impl FnMut(std::time::Duration) + 'a) -> Sidecars<'a> {
+        Sidecars { read: Box::new(read), pause: Box::new(pause), paused: std::collections::BTreeMap::new() }
+    }
+
+    fn read(&mut self, path: &Path) -> Option<Vec<u8>> {
+        loop {
+            if let Some(bytes) = (self.read)(path) {
+                return Some(bytes);
+            }
+            // Missing, not a file or too large: waiting doesn't change that.
+            let worth_waiting = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SIDECAR_BYTES as u64);
+            let total: u32 = self.paused.values().sum();
+            let paused = self.paused.entry(path.to_path_buf()).or_default();
+            if !worth_waiting || *paused >= Self::ENTRY_PAUSES || total >= Self::PAUSES {
+                return None;
+            }
+            *paused += 1;
+            (self.pause)(Self::PAUSE);
+        }
+    }
+}
+
+/// How an entry is read: [`recovery_entry`] or [`updated_recovery_entry`].
+type ReadEntry = fn(&Path, &str, &mut Sidecars<'_>) -> Option<RecoveryEntry>;
+
 fn read_sidecar_bounded(path: &Path, max: usize) -> Option<Vec<u8>> {
     use std::io::Read;
     #[cfg(unix)]
@@ -349,16 +402,16 @@ fn read_sidecar_bounded(path: &Path, max: usize) -> Option<Vec<u8>> {
 /// document's first sidecar while the listing runs, and judging the bundle and the sidecar as
 /// each name came up listed that bundle twice, or not at all.
 pub fn list_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
-    list_recovery_entries(recovery_dir, recovery_entry)
+    list_recovery_entries(recovery_dir, recovery_entry, &mut Sidecars::new())
 }
 
 /// Reopen the updated editor's private profile. Its committed snapshot and metadata
 /// can be newer than the sidecar if the app stopped between those publications.
 pub fn list_updated_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
-    list_recovery_entries(recovery_dir, updated_recovery_entry)
+    list_recovery_entries(recovery_dir, updated_recovery_entry, &mut Sidecars::new())
 }
 
-fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<RecoveryEntry>) -> Vec<RecoveryEntry> {
+fn list_recovery_entries(recovery_dir: &Path, entry: ReadEntry, sidecars: &mut Sidecars<'_>) -> Vec<RecoveryEntry> {
     let Ok(rd) = std::fs::read_dir(recovery_dir) else {
         return Vec::new();
     };
@@ -369,29 +422,31 @@ fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<R
             name.strip_suffix(".json").or_else(|| name.strip_suffix(".pcraft")).map(str::to_string)
         })
         .collect();
-    let mut out: Vec<RecoveryEntry> = keys.iter().filter_map(|key| entry(recovery_dir, key)).collect();
+    let mut out: Vec<RecoveryEntry> = keys.iter().filter_map(|key| entry(recovery_dir, key, sidecars)).collect();
     out.sort_by(|a, b| b.info.saved_at.cmp(&a.info.saved_at).then(a.info.key.cmp(&b.info.key)));
     out
 }
 
 /// `key`'s entry. The sidecar is tried again last: it can appear after the first look, once the
 /// bundle it describes is committed, and is never removed by a save.
-fn recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
+fn recovery_entry(recovery_dir: &Path, key: &str, sidecars: &mut Sidecars<'_>) -> Option<RecoveryEntry> {
     let bundle = recovery_dir.join(format!("{key}.pcraft"));
-    sidecar_entry(recovery_dir, key, &bundle).or_else(|| sidecarless_entry(recovery_dir, &bundle)).or_else(|| sidecar_entry(recovery_dir, key, &bundle))
+    sidecar_entry(recovery_dir, key, &bundle, sidecars)
+        .or_else(|| sidecarless_entry(recovery_dir, &bundle, sidecars))
+        .or_else(|| sidecar_entry(recovery_dir, key, &bundle, sidecars))
 }
 
-fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
+fn updated_recovery_entry(recovery_dir: &Path, key: &str, sidecars: &mut Sidecars<'_>) -> Option<RecoveryEntry> {
     let bundle = recovery_dir.join(format!("{key}.pcraft"));
     let Some((manifest, saved_at, manifest_digest)) = committed_manifest(&bundle, key) else {
-        return recovery_entry(recovery_dir, key).map(|mut entry| {
+        return recovery_entry(recovery_dir, key, sidecars).map(|mut entry| {
             entry.info.original_path = None;
             entry.info.update_file = Some(UpdateRecoveryFile::Detached);
             entry
         });
     };
     let Some(metadata) = manifest.document.committed_recovery else {
-        return recovery_entry(recovery_dir, key).map(|mut entry| {
+        return recovery_entry(recovery_dir, key, sidecars).map(|mut entry| {
             // A legacy sidecar cannot attest which file revision the snapshot belongs to.
             // Keep the content recoverable without associating it with a save destination.
             entry.info.original_path = None;
@@ -412,8 +467,8 @@ fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntr
     Some(RecoveryEntry { info, bundle, committed_manifest: Some(manifest_digest) })
 }
 
-fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<RecoveryEntry> {
-    let bytes = read_sidecar_bounded(&recovery_dir.join(format!("{key}.json")), 1 << 20)?;
+fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path, sidecars: &mut Sidecars<'_>) -> Option<RecoveryEntry> {
+    let bytes = sidecars.read(&recovery_dir.join(format!("{key}.json")))?;
     let info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok()?;
     (sanitize(&info.key) == info.key && info.key == key && bundle.join(crate::store::MANIFEST).is_file()).then(|| RecoveryEntry {
         info,
@@ -424,11 +479,19 @@ fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<Recove
 
 /// A committed `<key>.pcraft` bundle (its manifest is written last) whose sidecar was never
 /// published, e.g. a crash during a document's first autosave. The metadata is rebuilt from the
-/// manifest (read like a load reads it) and its modification time. Incomplete bundles (no
-/// readable manifest) and bundles with anything at the sidecar's path are not entries.
-fn sidecarless_entry(recovery_dir: &Path, bundle: &Path) -> Option<RecoveryEntry> {
+/// manifest (read like a load reads it) and its modification time. A damaged sidecar counts as
+/// never published, so it can't hide the document: its original path is lost with it, and Save
+/// asks for one. Incomplete bundles (no readable manifest) and bundles whose sidecar is readable
+/// but not theirs, or isn't a file, are not entries.
+///
+/// One that still can't be read after the pauses of [`Sidecars`] counts as damaged too, so the
+/// document is recovered without its original path even if the file itself was good.
+fn sidecarless_entry(recovery_dir: &Path, bundle: &Path, sidecars: &mut Sidecars<'_>) -> Option<RecoveryEntry> {
     let key = bundle.file_name()?.to_str()?.strip_suffix(".pcraft")?;
-    if std::fs::symlink_metadata(recovery_dir.join(format!("{key}.json"))).is_ok() {
+    let sidecar = recovery_dir.join(format!("{key}.json"));
+    if let Ok(meta) = std::fs::symlink_metadata(&sidecar)
+        && (!meta.is_file() || sidecars.read(&sidecar).is_some_and(|b| serde_json::from_slice::<RecoveryInfo>(&b).is_ok()))
+    {
         return None;
     }
     let (manifest, saved_at, _) = committed_manifest(bundle, key)?;
@@ -506,6 +569,9 @@ pub struct RecoveryStore {
     unremoved: BTreeSet<String>,
     /// The manifests of each entry autosaved here or used without its lock.
     known: HashMap<String, Manifests>,
+    /// [`Sidecars::paused`], kept from one claim to the next: a launch claims again and again while
+    /// another PhotoCraft still owns an entry.
+    paused: std::collections::BTreeMap<PathBuf, u32>,
     /// Every key this store has offered or written, so none is offered again. Unlike `held` it is
     /// complete where locks don't work.
     seen: BTreeSet<String>,
@@ -638,6 +704,7 @@ impl RecoveryStore {
             held: HashMap::new(),
             unremoved: BTreeSet::new(),
             known: HashMap::new(),
+            paused: std::collections::BTreeMap::new(),
             seen: BTreeSet::new(),
             committed_metadata,
         }
@@ -648,11 +715,15 @@ impl RecoveryStore {
     /// on disk untouched. This only reads: an app that opens what it finds uses
     /// [`claim`](Self::claim), which leaves out the documents open in another running PhotoCraft.
     pub fn recover(&self) -> Vec<(RecoveryEntry, Document)> {
-        self.list().into_iter().filter_map(|e| recover(&e).ok().map(|doc| (e, doc))).collect()
+        self.list(&mut Sidecars::new()).into_iter().filter_map(|e| recover(&e).ok().map(|doc| (e, doc))).collect()
     }
 
-    fn list(&self) -> Vec<RecoveryEntry> {
-        if self.committed_metadata { list_updated_recovery(&self.dir) } else { list_recovery(&self.dir) }
+    fn read_entry(&self) -> ReadEntry {
+        if self.committed_metadata { updated_recovery_entry } else { recovery_entry }
+    }
+
+    fn list(&self, sidecars: &mut Sidecars<'_>) -> Vec<RecoveryEntry> {
+        list_recovery_entries(&self.dir, self.read_entry(), sidecars)
     }
 
     /// Take over the entries no running PhotoCraft owns and this store doesn't own yet, newest
@@ -660,9 +731,15 @@ impl RecoveryStore {
     /// dropped or the document is discarded, so two launches at once never both take one. The
     /// second value says whether others were left to the running process that owns them.
     pub fn claim(&mut self) -> (Vec<RecoveryEntry>, bool) {
+        self.claim_with(Sidecars::new())
+    }
+
+    /// [`Self::claim`] with how sidecars are read.
+    fn claim_with(&mut self, mut sidecars: Sidecars<'_>) -> (Vec<RecoveryEntry>, bool) {
         let mut claimed = Vec::new();
         let mut elsewhere = false;
-        for entry in self.list() {
+        sidecars.paused = std::mem::take(&mut self.paused);
+        for entry in self.list(&mut sidecars) {
             let key = &entry.info.key;
             if self.seen.contains(key) {
                 continue;
@@ -678,16 +755,16 @@ impl RecoveryStore {
             };
             // Its owner may have saved or closed it, or written it again, since the listing. What is
             // left then isn't an entry and isn't worth owning.
-            let read = if self.committed_metadata { updated_recovery_entry } else { recovery_entry };
             if lock.is_none() {
                 self.know(key);
             }
-            if let Some(now) = read(&self.dir, key) {
+            if let Some(now) = self.read_entry()(&self.dir, key, &mut sidecars) {
                 self.held.extend(lock.map(|lock| (key.clone(), lock)));
                 self.seen.insert(key.clone());
                 claimed.push(now);
             }
         }
+        self.paused = sidecars.paused;
         (claimed, elsewhere)
     }
 
@@ -903,7 +980,7 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
                 .flatten()
                 .collect();
         // A committed bundle is recoverable work: keep exactly what `list_recovery` lists.
-        if !has_sidecar && sidecarless_entry(recovery_dir, &path).is_none() && parts.iter().all(|p| untouched_for(p, min_age, true)) {
+        if !has_sidecar && sidecarless_entry(recovery_dir, &path, &mut Sidecars::new()).is_none() && parts.iter().all(|p| untouched_for(p, min_age, true)) {
             let _ = std::fs::remove_dir_all(&path);
         } else {
             bundles.extend(parts);
@@ -1140,6 +1217,51 @@ mod tests {
             assert!(taken.contains(&entries[0].info.key), "it stopped looking");
         }
         drop((store, locks));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sidecar that can't be read for a while keeps the document's original path; one that never
+    /// can be read doesn't hide the document. Nothing waits for a sidecar that was read, damaged or
+    /// not, and many unreadable ones together don't wait longer than the listing's limit.
+    #[test]
+    fn an_unreadable_sidecar_is_read_again_before_it_counts_as_damaged() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("pcraft-unreadable-{}-{nanos}", std::process::id()));
+        let doc = Arc::new(Document::new("Work", photocraft_geom::Size::new(4, 3), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8));
+        for key in ["a", "b", "c", "d", "k"] {
+            let saver = Autosaver::new(&dir, key);
+            saver.request(doc.clone(), 5, Some("/work/k.psd".into()), SaveOptions::default());
+            saver.flush().unwrap().unwrap();
+        }
+        for (failures, kept, waits) in [(0, true, 0), (1, true, 1), (5, true, 5), (u32::MAX, false, 5)] {
+            let (mut looks, mut pauses) = (0, Vec::new());
+            let read = |sidecar: &Path| {
+                looks += 1;
+                if looks <= failures { None } else { read_sidecar(sidecar) }
+            };
+            let mut sidecars = Sidecars::with(read, |pause| pauses.push(pause));
+            let entry = recovery_entry(&dir, "k", &mut sidecars).unwrap();
+            recovery_entry(&dir, "k", &mut sidecars).unwrap();
+            drop(sidecars);
+            assert_eq!((entry.info.document_name.as_str(), entry.info.original_path.is_some()), ("Work", kept), "{failures} failures");
+            assert_eq!(pauses, vec![Sidecars::PAUSE; waits], "{failures} failures");
+        }
+        let mut pauses = 0;
+        assert_eq!(list_recovery_entries(&dir, recovery_entry, &mut Sidecars::with(|_| None, |_| pauses += 1)).len(), 5);
+        assert_eq!(pauses, Sidecars::PAUSES);
+        let mut owner = RecoveryStore::new(&dir);
+        assert_eq!(owner.claim().0.len(), 5);
+        let (mut store, mut pauses) = (RecoveryStore::new(&dir), 0);
+        for _ in 0..3 {
+            store.claim_with(Sidecars::with(|_| None, |_| pauses += 1));
+        }
+        assert_eq!(pauses, Sidecars::PAUSES, "claiming again doesn't wait again");
+        drop((store, owner));
+        std::fs::write(dir.join("k.json"), b"{").unwrap();
+        std::fs::remove_file(dir.join("a.json")).unwrap();
+        let mut pauses = 0;
+        assert_eq!(list_recovery_entries(&dir, recovery_entry, &mut Sidecars::with(read_sidecar, |_| pauses += 1)).len(), 5);
+        assert_eq!(pauses, 0, "a damaged or missing sidecar needs no pause");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
