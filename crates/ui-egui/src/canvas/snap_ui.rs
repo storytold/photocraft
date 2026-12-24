@@ -154,8 +154,8 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// lines of an exact match itself. `None` unless the Move tool drags one layer that is not a group, with no transform
 /// box open; a group and several layers are #28346. An artboard does count: its start box is the board's rectangle, and
 /// the start boxes of its layers are no targets (#28348). With View › Snap off (`snap_on` false) the marks are those
-/// measured for #28343: at 100 %, for a layer without a mask or effects that is not the Background. A board's are
-/// measured under the same conditions only, with Snap on as well.
+/// measured for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background. A
+/// board's are measured under the same conditions only, with Snap on as well.
 pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
@@ -168,7 +168,11 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
     if layer.is_group() && !board {
         return None;
     }
-    let plain = layer.mask.is_none() && layer.vector_mask.is_none() && layer.effects.items.is_empty() && !st.doc.is_background(*only);
+    let plain = layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && layer.effects.items.is_empty()
+        && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
+        && !st.doc.is_background(*only);
     if (board || !snap_on) && !(plain && app.current_zoom() == 1.0) {
         return None;
     }
