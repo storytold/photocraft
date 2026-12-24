@@ -742,7 +742,9 @@ pub trait PresetStoreExt {
     fn sync_preset_store(&mut self);
     /// Load the stored tips of `b` (a preset's settings picked as the tool's brush, or exported) so
     /// it paints with its full bitmaps. Tips already loaded or embedded are left alone. Fails when
-    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store.
+    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store. A texture
+    /// remembered by the id of a library pattern ([`Pattern::placeholder`] with `pattern_id`) gets its
+    /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
 }
 
@@ -1832,6 +1834,27 @@ impl PresetStoreExt for Session {
         }
         if let Pattern::Stored(r) = &mut b.texture.pattern {
             load(r)?;
+        }
+        // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
+        // until the tile is made from the library. While the saved patterns are not loaded yet, the placeholder
+        // stays, so the next call tries again. It also stays for a pattern whose file the library could not read
+        // at the start, and comes back with it at a start that can. With the pattern deleted meanwhile, the
+        // texture goes off: it would paint the placeholder, another pattern.
+        if b.texture.pattern.is_placeholder()
+            && let Some(id) = &b.texture.pattern_id
+        {
+            match self.patterns.items.iter().find(|p| p.id == *id) {
+                Some(p) => {
+                    if let Ok(p) = crate::pattern_cmds::full(self, p) {
+                        b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
+                    }
+                }
+                None if self.preset_store().is_some_and(|st| !st.patterns.unread(id)) => b.texture.enabled = false,
+                None => {}
+            }
+        } else if matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+            // The brush's own generated pattern: an id next to it is one that an earlier build left behind.
+            b.texture.pattern_id = None;
         }
         Ok(())
     }

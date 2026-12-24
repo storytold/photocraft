@@ -207,6 +207,9 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     }
     if let Some(p) = pattern {
         out.texture.pattern = p;
+    } else if !touches(&["texture", "patternId"]) {
+        // The patch's own pattern is not the library's any more, which `load_brush_tips` would put in its place.
+        out.texture.pattern_id = None;
     }
     if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
         let new_size = out.size;
@@ -2825,19 +2828,45 @@ fn remembered_brush(s: &Session) -> Option<Value> {
 
 /// A brush as JSON for the preferences (the last brush, each painting tool's own brush): its
 /// settings with stored tips as references, never their full bitmaps. `None` while a sampled
-/// bitmap too big to embed is in it (only before the preset store externalizes it).
+/// bitmap too big to embed is in it (only before the preset store externalizes it). A texture made
+/// from a library pattern (`pattern_id`) too big to embed is remembered by that id alone: the
+/// tile is made again from the library when the brush is read back ([`restored_settings`]). The
+/// too big pattern of a texture that is off and names no library pattern is left out instead.
 pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
-    let (tip, dual, pattern) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?, ref_pattern(&b.texture.pattern)?);
+    let (tip, dual) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?);
     let mut c = b.clone();
-    (c.tip, c.dual_brush.tip, c.texture.pattern) = (tip.into(), dual, pattern);
+    (c.tip, c.dual_brush.tip) = (tip.into(), dual);
+    match ref_pattern(&b.texture.pattern) {
+        Some(pattern) => c.texture.pattern = pattern,
+        // The library pattern comes back by its id, with the texture on or off (#27447).
+        None if b.texture.pattern_id.is_some() => c.texture.pattern = Pattern::placeholder(),
+        // A texture that is off paints nothing, so its pattern does not keep the brush from being remembered (#27447).
+        None if !b.texture.enabled => (c.texture.pattern, c.texture.pattern_id) = (Pattern::default(), None),
+        None => return None,
+    }
     serde_json::to_value(&c).ok()
+}
+
+/// The brush of a recorded stroke as JSON: as [`remembered_settings`], or in full with a bitmap too big for that. A library
+/// pattern does not go by its id here: the stroke must not depend on what the library holds when it is painted. Neither does
+/// the generated pattern that stands in for one the library could not give.
+pub fn recorded_settings(b: &BrushSettings) -> Value {
+    if b.texture.pattern_id.is_some() && matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+        let mut painted = b.clone();
+        painted.texture.pattern_id = None;
+        return recorded_settings(&painted);
+    }
+    let references = ref_pattern(&b.texture.pattern).and_then(|_| remembered_settings(b));
+    references.unwrap_or_else(|| brush_json(b))
 }
 
 /// A brush remembered by [`remembered_settings`], read back at launch: `None` when the value is
 /// not a brush or fails the checks `tools.setBrush` makes (a size or scatter out of range). The
 /// options-bar values are clamped to the ranges their controls allow (size 1..max px; opacity
 /// 1..100 %; hardness, flow and smoothing 0..100 %), and stored tips load when the store is attached (else
-/// they paint with their previews until `PresetStoreExt::attach_preset_store`).
+/// they paint with their previews until `PresetStoreExt::attach_preset_store`). A texture
+/// remembered by the id of a library pattern gets its tile from the library (a saved pattern's
+/// again when the store is attached).
 pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
     if !v.is_object() {
         return None;
@@ -2964,6 +2993,11 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
         && let Some(obj) = patch.as_object_mut()
     {
         obj.insert("tipName".into(), Value::Null);
+    }
+    // The same for the texture's library pattern: a new pattern clears its id in `merge_brush`, and an id that is
+    // gone has no key to diff.
+    if old.texture.pattern_id.is_some() && (!skip.2 || new.texture.pattern_id.is_none()) {
+        patch["texture"]["patternId"] = json!(new.texture.pattern_id);
     }
     patch
 }

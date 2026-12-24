@@ -117,6 +117,13 @@ pub(super) struct PatternFiles {
     pub pending_removals: HashSet<String>,
 }
 
+impl PatternFiles {
+    /// Whether the pattern `id` can be on disk though the library lacks it: its file, or the index, couldn't be read.
+    pub(super) fn unread(&self, id: &str) -> bool {
+        self.index_skipped || self.skipped.contains(&file_name(id))
+    }
+}
+
 /// A stored pattern as loaded: the pattern (a preview when `full` is set) and its full size.
 pub struct Loaded {
     pub pattern: Pattern,
