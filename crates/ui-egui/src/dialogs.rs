@@ -337,7 +337,15 @@ pub(crate) mod params {
             dialog
         };
         // Diffuse opens with the Preview box of its last successful OK (#29475); a smart edit remembers nothing.
-        let dialog = if remembers && key == filter_dialog::DIFFUSE { filter_dialog::diffuse_host(app, dialog) } else { dialog };
+        let dialog = if key != filter_dialog::DIFFUSE {
+            dialog
+        } else if remembers {
+            filter_dialog::diffuse_host(app, dialog)
+        } else {
+            // This form notes no box: one an earlier Diffuse dialog noted must not be stored at its OK.
+            filter_dialog::forget_diffuse_closing_preview(app.ctx());
+            dialog
+        };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);

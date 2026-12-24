@@ -86,3 +86,73 @@ fn editing_a_diffuse_smart_filter_leaves_the_remembered_box_alone() {
     let id = open(&mut app);
     assert!(!previewing(&app, id), "the smart filter's form does not change the box");
 }
+
+/// A smart filter on the active layer, as the Smart Filters panel edits it.
+fn smart_target(app: &mut PhotocraftApp) -> Value {
+    app.run("layer.new.layer", json!({})).expect("a layer");
+    app.run("edit.fill", json!({"contents": "black"})).expect("pixels");
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).expect("a smart object");
+    app.run(COMMAND, json!({"seed": 3})).expect("Diffuse as a smart filter");
+    let layer = app.session.active().and_then(|st| st.active_layer).expect("the smart layer");
+    crate::smart_filter_dialog::target(app, layer, 0).expect("the smart filter")
+}
+
+#[test]
+fn confirming_a_diffuse_smart_filter_edit_leaves_the_remembered_box_alone() {
+    for remembered_off in [false, true] {
+        let mut app = app();
+        let target = smart_target(&mut app);
+        if remembered_off {
+            let id = open(&mut app);
+            set_preview(&mut app, id, false);
+            close(&mut app, id, true);
+        }
+        // A cancelled Diffuse dialog noted the opposite box; the edit's OK must not store it.
+        let id = open(&mut app);
+        set_preview(&mut app, id, remembered_off);
+        close(&mut app, id, false);
+
+        let id = crate::filter_dialog::open_smart_edit(&mut app, COMMAND, &Map::new(), target).expect("the smart filter's form");
+        crate::dialogs::testing::show(&mut app);
+        set_preview(&mut app, id, remembered_off);
+        close(&mut app, id, true);
+
+        let id = open(&mut app);
+        assert_eq!(previewing(&app, id), !remembered_off, "the confirmed edit does not change the box (remembered off: {remembered_off})");
+    }
+}
+
+#[test]
+fn a_background_run_stores_the_box_only_when_it_is_applied() {
+    use photocraft_engine::jobs::{JobEvent, JobOutcome};
+    let mut app = app();
+    app.background_jobs = true;
+    let id = open(&mut app);
+    set_preview(&mut app, id, false);
+    close(&mut app, id, true);
+    assert_eq!(app.jobs.diffuse_previews.len(), 1, "the run is a background job and the box waits for it");
+    let id = open(&mut app);
+    assert!(previewing(&app, id), "nothing is stored while the job runs");
+    close(&mut app, id, false);
+
+    for outcome in [JobOutcome::Failed("refused".into()), JobOutcome::Cancelled] {
+        let job = photocraft_engine::jobs::JobId(u64::MAX);
+        app.jobs.diffuse_previews.push((job, false));
+        let event = JobEvent { id: job, command: COMMAND.into(), label: String::new(), document: None, outcome: outcome.clone(), error: None };
+        crate::filter_dialog::on_diffuse_job_event(&mut app, &event);
+        assert_eq!(app.jobs.diffuse_previews.len(), 1, "{outcome:?} ends its own wait and not the running job's");
+        let id = open(&mut app);
+        assert!(previewing(&app, id), "{outcome:?} stores nothing");
+        close(&mut app, id, false);
+    }
+
+    let ctx = app.ctx().clone();
+    // No deadline of its own: the test runner's timeout catches a job that never ends.
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(app.jobs.diffuse_previews.is_empty(), "the finished job ended the wait");
+    let id = open(&mut app);
+    assert!(!previewing(&app, id), "stored once the job was applied");
+}
