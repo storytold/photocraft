@@ -250,7 +250,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
             let name =
                 name.unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
             let d = multichannel_document(&name, &like, &out);
-            let i = s.add_document(d, None);
+            let i = s.add_unsaved_document(d);
             if let Some(st) = s.active_mut() {
                 st.history.set_current_label("Calculations");
             }
