@@ -63,12 +63,16 @@ pub(super) fn target_row(app: &PhotocraftApp) -> Option<PathRef> {
 pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef], added: Option<PathRef>) {
     if let Some(PathRef::Layer(_)) = added {
         super::paths_panel::select_one(app, added);
+        drop_unselected_anchors(app, &[]);
         return;
     }
     let listed: Vec<(PathRef, String)> = keys.iter().filter_map(|key| Some((*key, listed_name(app, key)?))).collect();
     let target = target_row(app).filter(|target| listed.iter().any(|(key, _)| key == target)).or_else(|| listed.first().map(|(key, _)| *key));
     super::paths_panel::select_one(app, target);
-    let Some(name) = target.and_then(|key| listed_name(app, &key)) else { return };
+    let Some(name) = target.and_then(|key| listed_name(app, &key)) else {
+        drop_unselected_anchors(app, &[]);
+        return;
+    };
     let mut names: Vec<String> = Vec::new();
     for (_, other) in listed {
         if other != name && !names.contains(&other) {
@@ -80,6 +84,19 @@ pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef], added: Option<Pa
         app.ui.hidden_work_path = None;
     }
     app.ui.also_selected_paths = (!names.is_empty()).then_some(AlsoSelectedPaths { target: (name, app.ui.selected_path_saved), names });
+    let kept: Vec<PathRef> = also_selected(app).map(|(key, _)| key).chain(target_row(app)).collect();
+    drop_unselected_anchors(app, &kept);
+}
+
+/// Clears Direct Selection's selection when it is on a saved path or the work path that is not among `kept`, the paths
+/// still selected in the Paths panel. Its owner compares only the target path's name, so a segment or anchors selected on
+/// a path taken out of the selection would stay valid while the paths the tools edit no longer hold that path.
+pub(super) fn drop_unselected_anchors(app: &mut PhotocraftApp, kept: &[PathRef]) {
+    if let Some(target @ (PathRef::Saved(_) | PathRef::Work)) = app.ui.direct_selection.target
+        && !kept.contains(&target)
+    {
+        app.ui.direct_selection = crate::direct_select::DirectSelection::default();
+    }
 }
 
 /// Forgets the other selected paths once their target is no longer selected or is gone, and each of them that is gone,

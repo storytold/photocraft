@@ -254,7 +254,8 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// With Direct Selection and a clicked segment (`[subpath, knot]` it leaves) and no selected
 /// anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
 /// Photoshop (#13203). With nothing selected, the path Direct Selection targets is deleted: a
-/// saved path, the work path or a vector mask. The work path with the Pen, Freeform Pen,
+/// saved path, the work path or a vector mask; after an anchor's delete on another of the paths selected together, that
+/// path (#29911). The work path with the Pen, Freeform Pen,
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
@@ -305,7 +306,9 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
     }
     (!holds || (ds.anchors.is_empty() && ds.segment.is_none())).then_some(())?;
     let st = app.session.active()?;
-    match target_path(app)?.0 {
+    // Nothing selected on a path selected with the target path, which an anchor's delete left selected: that path goes.
+    let selected_with = ds.target.filter(|r| holds && super::several_paths::also_selected(app).any(|(other, _)| other == *r));
+    match selected_with.or_else(|| target_path(app).map(|(r, _)| r))? {
         PathRef::Work => Some(("path.delete", json!({"name": "work"}))),
         PathRef::Saved(i) => Some(("path.delete", json!({"name": st.doc.paths.get(i)?.name}))),
         // One "Delete Path" step; the Paths panel's trash keeps `layer.vectorMask.delete` (#13291).
@@ -349,6 +352,26 @@ fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
     st.doc.work_path.as_ref().filter(|_| work_path_shown_in(app, &st.doc)).map(|path| (PathRef::Work, path))
 }
 
+/// The path the tools act on as a whole (a drag, a box of Free Transform): [`target_path_ref`], unless the selection
+/// held by Direct Selection or Path Selection is on one of the paths selected with it in the Paths panel (#29911), which
+/// is then the path being edited.
+pub(super) fn acting_path(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
+    acting_path_ref(app).map(|(target, path)| (target, path.clone()))
+}
+
+fn acting_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    let target = target_path_ref(app);
+    let ds = &app.ui.direct_selection;
+    if let Some(selected) = ds.target
+        && target.is_some_and(|(r, _)| r != selected)
+        && crate::direct_select::still_valid(app, ds)
+        && let Some(other) = super::several_paths::also_selected(app).find(|(r, _)| *r == selected)
+    {
+        return Some(other);
+    }
+    target
+}
+
 /// A handle this close to its anchor is retracted for the engine's `bend_segment`, but the
 /// overlay's `is_straight` compares exactly, so such a handle is set equal to its anchor.
 const RETRACTED: f64 = 1e-9;
@@ -381,7 +404,8 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 }
 
 /// Edit › Free Transform Path (⌘T with Path Selection or Direct Selection): the path the
-/// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
+/// box transforms (the one Path Selection edits, or the other selected path Direct Selection has anchors or a segment
+/// selected on, [`acting_path`]) and `path.transform`'s params that name it.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
@@ -394,7 +418,8 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }
-    let (target, path) = target_path(app)?;
+    // Anchors selected on another of the selected paths are the ones the box transforms, on that path.
+    let (target, path) = acting_path(app)?;
     path.control_bounds()?;
     let mut params = target.params(app);
     if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
@@ -412,7 +437,7 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
     if app.ui.tool != Tool::DirectSelection || app.ui.direct_selection.anchors.is_empty() {
         return false;
     }
-    let Some((target, path)) = target_path_ref(app) else { return false };
+    let Some((target, path)) = acting_path_ref(app) else { return false };
     path.control_bounds().is_some() && selected_points_span(app, target, path)
 }
 
@@ -674,7 +699,7 @@ fn snapped_outline(app: &PhotocraftApp) -> Option<(craft::behavior::kurbo::Rect,
         return None;
     }
     let st = app.session.active()?;
-    let (target, path) = target_path_ref(app)?;
+    let (target, path) = acting_path_ref(app)?;
     match target {
         PathRef::Saved(_) => {}
         PathRef::Layer(id) => {
@@ -979,7 +1004,7 @@ impl PathSelectionPass<'_> {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return false;
             }
-            let target = target_path_ref(app).map(|(target, _)| target).or_else(|| {
+            let target = acting_path_ref(app).map(|(target, _)| target).or_else(|| {
                 let st = app.session.active()?;
                 let tol = crate::path_components::press_tolerance(app);
                 pick_shape_at(&st.doc, drag.start, tol).map(|layer| PathRef::Layer(layer.0))
@@ -1179,7 +1204,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
         return Some((preview_kind(app, doc, r, &path, false)?, path));
     }
-    let (target, path) = target_path(app)?;
+    let (target, path) = acting_path(app)?;
     let moved = preview_kind(app, doc, target, &path, false)?;
     Some((moved, path.transform(&Affine::translate(dx, dy))))
 }
@@ -1308,11 +1333,11 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     }
 }
 
-/// The path Path Selection edits ([`target_path`]) and the command that moves all of it by `d`; a
-/// `drag` (not an arrow-key nudge) records the reference's "Drag Paths" step where it names one.
-/// `None` without such a path, and for a Type Path.
+/// The path Path Selection edits ([`acting_path`]: the target path, or the selected path its selection is on) and the
+/// command that moves all of it by `d`; a `drag` (not an arrow-key nudge) records the reference's "Drag Paths" step
+/// where it names one. `None` without such a path, and for a Type Path.
 pub(super) fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
-    let (target, path) = target_path(app)?;
+    let (target, path) = acting_path(app)?;
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
     let drag_name = drag && crate::path_components::drags_as_paths(app, target);
     match target {

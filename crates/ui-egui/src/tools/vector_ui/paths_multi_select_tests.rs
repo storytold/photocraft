@@ -1,7 +1,7 @@
 //! #29911: several paths selected in the Paths panel: which path is the target, what the selection forgets, and the
 //! trash button's one step.
 
-use craft::draw::ui::paths::{PathsEvent, PathsFooterButton};
+use craft::draw::ui::paths::{PathsCommands, PathsEvent, PathsFooterButton};
 
 use super::paths_panel::apply;
 use super::several_paths::also_selected;
@@ -153,4 +153,36 @@ fn a_rename_keeps_the_paths_selected_together() {
         assert!(names(&app).contains(&"New".to_owned()), "{renamed:?}: {}", app.ui.status);
         assert_eq!(selected(&app), (Some(target), vec![PathRef::Saved(2), work]), "{renamed:?}");
     }
+}
+
+/// Save Path, the panel menu's own command for the work path, keeps the paths selected with it as a rename does.
+#[test]
+fn saving_the_work_path_keeps_the_paths_selected_together() {
+    for work_first in [true, false] {
+        let mut app = app();
+        let rows =
+            if work_first { vec![PathRef::Work, PathRef::Saved(0), PathRef::Saved(2)] } else { vec![PathRef::Saved(0), PathRef::Saved(2), PathRef::Work] };
+        apply(&mut app, PathsEvent::select_several(rows, None));
+        apply(&mut app, PathsEvent::command(PathsCommands::SavePath, Some(PathRef::Work)));
+        app.sync_views();
+        // The saved work path is the last of the saved paths.
+        let saved = names(&app).get(3).cloned().expect("the work path was saved");
+        let expected = if work_first {
+            (Some(saved.as_str()), vec![PathRef::Saved(0), PathRef::Saved(2)])
+        } else {
+            (Some("A"), vec![PathRef::Saved(2), PathRef::Saved(3)])
+        };
+        assert_eq!(selected(&app), expected, "work path first: {work_first}: {}", app.ui.status);
+    }
+}
+
+/// Make Work Path selects the new work path alone, also when the work path was the target of several.
+#[test]
+fn make_work_path_selects_the_new_work_path_alone() {
+    let mut app = app();
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Work, PathRef::Saved(0)], None));
+    assert_eq!(selected(&app), (Some("work"), vec![PathRef::Saved(0)]));
+    app.run("select.rect", json!({"x": 50, "y": 50, "width": 20, "height": 20})).unwrap();
+    app.run("select.toWorkPath", json!({"tolerance": 2.0})).unwrap();
+    assert_eq!(selected(&app), (Some("work"), vec![]));
 }

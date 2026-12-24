@@ -497,7 +497,8 @@ fn drafted(app: &PhotocraftApp) -> Option<&crate::vector_ui::PenPath> {
 pub(crate) fn selected_open_end(app: &PhotocraftApp) -> Option<(PathRef, usize, usize)> {
     let ds = &app.ui.direct_selection;
     let ([[s, k]], Some(target)) = (ds.anchors.as_slice(), ds.target) else { return None };
-    let (_, path) = active_paths(app).into_iter().find(|(r, _)| *r == target)?;
+    let also = crate::vector_ui::also_selected_paths(app).map(|(r, p)| (r, p.clone()));
+    let (_, path) = active_paths(app).into_iter().chain(also).find(|(r, _)| *r == target)?;
     let sub = path.subpaths.get(*s).filter(|sub| !sub.closed)?;
     sub.knots.get(*k).filter(|_| *k == 0 || *k + 1 == sub.knots.len())?;
     Some((target, *s, *k))
@@ -527,11 +528,16 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     out
 }
 
-/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, every
-/// visible shape layer, then the work path.
+/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, the paths
+/// selected with the target path (#29911), every visible shape layer, then the work path.
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
+    for (r, path) in crate::vector_ui::also_selected_paths(app) {
+        if !out.iter().any(|(have, _)| *have == r) && writable(app, &r) {
+            out.push((r, path.clone()));
+        }
+    }
     if let Some(st) = app.session.active() {
         for (path, _, l) in st.doc.walk().iter().rev() {
             if !l.visible || !(1..=path.len()).all(|n| st.doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {

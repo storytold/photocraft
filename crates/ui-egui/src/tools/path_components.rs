@@ -34,20 +34,38 @@ fn target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     active_paths(app).into_iter().next()
 }
 
-/// A Path Selection press on a shape layer, off every component of the targeted saved path:
-/// the saved path is no longer the target, so the press and drag act on the shape (#13270).
-/// A press on one of the saved path's components keeps it targeted.
+/// The paths a Path Selection press chooses among: [`target`] first, then the paths selected with it in the Paths panel
+/// (#29911).
+fn press_targets(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
+    let Some(first) = target(app) else { return Vec::new() };
+    let also = crate::vector_ui::also_selected_paths(app).map(|(r, p)| (r, p.clone()));
+    let mut out = vec![first];
+    for (r, path) in also {
+        if !out.iter().any(|(have, _)| *have == r) && crate::direct_select::writable(app, &r) {
+            out.push((r, path));
+        }
+    }
+    out
+}
+
+/// Whether the path `r` is the one Path Selection selects in or one selected with it.
+fn selects_in(app: &PhotocraftApp, r: PathRef) -> bool {
+    target(app).is_some_and(|(have, _)| have == r)
+        || crate::vector_ui::also_selected_paths(app).any(|(have, _)| have == r && crate::direct_select::writable(app, &have))
+}
+
+/// A Path Selection press on a shape layer, off every component of the targeted saved path and of the paths selected
+/// with it: the saved path is no longer the target, so the press and drag act on the shape (#13270).
+/// A press on one of their components keeps it targeted.
 pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
-    if let Some((r @ PathRef::Saved(_), path)) = target(app)
-        && component_at(r, &path, at, tol).is_none()
-    {
+    if matches!(target(app), Some((PathRef::Saved(_), _))) && !on_target(app, at, tol) {
         app.ui.selected_path = None;
     }
 }
 
-/// Whether a press at `at` lands on a component of the path Path Selection already selects in.
+/// Whether a press at `at` lands on a component of the path Path Selection already selects in, or of one selected with it.
 pub(crate) fn on_target(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
-    target(app).is_some_and(|(r, path)| lands_on(r, &path, at, tol))
+    press_targets(app).into_iter().any(|(r, path)| lands_on(r, &path, at, tol))
 }
 
 /// Whether a press at `at` lands on a component of `path`, which `r` names; one in a component's hole does not.
@@ -239,25 +257,24 @@ pub(crate) fn press_tolerance(app: &PhotocraftApp) -> f64 {
 pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let tol = press_tolerance(app);
     app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some())
-        || target(app).is_some_and(|(r, path)| component_at(r, &path, at, tol).is_some())
+        || press_targets(app).into_iter().any(|(r, path)| component_at(r, &path, at, tol).is_some())
 }
 
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
 /// selected component keeps the selection, so the drag moves all of it; pressing off every
-/// component deselects, unless ⇧ is held. Whether the press landed on a component selected before it.
+/// component deselects, unless ⇧ is held. With several paths selected in the Paths panel the press lands on the first of
+/// them, the target path before the others, that has a component there, and selects it on that path (#29911). Whether the
+/// press landed on a component selected before it.
 pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool {
     let tol = press_tolerance(app);
-    let Some((r, path)) = target(app) else {
-        app.ui.direct_selection = DirectSelection::default();
-        return false;
-    };
-    let current = selected(app).filter(|(sr, ..)| *sr == r).map(|(.., heads)| heads).unwrap_or_default();
-    let Some(hit) = component_at(r, &path, at, tol) else {
-        if !shift {
+    let paths = press_targets(app);
+    let Some((r, path, hit)) = paths.into_iter().find_map(|(r, path)| component_at(r, &path, at, tol).map(|hit| (r, path, hit))) else {
+        if !shift || target(app).is_none() {
             app.ui.direct_selection = DirectSelection::default();
         }
         return false;
     };
+    let current = selected(app).filter(|(sr, ..)| *sr == r).map(|(.., heads)| heads).unwrap_or_default();
     let was_selected = current.contains(&hit.start);
     let heads: Vec<usize> = match (shift, was_selected) {
         (true, true) => current.into_iter().filter(|h| *h != hit.start).collect(),
@@ -427,7 +444,7 @@ pub(crate) fn duplicate_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option
 /// components, ordered by subpath and knot.
 fn duplicating_selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<[usize; 2]>)> {
     let (r, path, heads) = selected(app)?;
-    if target(app).map(|(t, _)| t) != Some(r) {
+    if !selects_in(app, r) {
         return None;
     }
     let anchors: Vec<[usize; 2]> = path
@@ -477,7 +494,7 @@ pub(crate) fn duplicated_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64, d: 
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
-    (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
+    (selects_in(app, r) && heads.len() < path.components().len()).then_some((r, path))
 }
 
 /// The selected components' subpath indices, in order.

@@ -293,6 +293,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
     match event {
         PathsEvent::Select(key) => {
             select_one(app, key);
+            super::several_paths::drop_unselected_anchors(app, key.as_slice());
         }
         PathsEvent::SelectSeveral { rows, added, .. } => super::several_paths::select(app, &rows, added),
         PathsEvent::LoadSelection { key, operation, .. } => {
@@ -329,7 +330,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
-                run(app, cmd, params);
+                // Save Path is the work path's rename: the paths selected with it stay selected, as after Rename Path.
+                let saved_as = params.get("to").and_then(Value::as_str).filter(|_| command == PathsCommands::SavePath);
+                let together = saved_as.and_then(|text| super::several_paths::renamed(app, &target, text));
+                if run(app, cmd, params).is_some()
+                    && let Some(also) = together
+                {
+                    super::several_paths::reselect(app, also);
+                }
             }
         }
         PathsEvent::Menu { key, command, .. } => {

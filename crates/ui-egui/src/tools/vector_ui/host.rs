@@ -418,7 +418,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
                 // The release would move another path than the pressed one (a Type Path's component): it moves nothing.
-                if lent && app.ui.direct_selection.target != super::path_ops::target_path(app).map(|(target, _)| target) {
+                if lent && app.ui.direct_selection.target != super::path_ops::acting_path(app).map(|(target, _)| target) {
                     crate::path_components::deselect_components(app);
                 }
                 state.path_selection.pressed_on_selected(on_selected);

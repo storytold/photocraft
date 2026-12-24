@@ -166,7 +166,12 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
                 owner: Owner::current(app),
                 ..Default::default()
             },
-            None => DirectSelection { target: Some(path), ..Default::default() },
+            // A path selected with the target path keeps an owner, so the next Delete finds it still selected, with no
+            // anchor on it, and deletes it rather than the target path (#29911).
+            None => {
+                let together = crate::vector_ui::also_selected_paths(app).any(|(r, _)| r == path);
+                DirectSelection { target: Some(path), owner: if together { Owner::current(app) } else { None }, ..Default::default() }
+            }
         };
     }
 }
