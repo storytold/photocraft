@@ -9,6 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
