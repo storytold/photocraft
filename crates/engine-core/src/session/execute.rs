@@ -132,6 +132,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
+        if id == "image.autoTone" {
+            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

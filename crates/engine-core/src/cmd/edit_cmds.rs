@@ -1162,21 +1162,27 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Image › Auto Tone with the algorithm `p` names: `perChannel`, its own, or `darkLight`, Find Dark & Light Colors
-/// (#28043), which the reference application greys in CMYK documents.
-fn auto_tone(s: &mut Session, p: &Value) -> Result<Value> {
+/// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
+/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. Also run before a
+/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
     let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
     match p.get("algorithm") {
-        None | Some(Value::Null) => auto_adjust(s, "tone"),
+        None | Some(Value::Null) => Ok("tone"),
         Some(v) => match v.as_str().ok_or_else(bad)? {
-            "perChannel" => auto_adjust(s, "tone"),
+            "perChannel" => Ok("tone"),
             "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
                 Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
             }
-            "darkLight" => auto_adjust(s, "darkLight"),
+            "darkLight" => Ok("darkLight"),
             _ => Err(bad()),
         },
     }
+}
+
+fn auto_tone(s: &mut Session, p: &Value) -> Result<Value> {
+    let kind = auto_tone_kind(s, p)?;
+    auto_adjust(s, kind)
 }
 
 fn toggle_last_state(s: &mut Session) -> Result<Value> {

@@ -102,6 +102,23 @@ fn an_unknown_algorithm_is_an_error_and_changes_nothing() {
     assert_eq!(pixels(&s), before);
 }
 
+/// The refusals come before a floating selection drops: the moved piece still floats, with no History step.
+#[test]
+fn a_refused_algorithm_leaves_a_moved_floating_selection_floating() {
+    for (mode, algorithm) in [("rgb", "bogus"), ("cmyk", "darkLight")] {
+        let mut s = strips(mode);
+        s.execute("select.rect", json!({"x": 20, "y": 10, "width": 40, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 3})).unwrap();
+        let float = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).map(|f| (f.layer, f.offset));
+        let (before, piece, states) = (pixels(&s), float(&s), s.active().unwrap().history.past_len());
+        assert!(piece.is_some(), "the moved piece floats");
+        s.execute(AUTO, json!({"algorithm": algorithm})).unwrap_err();
+        assert_eq!(float(&s), piece, "{mode}, {algorithm}: the same pending move");
+        assert_eq!(s.active().unwrap().history.past_len(), states, "{mode}, {algorithm}: no History state");
+        assert_eq!(pixels(&s), before, "{mode}, {algorithm}");
+    }
+}
+
 #[test]
 fn one_colour_and_empty_layers_are_left_alone_without_an_error() {
     for colour in [None, Some([0.4, 0.2, 0.9, 1.0]), Some([0.0, 0.0, 0.0, 1.0]), Some([1.0, 1.0, 1.0, 1.0])] {

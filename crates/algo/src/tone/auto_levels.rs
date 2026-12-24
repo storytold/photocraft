@@ -127,8 +127,8 @@ fn median(histogram: &[u64; 256]) -> f32 {
 /// The image's darkest and lightest colours (by luma, after the clip share every algorithm leaves out) become
 /// neutral: each channel's ends lie on the straight line between the two. That line is lengthened at each end until
 /// it holds the clipped ends of every channel, by one factor for all three, so no channel is cut and both colours
-/// stay neutral. A channel in which the lighter colour isn't the brighter one has no such line and keeps its own
-/// clipped ends.
+/// stay neutral, unless an end would lie outside 0..=255: it stops there, and that colour keeps a slight cast. A
+/// channel in which the lighter colour isn't the brighter one has no such line and keeps its own clipped ends.
 ///
 /// Derived from the one document measured in the reference application, within 2 levels there.
 fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
