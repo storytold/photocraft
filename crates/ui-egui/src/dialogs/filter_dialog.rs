@@ -967,7 +967,9 @@ pub(crate) fn diffuse_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -
     if saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW)) == Some(false) {
         dialog = dialog.preview_off();
     }
-    dialog.on_close_values(|ctx, _, preview| ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview)))
+    dialog.on_close_values(|ctx, _, preview| {
+        ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview));
+    })
 }
 
 fn remember_diffuse_preview(ctx: &egui::Context) {
