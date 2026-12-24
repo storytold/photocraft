@@ -247,6 +247,16 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // A repeat uses the current target too. Keep grayscale targets and rendering
+        // of previously stored smart filters independent of the RGB restriction (#30194).
+        const DESPECKLE: &str = "filter.noise.despeckle";
+        if matches!(spec.id, DESPECKLE | "filter.lastFilter")
+            && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+            && channel_cmds::gray_target(params).is_none()
+            && (spec.id == DESPECKLE || crate::filters::last_filter(self).is_some_and(|(id, _)| id == DESPECKLE))
+        {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
