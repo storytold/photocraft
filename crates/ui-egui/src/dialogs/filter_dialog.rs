@@ -631,6 +631,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
                 p = p.decimals(0);
             }
+            // Radial Blur's Amount is a whole number from the slider too (#30142).
+            if command == rows::RADIAL_BLUR && p.key == "amount" {
+                p = p.decimals(0);
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
@@ -1580,6 +1584,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     {
         map.insert("depthMap".into(), json!("channel"));
         map.insert("depthChannel".into(), json!(index));
+    }
+    // An Amount remembered with a fraction, from before the slider moved in whole numbers, runs as the field shows it:
+    // halves show as the even number (#30142).
+    if command == rows::RADIAL_BLUR
+        && let Some(amount) = fields.number("amount")
+    {
+        map.insert("amount".into(), json!(amount.round_ties_even()));
     }
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
