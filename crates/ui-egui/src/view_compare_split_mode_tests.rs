@@ -207,7 +207,7 @@ fn every_way_out_gives_the_earlier_tool_back_and_another_tool_stands() {
 #[test]
 fn enter_belongs_to_a_focused_button_and_leaves_from_the_canvas_and_the_line() {
     let mut h = compared();
-    let zoom = h.get_all_by_label("Zoom").map(|n| (n.rect().top(), n.accesskit_node().locate().0)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+    let zoom = h.get_all_by_label("Zoom Tool").map(|n| (n.rect().top(), n.accesskit_node().locate().0)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
     let focus = |h: &mut H, node| {
         h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_tree: TreeId::ROOT, target_node: node, data: None }));
         h.run_steps(3);
