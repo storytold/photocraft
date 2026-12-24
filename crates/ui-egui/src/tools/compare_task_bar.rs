@@ -8,7 +8,7 @@
 use craft::behavior::kurbo::Point;
 use craft::ui::buttons::Button;
 use craft::ui::canvas_controls::TaskBar;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Show as _};
 use craft::ui::display::Text;
 use serde_json::json;
 
