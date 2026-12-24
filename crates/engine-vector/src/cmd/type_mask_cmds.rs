@@ -116,7 +116,7 @@ fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels:
     let (surface, keep_alpha) = crate::channel_cmds::target_surface(doc, Some(target), &Value::Null)?;
     let before = palette.as_ref().map(|_| surface.clone());
     let source = Source::Pixels(text_area, pixels);
-    let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha, restore: false, threshold: true, mask_target: false };
+    let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha, restore: false, threshold: true, mask_target: false, opacity_steps: false };
     blend_into(surface, area, &source, selection.as_ref(), blend)?;
     if let (Some(table), Some(before)) = (palette, before) {
         keep_in_color_table(&table, &before, surface, area, keep_alpha);

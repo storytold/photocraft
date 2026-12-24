@@ -269,7 +269,7 @@ pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Opti
         area,
         &Source::Surface(src),
         limit,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -284,7 +284,7 @@ pub(crate) fn composite_over_area_buffer(surf: &mut Surface, src: &Surface, area
         area,
         &Source::Pixels(area, px),
         limit,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -296,7 +296,7 @@ pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&
         area,
         &Source::Color(color),
         sel,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -323,7 +323,7 @@ pub fn blend_color_mask(
         area,
         &source,
         Some(coverage),
-        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false },
+        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -342,6 +342,16 @@ pub struct Blend {
     /// The target is a mask or channel (Quick Mask, alpha channel, layer or filter mask), not layer
     /// pixels. Only there does an exact 8-bit half at 50 % coverage round down (#17486).
     pub mask_target: bool,
+    /// Fully selected pixels take the opacity rounded to a step of 1/255 (a 16- or 32-bit RGB
+    /// document's Quick Mask, #28218). Partly selected ones were not measured and take it exactly.
+    pub opacity_steps: bool,
+}
+
+impl Blend {
+    /// The opacity of a fully selected pixel.
+    fn full_opacity(&self) -> f32 {
+        if self.opacity_steps { (self.opacity * 255.0).round() / 255.0 } else { self.opacity }
+    }
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -670,6 +680,12 @@ impl<'a> Mask<'a> {
         let i = if bytes.len() == bpp { 0 } else { ((y - self.origin.y0) as usize * TILE_SIZE as usize + (x - self.origin.x0) as usize) * bpp };
         bytes.get(i..i + bpp).map_or(0.0, |px| photocraft_color::read_sample(px, self.fmt.sample, 0))
     }
+    /// The coverage at `x`, `y` times `opacity`; a fully selected pixel uses `full_opacity`
+    /// instead (the same product, so a coverage above 1.0 keeps scaling the opacity).
+    fn weight(&self, x: i32, y: i32, opacity: f32, full_opacity: f32) -> f32 {
+        let coverage = self.at(x, y);
+        if coverage >= 1.0 { coverage * full_opacity } else { coverage * opacity }
+    }
     /// Fully selected over `r`?
     pub fn full(&self, r: Rect) -> bool {
         (r.y0..r.y1).all(|y| (r.x0..r.x1).all(|x| self.at(x, y) >= 1.0))
@@ -682,7 +698,8 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target } = b;
+    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target, .. } = b;
+    let full_opacity = b.full_opacity();
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -706,7 +723,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
-            let mut k = mask.map_or(1.0, |m| m.at(x, y)) * opacity;
+            let mut k = mask.map_or(full_opacity, |m| m.weight(x, y, opacity, full_opacity));
             if threshold {
                 k = if k >= 0.5 { 1.0 } else { 0.0 };
             }
@@ -869,3 +886,7 @@ const HALF_NOISE: f32 = 1e-4;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "fill_quick_mask_opacity_steps_tests.rs"]
+mod fill_quick_mask_opacity_steps_tests;
