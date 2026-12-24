@@ -373,7 +373,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     Some(match id {
         "view.extras" => o.extras,
-        "view.flipHorizontal" => o.flip_horizontal,
+        "view.flipHorizontal" => flip_checked(app),
         "view.pixelAspectRatioCorrection" => o.pixel_aspect_correction,
         "view.patternPreview" => o.pattern_preview,
         "view.pixelArtPreview" => o.pixel_art_preview,
@@ -689,6 +689,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
     }
+    if id == "view.flipHorizontal" {
+        return flip_command(app, p);
+    }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         app.run("prefs.set", json!({"values": {"type.fontPreview": k}}))?;
@@ -845,10 +848,6 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             }
             Ok(json!(on))
         }
-        "view.flipHorizontal" => {
-            o.flip_horizontal = flag_param(p, o.flip_horizontal);
-            Ok(json!(o.flip_horizontal))
-        }
         "view.pixelAspectRatioCorrection" => {
             o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);
             Ok(json!(o.pixel_aspect_correction))
@@ -878,6 +877,19 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let v = app.ui.views.get_mut(i).ok_or("no document open")?;
     v.rotation = rotation;
     Ok(json!({"rotation": v.rotation}))
+}
+
+/// Whether the active view is mirrored: View › Flip Horizontal's check mark.
+pub(crate) fn flip_checked(app: &PhotocraftApp) -> bool {
+    app.session.active_index().and_then(|i| app.ui.views.get(i)).is_some_and(|v| v.flip_horizontal)
+}
+
+/// `view.flipHorizontal`: mirror the active view, or turn it back. The document's other views keep their own.
+fn flip_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let i = app.session.active_index().ok_or("no document open")?;
+    let v = app.ui.views.get_mut(i).ok_or("no document open")?;
+    v.flip_horizontal = flag_param(p, v.flip_horizontal);
+    Ok(json!(v.flip_horizontal))
 }
 
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
