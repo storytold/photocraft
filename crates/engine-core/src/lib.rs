@@ -408,6 +408,8 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod actions_record_purge_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
