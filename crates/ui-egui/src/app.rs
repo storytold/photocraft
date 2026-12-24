@@ -172,6 +172,7 @@ impl PhotocraftApp {
             filter_preview_worker: Default::default(),
             redraws: Default::default(),
             redraw_landed: 0,
+            drag_picture: None,
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
