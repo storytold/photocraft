@@ -73,6 +73,7 @@ fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
 fn drawn_mark(extras: bool, on: bool) -> Option<Toggled> {
     let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").expect("English is a language"));
     let app = app_with(extras, on);
+    crate::canvas::testing::not_a_mac(app.ctx());
     let mut h = app_harness(app);
     h.get_by_role_and_label(Role::MenuItem, "View").click();
     h.run_steps(4);
