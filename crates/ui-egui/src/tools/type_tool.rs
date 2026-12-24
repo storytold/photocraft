@@ -17,6 +17,7 @@ use crate::state::{MaskSelectionMode, TextEdit};
 pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
+mod dynamic_text;
 pub mod edit_steps;
 mod editing;
 mod fonts;
@@ -48,8 +49,9 @@ pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor,
-    keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, paste_from_menu, step_bare_caret_size, typing_mask_rows,
+    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, end_empty_mask_before,
+    end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, paste_from_menu, step_bare_caret_size,
+    typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
