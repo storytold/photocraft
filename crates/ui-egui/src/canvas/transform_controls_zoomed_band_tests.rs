@@ -1,0 +1,126 @@
+//! #28325: the zones around the Move tool's transform controls keep their size in screen pixels at every zoom.
+
+use super::*;
+use crate::canvas::testing;
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use egui::Modifiers;
+use serde_json::json;
+
+/// A layer of `size` at 200,200 on a white Background, shown at `zoom` and `rotation` with the controls and Auto-Select on.
+fn app(size: [f64; 2], zoom: f32, rotation: f32) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    for (command, params) in [
+        ("file.new", json!({"width": 600, "height": 550, "background": "white"})),
+        ("layer.new.layer", json!({"name": "A"})),
+        ("select.rect", json!({"x": 200, "y": 200, "width": size[0], "height": size[1]})),
+        ("edit.fill", json!({"contents": "color", "color": "#ff0000"})),
+        ("select.deselect", json!({})),
+    ] {
+        app.run(command, params).unwrap();
+    }
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    app.ui.tool_options.move_auto_select = true;
+    app.ui.tool_options.move_target = "layer".into();
+    app.ui.panels.context_task_bar = false;
+    app.ui.extras.snap = false;
+    app.sync_views();
+    app.ui.views[0].zoom = zoom;
+    app.ui.views[0].rotation = rotation;
+    app.ui.views[0].center = [200.0 + size[0] as f32 / 2.0, 200.0 + size[1] as f32 / 2.0];
+    app.ui.views[0].clear_pending();
+    testing::shown(&mut app);
+    let shown = testing::view(&app).unwrap();
+    assert!((shown.zoom * f64::from(app.ctx().pixels_per_point()) - f64::from(zoom)).abs() < 1e-6, "the canvas shows {zoom}");
+    app
+}
+
+/// Points `pixels` screen pixels outside each side of a 200x150 layer, near a corner and near the middle.
+fn beside(pixels: f64, zoom: f32) -> [[f64; 2]; 8] {
+    let out = pixels / f64::from(zoom);
+    [
+        [400.0 + out, 220.0],
+        [400.0 + out, 290.0],
+        [200.0 - out, 330.0],
+        [200.0 - out, 260.0],
+        [220.0, 200.0 - out],
+        [310.0, 200.0 - out],
+        [380.0, 350.0 + out],
+        [290.0, 350.0 + out],
+    ]
+}
+
+fn pointer(app: &mut PhotocraftApp, at: [f64; 2]) -> Cursor {
+    testing::move_to(app, at, Modifiers::NONE);
+    craft::ui::runtime::cursor::current(app.ctx()).expect("the canvas supplies a pointer")
+}
+
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) {
+    let to = [from[0] + by[0], from[1] + by[1]];
+    testing::press(app, from, Modifiers::NONE);
+    testing::move_to(app, [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0], Modifiers::NONE);
+    testing::move_to(app, to, Modifiers::NONE);
+    testing::release(app, to, Modifiers::NONE);
+}
+
+#[test]
+fn a_drag_beside_any_edge_rotates_at_other_zooms() {
+    for zoom in [0.5, 2.0] {
+        for pixels in [12.0, 22.0] {
+            for at in beside(pixels, zoom) {
+                let mut app = app([200.0, 150.0], zoom, 0.0);
+                assert!(matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}: the rotate pointer");
+                drag(&mut app, at, [40.0, -60.0]);
+                let [a, b, ..] = app.ui.transform.as_ref().unwrap_or_else(|| panic!("{at:?} at {zoom} opens a session")).quad_array();
+                assert!((b[1] - a[1]).abs() > 1.0, "{at:?} at {zoom}: the box turns");
+                assert!(((b[0] - a[0]).hypot(b[1] - a[1]) - 200.0).abs() < 1e-3, "{at:?} at {zoom}: the size stays");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_press_past_the_rotate_band_stays_with_move_at_other_zooms() {
+    for zoom in [0.5, 2.0] {
+        for at in beside(26.0, zoom) {
+            let mut app = app([200.0, 150.0], zoom, 0.0);
+            assert!(!matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}");
+            drag(&mut app, at, [0.0, -60.0]);
+            assert!(app.ui.transform.is_none(), "{at:?} at {zoom}: no session opens");
+        }
+    }
+}
+
+#[test]
+fn the_edges_scale_outside_and_move_on_the_line_and_inside_at_other_zooms() {
+    for zoom in [0.5, 2.0] {
+        for at in beside(5.0, zoom) {
+            let mut app = app([200.0, 150.0], zoom, 0.0);
+            let cursor = pointer(&mut app, at);
+            assert!(matches!(cursor, Cursor::System(CursorIcon::ResizeHorizontal | CursorIcon::ResizeVertical)), "{at:?} at {zoom}: {cursor:?}");
+        }
+        for pixels in [0.0, 4.0] {
+            // Halfway between a corner and a middle handle, clear of both handles' reach at half size.
+            let inside = pixels / f64::from(zoom);
+            for at in [[400.0 - inside, 238.0], [200.0 + inside, 238.0], [250.0, 200.0 + inside], [250.0, 350.0 - inside]] {
+                let mut app = app([200.0, 150.0], zoom, 0.0);
+                drag(&mut app, at, [40.0, 0.0]);
+                assert!(app.ui.transform.is_none(), "{at:?} at {zoom}: no session opens");
+                let moved = frame(&app).expect("the layer stays selected");
+                assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [240.0, 200.0, 200.0, 150.0], "{at:?} at {zoom}");
+            }
+        }
+    }
+}
+
+/// 60 document pixels are 30 on screen at half size, too few for the bands of opposite sides.
+#[test]
+fn boxes_small_on_screen_and_rotated_views_keep_their_zones() {
+    for (size, zoom, rotation) in [([60.0, 60.0], 0.5, 0.0), ([200.0, 150.0], 2.0, 30.0)] {
+        let mut app = app(size, zoom, rotation);
+        let at = [200.0 + size[0] + 20.0 / f64::from(zoom), 200.0 + size[1] / 2.0];
+        assert!(!matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{size:?} at {zoom}, {rotation}");
+        drag(&mut app, at, [0.0, -60.0]);
+        assert!(app.ui.transform.is_none(), "{size:?} at {zoom}, {rotation}: no rotate band beside the edge");
+    }
+}

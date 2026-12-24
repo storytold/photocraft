@@ -163,26 +163,16 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
 }
 
 #[test]
-fn another_zoom_and_the_existing_thin_fixture_keep_legacy_zones() {
-    for (size, zoom) in [([200, 120], 2.0), ([120, 6], 1.0)] {
-        let mut app = app(size, zoom);
-        let frame = frame(&app).unwrap();
-        assert!(measured_bands(&testing::view(&app).unwrap(), frame, app.ctx().pixels_per_point()).is_none());
-        // #15351's legacy corner-band press remains a rotation, even on the thin box.
-        let at = [90.0, 90.0];
-        if zoom == 1.0 {
-            assert!(matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
-            drag(&mut app, at);
-            let q = app.ui.transform.as_ref().unwrap().quad_array();
-            assert!((q[1][1] - q[0][1]).abs() > 1.0);
-        } else {
-            // The middle of a side has no rotate band in the legacy geometry.
-            let at = [200.0, 90.0];
-            assert!(!matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
-            drag(&mut app, at);
-            assert!(app.ui.transform.is_none());
-        }
-    }
+fn a_thin_box_keeps_the_legacy_zones() {
+    let mut app = app([120, 6], 1.0);
+    let frame = frame(&app).unwrap();
+    assert!(measured_bands(&testing::view(&app).unwrap(), frame, app.ctx().pixels_per_point()).is_none());
+    // #15351's legacy corner-band press remains a rotation, even on the thin box.
+    let at = [90.0, 90.0];
+    assert!(matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
+    drag(&mut app, at);
+    let q = app.ui.transform.as_ref().unwrap().quad_array();
+    assert!((q[1][1] - q[0][1]).abs() > 1.0);
 }
 
 #[test]

@@ -282,24 +282,25 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
-/// The view the controls were measured in: 100% zoom in screen pixels, upright, with square pixels.
+/// The view a still click on a corner was measured in: 100% zoom in screen pixels, upright, with square pixels.
 fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
     (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
 }
 
-/// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
-/// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
-/// were not measured. Pixel distances divide by the display scale, not the document zoom.
+/// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
+/// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:
+/// opposing 23.5-pixel outer reaches must fit without overlapping. Rotated views were not measured.
 /// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 0..=7
 /// belong to the corner, 1..=10 beside it to the edge, 11..=23 to rotation, and 24 and beyond to Move.
 /// The line itself and the inside are Move's, except within 11 pixels of a corner or middle handle (#28324).
 fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<MeasuredBands> {
-    (measured_view(view, pixels_per_point) && start.width() > 47.0 && start.height() > 47.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0).then(
-        || {
-            let [line, edge, corner, rotate, handle] = [LINE, 10.5, 7.5, 23.5, 11.0].map(|pixels| pixels / pixels_per_point);
-            MeasuredBands { line, edge, corner, rotate, handle }
-        },
-    )
+    let scale = view.zoom * f64::from(pixels_per_point);
+    let fits = [start.width(), start.height()].into_iter().all(|side| side * scale > 47.0);
+    let measured = view.rotation == 0.0 && view.aspect == 1.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0;
+    (measured && fits).then(|| {
+        let [line, edge, corner, rotate, handle] = [LINE, 10.5, 7.5, 23.5, 11.0].map(|pixels| pixels / pixels_per_point);
+        MeasuredBands { line, edge, corner, rotate, handle }
+    })
 }
 
 /// How far off a side's line, in screen pixels, a press still is on it.
@@ -320,18 +321,15 @@ struct MeasuredBands {
     handle: f32,
 }
 
-/// Whether the document point `at` lies on a side's line of the controls' box in the measured view. A drag from there
+/// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
 /// moves the layers the box frames (measured, #28324), though the pixel under it is past their right or bottom edge.
 pub(crate) fn on_edge_line(app: &mut PhotocraftApp, [x, y]: [f64; 2]) -> bool {
     let Some(view) = super::document_display::active_view(app) else { return false };
     let Some(bounds) = framed(app, true) else { return false };
-    if measured_bands(&view, bounds, app.ctx().pixels_per_point()).is_none() {
-        return false;
-    }
+    let Some(bands) = measured_bands(&view, bounds, app.ctx().pixels_per_point()) else { return false };
     let (_, state) = pressed_box_start(app, bounds, true);
     let [a, b, c, d] = state.quad;
-    // One document pixel is one screen pixel in the measured view.
-    let reach = f64::from(LINE).powi(2);
+    let reach = (f64::from(bands.line) / view.zoom).powi(2);
     [(a, b), (b, c), (c, d), (d, a)]
         .into_iter()
         .any(|(from, to)| kurbo::ParamCurveNearest::nearest(&kurbo::Line::new(from, to), kurbo::Point::new(x, y), 1e-6).distance_sq <= reach)
@@ -446,6 +444,10 @@ mod transform_controls_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_inside_edge_tests.rs"]
 mod transform_controls_inside_edge_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_zoomed_band_tests.rs"]
+mod transform_controls_zoomed_band_tests;
 
 #[cfg(test)]
 #[path = "transform_controls_click_tests.rs"]
