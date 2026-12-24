@@ -144,6 +144,7 @@ fn the_menu_of_a_preset_that_does_not_apply_acts_on_that_preset() {
     h.run_steps(4);
     let names: Vec<&str> = h.state().session.presets().tool_presets.iter().map(|preset| preset.name.as_str()).collect();
     assert_eq!(names, [CROP, PEN, ELLIPSE, BRUSH], "only the clicked preset is deleted");
+    assert_eq!(selected(&h).as_deref(), Some(PEN), "the other preset stays selected");
 }
 
 #[test]

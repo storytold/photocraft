@@ -1574,7 +1574,10 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     if answer.choice == PromptChoice::Proceed {
         if !app.session.presets().tool_presets.contains(&preset) {
             crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to delete it."));
-        } else if run(app, "tool.presets.edit", json!({"action": "delete", "preset": preset.name})).is_some() {
+        } else if run(app, "tool.presets.edit", json!({"action": "delete", "preset": preset.name})).is_some()
+            // A row menu can delete another preset than the selected one, whose highlight stays.
+            && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset.name)
+        {
             app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
         }
     }
