@@ -1034,6 +1034,32 @@ fn stroke_coordinate_validation_keeps_the_existing_bounds() {
     assert!(parse_points(&json!({"points": [[MAX_COORD, -MAX_COORD]]}), "paint.stroke").is_ok());
 }
 
+/// #32204: a stroke over the canvas edge ends at that edge, live and committed, a second stroke
+/// over the same edge too. On a layer that reaches past the canvas it ends at the layer's bounds,
+/// in the rows the layer does not reach as well.
+#[test]
+fn a_stroke_over_the_canvas_edge_ends_at_the_edge() {
+    let mut s = session(64, 64);
+    let canvas = s.active().unwrap().doc.bounds();
+    let stroke = json!({"points": [[-20, 32], [84, 32]], "size": 11, "seed": 7});
+    let live = LiveStroke::begin(&s, &stroke).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let shown = live.doc.layer(id).unwrap().surface().unwrap().covered_bounds();
+    for _ in 0..2 {
+        s.execute("paint.stroke", stroke.clone()).unwrap();
+        let painted = surface(&s).covered_bounds();
+        assert_eq!((painted.x0, painted.x1), (canvas.x0, canvas.x1), "the stroke crosses the whole canvas and stops at its edges");
+        assert_eq!(shown, painted, "the live stroke shows what the commit paints");
+    }
+
+    s.execute("layer.translate", json!({"dx": 30, "dy": 0})).unwrap();
+    let moved = surface(&s).covered_bounds();
+    s.execute("paint.stroke", json!({"points": [[40, 10], [150, 10]], "size": 11})).unwrap();
+    let painted = surface(&s);
+    assert_eq!(painted.covered_bounds().x1, moved.x1, "the paint ends where the layer did");
+    assert!(painted.rgba(moved.x1 - 5, 10)[3] > 0.0, "and reaches past the canvas up to there");
+}
+
 #[test]
 fn live_brush_and_pencil_reject_invalid_batches_without_changing_the_preview() {
     for depth in [8, 16, 32] {
