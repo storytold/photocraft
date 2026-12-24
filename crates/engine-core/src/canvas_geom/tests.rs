@@ -398,7 +398,7 @@ fn turns_keep_the_shared_tiles_of_a_plain_layer() {
         let l = doc.layer_mut(active.unwrap()).unwrap();
         // Tiles full of differing pixels as well as partly filled ones.
         let area = Rect::new(-300, -40, 700, 600);
-        let noise: Vec<f32> = (0..area.width() as usize * area.height() as usize * 4).map(|i| (i * 7919 % 251 + 4) as f32 / 255.0).collect();
+        let noise: Vec<f32> = (0..area.width() as usize * area.height() as usize * 4).map(|i| ((i % 251) * 7919 % 251 + 4) as f32 / 255.0).collect();
         l.surface_mut().unwrap().write_region(area, &noise);
         l.mask.as_mut().unwrap().surface.fill_rect(Rect::new(3, 5, 260, 40), &[0.25]);
         let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
@@ -433,6 +433,36 @@ fn turns_keep_the_shared_tiles_of_a_plain_layer() {
             assert_eq!(tiles(undone), tiles(old), "{t:?}: undo stores its own tiles");
         }
     }
+}
+
+/// A layer reaching so far out that the turn would push it off the plane: the command says so, and
+/// the document and its undo and redo steps stay as they were.
+#[test]
+fn a_refused_turn_leaves_the_document_and_history_alone() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("far", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let tile = surf.solid_tile(&[1.0, 0.0, 0.0, 1.0]);
+        let first = i32::MIN / photocraft_geom::TILE_SIZE;
+        surf.put_tiles([(photocraft_geom::TileCoord::new(first, first), tile)]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let state = |s: &Session| {
+        let st = s.active().unwrap();
+        (Arc::as_ptr(&st.doc), st.history.past_len(), s.is_enabled("edit.redo"))
+    };
+    let before = state(&s);
+    for t in TURNS {
+        let e = s.execute(command(t), json!({})).expect_err("the content does not fit").to_string();
+        assert!(e.contains("too far"), "{t:?}: {e}");
+        assert_eq!(state(&s), before, "{t:?}");
+    }
+    s.execute("edit.redo", json!({})).unwrap();
 }
 
 /// A canvas turn moves every stored video frame, not just the displayed one (#4956).
