@@ -877,6 +877,11 @@ pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_eng
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
+    // Edit Smart Filter's nested `params` are the filter's own: a Displace map named there is
+    // opened and embedded (with `embedMap` also the one the filter is linked to already).
+    if id == "layer.smartFilter.setParams" {
+        return params.get("params").is_some_and(|edit| params_contain_ambient_path("filter.distort.displace", edit));
+    }
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
