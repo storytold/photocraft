@@ -102,12 +102,7 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
 /// [`pane_views`] with the docked group each pane shows: `(group, view, document, rect)`.
 fn arranged_groups(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, ViewKey, usize, Rect)>> {
     let windows = &app.ui.document_windows;
-    let layout = windows.arrangement?;
-    let count = windows.docked.len();
-    if count < 2 {
-        return None;
-    }
-    let panes = app.ui.split_at.placed(layout, count, rect, crate::direction::is_rtl());
+    let panes = app.ui.split_at.window_panes(windows, rect, crate::direction::is_rtl())?;
     Some(
         windows
             .docked
@@ -373,7 +368,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let panes: Vec<(ViewKey, usize, Rect)> = groups.iter().map(|&(_, key, d, pane)| (key, d, pane)).collect();
     let heights = pane_bar_heights(app);
     let count = app.ui.document_windows.docked.len();
-    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
+    let columns = app.ui.document_windows.columns().to_vec();
+    // `None` while the active document floats: then no pane is the active one, and a press on any of them activates it.
+    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key));
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
     // The panes are laid out from the dividers as this pass starts; an edit of them lands after the pass.
     let mut at = app.ui.split_at.clone();
@@ -383,7 +380,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let plain_eyedropper = sampling::plain_eyedropper(app, ui.ctx());
     let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
     let mut sampled = None;
-    let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
+    let views = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).columns(columns);
+    let views = views.active(active_pane.unwrap_or(0)).active_elsewhere(active_pane.is_none());
+    let out = views.pane_press(pane_press).show(ui, |ui, _| {
         for &(key, d, pane) in &panes {
             let Some(view) = view_of(app, key) else { continue };
             let canvas = PaneLayout::new(pane, heights).canvas;
@@ -450,6 +449,10 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     }
     true
 }
+
+#[cfg(test)]
+#[path = "arrange_closed_pane_tests.rs"]
+mod arrange_closed_pane_tests;
 
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]

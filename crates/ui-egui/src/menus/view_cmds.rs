@@ -394,6 +394,10 @@ mod save_a_copy_name_tests;
 mod arrange_enabled_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_float_keeps_panes_tests.rs"]
+mod arrange_float_keeps_panes_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]
 mod arrange_match_rotation_enabled_tests;
 
