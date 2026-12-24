@@ -88,8 +88,9 @@ fn the_delete_keys_on_the_quick_mask_row_do_what_they_do_on_the_canvas() {
             let mut row = quick_mask_app(selected);
             click_row(&mut row, "Quick Mask");
             tap(&mut row, key, Modifiers::NONE);
-            assert_eq!(outcome(&row), expected, "{key:?} after a click on the row, selection: {selected}");
-            assert!(expected.mask.is_some(), "{key:?} stays in Quick Mask, selection: {selected}");
+            let on_row = outcome(&row);
+            assert!(on_row.mask.is_some(), "{key:?} after a click on the row stays in Quick Mask, selection: {selected}");
+            assert_eq!(on_row, expected, "{key:?} after a click on the row, selection: {selected}");
         }
     }
 }
