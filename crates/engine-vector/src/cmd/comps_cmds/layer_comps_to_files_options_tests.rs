@@ -134,7 +134,7 @@ fn png_interlaced_sets_the_interlace_flag() {
 
 #[test]
 fn include_icc_profile_off_embeds_none_and_on_embeds_one_in_every_type_that_holds_one() {
-    for format in ["png24", "jpg", "psd", "tiff"] {
+    for format in ["png24", "png8", "jpg", "psd", "tiff"] {
         let (_, on) = export(format, json!({"iccProfile": true}));
         assert!(has_icc(format, &on), "{format}: on embeds a profile");
         let (_, off) = export(format, json!({"iccProfile": false}));
@@ -145,6 +145,16 @@ fn include_icc_profile_off_embeds_none_and_on_embeds_one_in_every_type_that_hold
     assert!(has_icc("png24", &png));
     let (_, psd) = export("psd", json!({}));
     assert!(!has_icc("psd", &psd));
+    let (_, png8) = export("png8", json!({}));
+    assert!(!has_icc("png8", &png8));
+    // An untagged document's lossless PDF page gets the working profile only when asked.
+    for encoding in ["zip", "jpeg"] {
+        for (on, held) in [(true, true), (false, false)] {
+            let (r, pdf) = export("pdf", json!({"encoding": encoding, "iccProfile": on}));
+            assert_eq!(contains(&pdf, b"/ICCBased"), held, "{encoding}, iccProfile {on}");
+            assert!(!r["warnings"].to_string().contains("ICC"), "{encoding}, iccProfile {on}: {r}");
+        }
+    }
 }
 
 #[test]
@@ -253,19 +263,17 @@ fn warnings_of(mut s: Session, format: &str, options: Value) -> Vec<String> {
     r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned()).collect()
 }
 
-/// A PDF with JPEG encoding and PNG-8 hold no profile, and the JPEG page no spot plates: a request for them is
-/// reported, not dropped silently. Without the request nothing is said.
+/// The page of a PDF with JPEG encoding holds no spot plates: the run says so. A run whose file holds everything asked
+/// for, the profile included, says nothing.
 #[test]
-fn types_that_drop_the_profile_or_spot_plates_say_so() {
+fn a_pdf_jpeg_page_without_the_spot_plates_says_so() {
     let has = |w: &[String], text: &str| w.iter().any(|w| w.contains(text));
     for (format, options) in [("pdf", json!({"encoding": "jpeg"})), ("png8", json!({}))] {
-        let mut on = options.clone();
-        on["iccProfile"] = json!(true);
-        assert!(has(&warnings_of(session(), format, on), "without an ICC profile"), "{format}: a requested profile is reported");
-        let mut off = options.clone();
-        off["iccProfile"] = json!(false);
-        assert_eq!(warnings_of(session(), format, off), Vec::<String>::new(), "{format}: none asked, none said");
-        assert_eq!(warnings_of(session(), format, options), Vec::<String>::new(), "{format}: unset says nothing");
+        for icc in [json!(null), json!(true), json!(false)] {
+            let mut options = options.clone();
+            options["iccProfile"] = icc.clone();
+            assert_eq!(warnings_of(session(), format, options), Vec::<String>::new(), "{format}, iccProfile {icc}");
+        }
     }
     let spotted = || {
         let mut s = session();
@@ -295,11 +303,21 @@ fn pdf_jpeg(pdf: &[u8]) -> &[u8] {
     &pdf[start..end]
 }
 
-/// A PDF page with JPEG encoding is untagged DeviceRGB, read as sRGB: a comp of a Display P3 document is converted to
-/// sRGB first, so its colours keep their look; an untagged document's samples are written as they are. The JPEG in the
-/// page holds no profile either.
+/// The profile of a PDF's ICCBased colour space, `None` for a page without one.
+fn pdf_icc(pdf: &[u8]) -> Option<&[u8]> {
+    let find = |from: usize, needle: &[u8]| pdf[from..].windows(needle.len()).position(|w| w == needle).map(|i| from + i);
+    let at = find(0, b"/ICCBased ")? + 10;
+    let digits = pdf[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let object = find(0, &[&b"\n"[..], &pdf[at..at + digits], b" 0 obj\n"].concat()).expect("the profile's object");
+    let start = find(object, b"stream\n").expect("its stream") + 7;
+    Some(&pdf[start..find(start, b"\nendstream").expect("its end")])
+}
+
+/// Without a profile a PDF page with JPEG encoding is untagged DeviceRGB, read as sRGB: a comp of a Display P3 document
+/// is converted to sRGB first, so its colours keep their look. With Include ICC Profile it keeps its own samples and the
+/// PDF holds the document's profile. An untagged document's samples are written as they are.
 #[test]
-fn a_pdf_jpeg_page_holds_srgb_samples_and_no_profile() {
+fn a_pdf_jpeg_page_holds_the_profile_of_its_samples_or_srgb_samples() {
     const P3: [f32; 3] = [0.6, 0.4, 0.2];
     let centre = |profile: Option<&str>, options: Value| {
         let mut s = crate::session();
@@ -326,7 +344,8 @@ fn a_pdf_jpeg_page_holds_srgb_samples_and_no_profile() {
         let jpeg = pdf_jpeg(&pdf);
         let doc = photocraft_io::import("page.jpg", jpeg).unwrap().document;
         let px = photocraft_compose::flatten(&doc).px[12 * 32 + 16];
-        ([px[0], px[1], px[2]], contains(jpeg, b"ICC_PROFILE"))
+        assert!(!contains(jpeg, b"ICC_PROFILE"), "the PDF holds the profile, not the page's JPEG");
+        ([px[0], px[1], px[2]], pdf_icc(&pdf).map(<[u8]>::to_vec))
     };
     let near = |a: [f32; 3], b: [f32; 3], tol: f32| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol);
     let p3 = craft_cms::Builtin::DisplayP3.profile();
@@ -335,13 +354,33 @@ fn a_pdf_jpeg_page_holds_srgb_samples_and_no_profile() {
     to_srgb.eval(&P3, &mut srgb).unwrap();
     let srgb = [srgb[0], srgb[1], srgb[2]];
     assert!(!near(srgb, P3, 0.03), "the colour differs between the spaces: {srgb:?}");
-    for options in [json!({}), json!({"iccProfile": false}), json!({"iccProfile": true})] {
+    for options in [json!({}), json!({"iccProfile": false})] {
         let (got, p3_icc) = centre(Some("display-p3"), options.clone());
         assert!(near(got, srgb, 0.015), "{options}: P3 {P3:?} written as sRGB {srgb:?}, got {got:?}");
         let (got, untagged_icc) = centre(None, options.clone());
         assert!(near(got, P3, 0.015), "{options}: an untagged document's samples are kept, got {got:?}");
-        assert!(!p3_icc && !untagged_icc, "{options}: the page's JPEG holds no profile");
+        assert!(p3_icc.is_none() && untagged_icc.is_none(), "{options}: no profile");
     }
+    let (got, icc) = centre(Some("display-p3"), json!({"iccProfile": true}));
+    assert!(near(got, P3, 0.015), "the document's own samples, got {got:?}");
+    let icc = craft_cms::Profile::parse(&icc.expect("a profile")).unwrap();
+    assert!(icc.same_colors(p3), "the document's profile");
+    let (got, icc) = centre(None, json!({"iccProfile": true}));
+    assert!(near(got, P3, 0.015) && icc.is_some(), "an untagged document's samples with the working profile, got {got:?}");
+}
+
+/// A PNG-8 with Include ICC Profile keeps a Display P3 document's own colours and holds its profile, as PNG-24 does.
+#[test]
+fn a_png8_with_the_profile_keeps_the_documents_colours() {
+    let mut s = session();
+    s.execute("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+    let dir = out_dir();
+    let r = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "png8", "iccProfile": true})).unwrap();
+    let doc = photocraft_io::import("x.png", &std::fs::read(r["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
+    let profile = craft_cms::Profile::parse(doc.icc_profile.as_ref().expect("a profile")).unwrap();
+    assert!(profile.same_colors(craft_cms::Builtin::DisplayP3.profile()));
+    let red = photocraft_compose::flatten(&doc).px[10 * 32 + 10];
+    assert!(red[0] > 0.99 && red[1] < 0.01 && red[2] < 0.01, "the document's own red, got {red:?}");
 }
 
 /// CodeRabbit on #22334: a Duotone comp written as a PDF with JPEG encoding shows its inks, as the flat exporter does,

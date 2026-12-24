@@ -1479,9 +1479,9 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
             Some(_) => encode(&one, &path, save)?,
             // The PNG-8 writer does not interlace; say so, as the palette PNG path of a save does.
             None if save.png_interlaced == Some(true) => {
-                (png8(&one, cmd)?, vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()])
+                (png8(&one, false, cmd)?, vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()])
             }
-            None => (png8(&one, cmd)?, Vec::new()),
+            None => (png8(&one, false, cmd)?, Vec::new()),
         };
         guard.check()?;
         write_file(&path, &bytes)?;
@@ -1516,54 +1516,66 @@ impl<'a> ScratchGuard<'a> {
 }
 
 /// `one` as an indexed PNG: Generate Assets' PNG-8 (selective palette, no dither, transparency kept).
-fn png8(one: &Document, cmd: &str) -> Result<Vec<u8>> {
+/// With `embed_icc` the pixels stay in the document's colours and the file holds their profile, as a PNG-24 does; without,
+/// they are converted to sRGB and the file holds none.
+fn png8(one: &Document, embed_icc: bool, cmd: &str) -> Result<Vec<u8>> {
     use crate::web_cmds::{WebFormat, WebMetadata, WebSettings, optimize, web_document};
     let st = WebSettings {
         format: WebFormat::Png8,
         dither: photocraft_algo::quantize::Dither::None,
         matte: None,
         metadata: WebMetadata::None,
+        embed_icc,
+        convert_to_srgb: !embed_icc,
         ..WebSettings::default()
     };
     crate::file_cmds::check_flattenable(one, cmd)?;
     let (wdoc, _, _) = web_document(one, &json!({}), &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
-    Ok(optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?.bytes)
+    let icc = embed_icc.then(|| crate::color_cmds::composite_profile(&wdoc).to_bytes());
+    Ok(optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, icc.as_ref().map(|b| b.as_slice()), None, None, wdoc.resolution_dpi, false)?.bytes)
 }
 
-/// Writes `one` to `path` as an indexed PNG (PNG-8), as Layer Comps to Files' PNG-8 type does.
-pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
+/// Writes `one` to `path` as an indexed PNG (PNG-8), as Layer Comps to Files' PNG-8 type does, with the profile of its
+/// colours when `embed_icc`.
+pub fn write_png8(one: &Document, path: &str, embed_icc: bool, cmd: &str) -> Result<()> {
     // The flatten here happens outside the checked export pipeline: a tile that fails to read gives
     // placeholder pixels, so refuse before a damaged file is written.
     let guard = ScratchGuard::new(one)?;
-    let bytes = png8(one, cmd)?;
+    let bytes = png8(one, embed_icc, cmd)?;
     guard.check()?;
     write_file(path, &bytes)
 }
 
 /// Writes `one` to `path` as a one-page PDF whose page is `one` flattened over white as a JPEG of `quality` (0-12), at
-/// the document's resolution, as Layer Comps to Files' PDF type with JPEG encoding does (#13949). The page is
-/// untagged DeviceRGB, which viewers read as sRGB: a tagged document's colours are converted to sRGB first, and the
-/// JPEG holds no profile. A Duotone document's page shows its inks, written as RGB as the flat exporter writes it; the
-/// returned warnings say so.
-pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, cmd: &str) -> Result<Vec<String>> {
+/// the document's resolution, as Layer Comps to Files' PDF type with JPEG encoding does (#13949). With
+/// `embed_icc` the page keeps the document's colours and the PDF holds their profile (ICCBased). Without, the page is
+/// untagged DeviceRGB, which viewers read as sRGB: a tagged document's colours are converted to sRGB first. A Duotone
+/// document's page shows its inks, written as RGB as the flat exporter writes it; the returned warnings say so.
+pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, embed_icc: bool, cmd: &str) -> Result<Vec<String>> {
     let guard = ScratchGuard::new(one)?;
     let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
     let mut warnings = Vec::new();
+    let page_of = |doc: &Document| -> Result<(Vec<u8>, Option<std::sync::Arc<Vec<u8>>>)> {
+        let colours = if embed_icc { PageColours::Jpeg } else { PageColours::Srgb };
+        let icc = embed_icc.then(|| crate::color_cmds::composite_profile(doc).to_bytes());
+        Ok((jpeg_page_masked(doc, save, colours, false, cmd)?.0, icc))
+    };
     // The grey samples of a Duotone document take their ink colours from a display adjustment (the gray profile can't
     // add them back), so the page is flattened from an RGB copy that has it.
-    let page = match crate::mode_cmds::display_document(one) {
+    let (page, icc) = match crate::mode_cmds::display_document(one) {
         Some(mut shown) => {
             warnings.push(format!("Duotone ({} inks) written as RGB", one.duotone.as_ref().map_or(0, |d| d.inks.len())));
             shown.mode = ColorMode::Rgb;
             shown.icc_profile = None;
             shown.duotone = None;
-            jpeg_page_masked(&shown, save, PageColours::Srgb, false, cmd)?.0
+            page_of(&shown)?
         }
-        None => jpeg_page_masked(one, save, PageColours::Srgb, false, cmd)?.0,
+        None => page_of(one)?,
     };
     guard.check()?;
-    write_file(path, &raster_pdf(&[(one.size.width, one.size.height, one.resolution_dpi, page)]))?;
+    let page = (one.size.width, one.size.height, one.resolution_dpi, page, None);
+    write_file(path, &raster_pdf_masked(&[page], icc.as_ref().map(|b| b.as_slice())))?;
     Ok(warnings)
 }
 
@@ -1651,7 +1663,7 @@ fn page_to_srgb(one: &Document, px: &mut [[f32; 4]], cmd: &str) -> Result<()> {
 /// stream of 8-bit RGB samples). Pages are sized so the image prints at its resolution.
 pub fn raster_pdf(pages: &[(u32, u32, f32, Vec<u8>)]) -> Vec<u8> {
     let pages: Vec<PdfPage> = pages.iter().map(|(w, h, dpi, jpeg)| (*w, *h, *dpi, jpeg.clone(), None)).collect();
-    raster_pdf_masked(&pages)
+    raster_pdf_masked(&pages, None)
 }
 
 /// One page of [`raster_pdf_masked`]: width px, height px, dpi, JPEG bytes and, when the page
@@ -1661,7 +1673,8 @@ type PdfPage = (u32, u32, f32, Vec<u8>, Option<Vec<u8>>);
 /// [`raster_pdf`] where a page may carry a soft mask (`/SMask`). The mask has `/Matte [1 1 1]`:
 /// the page's colours are already composited over white, so a viewer that honours the mask
 /// recovers the true colours, and one that ignores it shows today's white page.
-fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
+/// `icc` is the RGB profile of every page's samples; without one they are DeviceRGB.
+fn raster_pdf_masked(pages: &[PdfPage], icc: Option<&[u8]>) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
@@ -1671,7 +1684,7 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
         out.extend_from_slice(b"\nendobj\n");
     };
     // Objects: 1 catalog, 2 page tree, then per page: page, contents, image and, when the page
-    // has one, its soft mask; numbered in that order.
+    // has one, its soft mask; numbered in that order. The profile, if any, comes last.
     let mut next = 3;
     let first: Vec<usize> = pages
         .iter()
@@ -1681,6 +1694,7 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
             n
         })
         .collect();
+    let color_space = if icc.is_some() { format!("[/ICCBased {next} 0 R]") } else { "/DeviceRGB".to_owned() };
     let kids: Vec<String> = first.iter().map(|n| format!("{n} 0 R")).collect();
     obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
     obj(&mut out, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).as_bytes());
@@ -1701,7 +1715,7 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
         // JPEG data opens with the SOI marker FF D8; a zlib stream never starts with FF.
         let filter = if jpeg.starts_with(&[0xff, 0xd8]) { "DCTDecode" } else { "FlateDecode" };
         let mut img = format!(
-            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8{soft} /Filter /{filter} /Length {} >>\nstream\n",
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {color_space} /BitsPerComponent 8{soft} /Filter /{filter} /Length {} >>\nstream\n",
             jpeg.len()
         )
         .into_bytes();
@@ -1718,6 +1732,12 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
             m.extend_from_slice(b"\nendstream");
             obj(&mut out, &m);
         }
+    }
+    if let Some(icc) = icc {
+        let mut profile = format!("<< /N 3 /Alternate /DeviceRGB /Length {} >>\nstream\n", icc.len()).into_bytes();
+        profile.extend_from_slice(icc);
+        profile.extend_from_slice(b"\nendstream");
+        obj(&mut out, &profile);
     }
     let xref = out.len();
     out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
@@ -1852,13 +1872,13 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     }
     guard.check()?;
     if !per_artboard {
-        write_file(&path, &raster_pdf_masked(&pages))?;
+        write_file(&path, &raster_pdf_masked(&pages, None))?;
         return Ok(json!({"path": path, "pages": pages.len(), "files": [path]}));
     }
     let mut files = Vec::new();
     for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
         let file = join(&dir, &format!("{name}.pdf"));
-        write_file(&file, &raster_pdf_masked(std::slice::from_ref(page)))?;
+        write_file(&file, &raster_pdf_masked(std::slice::from_ref(page), None))?;
         files.push(file);
     }
     Ok(json!({"pages": pages.len(), "files": files}))

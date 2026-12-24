@@ -418,7 +418,7 @@ pub(super) fn optimize_for_output(
             let bytes = if st.format == WebFormat::Gif {
                 photocraft_codecs::web::encode_gif_indexed(ww, hh, &idx, &pal, tt, st.interlaced).map_err(e)?
             } else {
-                photocraft_codecs::encode_png_indexed(ww, hh, &idx, &pal, tt, None, None).map_err(e)?
+                photocraft_codecs::encode_png_indexed_with_icc((ww, hh), &idx, &pal, tt, None, None, icc.filter(|_| st.embed_icc)).map_err(e)?
             };
             if preview {
                 indices = idx;

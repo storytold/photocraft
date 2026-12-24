@@ -75,7 +75,7 @@ pub fn parse(s: &Session, p: &Value, cmd: &str) -> Result<(SaveOpts, BoardOption
     save.png_interlaced = bool_param(p, "pngInterlaced", cmd)?;
     let transparency = bool_param(p, "transparency", cmd)?;
     let preserve_artboard = bool_param(p, "preserveArtboard", cmd)?;
-    let working_icc = if crate::color_cmds::artboard_export_embeds_working_icc(p)
+    let working_icc = if crate::color_cmds::artboard_export_embeds_working_icc(cmd, p)
         && let Some(st) = s.active()
         && st.doc.icc_profile.is_none()
         && matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale)
