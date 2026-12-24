@@ -16,6 +16,7 @@ use craft::ui::contract::{CommandSet, SweepStep};
 use craft::ui::menu::PanelRow;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Env;
 
 use crate::PhotocraftApp;
 use crate::app::thumbs::ChannelThumbs;
@@ -520,6 +521,19 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
+/// [`panel_rows`] as the open menu shows them: with the Quick Mask row targeted, Channel Options… reads Quick Mask
+/// Options…, the dialog it opens there (#28366). The panel publishes its own command states, so the row carries the label.
+pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = panel_rows(app);
+    let quick_mask = channels::targeted_row(&self::rows(app)).is_some_and(|row| matches!(row.kind, ChannelKind::QuickMask(_)));
+    let options = CommandRef::from(ChannelsCommands::ChannelOptions);
+    if quick_mask && let Some(row) = rows.iter_mut().find(|row| matches!(row, PanelRow::Command(command) if *command == options)) {
+        let label = Env::of_root(app.ctx()).words::<channels::ChannelsWords>().quick_mask_options.clone();
+        *row = PanelRow::Labelled(label, options);
+    }
+    rows
+}
+
 /// The state of each command of the set: the framework's rule over the rows, with engine
 /// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
@@ -601,6 +615,10 @@ mod channels_footer_modifiers_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
 mod channels_quick_mask_footer_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_options_label_tests.rs"]
+mod channels_quick_mask_options_label_tests;
 
 #[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
