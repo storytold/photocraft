@@ -125,6 +125,8 @@ fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     app.ui.extra_views.insert(own, clicked);
     app.last_canvas_rect = area;
     let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
-    super::follow(&mut app, super::Source::Window(3), next);
+    let mut response = craft::ui::canvas::ToolHostResponse::default();
+    (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Step));
+    super::follow(&mut app, &mut None, super::Source::Window(3), &response);
     assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
 }

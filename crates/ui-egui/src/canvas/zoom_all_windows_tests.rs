@@ -202,11 +202,9 @@ fn full_screen_leaves_the_put_away_floating_windows() {
     // Every document floats; full screen shows the active one in the main area and puts the windows away.
     let mut app = floating_app(&[(5, 0, false), (6, 1, false)]);
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Main { idx: 1, view: 0 }, |doc, _| visited.push(doc));
-    assert!(!visited.contains(&Some(0)), "the hidden window's document keeps its view: {visited:?}");
+    let first = ViewKey::first(app.session.documents()[0].doc.id);
+    let others = super::other_views(&mut app, super::Source::Main { idx: 1, view: 0 });
+    assert!(!others.contains(&first), "the hidden window's document keeps its view: {others:?}");
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Window(6), |doc, _| visited.push(doc));
-    assert_eq!(visited, [Some(0)], "in Standard Screen Mode the other floating window follows");
+    assert_eq!(super::other_views(&mut app, super::Source::Window(6)), [first], "in Standard Screen Mode the other floating window follows");
 }

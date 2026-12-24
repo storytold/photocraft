@@ -130,6 +130,8 @@ pub(crate) struct CanvasTools {
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
     /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
+    /// The zooms from before the scrub the other views follow (Zoom All Windows).
+    zoom_before: Option<zoom_all_windows::Before>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -167,6 +169,7 @@ impl Default for CanvasTools {
             stroke_origin: None,
             inactive_eyedropper_from: None,
             rotation_before: HashMap::new(),
+            zoom_before: None,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -1032,12 +1035,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
             momentary_navigation.scrubby_zoom = false;
         }
     }
+    // With Zoom All Windows a zoom rectangle fills the view, as with Shift. A Zoom held by its own keys keeps fitting.
+    let zoom_all = app.ui.tool_options.zoom_all_windows;
+    momentary_navigation.zoom_rectangle_fills = zoom_all && hand_zooms && tools.momentary.held().is_none() && !keys::held(&ctx).contains(&Key::Space);
     tools.momentary.set_options(momentary_navigation);
     tools.hand.options = navigation;
     // The selected Zoom tool has its own direction and uses the option even without a held Space.
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
+    tools.zoom.options.zoom_rectangle_fills = zoom_all && !crate::spring_tools::holds(app, Tool::Zoom);
     // At the minimum, a zoom-out click steps up once and the next one returns. Only the selected tool's clicks do:
     // View > Zoom Out and the held-key zooms keep stopping at the minimum.
     tools.zoom.options.zoom_out_click_toggles_minimum = true;
@@ -1160,7 +1167,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
-/// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
+/// first, so a fed stroke shows in the pass's picture), and a pan or a zoom follows into the other views when
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
@@ -1189,9 +1196,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    if let (Some(_), Some(next)) = (response.zoom_step, response.view) {
-        zoom_all_windows::follow(app, source, next);
-    }
+    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response);
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }
@@ -1259,6 +1264,7 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
         tool_host.cancel(ctx, id, selected, CancelReason::HostChanged)
     });
     follow_rotation_gesture(app, &mut tools, &response);
+    zoom_all_windows::end_cancelled(app, &mut tools.zoom_before, &response);
     app.canvas_tools = tools;
 }
 
