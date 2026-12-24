@@ -940,9 +940,13 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
+    // General's Auto-Update Open File-based Documents (#25927) makes the desktop read open documents' files
+    // again with its own file access, which a direct `file.revert` of the same document would not get: an
+    // agent must not switch it on (the setting stays saved after it disconnects).
     let key = segments.next();
     matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
+        || (section == "general" && key.is_none_or(|key| key == "autoUpdateOpenDocuments"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
 

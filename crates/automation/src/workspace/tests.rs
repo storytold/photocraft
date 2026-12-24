@@ -1328,6 +1328,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "fileHandling.lutFolder",
         "fileHandling",
         "scratchDisks.disks",
+        "general",
+        "general.autoUpdateOpenDocuments",
+        ".general.autoUpdateOpenDocuments",
         "integrations",
         "integrations.readRoot",
         "integrations.writeRoot",
@@ -1342,6 +1345,11 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());
+    assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "general.beepWhenDone", "value": true})).is_ok());
+    assert!(
+        authorize_engine_command("prefs.set", &serde_json::json!({"values": {"general.beepWhenDone": true, "general.autoUpdateOpenDocuments": true}})).is_err(),
+        "a batch may not switch it on either"
+    );
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"integrations.controlPort": 7878, "integrations.writeRoot": "/outside"}}))
             .is_err(),
