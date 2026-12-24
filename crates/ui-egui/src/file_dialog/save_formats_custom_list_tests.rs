@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use craft::host::{PickRequest, ScriptedFiles};
+use photocraft_engine::prefs::save_formats::SaveFormats;
 use serde_json::{Value, json};
 
-use super::filters::SAVE_FILTERS;
+use super::filters::{SAVE_FILTERS, save_request};
 use crate::{PhotocraftApp, Services, menus};
 
 /// An app whose file dialogs stay open until the test answers them, with an untitled flat RGB
@@ -114,6 +115,26 @@ fn an_alias_only_the_codec_knows_counts_as_its_type() {
     assert_eq!((first.name.as_str(), first.extensions), ("FITS", vec!["fts".to_string(), "fits".into(), "fit".into()]));
     files.answer(craft::host::Picked::Cancelled).expect("a dialog is open");
     app.poll_file_dialog();
+}
+
+/// #29163: a disabled suggestion becomes the first listed type when the list holds no PSD.
+#[test]
+fn a_disabled_suggestion_becomes_the_first_listed_type_when_psd_is_not_listed() {
+    let formats = SaveFormats { enabled: vec!["tif".into(), "png".into()], disabled: vec!["pcraft".into()] };
+    let request = save_request("document", "Sample.pcraft", None, Some(&formats));
+    assert_eq!(request.file_name.as_deref(), Some("Sample.tif"));
+    let offered: Vec<&str> = request.filters.iter().map(|f| f.extensions[0].as_str()).collect();
+    assert_eq!(offered, ["tif", "png"]);
+}
+
+/// #29163: a Clarity and Dehaze layer takes PSD off the Save As list. With .pcraft disabled and nothing else listed, the
+/// .pcraft suggestion stays, since it keeps the whole document.
+#[test]
+fn save_as_does_not_bring_back_a_psd_the_list_left_out() {
+    let (mut app, files) = layered_app();
+    app.run("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    customize(&mut app, &["psd", "psb", "png"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["pcraft".into()], "Sample.pcraft".into()));
 }
 
 #[test]
