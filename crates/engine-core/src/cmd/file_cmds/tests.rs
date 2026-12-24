@@ -3088,12 +3088,11 @@ fn conditional_mode_change_cannot_run_a_mode_change_the_gate_denies() {
     assert_eq!(doc(&s).size.width, 2);
 }
 
-/// Flatten All Layer Effects must bake the effect visuals without destroying the layer's masks:
-/// an enabled raster mask and a vector mask on one layer, a disabled raster mask on another
-/// (#3804). The command is a visual no-op; the masks (pixels and state) survive, including a
-/// `.pcraft` round trip.
+/// Flatten All Layer Effects bakes the effect visuals and applies the enabled masks with them: a raster
+/// mask and a vector mask on one layer, a disabled raster mask on another (#3804, #30001). The command
+/// is a visual no-op; the disabled mask (pixels and state) survives, including a `.pcraft` round trip.
 #[test]
-fn flatten_all_layer_effects_keeps_masks() {
+fn flatten_all_layer_effects_applies_enabled_masks_and_keeps_disabled_ones() {
     for depth in [8, 16, 32] {
         let mut s = session(40, 40, depth);
         // Layer 1: a red square with a green colour overlay, an enabled raster mask revealing
@@ -3163,8 +3162,8 @@ fn flatten_all_layer_effects_keeps_masks() {
         assert_eq!(r["flattened"], 2);
         {
             let d = doc(&s);
-            assert_eq!(d.layer(id1).unwrap().mask, m1, "layer 1 raster mask survives");
-            assert_eq!(d.layer(id1).unwrap().vector_mask, v1, "layer 1 vector mask survives");
+            assert_eq!(d.layer(id1).unwrap().mask, None, "layer 1 raster mask is applied");
+            assert_eq!(d.layer(id1).unwrap().vector_mask, None, "layer 1 vector mask is applied");
             assert_eq!(d.layer(id2).unwrap().mask, m2, "the disabled mask survives");
         }
         let after = [composite(&s, 17, 15), composite(&s, 22, 15), composite(&s, 12, 15), composite(&s, 34, 34)];
@@ -3173,15 +3172,15 @@ fn flatten_all_layer_effects_keeps_masks() {
                 assert!((a[k] - b[k]).abs() < 0.01, "flattening is a visual no-op: {after:?} vs {before:?}");
             }
         }
-        // One history step: undo restores the effects, redo re-flattens, and the masks stay.
+        // One history step: undo restores the effects and the masks, redo re-flattens.
         assert!(s.undo());
         assert!(!doc(&s).layer(id1).unwrap().effects.items.is_empty());
         assert_eq!(doc(&s).layer(id1).unwrap().mask, m1);
-        assert!(s.redo());
-        assert_eq!(doc(&s).layer(id1).unwrap().mask, m1);
         assert_eq!(doc(&s).layer(id1).unwrap().vector_mask, v1);
+        assert!(s.redo());
+        assert!(doc(&s).layer(id1).unwrap().mask.is_none() && doc(&s).layer(id1).unwrap().vector_mask.is_none());
         assert_eq!(doc(&s).layer(id2).unwrap().mask, m2);
-        // The masks survive a `.pcraft` save and reopen.
+        // The disabled mask survives a `.pcraft` save and reopen.
         let dir = tmp("flatten-effects-masks");
         let path = join(&dir, "masks.pcraft");
         save_doc(doc(&s), &path, None).unwrap();
@@ -3189,7 +3188,6 @@ fn flatten_all_layer_effects_keeps_masks() {
         let mut s2 = crate::session();
         open_bytes_as(&mut s2, "masks.pcraft", &bytes, None, None).unwrap();
         let layers: Vec<_> = doc(&s2).walk().into_iter().map(|(_, _, l)| l).collect();
-        assert!(layers.iter().any(|l| l.mask == m1 && l.vector_mask == v1), "the raster and vector masks survive .pcraft");
         assert!(layers.iter().any(|l| l.mask == m2), "the disabled mask survives .pcraft");
     }
 }
