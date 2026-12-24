@@ -1230,7 +1230,8 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     // is only scaled back to its own brightest channel, not down to 1.
     let limit = peak.max(1.0);
     let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
-    if top > limit { map(lit_col, |ch| ch * limit / top) } else { lit_col }
+    // Divide first: `ch * limit` can overflow to infinity for huge HDR values.
+    if top > limit { map(lit_col, |ch| ch * (limit / top)) } else { lit_col }
 }
 
 /// Stylize and Texture filters.
