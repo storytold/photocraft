@@ -466,16 +466,22 @@ pub fn discard_recovery(recovery_dir: &Path, entry: &RecoveryEntry) -> Result<()
 /// `<key>.lock`, which ends with the process however it ends, so a launch takes over only what no
 /// running process owns ([`claim`](Self::claim)). The lock file itself means nothing: a missing or
 /// left-over one, or a file system without locks, never keeps an entry from being recovered.
+///
+/// A store keeps every lock until it is dropped, also once the entry is removed: a document that
+/// was saved autosaves again under the same key, and must find it still its own. Only the key's
+/// owner removes the lock file, and nobody takes a lock file that is no longer the key's
+/// ([`try_own`]), so a key never has two owners.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct RecoveryStore {
     dir: PathBuf,
     session: String,
-    /// Declared before `held`: fields drop in this order, so every writer has finished before the
-    /// locks on what it writes are gone.
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, String>,
     /// The locked `<key>.lock` of each entry this store owns.
     held: HashMap<String, std::fs::File>,
+    /// Entries of saved or closed documents that could not be removed yet (a virus scanner has a
+    /// file open, say). They are tried again, or the next launch would offer them.
+    unremoved: BTreeSet<String>,
     /// Every key this store has offered or written, so none is offered again. Unlike `held` it is
     /// complete where locks don't work.
     seen: BTreeSet<String>,
@@ -502,18 +508,84 @@ fn lock_path(dir: &Path, key: &str) -> PathBuf {
 /// is `Unknown`, since nothing holds it.
 #[cfg(not(target_arch = "wasm32"))]
 fn try_own(dir: &Path, key: &str, create: bool) -> Ownership {
+    try_own_with(dir, key, create, &mut || {})
+}
+
+/// [`try_own`], calling `opened` between opening the lock file and locking it.
+///
+/// The key's last owner can remove the file in between. On Unix a lock on the removed file would
+/// succeed beside another process's lock on a new one, so the file must still be the one at the
+/// path once it is locked. On Windows an open lock file can't be removed (see [`open_lock`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn try_own_with(dir: &Path, key: &str, create: bool, opened: &mut dyn FnMut()) -> Ownership {
     let path = lock_path(dir, key);
-    // A link planted at the lock's name must not make PhotoCraft create or lock another file.
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-        return Ownership::Unknown;
+    for _ in 0..16 {
+        // A link planted at the lock's name must not make PhotoCraft create or lock another file.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Ownership::Unknown;
+        }
+        let Ok(file) = open_lock(&path, create) else { return Ownership::Unknown };
+        opened();
+        match file.try_lock() {
+            Ok(()) if is_at(&file, &path) => return Ownership::Taken(file),
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ownership::Elsewhere,
+            Err(std::fs::TryLockError::Error(_)) => return Ownership::Unknown,
+        }
+    }
+    // Removed every time: others are busy with this key.
+    Ownership::Elsewhere
+}
+
+/// Open a lock file. On Windows without sharing deletion, so that nobody can remove the file while
+/// anyone has it open, whether or not they have locked it yet.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_lock(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    let mut write = std::fs::OpenOptions::new();
+    write.write(true).create(create).truncate(false);
+    let mut read = std::fs::OpenOptions::new();
+    read.read(true);
+    #[cfg(windows)]
+    for options in [&mut write, &mut read] {
+        // FILE_SHARE_READ | FILE_SHARE_WRITE
+        std::os::windows::fs::OpenOptionsExt::share_mode(options, 0x1 | 0x2);
     }
     // A folder that became read-only still tells who owns what.
-    let opened = std::fs::OpenOptions::new().create(create).truncate(false).write(true).open(&path).or_else(|_| std::fs::File::open(&path));
-    let Ok(file) = opened else { return Ownership::Unknown };
-    match file.try_lock() {
-        Ok(()) => Ownership::Taken(file),
-        Err(std::fs::TryLockError::WouldBlock) => Ownership::Elsewhere,
-        Err(std::fs::TryLockError::Error(_)) => Ownership::Unknown,
+    write.open(path).or_else(|_| read.open(path))
+}
+
+/// Whether `file` is still the file at `path`.
+#[cfg(unix)]
+fn is_at(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: &std::fs::Metadata| (m.dev(), m.ino());
+    matches!((file.metadata(), std::fs::symlink_metadata(path)), (Ok(a), Ok(b)) if id(&a) == id(&b))
+}
+
+/// Always: [`open_lock`] keeps the file from being removed.
+#[cfg(not(any(unix, target_arch = "wasm32")))]
+fn is_at(_: &std::fs::File, _: &Path) -> bool {
+    true
+}
+
+/// Remove the lock file of `key`, owned through `lock`, if its entry is gone, and stop owning it.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_lock(dir: &Path, key: &str, lock: std::fs::File) {
+    if entry_gone(dir, key) {
+        let remove = || {
+            let _ = std::fs::remove_file(lock_path(dir, key));
+        };
+        if cfg!(windows) {
+            // Our own handle keeps the file too. If another process opens it first, the removal
+            // fails and the file stays.
+            drop(lock);
+            remove();
+        } else {
+            // It goes while it is still locked: whoever takes the lock next then sees that the file
+            // is no longer the key's.
+            remove();
+            drop(lock);
+        }
     }
 }
 
@@ -534,7 +606,16 @@ impl RecoveryStore {
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), held: HashMap::new(), seen: BTreeSet::new(), committed_metadata }
+        RecoveryStore {
+            dir,
+            session,
+            savers: HashMap::new(),
+            adopted: HashMap::new(),
+            held: HashMap::new(),
+            unremoved: BTreeSet::new(),
+            seen: BTreeSet::new(),
+            committed_metadata,
+        }
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
@@ -561,30 +642,22 @@ impl RecoveryStore {
             if self.seen.contains(key) {
                 continue;
             }
-            match try_own(&self.dir, key, true) {
-                Ownership::Taken(lock) => {
-                    // Its owner may have saved or closed it, or written it again, since the listing.
-                    let read = if self.committed_metadata { updated_recovery_entry } else { recovery_entry };
-                    let now = read(&self.dir, key);
-                    self.held.insert(key.clone(), lock);
-                    match now {
-                        Some(now) => {
-                            self.seen.insert(key.clone());
-                            claimed.push(now);
-                        }
-                        None => {
-                            self.release(key);
-                            // Whatever is left isn't an entry, so it isn't worth owning.
-                            self.held.remove(key);
-                        }
-                    }
+            let lock = match try_own(&self.dir, key, true) {
+                Ownership::Taken(lock) => Some(lock),
+                Ownership::Elsewhere => {
+                    elsewhere = true;
+                    continue;
                 }
-                Ownership::Elsewhere => elsewhere = true,
                 // As before locks: offered, never hidden.
-                Ownership::Unknown => {
-                    self.seen.insert(key.clone());
-                    claimed.push(entry);
-                }
+                Ownership::Unknown => None,
+            };
+            // Its owner may have saved or closed it, or written it again, since the listing. What is
+            // left then isn't an entry and isn't worth owning.
+            let read = if self.committed_metadata { updated_recovery_entry } else { recovery_entry };
+            if let Some(now) = read(&self.dir, key) {
+                self.held.extend(lock.map(|lock| (key.clone(), lock)));
+                self.seen.insert(key.clone());
+                claimed.push(now);
             }
         }
         (claimed, elsewhere)
@@ -608,23 +681,40 @@ impl RecoveryStore {
         true
     }
 
-    /// Stop owning `key` once its entry is gone. An entry that could not be removed (a virus scanner
-    /// has a file open, say) stays this store's: a later autosave here may write it again, so no
-    /// other PhotoCraft may take it meanwhile.
-    fn release(&mut self, key: &str) {
-        if entry_gone(&self.dir, key) && self.held.remove(key).is_some() {
-            let _ = std::fs::remove_file(lock_path(&self.dir, key));
+    /// Give back an entry from [`claim`](Self::claim) that was not opened (recovery was cancelled,
+    /// or it failed to load), so another PhotoCraft can recover it. It stays on disk and is not
+    /// offered here again. An entry a document autosaves to stays this store's.
+    pub fn unclaim(&mut self, key: &str) {
+        if !self.adopted.values().any(|k| k == key) && !self.savers.values().any(|s| s.key == key) {
+            self.held.remove(key);
+        }
+    }
+
+    /// Remove `key`'s entry, unless another PhotoCraft owns it. That is possible for an entry this
+    /// store adopted while its lock didn't work.
+    fn remove(&mut self, key: &str) -> Result<()> {
+        if self.hold(key) { remove_entry(&self.dir, key) } else { Ok(()) }
+    }
+
+    fn retry_removals(&mut self) {
+        for key in std::mem::take(&mut self.unremoved) {
+            if self.remove(&key).is_err() {
+                self.unremoved.insert(key);
+            }
         }
     }
 
     /// Document `doc_id` was opened from the recovery entry `key`: its autosaves now replace that
     /// entry, and [`discard`](Self::discard) removes it. An entry another running PhotoCraft owns
-    /// stays that one's: the document then autosaves under a key of its own.
-    pub fn adopt(&mut self, doc_id: u64, key: &str) {
+    /// stays that one's: the document then autosaves under a key of its own, and this is false,
+    /// since nothing here holds a copy of it yet.
+    pub fn adopt(&mut self, doc_id: u64, key: &str) -> bool {
         let key = sanitize(key);
-        if self.hold(&key) {
+        let held = self.hold(&key);
+        if held {
             self.adopted.insert(doc_id, key);
         }
+        held
     }
 
     /// Queue an autosave of `doc` (returns immediately; see [`Autosaver::request`]).
@@ -646,9 +736,17 @@ impl RecoveryStore {
         update_file: Option<UpdateRecoveryFile>,
     ) -> std::result::Result<(), String> {
         let id = doc.id.0;
-        let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
+        let own = format!("doc-{}-{id}", self.session);
+        let mut key = self.savers.get(&id).map(|s| &s.key).or_else(|| self.adopted.get(&id)).cloned().unwrap_or_else(|| own.clone());
         // Owned before the first write, so no other launch ever sees the entry without its owner.
-        self.hold(&key);
+        if !self.hold(&key) && key != own {
+            // Its lock didn't work when it was adopted, and another PhotoCraft owns it by now.
+            self.savers.remove(&id);
+            self.adopted.retain(|_, k| *k != key);
+            key = own;
+            self.hold(&key);
+        }
+        self.unremoved.remove(&key);
         let saver = self.savers.entry(id).or_insert_with(|| Autosaver::new_with_committed_metadata(self.dir.clone(), &key, self.committed_metadata));
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
         saver.request_with_update_file(doc.clone(), revision, original_path, SaveOptions::default(), update_file)
@@ -678,16 +776,34 @@ impl RecoveryStore {
     }
 
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
-    /// and the entry it adopted.
+    /// and the entry it adopted. What can't be removed now stays the document's, for its next
+    /// autosave or discard, and is tried again when another document is discarded and at the end.
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
-        let saver = self.savers.remove(&doc_id);
-        let keys = [saver.as_ref().map(|s| s.key.clone()), self.adopted.remove(&doc_id)];
-        let own = saver.map_or(Ok(()), Autosaver::discard);
-        let adopted = keys[1].as_ref().map_or(Ok(()), |key| remove_entry(&self.dir, key));
-        for key in keys.iter().flatten() {
-            self.release(key);
+        self.retry_removals();
+        // Dropping the saver waits for a write in progress.
+        let own = self.savers.remove(&doc_id).map(|saver| saver.key.clone());
+        let adopted = self.adopted.remove(&doc_id).filter(|key| own.as_ref() != Some(key));
+        let mut result = Ok(());
+        for key in [own, adopted].into_iter().flatten() {
+            if let Err(e) = self.remove(&key) {
+                self.unremoved.insert(key.clone());
+                self.adopted.insert(doc_id, key);
+                result = result.and(Err(e));
+            }
         }
-        own.and(adopted)
+        result
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for RecoveryStore {
+    fn drop(&mut self) {
+        // Every writer finishes before the locks on what it writes are gone.
+        self.savers.clear();
+        self.retry_removals();
+        for (key, lock) in self.held.drain() {
+            remove_lock(&self.dir, &key, lock);
+        }
     }
 }
 
@@ -764,8 +880,8 @@ fn sweep_temp_file(path: &Path, min_age: std::time::Duration) {
     }
 }
 
-/// Remove a `<key>.lock` that nobody holds and whose entry is gone. Another process could only
-/// want it again for the same key, and keys are never reused, so this can't free a live lock.
+/// Remove a `<key>.lock` that nobody holds and whose entry is gone, as a crash after the document
+/// was saved leaves it.
 #[cfg(not(target_arch = "wasm32"))]
 fn sweep_lock_file(recovery_dir: &Path, path: &Path, min_age: std::time::Duration) {
     let Some(key) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".lock")) else { return };
@@ -775,8 +891,7 @@ fn sweep_lock_file(recovery_dir: &Path, path: &Path, min_age: std::time::Duratio
         && untouched_for(path, min_age, false)
         && let Ownership::Taken(lock) = try_own(recovery_dir, key, false)
     {
-        drop(lock);
-        let _ = std::fs::remove_file(path);
+        remove_lock(recovery_dir, key, lock);
     }
 }
 
@@ -822,6 +937,72 @@ fn note(last: &Arc<Mutex<Option<Result<SaveStats>>>>, r: Result<SaveStats>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lock_test_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("pcraft-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A key's last owner removes the lock file while another process has it open but not locked, and
+    /// a third makes a new one. Two of them must not both own the key: on Unix the removed file is
+    /// not taken for the key's, on Windows it can't be removed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lock_file_removed_before_it_is_locked_gives_no_second_owner() {
+        let dir = lock_test_dir("lock-removed");
+        std::fs::write(dir.join("k.lock"), b"").unwrap();
+        let mut third = None;
+        let mine = try_own_with(&dir, "k", true, &mut || {
+            if third.is_none() {
+                let removed = std::fs::remove_file(dir.join("k.lock")).is_ok();
+                assert_eq!(removed, cfg!(unix));
+                third = Some(if removed { try_own(&dir, "k", true) } else { Ownership::Elsewhere });
+            }
+        });
+        let owners = [&mine, third.as_ref().unwrap()].iter().filter(|o| matches!(o, Ownership::Taken(_))).count();
+        assert_eq!(owners, 1);
+        drop((mine, third));
+        // Removed with nobody making a new one: the key is free, so it is taken with a new file.
+        let mut first = true;
+        let mine = try_own_with(&dir, "k", true, &mut || {
+            if std::mem::take(&mut first) {
+                let _ = std::fs::remove_file(dir.join("k.lock"));
+            }
+        });
+        assert!(matches!(mine, Ownership::Taken(_)) && dir.join("k.lock").is_file());
+        assert!(matches!(try_own(&dir, "k", true), Ownership::Elsewhere));
+        drop(mine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A saved document autosaves again under the same key, so its store keeps the lock meanwhile: a
+    /// launch that still has the removed entry in its list must not get it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_saved_document_keeps_its_lock_for_the_next_autosave() {
+        let dir = lock_test_dir("lock-kept");
+        let mut doc = Document::new("Work", photocraft_geom::Size::new(4, 3), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.id = photocraft_doc::DocId(7);
+        let (id, doc) = (doc.id.0, Arc::new(doc));
+        let mut store = RecoveryStore::new(&dir);
+        store.autosave(&doc, 1, None);
+        assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        let key = list_recovery(&dir)[0].info.key.clone();
+        store.discard(id).unwrap();
+        assert!(list_recovery(&dir).is_empty());
+        let other = try_own(&dir, &key, true);
+        assert!(matches!(other, Ownership::Elsewhere));
+        store.autosave(&doc, 2, None);
+        assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        assert_eq!(list_recovery(&dir)[0].info.key, key);
+        store.discard(id).unwrap();
+        drop(store);
+        assert!(!lock_path(&dir, &key).exists(), "the lock file goes with its store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_spawn_failure_is_reported_not_silent() {
