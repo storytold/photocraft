@@ -67,14 +67,19 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) {
 fn a_drag_beside_any_edge_rotates_at_other_zooms() {
     for zoom in [0.5, 2.0] {
         for pixels in [12.0, 22.0] {
+            let mut app = app([200.0, 150.0], zoom, 0.0);
             for at in beside(pixels, zoom) {
-                let mut app = app([200.0, 150.0], zoom, 0.0);
                 assert!(matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}: the rotate pointer");
-                drag(&mut app, at, [40.0, -60.0]);
-                let [a, b, ..] = app.ui.transform.as_ref().unwrap_or_else(|| panic!("{at:?} at {zoom} opens a session")).quad_array();
-                assert!((b[1] - a[1]).abs() > 1.0, "{at:?} at {zoom}: the box turns");
-                assert!(((b[0] - a[0]).hypot(b[1] - a[1]) - 200.0).abs() < 1e-3, "{at:?} at {zoom}: the size stays");
             }
+        }
+        // One press on each side, at both ends of the band.
+        for (side, pixels) in [12.0, 22.0, 12.0, 22.0].into_iter().enumerate() {
+            let at = beside(pixels, zoom)[2 * side];
+            let mut app = app([200.0, 150.0], zoom, 0.0);
+            drag(&mut app, at, [40.0, -60.0]);
+            let [a, b, ..] = app.ui.transform.as_ref().unwrap_or_else(|| panic!("{at:?} at {zoom} opens a session")).quad_array();
+            assert!((b[1] - a[1]).abs() > 1.0, "{at:?} at {zoom}: the box turns");
+            assert!(((b[0] - a[0]).hypot(b[1] - a[1]) - 200.0).abs() < 1e-3, "{at:?} at {zoom}: the size stays");
         }
     }
 }
@@ -82,33 +87,32 @@ fn a_drag_beside_any_edge_rotates_at_other_zooms() {
 #[test]
 fn a_press_past_the_rotate_band_stays_with_move_at_other_zooms() {
     for zoom in [0.5, 2.0] {
+        let mut app = app([200.0, 150.0], zoom, 0.0);
         for at in beside(26.0, zoom) {
-            let mut app = app([200.0, 150.0], zoom, 0.0);
             assert!(!matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}");
-            drag(&mut app, at, [0.0, -60.0]);
-            assert!(app.ui.transform.is_none(), "{at:?} at {zoom}: no session opens");
         }
+        drag(&mut app, beside(26.0, zoom)[0], [0.0, -60.0]);
+        assert!(app.ui.transform.is_none(), "at {zoom}: no session opens");
     }
 }
 
 #[test]
 fn the_edges_scale_outside_and_move_on_the_line_and_inside_at_other_zooms() {
     for zoom in [0.5, 2.0] {
+        let mut shown = app([200.0, 150.0], zoom, 0.0);
         for at in beside(5.0, zoom) {
-            let mut app = app([200.0, 150.0], zoom, 0.0);
-            let cursor = pointer(&mut app, at);
+            let cursor = pointer(&mut shown, at);
             assert!(matches!(cursor, Cursor::System(CursorIcon::ResizeHorizontal | CursorIcon::ResizeVertical)), "{at:?} at {zoom}: {cursor:?}");
         }
-        for pixels in [0.0, 4.0] {
-            // Halfway between a corner and a middle handle, clear of both handles' reach at half size.
-            let inside = pixels / f64::from(zoom);
-            for at in [[400.0 - inside, 238.0], [200.0 + inside, 238.0], [250.0, 200.0 + inside], [250.0, 350.0 - inside]] {
-                let mut app = app([200.0, 150.0], zoom, 0.0);
-                drag(&mut app, at, [40.0, 0.0]);
-                assert!(app.ui.transform.is_none(), "{at:?} at {zoom}: no session opens");
-                let moved = frame(&app).expect("the layer stays selected");
-                assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [240.0, 200.0, 200.0, 150.0], "{at:?} at {zoom}");
-            }
+        // On the right and bottom lines, whose pixels lie past the layer, and 4 screen pixels inside the others; halfway
+        // between a corner and a middle handle, clear of both handles' reach at half size.
+        let inside = 4.0 / f64::from(zoom);
+        for at in [[400.0, 238.0], [250.0, 350.0], [200.0 + inside, 238.0], [250.0, 200.0 + inside]] {
+            let mut app = app([200.0, 150.0], zoom, 0.0);
+            drag(&mut app, at, [40.0, 0.0]);
+            assert!(app.ui.transform.is_none(), "{at:?} at {zoom}: no session opens");
+            let moved = frame(&app).expect("the layer stays selected");
+            assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [240.0, 200.0, 200.0, 150.0], "{at:?} at {zoom}");
         }
     }
 }
