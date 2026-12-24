@@ -119,17 +119,10 @@ fn alt_click_changes_neither_text_nor_selected_row_nor_history() {
 fn alt_click_in_a_text_edit_still_clears_the_overrides() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layer) = harness("characterStyles");
-    h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
-        layer,
-        document: None,
-        caret: "Hello World".len(),
-        anchor: 0,
-        session: "s".into(),
-        created: false,
-        mask: false,
-        mask_start_mode: None,
-    });
+    let ctx = h.ctx.clone();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(4);
+    assert!(h.state().ui.text_edit.is_some(), "all the text is selected in an edit");
     let before = text(&h, layer).char_runs()[0].style.size_pt;
     click_row(&mut h, "Quiet", Modifiers::ALT);
     let after = text(&h, layer).char_runs()[0].style.size_pt;
