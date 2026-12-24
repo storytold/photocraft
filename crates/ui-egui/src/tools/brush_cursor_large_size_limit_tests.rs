@@ -1,8 +1,6 @@
 //! #25361: a brush wider than 2000 screen pixels shows the precise crosshair instead of its outline.
 
-use craft::behavior::kurbo::Vec2;
 use craft::behavior::{Cursor, PaintedCursor};
-use craft::ui::canvas_controls::brush::{BrushTip, BrushTipOutline, TipRings};
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -154,21 +152,4 @@ fn the_crosshair_returns_after_the_resize_hud() {
     hover(&mut h, 120.0, 150.0, Modifiers::NONE);
     assert!(!h.state().brush_resize.active(), "the resize is over");
     assert_eq!(shown(&h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)));
-}
-
-/// The diameter the limit reads at 100 % zoom, with the tip's size at 2001 px.
-fn screen_diameter(full: Vec<[f32; 2]>) -> f32 {
-    let tip = BrushTip::new(2001.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![full])));
-    super::limited_diameter(&tip, true, |v: Vec2| egui::vec2(v.x as f32, v.y as f32))
-}
-
-/// A traced ring is drawn about the pointer without recentring: a contour off the bitmap centre is as wide as its
-/// points span, not twice its farthest one.
-#[test]
-fn a_full_size_traced_ring_is_measured_by_its_extent() {
-    let off_centre = vec![[-0.3, 0.0], [0.0, 0.2], [1.0, 0.0], [0.0, -0.2]];
-    let width = screen_diameter(off_centre);
-    assert!(width < 2000.0, "{width} px wide, though its farthest point is 1 radius out, 2001 px by diameter");
-    assert!(width > 1200.0, "{width} px wide spans from -0.3 to 1 radius");
-    assert!(screen_diameter(vec![[-1.0, 0.0], [0.0, 0.2], [1.0, 0.0], [0.0, -0.2]]) > 2000.0, "a centred ring spans its diameter");
 }

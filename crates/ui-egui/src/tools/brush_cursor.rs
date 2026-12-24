@@ -8,10 +8,10 @@
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
 
-use craft::behavior::kurbo::{Rect, Vec2};
+use craft::behavior::kurbo::Rect;
 use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasSpace, ToolContext};
+use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
@@ -430,42 +430,17 @@ pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
 
 /// The widest brush outline, in screen pixels, that the reference application draws; a wider tip shows the precise
 /// crosshair instead (#25361).
-const MAX_OUTLINE_PX: f64 = 2000.0;
+const MAX_OUTLINE_PX: f32 = 2000.0;
 /// Rounding the view's zoom may add to a tip that is exactly at the limit, in screen pixels.
-const LIMIT_SLACK_PX: f64 = 0.01;
+const LIMIT_SLACK_PX: f32 = 0.01;
 
-/// The diameter the size limit reads, in screen points: the nominal one under Normal Brush Tip, the outline's own
-/// footprint under Full Size Brush Tip. A traced ring is drawn about the pointer, so its footprint is the larger side of
-/// its points under the view (`map`), not twice its farthest point: a contour off the bitmap centre is narrower than
-/// that. The pen's pose is not read (not measured).
-fn limited_diameter(tip: &BrushTip, full_size: bool, map: impl Fn(Vec2) -> egui::Vec2) -> f32 {
-    match &tip.outline {
-        BrushTipOutline::Round { full_radius, .. } if full_size => map(Vec2::new(0.0, 2.0 * full_radius)).length(),
-        // Traced rings are in units of the nominal radius.
-        BrushTipOutline::Traced { full, .. } if full_size => {
-            let [x, y] = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].map(|axis| map(axis * (tip.diameter / 2.0)));
-            let (mut lo, mut hi) = (egui::Vec2::splat(f32::INFINITY), egui::Vec2::splat(f32::NEG_INFINITY));
-            for p in full.rings().iter().flatten() {
-                let at = x * p[0] + y * p[1];
-                (lo, hi) = (lo.min(at), hi.max(at));
-            }
-            let size = hi - lo;
-            if size.x.is_finite() && size.y.is_finite() { size.x.max(size.y) } else { 0.0 }
-        }
-        _ => map(Vec2::new(0.0, tip.diameter)).length(),
+/// `options` with the size limit as the framework takes it, in screen points. Only the two brush tip cursors have it:
+/// under Precise, Caps Lock shows the brush tip, and whether that has a limit was not measured.
+fn limit_outline(options: BrushCursorOptions, painting: PaintingPref, pixels_per_point: f32) -> BrushCursorOptions {
+    match painting {
+        PaintingPref::NormalTip | PaintingPref::FullSizeTip => options.max_outline((MAX_OUTLINE_PX + LIMIT_SLACK_PX) / pixels_per_point),
+        PaintingPref::Standard | PaintingPref::Precise => options,
     }
-}
-
-/// Whether `tip` is too wide on screen for an outline under the `painting` cursor preference. Standard and Precise
-/// draw none, so the limit leaves them alone.
-fn past_outline_limit(tip: &BrushTip, painting: PaintingPref, space: &CanvasSpace) -> bool {
-    let full_size = match painting {
-        PaintingPref::NormalTip => false,
-        PaintingPref::FullSizeTip => true,
-        PaintingPref::Standard | PaintingPref::Precise => return false,
-    };
-    let on_screen = limited_diameter(tip, full_size, |v| space.view.map_vec(v));
-    f64::from(on_screen * space.pixels_per_point) > MAX_OUTLINE_PX + LIMIT_SLACK_PX
 }
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
@@ -486,6 +461,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
         .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
+    let options = limit_outline(options, prefs.painting, space.pixels_per_point);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
     let resize = super::brush_resize::PaintResize::chord(tool, craft::behavior::PointerButton::Primary, cx.mods);
     if crate::canvas::cursor_policy::source_target(tool, option, resize, prefs.painting, cx.caps_lock) {
@@ -507,9 +483,6 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
-        if past_outline_limit(&tip, prefs.painting, &space) {
-            return Cursor::Painted(PaintedCursor::PreciseCrosshair);
-        }
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
         // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and
         // the Eraser's Pencil mode keep Precise's crosshair.
@@ -528,10 +501,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         }
         return cursor;
     }
-    let Some((_, tip)) = &app.brush_tip else { return arrow };
-    // Before the backdrop read: the crosshair has no ring to tone. No Quick Selection badge either.
-    if past_outline_limit(tip, prefs.painting, &space) {
-        return Cursor::Painted(PaintedCursor::PreciseCrosshair);
+    if app.brush_tip.is_none() {
+        return arrow;
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
