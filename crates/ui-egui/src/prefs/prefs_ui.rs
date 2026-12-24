@@ -88,7 +88,7 @@ pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{check_values, feed, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
+pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
@@ -172,5 +172,12 @@ mod search_field_place_tests;
 #[cfg(test)]
 mod search_suggestion_keys_tests;
 
+#[cfg(test)]
+mod large_tabs_preview_tests;
+
+#[cfg(test)]
+mod units_rulers_column_units_tests;
+#[cfg(test)]
+mod units_rulers_layout_tests;
 #[cfg(test)]
 mod units_rulers_ranges_ui_tests;

@@ -153,3 +153,102 @@ fn the_gear_box_hides_the_row_and_saves_the_view() {
     assert!(h.query_by_label("Recent brushes").is_none(), "the row is hidden");
     assert_eq!(h.state().session.prefs().brush_picker["recent_row"], json!(false), "remembered with the picker's view");
 }
+
+#[test]
+fn a_deleted_preset_leaves_the_row_while_another_spelling_stays() {
+    let mut app = app();
+    let n = names(&app);
+    let shouted = n[0].to_ascii_uppercase();
+    let mut twin = app.session.tools.presets[0].clone();
+    twin.name = shouted.clone();
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(twin);
+    pick(&mut app, &n[0]);
+    pick(&mut app, &n[1]);
+    app.run("brush.presets.delete", json!({ "name": n[0] })).unwrap();
+    note_recent(&mut app);
+    assert!(names(&app).contains(&shouted), "the other spelling stays in the library");
+    assert_eq!(recent(&app), [n[1].clone()], "its entry does not stand for the other spelling");
+}
+
+/// Adds three presets called "Twin", of sizes 31, 32 and 33.
+fn add_twins(app: &mut PhotocraftApp) {
+    let lib = std::sync::Arc::make_mut(&mut *app.session.tools.presets);
+    for size in [31.0, 32.0, 33.0] {
+        let mut twin = lib[0].clone();
+        (twin.name, twin.brush.size) = ("Twin".into(), size);
+        lib.push(twin);
+    }
+}
+
+/// The sizes of the "Twin" presets the row's entries stand for.
+fn twins(app: &PhotocraftApp) -> Vec<f32> {
+    let recent = &app.ui.brush_picker_state.recent;
+    recent.iter().filter_map(|e| e.key.preset_in(&app.session.tools.presets)).filter(|p| p.name == "Twin").map(|p| p.brush.size).collect()
+}
+
+/// The keys of the row stay on their own presets while namesakes before them go, and leave with them.
+#[test]
+fn an_entry_follows_its_own_namesake() {
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
+    app.run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(&mut app);
+    pick(&mut app, &n[1]);
+    assert_eq!(twins(&app), [32.0]);
+
+    app.run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(&mut app);
+    assert_eq!(twins(&app), [32.0], "the entry stays on its preset, now the first of the name");
+
+    app.run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(&mut app);
+    assert!(names(&app).contains(&"Twin".to_string()), "a namesake remains");
+    assert_eq!(recent(&app), [n[1].clone()], "the entry goes with its preset");
+}
+
+/// A brush used while the pointer is on the row waits to join it, and follows its preset meanwhile.
+#[test]
+fn a_waiting_entry_follows_its_own_namesake() {
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
+    pick(&mut app, &n[2]);
+    let mut h = harness(app);
+    let row = h.get_by_label("Recent brushes").rect().center();
+    h.hover_at(row);
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    pick(h.state_mut(), &n[1]);
+    assert!(twins(h.state()).is_empty(), "the brush waits while the pointer is on the row");
+
+    h.state_mut().run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(h.state_mut());
+    h.hover_at(egui::pos2(1190.0, 890.0));
+    h.run_steps(2);
+    assert_eq!(twins(h.state()), [32.0], "it joins the row as the preset that was used");
+}
+
+#[test]
+fn a_deleted_waiting_entry_pushes_none_out_of_a_full_row() {
+    let max = BrushPickerState::<BrushKey>::RECENT_MAX;
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
+    for name in n.iter().take(max) {
+        pick(&mut app, name);
+    }
+    let full = recent(&app);
+    assert_eq!(full.len(), max);
+    let mut h = harness(app);
+    let row = h.get_by_label("Recent brushes").rect().center();
+    h.hover_at(row);
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    pick(h.state_mut(), &full[0]);
+    h.state_mut().run("brush.presets.delete", json!({"name": "Twin", "occurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    assert_eq!(recent(h.state()), full, "the row keeps every entry it showed");
+}

@@ -1,10 +1,13 @@
 //! #18074: closing the document (File > Close, Ctrl+W) while a Perspective Crop quad is pending asks "Crop the image
-//! before closing?" with Crop (the default), Cancel and Don't Crop. Crop commits one "Perspective Crop" step and goes on
-//! to the unsaved-changes question, Don't Crop drops the quad and goes on, Cancel keeps the document and the quad.
-//! Without a quad the close is as before.
+//! before closing?" with Crop (the default), Cancel and Don't Crop, in that order on every platform (#21052). Crop
+//! commits one "Perspective Crop" step and goes on to the unsaved-changes question, Don't Crop drops the quad and goes
+//! on, Cancel keeps the document and the quad. Without a quad the close is as before.
 
+use craft::host::target::Os;
 use craft::ui::dialog::{DialogId, StandardPrompt};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::*;
@@ -90,6 +93,30 @@ fn a_close_with_a_quad_asks_first_and_changes_nothing() {
     // A second close while it is up leaves the one prompt.
     close(&mut h).unwrap();
     assert!(prompt(&h).is_some());
+}
+
+/// #21052: the prompt draws the reference's order, Crop, Cancel, Don't Crop, on every platform, and Enter crops.
+#[test]
+fn the_buttons_read_crop_cancel_dont_crop_on_every_platform_and_enter_crops() {
+    for os in [Os::Windows, Os::Mac, Os::Linux] {
+        let mut h = harness(true);
+        craft::ui::testing::windows::set_os(&h.ctx, os);
+        close(&mut h).unwrap();
+        // The options bar has its own Crop and Cancel buttons: the prompt's are the ones on Don't Crop's row.
+        let row_y = h.get_by_role_and_label(Role::Button, "Don't Crop").rect().center().y;
+        let mut row = ["Crop", "Cancel", "Don't Crop"].map(|label| {
+            let on_row: Vec<_> = h.query_all_by_role_and_label(Role::Button, label).filter(|node| (node.rect().center().y - row_y).abs() < 2.0).collect();
+            assert_eq!(on_row.len(), 1, "{os:?}: one {label} button in the prompt's row");
+            (label, on_row[0].rect().center().x)
+        });
+        row.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(row.map(|(label, _)| label), ["Crop", "Cancel", "Don't Crop"], "{os:?}: the measured order");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert!(prompt(&h).is_none(), "{os:?}: Enter answers");
+        assert_ne!(size(&h), (160, 120), "{os:?}: with Crop");
+        assert!(h.state().discard.is_some(), "{os:?}: and goes on to the unsaved-changes question");
+    }
 }
 
 #[test]
