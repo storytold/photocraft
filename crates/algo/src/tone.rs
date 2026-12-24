@@ -134,14 +134,20 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     // The conversions run on every core a block at a time; the sums are added in pixel order, so
     // they are the same whatever the number of cores.
     let mut labs = vec![[0.0f32; 3]; px.len().min(LAB_BLOCK)];
+    let weight = |i: usize, q: &[f32; 4]| f64::from(q[3] * mask.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0)));
     for (b, block) in px.chunks(LAB_BLOCK).enumerate() {
         par_rows(&mut labs, LAB_RUN, 1, |run, labs| {
-            for (lab, q) in labs.iter_mut().zip(block.iter().skip(run * LAB_RUN)).filter(|(_, q)| q[3] != 0.0) {
+            let first = run * LAB_RUN;
+            for (i, (lab, q)) in labs.iter_mut().zip(block.iter().skip(first)).enumerate() {
+                // Outside a small selection the conversion would be most of the work, for nothing.
+                if weight(b * LAB_BLOCK + first + i, q) <= 0.0 {
+                    continue;
+                }
                 *lab = srgb_to_lab([q[0], q[1], q[2]]);
             }
         });
         for (i, (q, lab)) in block.iter().zip(&labs).enumerate() {
-            let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(b * LAB_BLOCK + i).copied().unwrap_or(0.0)));
+            let w = weight(b * LAB_BLOCK + i, q);
             if w <= 0.0 {
                 continue;
             }

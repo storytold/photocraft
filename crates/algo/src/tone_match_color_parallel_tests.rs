@@ -45,6 +45,14 @@ fn statistics_are_the_bits_of_one_pass_in_pixel_order() {
     assert_eq!(bits(lab_stats(&px, Some(&mask))), bits(stats_in_order(&px, Some(&mask))));
     // A mask shorter than the pixels counts as 0 past its end.
     assert_eq!(bits(lab_stats(&px, Some(&mask[..80_000]))), bits(stats_in_order(&px, Some(&mask[..80_000]))));
+    // One selected pixel, and a few rows, in a later block; the pixels around them don't count.
+    for selected in [150_001..150_002, 130_000..199_000] {
+        let few: Vec<f32> = (0..px.len()).map(|i| if selected.contains(&i) { 0.5 } else { 0.0 }).collect();
+        let stats = lab_stats(&px, Some(&few));
+        assert!(stats.is_some());
+        assert_eq!(bits(stats), bits(stats_in_order(&px, Some(&few))));
+        assert_eq!(bits(stats), bits(lab_stats(&px[selected.clone()], Some(&few[selected]))));
+    }
     assert_eq!(lab_stats(&px, Some(&[])), None);
     assert_eq!(lab_stats(&[], None), None);
 }
