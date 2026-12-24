@@ -15,7 +15,7 @@ use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, T
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -633,6 +633,8 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
+/// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
+/// a component above 1.0 keeps its stored value.
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
@@ -652,6 +654,13 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
         .is_some_and(|st| st.doc.mode == ColorMode::Rgb && photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1));
     if one_channel {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+    }
+    // Two targeted channels keep the stored colours.
+    let linear = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32)
+        && photocraft_engine::color_channels::selected(&app.session).is_none();
+    if linear {
+        let encode = |v: f32| if v > 1.0 { v } else { photocraft_color::convert::linear_to_srgb(v) };
+        return colors.map(|[r, g, b, a]| [encode(r), encode(g), encode(b), a]);
     }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
@@ -758,6 +767,10 @@ mod toolbar_bitmap_swatch_tests;
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_32_bit_swatch_tests.rs"]
+mod toolbar_32_bit_swatch_tests;
 
 #[cfg(test)]
 #[path = "../screen_mode_button_shift_click_tests.rs"]
