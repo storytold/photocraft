@@ -97,8 +97,9 @@ pub fn empty_layer_message(s: &Session, id: &str, p: &Value) -> Option<&'static 
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || !matches!(crate::color_channels::target(s, p), Ok(None)) {
         return None;
     }
-    let layer = s.active()?.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
-    (matches!(layer.content, LayerContent::Raster(_)) && crate::damage::layer_bounds(layer).is_none()).then_some(message)
+    let LayerContent::Raster(surface) = &s.active()?.doc.layer(crate::commands::layer_param(s, p).ok()?)?.content else { return None };
+    // Clear pixels can keep a colour, and an opaque default covers the layer without a stored pixel.
+    (surface.default_is_clear() && surface.covered_bounds().is_empty()).then_some(message)
 }
 
 /// Builds the algorithm parameters for a filter command id from JSON params

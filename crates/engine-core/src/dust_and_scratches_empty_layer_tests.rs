@@ -2,6 +2,7 @@
 
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -57,6 +58,27 @@ fn an_empty_layer_is_refused_and_last_filter_stays() {
     s.execute(ID, json!({})).expect("a layer with pixels");
     select(&mut s, empty);
     refused(&mut s, LAST, json!({}));
+}
+
+#[test]
+fn a_layer_is_empty_when_no_pixel_shows() {
+    let (mut s, _, _) = session();
+    let replace = |s: &mut Session, make: fn(&Surface) -> Surface| {
+        s.edit("pixels", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surface = make(surface);
+            Ok(())
+        })
+        .unwrap();
+    };
+    replace(&mut s, |old| {
+        let mut clear = Surface::new(old.format());
+        clear.fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, 0.0]);
+        clear
+    });
+    refused(&mut s, ID, json!({}));
+    replace(&mut s, |old| Surface::with_default(old.format(), &[1.0, 0.0, 0.0, 1.0]));
+    s.execute(ID, json!({})).expect("a red layer without stored pixels");
 }
 
 #[test]
