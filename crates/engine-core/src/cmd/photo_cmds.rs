@@ -1822,6 +1822,12 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // The menu item stays enabled for several selected layers (#29953). A group among them was not measured.
+    let layers = st.selected_layers();
+    let group = |id: &photocraft_doc::LayerId| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Group(_)));
+    if layers.len() > 1 && !layers.iter().any(group) {
+        return Err(EngineError::Other("several layers are selected; select one layer to crop its photos".into()));
+    }
     let doc = st.doc.clone();
     let fmt = doc.pixel_format();
     let flat = flattened(&doc, fmt);
@@ -1941,6 +1947,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_two_layers_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
