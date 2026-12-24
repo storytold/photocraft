@@ -9,6 +9,8 @@ use crate::Session;
 
 const RED: &str = "#dc1e1e"; // 220, 30, 30
 const WHITE: &str = "#ffffff";
+/// Differs from white in every component of every mode: it takes some of all four inks.
+const BROWN: &str = "#503c28";
 
 /// A white document of `mode` and `depth` with an opaque pixel layer filled with `fill`.
 fn session(mode: &str, depth: u32, fill: &str, foreground: &str, background: &str) -> Session {
@@ -101,7 +103,7 @@ fn other_modes_and_depths_switch_and_keep_the_untargeted_components() {
     for (mode, depth, targets) in cases {
         for colors in targets {
             let what = format!("{mode}/{depth} {colors:?}");
-            let mut s = session(mode, depth, WHITE, RED, WHITE);
+            let mut s = session(mode, depth, WHITE, BROWN, WHITE);
             let white = stored(&s, &s.active().unwrap().doc);
             let target = json!({"colors": colors});
             let [first, second, third] = [(); 3].map(|()| click(&mut s, Some(&target)));
@@ -122,7 +124,7 @@ fn the_composite_masks_and_three_of_four_channels_compare_the_whole_pixel() {
     let mut s = session("rgb", 8, "#dc1eff", RED, WHITE);
     assert_eq!(levels(&click(&mut s, None)), [220, 30, 30]);
     // Not measured: with three of the four inks the untargeted one still counts.
-    let mut s = session("cmyk", 8, WHITE, RED, WHITE);
+    let mut s = session("cmyk", 8, WHITE, BROWN, WHITE);
     let target = json!({"colors": [0, 1, 2]});
     let first = click(&mut s, Some(&target));
     assert_eq!(click(&mut s, Some(&target)), first);
