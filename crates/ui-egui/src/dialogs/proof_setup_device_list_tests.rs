@@ -146,3 +146,38 @@ fn a_setup_on_a_profile_the_groups_leave_out_opens_on_it_and_ok_keeps_it() {
         app.framework.dialogs.cancel_by_id(&ctx, id);
     }
 }
+
+#[test]
+fn a_setup_on_a_profile_file_that_is_gone_stays_listed_after_a_refresh_and_ok_keeps_it() {
+    let mut app = app("rgb");
+    let doc = app.session.active().unwrap().doc.id;
+    let dir = std::env::temp_dir().join(format!("photocraft-proof-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Gone Press.icc");
+    std::fs::write(&file, Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    app.run(PROOF, json!({"profile": path})).unwrap();
+    let proofed = app.session.color().proof(doc).setup.profile.description.clone();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Load… while the dialog is open rebuilds the menu from the installed profiles.
+    let spec = photocraft_engine::commands::find(PROOF).unwrap().params;
+    let mut params = filter_dialog::params(&mut app, PROOF, spec);
+    rows::refresh_installed(PROOF, &mut params);
+    let row = params.iter().find(|p| p.key == "profile").unwrap();
+    assert_eq!(options(row).last().map(|(id, _)| id.as_str()), Some(path.as_str()), "the setup's file stays listed");
+
+    // OK with another intent and the profile as it opened: what the dialog submits.
+    let (id, profile) = open(&mut app);
+    assert_eq!(profile, path);
+    let mut fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, id);
+    let was = app.session.color().proof(doc).setup.intent;
+    let intent = if was.id() == "perceptual" { "saturation" } else { "perceptual" };
+    fields.set("intent", intent.to_owned());
+    app.run(PROOF, filter_dialog::command_params(PROOF, &fields)).expect("OK keeps a setup on a file that is gone");
+    let setup = app.session.color().proof(doc).setup;
+    assert_eq!((setup.name.as_str(), setup.profile.description.as_str()), (path.as_str(), proofed.as_str()), "the profile stays");
+    assert_ne!(setup.intent, was, "the other settings change");
+}
