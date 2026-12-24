@@ -266,7 +266,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     // Both commands open the group when it holds one layer or group (#18492).
     let expanded = ids.len() == 1;
-    let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
+    // The Layers panel's group button leaves the name of Group from Layers; Layer › Group Layers keeps its own.
+    let from_footer = p.get(crate::new_layer::FOOTER_ORIGIN).and_then(Value::as_bool) == Some(true);
+    let history_label = if from_layers || from_footer { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
         // selected or not; a clipped layer that goes in without its base is released, as in the

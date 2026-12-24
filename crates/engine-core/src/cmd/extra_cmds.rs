@@ -1019,7 +1019,7 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
         let before: Option<std::collections::HashMap<LayerId, bool>> = saved.map(|(_, v)| v.iter().copied().collect());
         // Layers added since the snapshot keep their current visibility.
         let rows = walk.iter().map(|(p, _, l)| (p.clone(), before.as_ref().is_none_or(|b| b.get(&l.id).copied().unwrap_or(l.visible)))).collect();
-        ("Show Layers", rows, None)
+        ("Layer Visibility", rows, None)
     };
     s.edit_visibility(label, |doc, _| {
         for (p, visible) in &rows {
