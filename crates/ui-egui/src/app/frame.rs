@@ -295,6 +295,7 @@ impl PhotocraftApp {
             .fixed_floating_options_bar(1100, 14, 34)
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
+                app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
                 app.framework.windows.note_main(ui);

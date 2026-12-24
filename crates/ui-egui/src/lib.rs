@@ -447,6 +447,8 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
+    /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
+    full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
@@ -1718,6 +1720,9 @@ mod screen_mode_shift_tab_full_screen_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_reveal_layout_tests;
+
+#[cfg(test)]
+mod screen_mode_task_bar_full_screen_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
