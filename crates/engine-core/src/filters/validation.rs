@@ -51,6 +51,11 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::param_schema::of(spec) else { return Ok(()) };
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
+            // Reduce Noise clamps Strength at both ends, but only accepts extra values
+            // above the Preserve Details range and below the Reduce Color Noise range (#31758).
+            (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
+            (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
+            (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
             (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
             (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
                 let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);
