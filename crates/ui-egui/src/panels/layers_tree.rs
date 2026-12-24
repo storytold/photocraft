@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
+const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
 
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
@@ -105,6 +106,7 @@ struct LayersFacts<'a> {
     vector_mask_target: bool,
     new_layer_enabled: bool,
     solid_color_enabled: bool,
+    gradient_fill_enabled: bool,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -155,6 +157,7 @@ pub(crate) fn model(
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
         solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
+        gradient_fill_enabled: app.session.is_enabled(GRADIENT_FILL),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -223,6 +226,7 @@ pub(crate) struct PhotoLayers {
     mask_shown_alone: bool,
     new_layer_enabled: bool,
     solid_color_enabled: bool,
+    gradient_fill_enabled: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -286,6 +290,7 @@ impl PhotoLayers {
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
             solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
+            gradient_fill_enabled: app.session.is_enabled(GRADIENT_FILL),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -693,7 +698,7 @@ impl LayerTree for PhotoLayers {
             adjustments.push(Entry::emphasized_separator());
             adjustments.extend([
                 Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
-                Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
+                Entry::new(GRADIENT_FILL.to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
                 Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
@@ -702,10 +707,10 @@ impl LayerTree for PhotoLayers {
         });
         footer.adjustment_menu = adjustments;
         // The language cache is shared across documents. Only disable this document's copy.
-        if !self.solid_color_enabled
-            && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == SOLID_COLOR))
-        {
-            *entry = entry.clone().enabled(false);
+        for (id, enabled) in [(SOLID_COLOR, self.solid_color_enabled), (GRADIENT_FILL, self.gradient_fill_enabled)] {
+            if !enabled && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|v| v == id)) {
+                *entry = entry.clone().enabled(false);
+            }
         }
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
