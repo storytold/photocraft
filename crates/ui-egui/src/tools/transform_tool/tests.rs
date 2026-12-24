@@ -243,6 +243,22 @@ fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
     assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
 }
 
+/// #25389: a changed box greys the Properties menu's closing rows in its own document alone, also while it is still
+/// being applied and another document is shown.
+#[test]
+fn a_box_applying_in_the_background_greys_the_closing_rows_of_its_own_document_only() {
+    let (mut app, ..) = moved_place();
+    let home = app.session.active_index().unwrap();
+    let held = |app: &PhotocraftApp| (crate::panels::registry::entry("properties").unwrap().close_held)(app);
+    commit(&mut app);
+    assert!(committing(&app).is_some() && held(&app), "the box is being applied");
+    app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert!(committing(&app).is_some() && app.session.active_index() != Some(home), "another document is shown meanwhile");
+    assert!(!held(&app), "it has no box");
+    assert!(app.session.set_active(home));
+    assert!(held(&app), "the box's own document");
+}
+
 #[test]
 fn a_refused_apply_closes_a_failed_preview() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
@@ -863,6 +879,7 @@ fn opening_and_restoring_a_stored_smart_warp_does_not_prompt() {
         "the active document has a mounted transform preview"
     );
     assert!(super::unsaved_transform(&app).is_none(), "opening the stored Warp is clean");
+    assert!(!(crate::panels::registry::entry("properties").unwrap().close_held)(&app), "nor does it grey the Properties menu's closing rows");
     let opening = session_warp(&app).clone();
     assert!(opening.stored, "the existing Smart Warp is stored");
     set_warp(&mut app, Warp::none(opening.warp.bounds));
@@ -2945,6 +2962,7 @@ fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
     assert!(open(&app).session.warp().is_none(), "Warp mode ends");
     assert!(held_warp(open(&app), pv).is_some(), "the warp is held");
     assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
+    assert!((crate::panels::registry::entry("properties").unwrap().close_held)(&app), "and it greys the Properties menu's closing rows");
     assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
     assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
     enter_warp(&mut app, &ctx).unwrap();
