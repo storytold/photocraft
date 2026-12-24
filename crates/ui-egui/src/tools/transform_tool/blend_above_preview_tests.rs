@@ -709,6 +709,19 @@ fn a_gradient_overlay_spans_what_stays_past_a_box_over_several_layers() {
     points_match_the_commit(&mut app, 1.0, &[(112, 30), (115, 50), (118, 70), (30, 90)]);
 }
 
+/// The markers of how far a very thin moved layer reaches are looked for in a bounded number of cells, however long it is.
+#[test]
+fn the_reach_of_a_very_thin_layer_is_looked_for_in_a_bounded_number_of_cells() {
+    let cells = std::cell::Cell::new(0);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    crate::tools::transform_tool::in_place::mark_reach(&mut surface, Rect::new(0, 0, 1, 20_000_000), Rect::new(100, 100, 101, 101), |r, _| {
+        cells.set(cells.get().max(i64::from(r.width()) * i64::from(r.height())));
+        None
+    });
+    assert!(cells.get() > 0, "looked at the layer");
+    assert!(cells.get() <= 1 << 21, "{} cells at once", cells.get());
+}
+
 /// An outside stroke 12 px wide, in one colour or a gradient across the layer's frame.
 fn with_an_outside_stroke(mut l: Layer, gradient: bool) -> Layer {
     let red = photocraft_color::Color::rgb(0.9, 0.1, 0.1);

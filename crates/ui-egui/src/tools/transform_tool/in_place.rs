@@ -629,7 +629,12 @@ pub(super) fn mark_reach(surface: &mut Surface, whole: Rect, shown: Rect, sample
     if whole.is_empty() || whole.intersect(&shown) == whole {
         return;
     }
-    let step_for = |r: Rect| (r.size().area() as f64 / REACH_PIXELS as f64).sqrt().ceil().max(1.0) as i32;
+    // A thin area has a cell for each step of its long side, however small its area: that bounds the cells too.
+    let step_for = |r: Rect| {
+        let by_area = (r.size().area() as f64 / REACH_PIXELS as f64).sqrt().ceil();
+        let by_side = (f64::from(r.width().max(r.height())) / REACH_PIXELS as f64).ceil();
+        by_area.max(by_side).max(1.0) as i32
+    };
     let scan = |r: Rect, step: i32| {
         let up = |v: i32| v.saturating_add(step - 1).div_euclid(step);
         let cells = Rect::new(r.x0.div_euclid(step), r.y0.div_euclid(step), up(r.x1), up(r.y1));
