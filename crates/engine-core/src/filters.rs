@@ -78,6 +78,10 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     })
 }
 
+/// Filter › Pixelate › Color Halftone's id.
+const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+/// The reference application's error for Color Halftone on an empty pixel layer (#27345).
+pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -456,6 +460,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    // Color Halftone stops on a pixel layer with nothing on it, before an edit that would change
+    // nothing and replace the filter Last Filter repeats (#27345).
+    if id == COLOR_HALFTONE
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && crate::damage::layer_bounds(l).is_none())
+    {
+        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
