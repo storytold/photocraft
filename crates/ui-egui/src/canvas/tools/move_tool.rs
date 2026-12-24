@@ -505,7 +505,27 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
         let others = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
         lines.retain(|line| !others.iter().any(|o| o.along == line.along && (o.position - line.position).abs() < EXACT));
     }
-    lines
+    let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
+    lines.into_iter().map(|line| between_boxes(line, moved, start)).collect()
+}
+
+/// `line`, a guide between the dragged box `moved` and the box `start` it came from, with its measured length: a box that
+/// meets the line with its centre holds that end at its centre, one that meets it with an edge at its far side (#28345,
+/// #17238). Back at the start, where the two centres are one point, the line keeps its length.
+fn between_boxes(mut line: SnapLine, moved: kurbo::Rect, start: kurbo::Rect) -> SnapLine {
+    let ends = |r: kurbo::Rect| {
+        let (across, along, sides) = match line.along {
+            Axis::X => (r.center().y, r.center().x, (r.x0, r.x1)),
+            Axis::Y => (r.center().x, r.center().y, (r.y0, r.y1)),
+        };
+        if (across - line.position).abs() < EXACT { (along, along) } else { sides }
+    };
+    let ((a, b), (c, d)) = (ends(moved), ends(start));
+    let (from, to) = (a.min(c), b.max(d));
+    if to - from > EXACT {
+        line.span = Some((from, to));
+    }
+    line
 }
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
