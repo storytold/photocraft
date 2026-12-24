@@ -683,7 +683,14 @@ impl LayerTree for PhotoLayers {
         footer.delete_enabled = active.is_some();
         footer.new_layer_enabled = self.new_layer_enabled;
         footer.link_enabled = self.link_enabled;
-        footer.mask_label = crate::layer_menu_ui::mask_button_command(active, self.doc().selection.is_some(), false).map(|_| {
+        // Both buttons are for one layer without Lock All (#31405). The mask commands refuse a Lock All of a group around
+        // the layer as well; the effect commands read the layer's own lock only. The row menu keeps its own rule: a mask
+        // for every selected layer.
+        let several = self.selected.len() > 1;
+        footer.style_enabled = !several && !active.is_some_and(|l| l.locks.all);
+        let masks = !several && !active.is_some_and(|l| self.doc().effective_locks(l.id).all);
+        let mask_command = crate::layer_menu_ui::mask_button_command(active, self.doc().selection.is_some(), false);
+        footer.mask_label = mask_command.filter(|_| masks).map(|_| {
             if active.is_some_and(|l| l.mask.is_some()) {
                 tl!("Add vector mask").to_string()
             } else {
@@ -1782,6 +1789,10 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_footer_fx_mask_greyed_tests.rs"]
+mod layers_footer_fx_mask_greyed_tests;
 
 #[cfg(test)]
 #[path = "layers_inherited_lock_icon_tests.rs"]
