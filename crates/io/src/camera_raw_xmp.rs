@@ -219,6 +219,9 @@ fn neutral(name: &str, value: &str) -> bool {
     }
 }
 
+/// The parts of Glow, which do nothing while Glow itself is off (#28641).
+const GLOW_PARTS: [&str; 6] = ["GlowRange", "GlowSpread", "GlowWarmth", "GlowStyle", "GlowDirection", "GlowSoftness"];
+
 /// Leaves out of `report` the unsupported parts of a setting that is off, which change nothing
 /// whatever their value: Glow's while Glow is 0 or absent, and the Color noise reduction's
 /// Smoothness while that is 0 (#28641).
@@ -227,9 +230,8 @@ fn drop_idle_parts(report: &mut LoadReport, settings: &Settings, params: &Camera
     let glow_off = glow.is_none_or(|(_, value)| matches!(value, Value::Text(t) if number(t) == Some(0.0)));
     let color_noise_off = params.noise_color == 0.0;
     report.ignored.retain(|name| match name.as_str() {
-        "Glow" => true,
         "ColorNoiseReductionSmoothness" => !color_noise_off,
-        part => !(glow_off && part.starts_with("Glow")),
+        part => !(glow_off && GLOW_PARTS.contains(&part)),
     });
 }
 
