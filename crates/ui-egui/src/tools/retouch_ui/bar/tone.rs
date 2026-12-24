@@ -130,11 +130,7 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
 pub(super) fn edit_truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, value: &mut f32, invalid_alert: bool) -> (Option<String>, Option<RangeAlert>) {
     let mut angle = TruncatedAngle(*value);
     let shown = Field::new(tl!("Angle"))
-        .side(if app.ui.tool == Tool::ColorReplacement {
-            SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside)
-        } else {
-            SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside)
-        })
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
