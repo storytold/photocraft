@@ -465,6 +465,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);
+    let quick_mask = p["target"].as_str() == Some("quickMask");
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -481,12 +482,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
         // The Art History Brush's source refusals are alerts with OK, for pixel and measured
-        // layer-mask targets (#12638, #18337), and not in the status bar as well; alpha channel
-        // and Quick Mask targets keep the status bar. Erase to History reports a source in the
-        // wrong colour mode the same way.
+        // layer-mask targets (#12638, #18337) and a Quick Mask the source lacks (#32243), and not in
+        // the status bar as well; alpha channel targets and the other Quick Mask refusals keep the
+        // status bar. Erase to History reports a source in the wrong colour mode the same way.
         Err(e)
             if (tool == Tool::ArtHistoryBrush
                 && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (quick_mask && e.ends_with("because the history state lacks a corresponding channel."))
                     || (mask
                         && matches!(
                             e.as_str(),

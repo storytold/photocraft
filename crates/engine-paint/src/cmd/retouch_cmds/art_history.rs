@@ -283,9 +283,9 @@ fn source_mode(st: &crate::DocState, p: &Value) -> Option<photocraft_color::Colo
 /// the History panel's source, through the shared [`super::history_source`]), refused with the
 /// alert texts: no source, then another canvas size (unless a 16-bit Background-only document
 /// takes the 16-bit text, #18504), then another colour mode or a depth but 8 bits
-/// ([`refuse_format`]), then a target layer the source state lacks. A layer-mask target uses the
-/// "lacks a corresponding channel" text (#18337); alpha channel and Quick Mask targets keep
-/// today's texts (not measured).
+/// ([`refuse_format`]), then a target layer the source state lacks. A layer mask or Quick Mask the
+/// source lacks uses the "lacks a corresponding channel" text (#18337, #32243); alpha channel
+/// targets keep today's texts (not measured).
 fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<photocraft_raster::Surface> {
     use crate::history_source::{SourceRefusal, checked_source, paint_source};
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -321,7 +321,7 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
         if crate::channel_cmds::read_target_surface(&doc, id, p).is_err() {
             if pixels {
                 EngineError::Other(LACKS_LAYER.into())
-            } else if mask {
+            } else if mask || crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
                 EngineError::Other(LACKS_CHANNEL.into())
             } else {
                 e
