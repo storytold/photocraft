@@ -64,6 +64,10 @@ impl Unmixed {
 
     /// The current texels of `area` at `factor`, when one kept read holds them all.
     pub(super) fn copy(&self, area: DRect, factor: u32) -> Option<ColorImage> {
+        // A tile that cannot be read shows a placeholder: compositing again is what gives it the chance to reload.
+        if photocraft_raster::spill::any_failed() {
+            return None;
+        }
         let read = self.reads.iter().find(|read| read.factor == factor && on_grid(read.area, area, factor) && read.stale.intersect(&area).is_empty())?;
         let mut image = ColorImage::filled(texels(area, factor), Color32::TRANSPARENT);
         blit(&mut image, area, &read.image, read.area, area, factor).then_some(image)
@@ -72,7 +76,10 @@ impl Unmixed {
     /// Keeps `image`, just composited as `area` at `factor`: reads holding part of it take its texels, and it becomes
     /// a read of its own when none holds all of it.
     pub(super) fn keep(&mut self, area: DRect, factor: u32, image: &ColorImage) {
-        if image.size != texels(area, factor) {
+        // Texels composited while a tile is unreadable may be placeholders: they are not kept, and nothing is
+        // served from reads kept before (see `copy`). A tile failing during the read moves the scratch generation,
+        // which `follow` drops the reads at.
+        if image.size != texels(area, factor) || photocraft_raster::spill::any_failed() {
             return;
         }
         for read in self.reads.iter_mut().filter(|read| read.factor == factor) {
