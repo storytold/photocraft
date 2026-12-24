@@ -11,8 +11,8 @@
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
-//! - a Calculations source in the active document drops its tab index, and a source layer's id
-//!   becomes its name where that is unique;
+//! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
+//!   `{"active": true}` for the active layer, otherwise the layer's name where that is unique;
 //! - the Type tool's keystrokes fold into the `type.create` that made the layer. On an existing
 //!   layer, each replacement stays separate so replay keeps style runs between edited spans.
 //!
