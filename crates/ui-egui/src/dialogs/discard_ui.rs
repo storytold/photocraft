@@ -253,6 +253,9 @@ impl PhotocraftApp {
 /// Quit, the close button, the OS's quit event, `app.quit`) ends up here as a close request. On
 /// `Close` the runtime leaves through the platform's own quit where there is one (macOS).
 pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
+    // Its test document is not the user's to save.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::perf_report::cancel(app);
     if !app.allow_close && intercept(app, EXIT, &Value::Null) {
         return CloseDecision::Hold;
     }
