@@ -2,6 +2,7 @@ use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
+use craft::imaging::ui::transform_preview::PreviewTextures;
 
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
@@ -738,7 +739,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // still hold the adjustments over it, which the group's composite now applies itself.
         // So does one that a layer over it now blends with: it is composited in its place (#27067).
         let moving = LayerId(t.layer);
-        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::has_uncovered_over(&st.doc, moving);
+        let uncovered = super::has_uncovered_over(&st.doc, moving);
+        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || uncovered;
         if blends && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
@@ -748,7 +750,12 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             // Nothing composites the layer any more: its texels carry the adjustments over it again.
             pv.bare = false;
             bare = Some(c.frame());
+        } else if pv.bare && pv.in_place_texels != uncovered {
+            // Composited already, but a layer over it began (or ceased) to blend with it: the groups around
+            // it are in its texels only where the in-place composite does not put them back.
+            bare = Some(c.frame());
         }
+        pv.in_place_texels = uncovered;
     }
     // The selected pixels of a layer are composited only under a layer that blends with them.
     let moving = LayerId(t.layer);
@@ -779,12 +786,60 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
         // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
         super::clip::show_with_ancestors(&mut doc, moving.id);
+        let id = moving.id;
+        let (session, bare_now, composited) = (pv.session, pv.bare, pv.styled.is_some());
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
-        // Smart objects stay without their smart filters.
-        let flat = super::preview::Flat::box_phase(pv.bare, true);
-        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
-        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
-        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
+        // Smart objects stay without their smart filters. Those that go back into their place in the stack have
+        // no groups around them in their texels.
+        let flat = super::preview::Flat::box_phase(bare_now, true).in_place(super::has_uncovered_over(&doc, id));
+        let box_pixels = |area: photocraft_geom::Rect| {
+            let ((image, uv), _) = super::preview::moving_preview_image(&doc, id, None, area, max_side, flat, &pv.unfiltered);
+            craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv)
+        };
+        let warp_bounds = t.session.warp().map(|w| w.warp.bounds).or_else(|| pv.held.as_ref().map(|h| h.warp.bounds));
+        let warp_area = warp_bounds.map(|r| photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32));
+        match warp_area.filter(|area| !area.is_empty()) {
+            // Warp, or a warp held under a box mode, draws its own texels (without the stored warp or Warp Text, over the
+            // warp's bounds, with the unlinked masks in them): those are read again as Warp made them, and the box's
+            // that are kept for leaving Warp as the box reads them.
+            Some(area) => {
+                let live_moving = doc.layer(id).map(|l| &l.content);
+                let plain = match live_moving {
+                    Some(LayerContent::Smart(sm)) if sm.warp.is_some() => {
+                        let authorize = pv.source_authorize.or(authorize);
+                        super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)
+                    }
+                    Some(LayerContent::Text(_)) => Some(super::begin::without_type_warp(&doc, id)),
+                    _ => Some(doc.clone()),
+                };
+                let warped = plain.map(|plain| {
+                    let (image, uv) = super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited);
+                    craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv)
+                });
+                let serials = &mut app.texture_serials;
+                // In Warp the session's texels are Warp's, and the box's are kept for leaving it; held under a box
+                // mode the session's are the box's, and Warp's are the kept ones.
+                if t.session.warp().is_some() {
+                    // A stored warp whose source can't be rendered again keeps the texels it has.
+                    if let Some(warped) = warped {
+                        if let Some(o) = pv.other_texels.as_mut() {
+                            let kept = box_pixels(o.texture_rect.unwrap_or(b));
+                            o.texture = PreviewTextures::new(serials, format!("transform-{session}"), kept);
+                        }
+                        pv.textures = PreviewTextures::new(serials, format!("transform-{session}-warp"), warped);
+                    }
+                } else {
+                    pv.textures = PreviewTextures::new(serials, format!("transform-{session}"), box_pixels(pv.texture_rect.unwrap_or(b)));
+                    if let (Some(warped), Some(o)) = (warped, pv.other_texels.as_mut().filter(|o| !o.stored_warp)) {
+                        o.texture = PreviewTextures::new(serials, format!("transform-{session}-warp"), warped);
+                    }
+                }
+            }
+            None => {
+                let pixels = box_pixels(pv.texture_rect.unwrap_or(b));
+                pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
+            }
+        }
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.

@@ -23,6 +23,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
+use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
@@ -289,7 +290,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 .map(PreviewMap::quad(area))
                 .opacity(0.0)
                 .clip(canvas)
-                .dragging(t.session.dragging())
+                .dragging(dragging(ui.ctx(), t))
                 .styled(&source.kept.canvas, &source);
             if let Some(display) = display.as_ref() {
                 preview = preview.display(display);
@@ -323,7 +324,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         .opacity(pv.opacity)
         .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
         .clip(canvas)
-        .dragging(t.session.dragging());
+        .dragging(dragging(ui.ctx(), t));
     if let Some(display) = display.as_ref() {
         preview = preview.display(display);
     }
@@ -333,6 +334,13 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     preview.show_at(ui, rect);
     show_above(pv, ui, rect);
     mark.take_after(ui.ctx())
+}
+
+/// Whether the preview is being dragged, which a composite answers at a lower resolution: a gesture of the box or
+/// its fields, or a Warp edit with the primary button down. Warp's edits go through `TransformEdit::Warp`, which
+/// starts no gesture of the session.
+fn dragging(ctx: &egui::Context, t: &FreeTransform) -> bool {
+    t.session.dragging() || (t.session.warp().is_some() && ctx.input(|i| i.pointer.primary_down()))
 }
 
 /// The layers over the moving one, drawn over its pixels.
@@ -349,7 +357,8 @@ fn show_above(pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) {
 /// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
 /// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
 /// recomposite, except for a layer in a clipping group (#6700), whose group is composited at that scale as the
-/// canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
+/// canvas composites it, and several layers with a layer between them or over them that blends with them (#17842,
+/// #27067), whose stack is. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
 /// frame is not part of the picture).
 pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
@@ -380,6 +389,8 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     // its whole box and the layers clipped to a moving base would be missing.
     let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
     let clip = ClipSource::new(app).filter(|_| boxed);
+    // Several layers with a layer between them or over them that blends with them: their stack, as the canvas composites it.
+    let stack = pv.several.as_ref().and_then(|_| StackSource::new(app)).filter(|_| boxed);
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
         None => {
@@ -389,13 +400,18 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     };
     let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
     let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
-    let composite = clip.as_ref().filter(|_| pv.styled.is_some()).and_then(|source| {
+    let styled_source: Option<&dyn StyledSource> = match (&stack, &clip) {
+        (Some(stack), _) => Some(stack),
+        (None, Some(clip)) => Some(clip),
+        (None, None) => None,
+    };
+    let composite = styled_source.filter(|_| pv.styled.is_some()).and_then(|source| {
         // Its own cache: the canvas's composite is at the canvas's zoom.
         let cache = pv.navigator_styled.get_or_init(|| StyledPreview::new(format!("transform-{}-navigator", pv.session)));
         let mut frame = StyledFrame::new(textures, texture_quad(t, pv), [width, height], scale * ctx.pixels_per_point());
         frame.quad_scale = map.source_scale(textures.size());
         frame.nearest = nearest;
-        frame.dragging = t.session.dragging();
+        frame.dragging = dragging(ctx, t);
         cache.composite(ctx, &frame, source, display.as_ref())
     });
     // Content that shows only in its place in the stack (#17296), as the canvas composites it.
@@ -403,7 +419,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     let composite = match &in_place {
         Some(source) => source.quad().and_then(|area| {
             let mut frame = StyledFrame::new(textures, area, [width, height], scale * ctx.pixels_per_point());
-            frame.dragging = t.session.dragging();
+            frame.dragging = dragging(ctx, t);
             source.kept.navigator.composite(ctx, &frame, source, display.as_ref())
         }),
         None => composite,
@@ -413,6 +429,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         let (points, uv) = whole_texture(area);
         push(texture, &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
     } else if in_place.is_none()
+        && stack.is_none()
         && let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref())
     {
         let mesh = map.build(f64::from(scale), uv);

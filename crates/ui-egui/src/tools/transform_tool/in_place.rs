@@ -37,6 +37,10 @@ use crate::state::SessionWarp;
 /// The rows [`write_scaled`] samples before it writes them.
 const BAND_ROWS: i32 = 256;
 
+/// The most pixels the moved pixels of a layer whose effects span its frame are kept past the visible area
+/// ([`moved_pixels`]): a layer of that size or more is cut to what shows, as any other.
+pub(super) const MAX_FRAME_PIXELS: u64 = 1 << 23;
+
 /// What a box keeps to composite its content in place.
 pub(super) struct InPlace {
     /// The canvas's composite, and the Navigator's at its own scale.
@@ -279,7 +283,13 @@ impl<'a> InPlaceSource<'a> {
             canvas
         } else {
             // A style draws past the content, and resampling can add a pixel around it.
-            let box_area = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+            let mut box_area = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+            // What a selection leaves of a layer whose effects span its frame lays them out again with the moved part.
+            if spans_frame(&st.doc, id)
+                && let Some(stays) = pv.doc.layer(id).filter(|l| l.visible).and_then(Layer::surface).map(Surface::content_bounds).filter(|r| !r.is_empty())
+            {
+                box_area = box_area.union(&stays);
+            }
             box_area.inflate(super::style_reach(&st.doc, &[id]).saturating_add(2)).intersect(&canvas)
         };
         Some(Self {
@@ -387,7 +397,8 @@ impl<'a> InPlaceSource<'a> {
             }
             Change::Moved { textures, place, nearest, columns, .. } => {
                 let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
-                let moved = moved_pixels(textures, place, *nearest, *columns, k, shown.inflate(reach));
+                let spans = spans_frame(self.doc, self.layer);
+                let moved = moved_pixels(textures, place, *nearest, *columns, k, shown.inflate(reach), spans);
                 if let Some(l) = doc.layer_mut(self.layer) {
                     put_moved(l, moved);
                 }
@@ -580,13 +591,21 @@ pub(super) fn put_moved(l: &mut Layer, moved: Surface) {
     };
 }
 
-/// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`.
-fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect) -> Surface {
+/// Whether layer `id` of `doc` has effects laid out over its frame ([`photocraft_compose::effects::spans_frame`]): the
+/// compositor takes that frame from the pixels the layer has, so they can't be cut to what shows.
+pub(super) fn spans_frame(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(photocraft_compose::effects::spans_frame)
+}
+
+/// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`; all
+/// of them (to [`MAX_FRAME_PIXELS`]) when the layer's effects `span` its frame.
+fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
     let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
     let at: Vec<Point> = place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect();
     let (x0, y0, x1, y1) = at.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
     // A smooth edge fades over half a texel outside it.
-    let r = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1).intersect(&within);
+    let whole = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1);
+    let r = if span && whole.size().area() <= MAX_FRAME_PIXELS { whole } else { whole.intersect(&within) };
     let source_scale = match place {
         Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
         Place::Mesh(_) => 1.0,

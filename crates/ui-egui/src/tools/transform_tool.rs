@@ -148,12 +148,16 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
-    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    /// The clipping group's, or several layers' stack, composite at the Navigator's scale, made when the Navigator
+    /// first draws it.
     navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
     /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
     /// (#4560) is `styled` with texels that still hold the adjustments over it.
     bare: bool,
+    /// The moving texels were read for the in-place composite ([`preview::Flat::in_place`]): a layer
+    /// over the moving one blends with it. Read again when that changes ([`follow_edits`]).
+    in_place_texels: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -238,6 +242,7 @@ impl OpenPreview {
             styled: None,
             navigator_styled: Default::default(),
             bare: false,
+            in_place_texels: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,

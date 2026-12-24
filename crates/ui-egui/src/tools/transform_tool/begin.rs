@@ -1288,25 +1288,8 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return false };
     let (id, session) = (LayerId(t.layer), t.id);
     let doc = st.doc.clone();
-    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
-    let mut flat = sm.clone();
-    flat.warp = None;
-    let path = st.path.as_deref();
     let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
-    let unfiltered = has_rendered_smart_filters(&flat);
-    let rendered = photocraft_engine::smart_cmds::with_source_context(path, authorize, || {
-        if unfiltered { photocraft_engine::smart_cmds::render_below_filter(&doc, &flat, 0) } else { photocraft_engine::smart_cmds::render(&doc, &flat) }
-    });
-    let Ok(Some(surface)) = rendered else { return false };
-    flat.cache = Some(surface);
-    if unfiltered {
-        flat.filters_enabled = false;
-        flat.filter_mask = None;
-    }
-    let mut plain = (*doc).clone();
-    if let Some(l) = plain.layer_mut(id) {
-        l.content = LayerContent::Smart(flat);
-    }
+    let Some(plain) = without_smart_warp(&doc, id, st.path.as_deref(), authorize) else { return false };
     let b = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
     if b.is_empty() {
         return false;
@@ -1318,6 +1301,47 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true });
     true
+}
+
+/// `doc` with smart object `id` showing its source without its stored warp, as Warp mode edits it
+/// ([`preview_without_smart_warp`]); `None` when the source can't be rendered again (a missing
+/// linked file).
+pub(super) fn without_smart_warp(
+    doc: &Document,
+    id: LayerId,
+    path: Option<&str>,
+    authorize: Option<crate::services::AutomationAuthorizeFn>,
+) -> Option<Document> {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return None };
+    let mut flat = sm.clone();
+    flat.warp = None;
+    let unfiltered = has_rendered_smart_filters(&flat);
+    let rendered = photocraft_engine::smart_cmds::with_source_context(path, authorize, || {
+        if unfiltered { photocraft_engine::smart_cmds::render_below_filter(doc, &flat, 0) } else { photocraft_engine::smart_cmds::render(doc, &flat) }
+    });
+    let Ok(Some(surface)) = rendered else { return None };
+    flat.cache = Some(surface);
+    if unfiltered {
+        flat.filters_enabled = false;
+        flat.filter_mask = None;
+    }
+    let mut plain = doc.clone();
+    if let Some(l) = plain.layer_mut(id) {
+        l.content = LayerContent::Smart(flat);
+    }
+    Some(plain)
+}
+
+/// `doc` with editable type `id` set without its Warp Text, as Warp mode shows it ([`enter_type_warp`]).
+pub(super) fn without_type_warp(doc: &Document, id: LayerId) -> Document {
+    let mut plain = doc.clone();
+    if let Some(LayerContent::Text(tt)) = plain.layer_mut(id).map(|l| &mut l.content)
+        && tt.warp.is_some()
+    {
+        tt.warp = None;
+        photocraft_engine::type_cmds::refresh(doc, tt);
+    }
+    plain
 }
 
 /// The open transform moves an editable type layer as a whole (not a lone mask, channel, path or
@@ -1354,13 +1378,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let doc = st.doc.clone();
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
-    let mut plain = (*doc).clone();
-    if let Some(LayerContent::Text(tt)) = plain.layer_mut(id).map(|l| &mut l.content)
-        && current.is_some()
-    {
-        tt.warp = None;
-        photocraft_engine::type_cmds::refresh(&doc, tt);
-    }
+    let mut plain = without_type_warp(&doc, id);
     // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
     // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
     // shape the commit gives. The box `begin` framed stays the session's outside Warp.

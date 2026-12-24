@@ -2,7 +2,7 @@
 //! Each case compares what the open box shows with the document after the commit.
 
 use photocraft_color::BlendMode;
-use photocraft_doc::{Adjustment, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
 use serde_json::json;
@@ -11,7 +11,7 @@ use super::in_place_preview_tests::{add, compare, document, edit, pixels};
 use super::several_preview_stack_order_tests::{document_at, move_box, open_box, preview_points};
 use crate::PhotocraftApp;
 use crate::tools::transform_tool::warp::set_warp;
-use crate::tools::transform_tool::{follow_edits, styled_composite};
+use crate::tools::transform_tool::{follow_edits, navigator_shapes, styled_composite};
 
 /// The moving layer: a blue square at 20,20-80,80.
 fn moving() -> Layer {
@@ -349,4 +349,203 @@ fn esc_brings_the_layers_back() {
     move_box(&mut app, 40.0, 30.0);
     crate::tools::transform_tool::cancel(&mut app);
     assert_eq!(points.map(|(x, y)| document_at(&app, x, y)), before);
+}
+
+/// A smart object (the moving square) in a group at half opacity with a mask, under a Multiply layer.
+fn smart_object_in_a_group() -> Box<PhotocraftApp> {
+    let child = moving();
+    let child_id = child.id;
+    let mut group = Layer::group("group", vec![child]);
+    group.opacity = 0.5;
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::new(0, 60, 200, 75), &[0.0]);
+    group.mask = Some(mask);
+    let mut app = document();
+    add(&mut app, group);
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": child_id.0 })).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app
+}
+
+/// The texels of a flattened layer come from a render of the layer alone, which keeps the opacity and mask of the
+/// groups around it: the composite puts the texels back into those groups, so they are left out of the texels.
+#[test]
+fn a_flattened_layer_in_a_group_takes_the_groups_look_once() {
+    for how in [Drag::Open, Drag::Moved] {
+        for zoom in [1.0, 0.5] {
+            let mut app = smart_object_in_a_group();
+            open_box(&mut app);
+            drag(&mut app, how);
+            assert!(styled_composite(&app, zoom).is_some(), "{how:?} at {zoom}: composited in its place");
+            compare(&mut app, zoom);
+        }
+    }
+}
+
+/// A layer's own split Blend If range is applied by the composite, not by its texels as well.
+#[test]
+fn a_flattened_layers_blend_if_applies_once() {
+    for how in [Drag::Open, Drag::Moved] {
+        let (mut app, _) = stacked(moving(), vec![band(BlendMode::Multiply)]);
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        edit(&mut app, id, |l| l.blend_if.set(0, [BlendRange { black: [60, 160], white: [255, 255] }, BlendRange::FULL]));
+        open_box(&mut app);
+        drag(&mut app, how);
+        assert!(styled_composite(&app, 1.0).is_some(), "{how:?}: composited in its place");
+        compare(&mut app, 1.0);
+    }
+}
+
+/// The Navigator draws several moving layers through their stack, with the Normal layer between them and the blended
+/// layer over them, as the canvas does.
+#[test]
+fn the_navigator_composites_several_layers_under_a_blended_layer() {
+    let mut app = document();
+    let a = add(&mut app, moving());
+    let b = add(&mut app, pixels("second", Rect::new(60, 60, 100, 110), [0.9, 0.3, 0.3, 1.0]));
+    add(&mut app, pixels("between", Rect::new(70, 60, 180, 90), [0.9, 0.2, 0.2, 1.0]));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 40.0, 24.0);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(pv.several.as_ref().is_some_and(|s| s.stack.is_some()), "the box composites its stack");
+    let ctx = app.ctx().clone();
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 160.0));
+    assert!(!navigator_shapes(&app, &ctx, rect).is_empty(), "the Navigator shows the layers");
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert_eq!(pv.navigator_styled.get().map(|c| c.builds()), Some(1), "composited for the Navigator, in its own cache");
+}
+
+/// Warp's texels of a smart object with a stored warp are the source without it: a layer over it that comes to
+/// blend with it, and goes back, does not replace them with the render that has the warp.
+#[test]
+fn a_blend_mode_set_above_a_stored_warp_keeps_warps_texels() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": [20, 80, 80, 20, 0.5, 0.5, 0.85], "rect": [20, 20, 80, 80]})).unwrap();
+    open_box(&mut app);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+    let size = |app: &PhotocraftApp| {
+        let pv = app.transform_preview.as_ref().unwrap();
+        (pv.textures.size(), pv.other_texels.as_ref().map(|o| o.texture.size()))
+    };
+    let (unwarped, boxed) = size(&app);
+    assert_eq!(unwarped, [60, 60], "Warp shows the source without the stored warp");
+    assert!(boxed.is_some_and(|b| b[1] > 60), "the box's texels have the warp in them: {boxed:?}");
+    for blend in [BlendMode::Multiply, BlendMode::Normal, BlendMode::Multiply] {
+        edit(&mut app, above, |l| l.blend = blend);
+        follow_edits(&mut app);
+        assert_eq!(size(&app), (unwarped, boxed), "{blend:?} above: the texels are Warp's and the box's as before");
+    }
+}
+
+/// Warp's texels of a smart object carry its unlinked mask, which the box's composite lays on instead: a layer over it
+/// that comes to blend with it keeps the mask in Warp's texels and out of the box's.
+#[test]
+fn a_blend_mode_set_above_warp_keeps_the_unlinked_mask_in_warps_texels() {
+    let (mut app, moving_id) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap_or(moving_id);
+    edit(&mut app, id, |l| {
+        let mut mask = LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 40, 160), &[0.0]);
+        mask.linked = false;
+        l.mask = Some(mask);
+    });
+    open_box(&mut app);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+    // The texels' alpha at the left (masked) and right (shown) of the layer's 20..80 columns.
+    let alpha = |texture: &craft::imaging::ui::transform_preview::PreviewTextures| {
+        let (image, _) = texture.level_image(0).unwrap();
+        let [w, h] = image.size;
+        [image.pixels[(h / 2) * w + 5].a(), image.pixels[(h / 2) * w + w - 5].a()]
+    };
+    for blend in [BlendMode::Multiply, BlendMode::Normal] {
+        edit(&mut app, above, |l| l.blend = blend);
+        follow_edits(&mut app);
+        let pv = app.transform_preview.as_ref().unwrap();
+        let kept = pv.other_texels.as_ref().expect("the box's texels are kept for leaving Warp");
+        assert_eq!(alpha(&pv.textures), [0, 255], "{blend:?} above: Warp's texels carry the mask");
+        assert_eq!(alpha(&kept.texture), [255, 255], "{blend:?} above: the box's texels leave it to the composite");
+    }
+}
+
+/// The moving layer with a Gradient Overlay laid out over its own pixels, at `angle`.
+fn with_a_gradient_overlay(angle: f32) -> Layer {
+    let mut l = pixels("moving", Rect::new(20, 20, 120, 80), [0.9, 0.9, 0.9, 1.0]);
+    l.effects.items = vec![photocraft_doc::Effect::GradientOverlay {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        gradient: photocraft_doc::Gradient {
+            stops: vec![(0.0, photocraft_color::Color::rgb(0.9, 0.1, 0.1)), (1.0, photocraft_color::Color::rgb(0.1, 0.1, 0.9))],
+            angle,
+            align: true,
+            ..Default::default()
+        },
+        dither: false,
+        interpolation: None,
+    }];
+    l.effects.enabled = true;
+    l
+}
+
+/// What the box shows at `points` before the commit and the document shows there after it: each within a few levels,
+/// which a gradient's colours need, since [`compare`] leaves out the points that are not one colour around.
+fn points_match_the_commit(app: &mut PhotocraftApp, zoom: f32, points: &[(i32, i32)]) {
+    let shown = preview_points(app, zoom, points);
+    crate::tools::transform_tool::commit(app);
+    assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+    for (&(x, y), p) in points.iter().zip(shown) {
+        let committed = document_at(app, x, y);
+        assert!(p.iter().zip(committed).all(|(a, b)| a.abs_diff(b) <= 8), "at {x},{y}, zoom {zoom}: preview {p:?}, committed {committed:?}");
+    }
+}
+
+/// A Gradient Overlay spans all of the layer, also the part that lies past the canvas: the preview keeps it where the
+/// commit lays it out, not squeezed into the visible half.
+#[test]
+fn a_gradient_overlay_spans_a_layer_moved_partly_off_the_canvas() {
+    for zoom in [1.0, 0.5] {
+        let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
+        open_box(&mut app);
+        move_box(&mut app, 130.0, 10.0);
+        assert!(styled_composite(&app, zoom).is_some(), "composited in its place");
+        points_match_the_commit(&mut app, zoom, &[(152, 50), (165, 50), (178, 50), (190, 50)]);
+    }
+}
+
+/// The gradient of a layer with a selected part spans the moved part and what stays: both are laid out again.
+#[test]
+fn a_gradient_overlay_spans_the_moved_part_and_what_stays() {
+    let (mut app, _) = stacked(with_a_gradient_overlay(90.0), vec![band(BlendMode::Multiply)]);
+    app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 50, "height": 60})).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 0.0, 70.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    // What stays, to the right of the moved part, and the moved part.
+    points_match_the_commit(&mut app, 1.0, &[(100, 25), (100, 50), (100, 75), (40, 95), (40, 120), (40, 145)]);
+}
+
+/// A box over several layers keeps the gradient of a layer with a selected part whole while it reaches past the canvas.
+#[test]
+fn a_gradient_overlay_of_a_selected_part_in_a_box_over_several_layers_is_not_cut_at_the_canvas() {
+    let mut app = document();
+    let a = add(&mut app, with_a_gradient_overlay(0.0));
+    let b = add(&mut app, pixels("second", Rect::new(130, 90, 170, 130), [0.9, 0.3, 0.3, 1.0]));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 85})).unwrap();
+    open_box(&mut app);
+    assert_eq!(app.ui.transform.as_ref().unwrap().layers.len(), 2);
+    move_box(&mut app, 130.0, 0.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    points_match_the_commit(&mut app, 1.0, &[(152, 50), (165, 50), (178, 50), (190, 50)]);
 }

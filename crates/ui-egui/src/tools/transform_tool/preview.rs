@@ -23,6 +23,8 @@ pub(crate) struct Prepared {
     styled: bool,
     /// [`super::OpenPreview::bare`].
     bare: bool,
+    /// [`super::OpenPreview::in_place_texels`].
+    in_place_texels: bool,
     clip: Option<super::clip::ClipPreview>,
     /// [`super::OpenPreview::texture_rect`]: the area `pixels` cover when it is more than the frame.
     texture_rect: Option<photocraft_geom::Rect>,
@@ -48,6 +50,7 @@ impl Prepared {
             opacity: 1.0,
             styled: false,
             bare: false,
+            in_place_texels: false,
             clip: None,
             texture_rect: None,
             texture_frame: None,
@@ -94,6 +97,7 @@ impl Prepared {
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
         preview.navigator_styled = Default::default();
         preview.bare = self.bare;
+        preview.in_place_texels = self.in_place_texels;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
         preview.unfiltered = self.unfiltered;
@@ -345,8 +349,8 @@ pub(super) fn prepare_layer(
         (false, false) => texture.union(&styled_sources),
     };
     check_cancel(canceled)?;
-    let ((image, uv), bounds) =
-        moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare || in_place, styled || in_place), &unfiltered);
+    let flat = Flat::box_phase(bare || in_place, styled || in_place).in_place(in_place);
+    let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, flat, &unfiltered);
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
@@ -363,6 +367,7 @@ pub(super) fn prepare_layer(
         area,
         styled: styled && !frame_only,
         bare: (bare || in_place) && !frame_only,
+        in_place_texels: in_place,
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
         clip,
@@ -437,6 +442,7 @@ pub(super) fn prepare_several(
         area: None,
         styled,
         bare: false,
+        in_place_texels: false,
         opacity: 1.0,
         several: Some(several),
         clip: None,
@@ -483,6 +489,7 @@ pub(super) fn prepare_lone(
         area: None,
         styled: false,
         bare: false,
+        in_place_texels: false,
         opacity: 0.6,
         several: None,
         clip: None,
@@ -724,13 +731,24 @@ pub(super) struct Flat {
     /// so its texels leave them out; Warp draws the texels through a mesh with no composite, so
     /// the mask moves with the pixels there.
     placed_masks: bool,
+    /// The texels go back into the layer's own place in the live document ([`super::in_place`]),
+    /// where the groups around it and its Blend If apply to them: the render leaves those out.
+    /// The other composites ([`super::clip`], [`super::LayerStyleSource`]) draw the texels apart from
+    /// the groups, so theirs stay in.
+    in_place: bool,
 }
 
 impl Flat {
     /// The box's texels: `bare` as [`Self::bare`]; `composited` when the box's composite draws
     /// them, which lays the opacity and fill on itself.
     pub(super) fn box_phase(bare: bool, composited: bool) -> Self {
-        Self { bare, opaque: bare || composited, placed_masks: false }
+        Self { bare, opaque: bare || composited, placed_masks: false, in_place: false }
+    }
+
+    /// These texels as the in-place composite draws them (`in_place` as [`Self::in_place`]).
+    pub(super) fn in_place(mut self, in_place: bool) -> Self {
+        self.in_place = in_place;
+        self
     }
 }
 
@@ -775,7 +793,9 @@ pub(super) fn warp_preview_image(
     bare: bool,
     composited: bool,
 ) -> (egui::ColorImage, [f32; 2]) {
-    moving_preview_image(doc, id, None, b, max_side, Flat { bare, opaque: bare || composited, placed_masks: true }, &[]).0
+    // Warp's mesh is drawn by the in-place composite as well when a layer over the moving one blends with it.
+    let flat = Flat { bare, opaque: bare || composited, placed_masks: true, in_place: has_uncovered_over(doc, id) };
+    moving_preview_image(doc, id, None, b, max_side, flat, &[]).0
 }
 
 /// A placed object can keep its transform box while its preview texture covers a different area: its
@@ -799,6 +819,10 @@ pub(super) fn moving_preview_image(
             let mut solo = doc.clone();
             if layer.is_some() {
                 solo_layer(&mut solo.layers, id);
+                // The groups around the layer stay in the live document the texels go back into.
+                if flat.in_place {
+                    reset_groups_around(&mut solo, id);
+                }
             } else {
                 // Keep the previous fallback for an invalid id: render the document, with only
                 // top-level clipping disabled. Production callers get ids from this document.
@@ -818,6 +842,10 @@ pub(super) fn moving_preview_image(
                 if flat.opaque {
                     l.opacity = 1.0;
                     l.fill_opacity = 1.0;
+                }
+                // The composite applies the layer's Blend If to the moved pixels; a render keeps it.
+                if flat.in_place {
+                    l.blend_if = Default::default();
                 }
                 // An unlinked mask stays in place while the pixels move, so the box's moving texels
                 // leave it out (#4560), as they do a raster layer's.
@@ -1144,17 +1172,7 @@ pub(super) fn stays_between(doc: &Document, ids: &[LayerId]) -> bool {
 pub(super) fn alone(moving: &Document, id: LayerId, lifted: bool) -> Document {
     let mut d = moving.clone();
     solo_layer(&mut d.layers, id);
-    if let Some(path) = d.path_of(id) {
-        for n in 1..path.len() {
-            if let Some(g) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
-                g.opacity = 1.0;
-                g.fill_opacity = 1.0;
-                g.effects.enabled = false;
-                g.mask = None;
-                g.vector_mask = None;
-            }
-        }
-    }
+    reset_groups_around(&mut d, id);
     if let Some(l) = d.layer_mut(id) {
         l.blend = photocraft_color::BlendMode::Normal;
         if lifted {
@@ -1167,6 +1185,23 @@ pub(super) fn alone(moving: &Document, id: LayerId, lifted: bool) -> Document {
         }
     }
     d
+}
+
+/// Resets the opacity, fill, style, masks and Blend If of the groups around layer `id` in `d`, which
+/// a composite that keeps those groups in place applies itself: a render of the layer alone (the
+/// texels the composite puts back into them) must not apply them as well.
+fn reset_groups_around(d: &mut Document, id: LayerId) {
+    let Some(path) = d.path_of(id) else { return };
+    for n in 1..path.len() {
+        if let Some(g) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
+            g.opacity = 1.0;
+            g.fill_opacity = 1.0;
+            g.effects.enabled = false;
+            g.mask = None;
+            g.vector_mask = None;
+            g.blend_if = Default::default();
+        }
+    }
 }
 
 /// The stack of a box over several layers with a shown layer between them (#17842), or one over them
@@ -1250,7 +1285,18 @@ impl StyledSource for StackSource<'_> {
         for (id, image) in self.layers {
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
             // The style of a lifted layer is drawn here, also from pixels past the area.
-            let r = if lifted { r.inflate(super::style_reach(self.doc, &[*id])) } else { r };
+            let mut r = if lifted { r.inflate(super::style_reach(self.doc, &[*id])) } else { r };
+            // Effects laid out over the layer's frame (a gradient) take it from the pixels it has: all the moved ones.
+            if lifted && super::in_place::spans_frame(self.doc, *id) {
+                let (x0, y0, x1, y1) =
+                    self.quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
+                if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+                    let whole = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1);
+                    if whole.size().area() <= super::in_place::MAX_FRAME_PIXELS {
+                        r = r.union(&whole);
+                    }
+                }
+            }
             let moved = resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), self.nearest);
             let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
             let flat: Vec<f32> = moved.texels.iter().flat_map(|p| *p).collect();
