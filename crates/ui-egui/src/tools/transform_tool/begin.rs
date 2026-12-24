@@ -929,10 +929,12 @@ pub fn begin_symmetry(app: &mut PhotocraftApp) -> Result<(), String> {
 /// is `path.transform`'s target) or Transform Symmetry (`{"symmetry": true}`).
 ///
 /// The box is at least one unit wide and high, so a straight horizontal or vertical path still gets
-/// a box to turn: a flat side widens to the right or downwards, which keeps the line on an edge, so
-/// the pixel-grid rounding of a pointer drag (which rounds every corner of an upright box) keeps a
-/// line on a whole pixel there with every handle. The reference point opens at the middle of
-/// `bounds`, on the line, so a flip or a turn about it leaves the path on its line (#27075).
+/// a box to turn: a side thinner than one unit opens on the whole pixels around the line. A line on
+/// a whole pixel stays on the box's left or top edge, so the pixel-grid rounding of a pointer drag
+/// (which rounds every corner of an upright box) keeps it on a whole pixel with every handle; a line
+/// on a fraction (a centred axis on an odd-sized document) stays inside a box whose corners are
+/// already whole, so that rounding moves it only by whole pixels. The reference point opens at the
+/// middle of `bounds`, on the line, so a flip or a turn about it leaves the path on its line (#27075).
 fn open_path_box(
     app: &mut PhotocraftApp,
     params: serde_json::Value,
@@ -941,7 +943,9 @@ fn open_path_box(
     warp_ok: bool,
 ) -> Result<(), String> {
     let [x0, y0, x1, y1] = bounds;
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
+    let [bx0, bx1] = whole_pixel_span(x0, x1);
+    let [by0, by1] = whole_pixel_span(y0, y1);
+    let rect = [bx0, by0, bx1, by1];
     let mut start = BoxState::from_rect(frame_of(rect));
     start.pivot = Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let st = app.session.active().ok_or("no document")?;
@@ -976,6 +980,17 @@ fn open_path_box(
         canvas_focus_pending: false,
     });
     Ok(())
+}
+
+/// The span `lo..hi` of a box side: as it is when at least one unit long, else the whole pixels
+/// around it, one unit long at least (`lo` is on the span's start, so a line on a whole pixel stays
+/// on the near edge).
+fn whole_pixel_span(lo: f64, hi: f64) -> [f64; 2] {
+    if hi - lo >= 1.0 {
+        return [lo, hi];
+    }
+    let start = lo.floor();
+    [start, hi.ceil().max(start + 1.0)]
 }
 
 /// `session` starting on the box `start` instead of its frame's corners, with the same content rules and settings.
