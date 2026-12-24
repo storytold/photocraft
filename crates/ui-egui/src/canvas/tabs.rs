@@ -274,7 +274,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
 /// Runs the tab menu's `command` (with `params`) for the tab of the view `key`. When its document has another view,
 /// Close closes this view through the tab's guarded close ([`close_tab`]) and Move to New Window floats it; a
 /// document's last view closes through `file.close`, as the menu bar's Close does. A view that is gone runs nothing.
-pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey, command: &'static str, params: serde_json::Value) {
+pub(crate) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey, command: &'static str, params: serde_json::Value) {
     if !views_of(app, key.doc).contains(&key) {
         return;
     }
@@ -282,6 +282,11 @@ pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
     match command {
         "file.close" if others => close_tab(app, ctx, key),
         "window.arrange.floatInWindow" if others => run(app, ctx, command, json!({"document": key.doc.0, "view": key.view})),
+        "file.closeAll" | "file.closeOthers" => {
+            app.close_from_tab_menu = true;
+            run(app, ctx, command, params);
+            app.close_from_tab_menu = false;
+        }
         _ => run(app, ctx, command, params),
     }
 }
