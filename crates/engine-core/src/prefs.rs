@@ -1431,8 +1431,8 @@ pub struct UnitsAndRulers {
     pub screen_resolution: f64,
     /// The unit of `print_resolution`. A new unit keeps the number, so 300 pixels/inch become 300 pixels/centimeter.
     pub print_resolution_unit: PresetResolutionUnit,
-    /// The unit of `screen_resolution`, for the New Document presets only: View › Print Size reads the number as
-    /// pixels/inch.
+    /// The unit of `screen_resolution`, for the New Document presets only: View › Print Size and View › Actual Size
+    /// read the number as pixels/inch.
     pub screen_resolution_unit: PresetResolutionUnit,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
