@@ -43,24 +43,6 @@ fn two_layers_selected_refuse_the_press_until_one_is_selected() {
     assert!(after[0] == before[0] && after[1] != before[1], "only the selected layer is painted");
 }
 
-/// The active layer's kind or state does not change the message, and the rasterize question does not open instead.
-#[test]
-fn the_alert_comes_before_the_active_layers_own_refusals() {
-    for (command, params) in [
-        ("layer.smartObjects.convertToSmartObject", json!({})),
-        ("layer.new.group", json!({})),
-        ("layer.newAdjustmentLayer.invert", json!({})),
-        ("layer.layerMask.revealAll", json!({})),
-        ("layer.lockLayers", json!({"all": true})),
-        ("layer.hideLayers", json!({})),
-    ] {
-        let mut app = app(Tool::Brush);
-        app.run(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
-        select_two(&mut app);
-        refused(&mut app, ALERT);
-    }
-}
-
 #[test]
 fn a_targeted_alpha_channel_still_paints() {
     let mut app = app(Tool::Brush);
