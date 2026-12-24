@@ -166,6 +166,8 @@ mod solid_fill_name_counter_tests;
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
 #[cfg(test)]
+mod tree_history_tests;
+#[cfg(test)]
 mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
