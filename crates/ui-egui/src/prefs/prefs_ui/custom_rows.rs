@@ -72,10 +72,11 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
-const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
-const GUTTER: &str = "unitsAndRulers.gutter";
-const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
-const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+pub(super) const GUTTER: &str = "unitsAndRulers.gutter";
+pub(super) const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+pub(super) const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const POINT_SIZE: &str = "unitsAndRulers.pointSize";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
@@ -221,14 +222,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
-            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
-            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
-            PRINT_RESOLUTION => {
-                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
-            }
-            SCREEN_RESOLUTION => {
-                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
-            }
+            COLUMN_WIDTH | GUTTER | PRINT_RESOLUTION | SCREEN_RESOLUTION => units_rulers_number_row(ui, draft, key),
+            POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
@@ -855,17 +850,43 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some(range) = prefs::range(key) else { return };
+    let defaults = prefs::UnitsAndRulers::default();
+    let (label, default, tip) = match key {
+        COLUMN_WIDTH => (tl!("Width"), defaults.column_width, tl!("Column size used for Crop and Image Size")),
+        GUTTER => (tl!("Gutter"), defaults.gutter, tl!("Gutter width used for Crop and Image Size")),
+        PRINT_RESOLUTION => (tl!("Print Resolution"), defaults.print_resolution, tl!("Set the resolution for new document presets destined for print")),
+        _ => (tl!("Screen Resolution"), defaults.screen_resolution, tl!("Set the resolution for new document presets destined for the screen")),
+    };
     let stored = draft.get(key).unwrap_or(default);
-    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
         let value = if value == 0.0 { 0.0 } else { value };
         draft.set(key, &value);
     }
 }
 
+/// Units & Rulers › Point/Pica Size (#26003): one radio button for each size, under the labels the dropdown had.
+fn point_size_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut size: prefs::PointSize = draft.get(POINT_SIZE).unwrap_or_default();
+    let before = size;
+    RadioGroup::new(tl!("Point/Pica Size"), Bind::bound(&mut size)).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for (value, label) in [
+                (prefs::PointSize::PostScript, Word::keyed("setting.unitsAndRulers.pointSize.postScript", "PostScript (72 points/inch)")),
+                (prefs::PointSize::Traditional, Word::keyed("setting.unitsAndRulers.pointSize.traditional", "Traditional (72.27 points/inch)")),
+            ] {
+                Radio::new(value).label(label).tooltip(tl!("Pica size definition")).show(ui);
+            }
+        });
+    });
+    if size != before {
+        draft.set(POINT_SIZE, &size);
+    }
+}
+
 fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
-    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals, None)
 }
 
 fn ranged_number(
@@ -875,16 +896,21 @@ fn ranged_number(
     (lo, hi): (f64, f64),
     decimals: usize,
     alert_decimals: std::ops::RangeInclusive<usize>,
+    tip: Option<&str>,
 ) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
-    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+    let field = NumberField::new(label.to_owned(), Bind::given(Some(value)))
         .range(lo..=hi)
         .step(1.0)
         .whole_only(integer)
-        .codec(NumberCodec::new(units.reader(None), decimals))
-        .show(ui);
+        .codec(NumberCodec::new(units.reader(None), decimals));
+    let field = match tip {
+        Some(tip) => field.tooltip(tip.to_owned()),
+        None => field,
+    };
+    let shown = field.show(ui);
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };

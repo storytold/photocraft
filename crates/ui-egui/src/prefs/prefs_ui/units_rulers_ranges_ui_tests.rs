@@ -61,15 +61,15 @@ fn typing_out_of_range_units_and_rulers_values_alerts_and_clamps() {
 
     // Column width: 0.1..=600
     let col_msg = "A number between 0.1 and 600 is required. Closest value inserted.";
-    type_number(&mut h, "Column width", "0");
+    type_number(&mut h, "Width", "0");
     assert_eq!(alerts(&h), [col_msg]);
     dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Column width"), "0.1");
+    assert_eq!(shown(&h, "Width"), "0.1");
 
-    type_number(&mut h, "Column width", "9999");
+    type_number(&mut h, "Width", "9999");
     assert_eq!(alerts(&h), [col_msg]);
     dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Column width"), "600");
+    assert_eq!(shown(&h, "Width"), "600");
 
     // Gutter: 0..=600
     let gutter_msg = "A number between 0 and 600 is required. Closest value inserted.";
@@ -107,7 +107,7 @@ fn typing_out_of_range_units_and_rulers_values_alerts_and_clamps() {
     assert_eq!(shown(&h, "Screen resolution"), "10000");
 
     // In-range values produce no alert.
-    type_number(&mut h, "Column width", "0.1");
+    type_number(&mut h, "Width", "0.1");
     type_number(&mut h, "Gutter", "0");
     type_number(&mut h, "Print resolution", "0.025");
     type_number(&mut h, "Screen resolution", "72.5");
