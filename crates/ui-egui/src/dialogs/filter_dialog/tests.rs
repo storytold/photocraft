@@ -880,6 +880,70 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
 }
 
+/// #28159: the Source Layer menu lists the layers of the document `source` names now, not of those open at first.
+/// Both the helper the row reads and the entries the dialog draws are checked.
+#[test]
+fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use photocraft_doc::{Color, ColorMode, SampleType, Size};
+
+    let make = |name: &str| {
+        let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.layers[0].name = format!("{name} layer");
+        doc
+    };
+    let listed = |app: &PhotocraftApp, id| rows::source_layers(&fields_of(app, id)).map(|layers| layers.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
+    // The menu of the Source Layer row as drawn: whether it is enabled, and the entries it opens with.
+    let drawn = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        h.run_steps(3);
+        let combo = h
+            .query_all_by_role(Role::ComboBox)
+            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Source Layer"))
+            .expect("Source Layer menu");
+        let enabled = !combo.accesskit_node().is_disabled();
+        combo.click();
+        h.run_steps(2);
+        let entries = h.query_all_by_role(Role::ListBoxOption).map(|node| node.accesskit_node().label().unwrap_or_default()).collect::<Vec<_>>();
+        if !entries.is_empty() {
+            // Close the menu again with the entry that is already chosen.
+            h.query_all_by_role(Role::ListBoxOption).next().expect("an entry").click();
+            h.run_steps(2);
+        }
+        (enabled, entries)
+    };
+    let mut session = photocraft_engine::Session::new();
+    for name in ["earlier", "reference", "target"] {
+        session.add_document(make(name), None);
+    }
+    let mut h = harness(PhotocraftApp::new(session, Default::default()), egui::vec2(900.0, 1000.0));
+    let id = open(h.state_mut(), MATCH_COLOR).unwrap();
+    set(h.state_mut(), id, "source", json!("1"));
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), id).text("source"), Some("0"), "the same document at its new index");
+    assert_eq!(listed(h.state(), id), Some(vec!["reference layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "reference layer".to_owned()]), "the menu draws the source's own layers");
+
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(listed(h.state(), id), None, "a closed source lists no layers");
+    assert!(try_set(h.state_mut(), id, "sourceLayer", json!(1)).is_err(), "its menu is disabled");
+    assert_eq!(drawn(&mut h), (false, vec![]), "the drawn menu is disabled and opens no layers");
+
+    for name in ["second", "third", "late"] {
+        h.state_mut().session.add_document(make(name), None);
+    }
+    h.run_steps(3);
+    // Index 3 did not exist when the dialog opened.
+    let layer = h.state().session.documents()[3].doc.layers[0].id;
+    h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("source", FieldValue::Text("3".into()));
+    assert_eq!(listed(h.state(), id), Some(vec!["late layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "late layer".to_owned()]), "the menu draws a document opened after the dialog");
+    set(h.state_mut(), id, "sourceLayer", json!(layer));
+    assert_eq!(field_json(h.state(), id, "sourceLayer"), json!(layer));
+}
+
 /// Send an actual control-protocol request and require its synchronous reply.
 fn match_color_control(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (request, _) = crate::control::ControlRequest::new(method, params);
