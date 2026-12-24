@@ -25,10 +25,11 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if requested == Some(true) && linked_group || requested == Some(false) && groups.iter().all(Option::is_none) {
         return Ok(json!({"linked": requested == Some(true)}));
     }
-    let label = if requested == Some(false) { "Unlink Layers" } else { "Link Layers" };
+    // The menu toggles a shared group off. Recorded commands keep their explicit direction.
+    let link = requested.unwrap_or(!same_group);
+    let label = if link { "Link Layers" } else { "Unlink Layers" };
     let linked = s.edit(label, |doc, _| {
-        // Already one link group (or a single linked layer): unlink, like Photoshop's toggle.
-        let unlink = requested.map_or(same_group, |linked| !linked) || sel.len() < 2;
+        let unlink = !link || sel.len() < 2;
         // Layers added to one existing link group join it. Otherwise the id is a new one, not a bare
         // max + 1: a loaded file can store any id up to u64::MAX (#961). Unlinking needs none.
         let next = match only_group(&groups).filter(|group| holds_several(doc, *group)) {
@@ -809,6 +810,10 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../unlink_history_tests.rs"]
+mod unlink_history_tests;
 
 #[cfg(test)]
 #[path = "../link_extend_tests.rs"]
