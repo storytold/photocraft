@@ -218,7 +218,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
         }
         (y as usize).checked_mul(w).and_then(|i| i.checked_add(x as usize)).and_then(|i| labels.get(i)).copied().unwrap_or(0)
     };
-    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<(Rect, Vec<f32>, bool)> {
+    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<Option<(Rect, Vec<f32>, bool)>> {
         let k = k as u32 + 1;
         // A partial active layer can have no donor near a distant turned corner. Only the
         // active target may widen its sampling envelope; its hole and output stay unchanged.
@@ -232,8 +232,9 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
             } else if has_background {
                 return Err(EngineError::Other("the expanded Content-Aware crop sampling window is too large".into()));
             } else {
-                // Without a Background the piece stays as the plain crop left it.
-                return Ok((*bounds, crate::allocation::read_region(surf, *bounds, "Content-Aware crop output")?, false));
+                // Without a Background the piece stays as the plain crop left it: nothing is read
+                // or written back for it.
+                return Ok(None);
             }
         } else {
             *bounds
@@ -266,14 +267,17 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
                 }
             }
         }
-        Ok((*bounds, out, visible))
+        Ok(Some((*bounds, out, visible)))
     };
     let filled: Vec<(Rect, Vec<f32>, bool)> = if own_pixels {
         // A fallback window can span the canvas: keep only one active-target window live.
-        pieces.iter().enumerate().map(fill_piece).collect::<Result<_>>()?
+        pieces.iter().enumerate().map(fill_piece).collect::<Result<Vec<_>>>()?
     } else {
-        pieces.par_iter().enumerate().map(fill_piece).collect::<Result<_>>()?
-    };
+        pieces.par_iter().enumerate().map(fill_piece).collect::<Result<Vec<_>>>()?
+    }
+    .into_iter()
+    .flatten()
+    .collect();
     // Synthesised from transparency alone: writing it would only erase pixels hidden past the canvas.
     if !filled.iter().any(|(_, _, visible)| *visible) {
         return Ok(Outcome::NoDonor);
