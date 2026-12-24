@@ -514,9 +514,10 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
 /// #17238). Back at the start, where the two centres are one point, the line keeps its length.
 fn between_boxes(mut line: SnapLine, moved: kurbo::Rect, start: kurbo::Rect) -> SnapLine {
     let ends = |r: kurbo::Rect| {
-        let (across, along, sides) = match line.along {
-            Axis::X => (r.center().y, r.center().x, (r.x0, r.x1)),
-            Axis::Y => (r.center().x, r.center().y, (r.y0, r.y1)),
+        let (across, along, sides) = if line.along == Axis::X {
+            (r.center().y, r.center().x, (r.x0, r.x1))
+        } else {
+            (r.center().x, r.center().y, (r.y0, r.y1))
         };
         if (across - line.position).abs() < EXACT { (along, along) } else { sides }
     };
