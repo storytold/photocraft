@@ -1150,7 +1150,8 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 18] = [
+const INTERFACE_HELP: [(&str, &str); 19] = [
+    ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
     ("canvasColor", "The colour around the document in the standard screen mode."),
     ("canvasCustomColor", "The colour Custom uses for the area around the document."),
     ("canvasBorder", "How the edge of the document is marked against the area around it."),
@@ -1204,6 +1205,7 @@ fn interface_group(key: &str) -> &'static str {
         | "lightTheme"
         | "favoriteThemes"
         | "density"
+        | "highlightColor"
         | "canvasColor"
         | "canvasCustomColor"
         | "fullScreenWithMenusCanvasColor"
@@ -1240,6 +1242,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "enableFloatingDocumentWindowDocking" => "Enable Floating Document Window Docking",
         "largeTabs" => "Large Tabs",
         "enableNarrowOptionsBar" => "Enable Narrow Options Bar",
+        "highlightColor" => "Highlight Color",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
