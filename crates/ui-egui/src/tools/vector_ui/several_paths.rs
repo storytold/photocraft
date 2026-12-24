@@ -57,8 +57,8 @@ pub(super) fn target_row(app: &PhotocraftApp) -> Option<PathRef> {
     }
 }
 
-/// Selects `keys`, two rows or more of the Paths panel, to which a Cmd/Ctrl-click added `added`. The target path stays
-/// the target while it is among them, else the first of them is. A layer's own path is not selected with others:
+/// Selects `keys`, two rows or more of the Paths panel, to which a Cmd/Ctrl-click or Space added `added`. The target path
+/// stays the target while it is among them, else the first of them is. A layer's own path is not selected with others:
 /// clicked in addition it is selected alone, and a range leaves it out.
 pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef], added: Option<PathRef>) {
     if let Some(PathRef::Layer(_)) = added {
@@ -90,6 +90,26 @@ pub(crate) fn forget_stale(app: &mut PhotocraftApp) {
         also.names.retain(|name| listed_path(app, name).is_some());
         app.ui.also_selected_paths = (!also.names.is_empty()).then_some(also);
     }
+}
+
+/// The paths selected together as they are once the path `key`, one of them, is called `text`; `None` when it is not.
+pub(super) fn renamed(app: &PhotocraftApp, key: &PathRef, text: &str) -> Option<AlsoSelectedPaths> {
+    let old = listed_name(app, key)?;
+    let mut also = app.ui.also_selected_paths.clone().filter(|also| also.holds(app))?;
+    if target_row(app).as_ref() == Some(key) {
+        // Only a saved path called "layer" is told apart from the layer's own path, as `select_one` records it.
+        also.target = (text.to_owned(), text == "layer");
+    } else {
+        *also.names.iter_mut().find(|name| **name == old)? = text.to_owned();
+    }
+    Some(also)
+}
+
+/// Selects the paths of `also` again after a rename.
+pub(super) fn reselect(app: &mut PhotocraftApp, also: AlsoSelectedPaths) {
+    app.ui.selected_path = Some(also.target.0.clone());
+    app.ui.selected_path_saved = also.target.1;
+    app.ui.also_selected_paths = Some(also);
 }
 
 /// `path.delete`'s params for `rows` when there are several and each is a saved path or the work path.

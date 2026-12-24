@@ -307,8 +307,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         }
         PathsEvent::Rename { key, text, .. } => {
             let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
-            // The renamed (or just saved) path stays the panel's target.
-            if run(app, "path.rename", params).is_some() {
+            let together = super::several_paths::renamed(app, &key, &text);
+            if run(app, "path.rename", params).is_none() {
+                return;
+            }
+            if let Some(also) = together {
+                super::several_paths::reselect(app, also);
+            } else {
+                // The renamed (or just saved) path stays the panel's target.
                 // Only a saved path called "layer" is told apart from the layer's own path, as `Select` records it.
                 app.ui.selected_path_saved = matches!(key, PathRef::Saved(_) | PathRef::Work) && text == "layer";
                 app.ui.selected_path = Some(text);

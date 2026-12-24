@@ -139,3 +139,18 @@ fn all_selected_paths_show_with_the_path_tools() {
         assert!(has(0) && has(2) && !has(1), "{tool:?}: {shown:?}");
     }
 }
+
+/// Renaming one of the selected paths, or saving the work path, keeps all of them selected with the same target.
+#[test]
+fn a_rename_keeps_the_paths_selected_together() {
+    for (renamed, target) in [(PathRef::Saved(0), "New"), (PathRef::Saved(2), "A"), (PathRef::Work, "A")] {
+        let mut app = app();
+        apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(2), PathRef::Work], None));
+        apply(&mut app, PathsEvent::rename(renamed, "New"));
+        app.sync_views();
+        // The saved work path is the last of the saved paths.
+        let work = if renamed == PathRef::Work { PathRef::Saved(3) } else { PathRef::Work };
+        assert!(names(&app).contains(&"New".to_owned()), "{renamed:?}: {}", app.ui.status);
+        assert_eq!(selected(&app), (Some(target), vec![PathRef::Saved(2), work]), "{renamed:?}");
+    }
+}
