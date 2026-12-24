@@ -23,6 +23,7 @@ mod openraster;
 mod raw_defaults;
 mod read_roots;
 mod renderer_save;
+mod save_over_open_file;
 mod save_snapshot;
 mod smart_filter_authorization;
 mod smart_filter_stack_cache;
