@@ -59,7 +59,7 @@ pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
 /// time, or with `copy` (⌥) floats a duplicate and leaves them; `copy` on a piece already floating
-/// drops it where it is and floats a copy of it. False when it failed (reported in the status bar).
+/// drops it where it is and floats a copy of it. False when it failed ([`report_float_error`]).
 pub(crate) fn float_selected(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64) -> bool {
     float_selected_as(app, copy, dx, dy, None)
 }
@@ -76,10 +76,24 @@ fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step
     match dropped.and_then(|_| app.run("select.float", json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name}))) {
         Ok(_) => true,
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            report_float_error(app, e);
             false
         }
+    }
+}
+
+/// Says why selected pixels could not float: an alert when the selected area is empty (#27188), at the press or the
+/// arrow key as in the reference application; the status bar for anything else.
+pub(crate) fn report_float_error(app: &mut PhotocraftApp, error: String) {
+    use photocraft_engine::float_cmds::EMPTY_AREA_ERROR;
+    if error == EMPTY_AREA_ERROR {
+        // The failed run put the error in the status bar; the alert that says it takes its place.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
+    } else {
+        app.ui.status = error;
+        app.ui.status_error = true;
     }
 }
 
