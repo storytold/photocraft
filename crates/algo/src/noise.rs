@@ -223,8 +223,7 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool, t: Option<f32>) -
 /// [`median`] by selecting the middle of every window's samples.
 fn median_direct(src: &Image, out: Rect, r: i32, square: bool, t: Option<f32>) -> Vec<f32> {
     let n = src.ch;
-    let offs: Vec<(i32, i32)> =
-        (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
+    let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
     let mut vals = Vec::with_capacity(offs.len());
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
