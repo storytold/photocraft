@@ -240,9 +240,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
-    if app.ui.tool_options.crop != crop_before {
-        crate::crop_ui::refit(app, false);
-    }
+    crate::crop_ui::refit(app, &crop_before, false);
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
@@ -366,6 +364,18 @@ mod tests {
         select(&mut app, "Square");
         crate::canvas::testing::frame(&mut app);
         assert_eq!(size(&app), Some((48.0, 48.0)));
+    }
+
+    #[test]
+    fn a_crop_tool_preset_that_keeps_the_ratio_does_not_start_a_crop() {
+        let mut app = app();
+        app.ui.tool = Tool::Crop;
+        app.ui.tool_options.crop.ratio = craft::draw::ui::crop::CROP_RATIOS[1];
+        crate::canvas::testing::frame(&mut app);
+        app.run("tool.presets.new", json!({"name": "Grid", "tool": "crop", "options": {"toolOptions": {"crop": {"guide": "grid"}}}})).unwrap();
+        select(&mut app, "Grid");
+        assert_eq!(app.ui.tool_options.crop.guide, craft::behavior::geometry::CropGuide::Grid);
+        assert!(!crate::crop_ui::pending(&app));
     }
 
     /// Every bool of `value` turned over, so a test sees which options a preset left alone.
