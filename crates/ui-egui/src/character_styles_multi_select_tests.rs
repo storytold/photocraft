@@ -5,8 +5,8 @@ use std::sync::Arc;
 use craft::settings::testing::MemoryFiles;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::json;
 
@@ -54,12 +54,17 @@ fn in_use(h: &AppHarness, layer: u64) -> Option<u32> {
     text(h, layer).char_runs()[0].style.style_sheet
 }
 
+/// The styles panel the harness opened.
+fn panel(h: &AppHarness) -> Node<'_> {
+    h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
+}
+
 /// Clicks the row `name` with `mods` held, too late to be the second click of a double click.
 fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
     h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
     h.step();
     h.input_mut().time = None;
-    let row = h.get_by_role_and_label(Role::ListBoxOption, name);
+    let row = panel(h).get_by_role_and_label(Role::ListItem, name);
     if mods.is_none() {
         row.click()
     } else {
@@ -70,7 +75,8 @@ fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
 
 /// The names of the selected rows, in list order.
 fn picked(h: &AppHarness) -> Vec<String> {
-    h.get_all_by_role(Role::ListBoxOption)
+    panel(h)
+        .get_all_by_role(Role::ListItem)
         .filter(|row| row.accesskit_node().is_selected() == Some(true))
         .filter_map(|row| row.accesskit_node().label())
         .collect()
@@ -126,7 +132,7 @@ fn several_rows_leave_only_delete_in_the_footer_and_the_panel_menu() {
             assert_eq!(enabled(&h, Role::Button, name), !several, "{name}, several {several}");
         }
         assert!(enabled(&h, Role::Button, TRASH));
-        h.get_by_role_and_label(Role::TabPanel, "Character Styles").get_by_role_and_label(Role::Button, "Panel Menu").click();
+        panel(&h).get_by_role_and_label(Role::Button, "Panel Menu").click();
         h.run_steps(12);
         for name in ["New Style", "Redefine Style", "Duplicate Style", "Style Options…"] {
             assert_eq!(enabled(&h, Role::MenuItem, name), !several, "menu {name}, several {several}");
@@ -149,7 +155,7 @@ fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
         assert_eq!(picked(&h).len(), 3);
         delete(&mut h, by_key);
         assert_eq!(names(&h), ["Quiet"], "by key {by_key}");
-        assert_eq!(h.query_all_by_role(Role::ListBoxOption).count(), 2, "None stays in the list");
+        assert_eq!(panel(&h).query_all_by_role(Role::ListItem).count(), 2, "None stays in the list");
         let after = text(&h, layer).char_runs()[0].style.clone();
         assert_eq!(after, photocraft_doc::text::CharStyle { style_sheet: None, ..before });
         // The deleted rows no longer count: the panel is back to at most one row.
