@@ -63,7 +63,8 @@ fn a_pose_stretched_stroke_too_large_for_the_commit_is_refused_live() {
     for cmd in ["paint.dodge", "paint.blur", "paint.smudge"] {
         let mut s = session(500);
         s.execute("tools.setBrush", json!({"smoothing": {"amount": 0.0}, "pose": {"enabled": true, "tiltX": 60.0, "overrideTiltX": true}})).unwrap();
-        for (end, fits) in [(8150.0, true), (8600.0, false)] {
+        // Smudge also reads far around each dab, which counts too, so the fitting stroke is short.
+        for (end, fits) in [(6000.0, true), (8600.0, false)] {
             let live = LiveDab::begin(&s, cmd, &json!({"points": [[1000, 1000, 1.0]]})).unwrap();
             assert_eq!(live.admit_extent(&[StrokePoint::new(end, end, 1.0)]).is_ok(), fits, "{cmd} to {end}");
             if !fits {
