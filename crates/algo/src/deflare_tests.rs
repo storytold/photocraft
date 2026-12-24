@@ -123,6 +123,19 @@ fn a_faint_layer_without_a_flare_is_not_darkened() {
 }
 
 #[test]
+fn a_ghost_on_a_faint_layer_fades_as_on_a_solid_one() {
+    let clean = scene(false);
+    let run = |opacity: f32| {
+        let mut px = encoded(&scene(true));
+        px.iter_mut().for_each(|p| p[3] = opacity);
+        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, false));
+        ghost_error(&px, &clean)
+    };
+    let (solid, faint) = (run(1.0), run(0.4));
+    assert!((solid - faint).abs() < 1e-3, "the same ghost is left at 40 % opacity ({solid}, {faint})");
+}
+
+#[test]
 fn colour_hidden_under_transparent_pixels_does_not_change_the_result() {
     // A transparent strip beside and inside the selection; only the colour stored under it differs.
     let hides = |i: usize| (56..66).contains(&(i % W));
