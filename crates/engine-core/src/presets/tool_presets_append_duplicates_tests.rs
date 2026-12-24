@@ -64,7 +64,7 @@ fn an_action_on_one_of_two_same_named_presets_leaves_the_other_alone() {
         let other = ink(100.0 - size);
         let mut s = two_inks();
         let row = json!({"preset": "Ink", "occurrence": at});
-        let r = s.execute("tool.presets.select", row.clone()).unwrap();
+        let r = s.execute("tool.presets.select", json!({"preset": "Ink", "occurrence": at, "deferBrush": true})).unwrap();
         assert_eq!(r["options"], ink(size).options);
         s.execute("tool.presets.convert", row.clone()).unwrap();
         assert_eq!(f64::from(s.tools.presets.last().unwrap().brush.size), size);
