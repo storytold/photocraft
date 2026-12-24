@@ -358,6 +358,8 @@ pub(crate) mod params {
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
+        // Bitmap remembers the chosen method even when the dialog is cancelled (#28997).
+        let dialog = if key == crate::bitmap_dialog::COMMAND { crate::bitmap_dialog::keep_method_on_close(app.ctx(), dialog) } else { dialog };
         // Shadows/Highlights remembers its Show more options box across opens, set by automation or not (#26567).
         let dialog = if key == crate::dialogs::shadows_highlights_dialog::COMMAND {
             crate::dialogs::shadows_highlights_dialog::remember_on_close(dialog)
