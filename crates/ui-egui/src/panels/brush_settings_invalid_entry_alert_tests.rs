@@ -16,16 +16,16 @@ type Panel = Harness<'static, Box<PhotocraftApp>>;
 
 const SHAPE_DYNAMICS: usize = 1;
 
-/// The measured fields of each page, by section.
-const FIELDS: [(usize, &[&str]); 8] = [
-    (0, &["Size", "Angle", "Roundness", "Hardness", "Spacing"]),
-    (SHAPE_DYNAMICS, &["Size Jitter", "Fade steps", "Minimum Diameter", "Angle Jitter", "Roundness Jitter"]),
-    (2, &["Scatter", "Fade steps", "Count", "Count Jitter"]),
-    (3, &["Scale", "Brightness", "Contrast", "Depth"]),
-    (4, &["Size", "Spacing", "Scatter", "Count"]),
-    (5, &["Fade steps", "Purity"]),
-    (6, &["Opacity Jitter", "Fade steps", "Flow Jitter"]),
-    (7, &["Tilt X", "Tilt Y", "Rotation", "Pressure"]),
+/// The measured fields of each page, by section, with the unit each shows.
+const FIELDS: [(usize, &[(&str, &str)]); 8] = [
+    (0, &[("Size", "px"), ("Angle", "\u{b0}"), ("Roundness", "%"), ("Hardness", "%"), ("Spacing", "%")]),
+    (SHAPE_DYNAMICS, &[("Size Jitter", "%"), ("Fade steps", ""), ("Minimum Diameter", "%"), ("Angle Jitter", "%"), ("Roundness Jitter", "%")]),
+    (2, &[("Scatter", "%"), ("Fade steps", ""), ("Count", ""), ("Count Jitter", "%")]),
+    (3, &[("Scale", "%"), ("Brightness", ""), ("Contrast", ""), ("Depth", "%")]),
+    (4, &[("Size", "px"), ("Spacing", "%"), ("Scatter", "%"), ("Count", "")]),
+    (5, &[("Fade steps", ""), ("Purity", "%")]),
+    (6, &[("Opacity Jitter", "%"), ("Fade steps", ""), ("Flow Jitter", "%")]),
+    (7, &[("Tilt X", "%"), ("Tilt Y", "%"), ("Rotation", "\u{b0}"), ("Pressure", "%")]),
 ];
 
 /// The Brush Settings panel on page `section`, every page's box ticked and `control` in each Control row used here.
@@ -100,24 +100,23 @@ fn alerts(h: &Panel) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().map(|d| d.fields.as_ref().expect("the alert's text")["message"].to_string()).collect()
 }
 
-/// The whole numbers `text` names, in order, read without the marks that group digits ("9,999", "9 999" by region).
-fn numbers(text: &str) -> Vec<f64> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect();
-    let text = text.replace('\u{2212}', "-");
-    text.split(|c: char| !c.is_ascii_digit() && c != '-').filter_map(|number| number.parse().ok()).collect()
+/// `text` without spaces and the marks that group digits, which differ by region ("9,999", "9 999").
+fn squashed(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect::<String>().replace('\u{2212}', "-")
 }
 
 #[test]
 fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
     for (section, fields) in FIELDS {
         let mut h = panel(section, Control::Fade);
-        for label in fields {
+        for (label, unit) in fields {
             let (low, high) = limits(&h, label);
             for (typed, closest) in [(high + 1.0, high), (low - 1.0, low)] {
                 enter(&mut h, label, &format!("{typed}"));
                 let open = alerts(&h);
                 assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
-                assert_eq!(numbers(&open[0]), [low, high], "page {section}, {label}: {} names the field's range", open[0]);
+                let range = squashed(&format!("between {low}{unit} and {high}{unit} is"));
+                assert!(squashed(&open[0]).contains(&range), "page {section}, {label}: {} names the range {range}", open[0]);
                 h.get_by_label("OK").click();
                 h.run_steps(4);
                 assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}: OK closes the only alert");
@@ -131,7 +130,7 @@ fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
 fn a_value_within_the_range_opens_no_alert() {
     for (section, fields) in FIELDS {
         let mut h = panel(section, Control::Fade);
-        for label in fields {
+        for (label, _) in fields {
             let (low, high) = limits(&h, label);
             for typed in [high, low] {
                 enter(&mut h, label, &format!("{typed}"));
