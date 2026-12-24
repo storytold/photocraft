@@ -1,8 +1,8 @@
 use super::import::{
-    CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES, GALLERY_COMMAND, Known,
-    LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE, SMART_BLUR_QUALITY,
-    SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE,
-    colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
+    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
+    SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS,
+    WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
@@ -99,6 +99,17 @@ fn adjustments(p: &J, curves: bool) -> Result<Value, String> {
         list.push(Value::Descriptor(a));
     }
     Ok(Value::List(list))
+}
+
+/// The `Adjs` entry of a Levels filter saved with Auto: the flag of `command` and no values (#28028). `None` for
+/// the plain Levels command.
+fn auto_levels(command: &str, p: &J) -> Result<Option<Value>, String> {
+    let Some((flag, _)) = AUTO_COMMANDS.iter().find(|(_, auto)| *auto == command) else { return Ok(None) };
+    if let Some(key) = p.as_object().and_then(|o| o.keys().find(|key| !is_meta(key))) {
+        return Err(format!("setting `{key}` has no PSD equivalent"));
+    }
+    let entry = Descriptor::new("LvlA").with("Chnl", channel_ref(b"Cmps")).with(flag, Value::Boolean(true));
+    Ok(Some(Value::List(vec![Value::Descriptor(entry)])))
 }
 
 /// Crystallize's and Pointillize's cell size range (`ClSz`, a `long`).
@@ -240,7 +251,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         "Fbrs" => d.with("Vrnc", pi(p, "variance", 16.0)).with("Strg", pi(p, "strength", 4.0)).with("RndS", seed_param(p)),
         "Clds" | "DfrC" => d.with("FlRs", seed_param(p)),
-        "Lvls" => d.with("Adjs", adjustments(p, false)?),
+        "Lvls" => d.with("Adjs", auto_levels(k.command, p)?.map_or_else(|| adjustments(p, false), Ok)?),
         "Crvs" => d.with("Adjs", adjustments(p, true)?),
         "adaptCorrect" => {
             if p.as_object().is_some_and(|o| o.keys().any(|k| !is_meta(k))) {
