@@ -303,7 +303,23 @@ impl Headless {
         let mut failed = 0usize;
         for (i, s) in steps.iter().enumerate() {
             let params = s.get("params").cloned().unwrap_or(Value::Null);
-            let r = if let Some(c) = str_of(s, "command") {
+            // A typo'd key (`paramz`) must not run the step with default params and report
+            // success, `wait` means nothing on a `method` step, a step naming both `command`
+            // and `method` must not silently drop one, and a wrong-typed `wait` (`"false"`,
+            // `0`) must not coerce to `true`: reject all instead of silently ignoring them,
+            // as the MCP layer's `deny_unknown_fields` already does. A null value counts as
+            // absent, like a null `index`.
+            let unknown = s.as_object().and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "command" | "method" | "params" | "wait")));
+            let present = |k: &str| s.get(k).is_some_and(|v| !v.is_null());
+            let r = if let Some(k) = unknown {
+                Err(bad(format!("step {i} has unknown key `{k}` (expected `command`, `method`, `params` or `wait`)")))
+            } else if present("command") && present("method") {
+                Err(bad(format!("step {i}: `command` and `method` are mutually exclusive")))
+            } else if s.get("wait").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+                Err(bad(format!("step {i}: `wait` must be a boolean")))
+            } else if str_of(s, "command").is_none() && str_of(s, "method").is_some() && present("wait") {
+                Err(bad(format!("step {i}: `wait` is only valid with `command`, not `method`")))
+            } else if let Some(c) = str_of(s, "command") {
                 // Like `engine.execute`: `wait: false` starts a long command as a background job.
                 let wait = s.get("wait").and_then(Value::as_bool).unwrap_or(true);
                 self.command_start(c, params, wait)
