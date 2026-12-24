@@ -678,6 +678,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, true, false);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            // The bake holds only the shown pixels; another variation would undo it.
+            l.generative = None;
             l.effects = Default::default();
             l.fill_opacity = 1.0;
             l.fill_cache = None;
@@ -707,6 +709,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, false, true);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            l.generative = None;
             l.mask = None;
             l.vector_mask = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));
