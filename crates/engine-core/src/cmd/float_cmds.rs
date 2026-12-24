@@ -537,6 +537,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
         return Ok(None);
     }
+    // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
+    if id == "select.loadSelection" && drops_for(s, id) && crate::channel_cmds::loads_nothing(s, params) {
+        return Ok(None);
+    }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;
     }
