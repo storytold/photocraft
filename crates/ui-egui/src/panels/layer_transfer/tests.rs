@@ -132,6 +132,25 @@ fn move_selection_across_tab_copies_only_selected_pixels_and_keeps_source_histor
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
 
+/// #27053: pressed outside the selection, the drag takes the whole layer to the other document, as without a selection.
+#[test]
+fn a_drag_from_outside_the_selection_onto_a_tab_copies_the_whole_layer() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.documents()[0].doc.clone();
+    let square = source_square(&h, paint);
+    // On the painted square, beside the selected pixels.
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    let over_tab = tab(&h, "dest-doc");
+    let drop = h.state().last_canvas_rect.center();
+    drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+    let (name, r) = copy(&h);
+    assert_eq!((name.as_str(), r.size()), ("paint", vec2(square.width() as f32, square.height() as f32)));
+    assert_eq!(*h.state().session.documents()[0].doc, *before, "the source and its selection stay");
+}
+
 #[test]
 fn a_selection_dropped_outside_documents_copies_nothing() {
     let (mut h, _) = harness();
@@ -265,6 +284,37 @@ fn an_edit_during_an_option_drag_of_a_float_is_not_taken_back_by_a_tab_hover() {
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
 }
 
+/// The same for an ⌥-drag of the whole layer, also one pressed outside a selection (#27053): the copy is under the
+/// edit, so it can't be taken back alone.
+#[test]
+fn an_edit_during_an_option_drag_of_a_layer_is_not_taken_back_by_a_tab_hover() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    h.event(egui::Event::PointerMoved(grab));
+    h.event(egui::Event::PointerButton { pos: grab, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(grab + vec2(0.0, 10.0 * k as f32)));
+        h.run_steps(1);
+    }
+    assert!(crate::move_mods::duplicated(h.state()), "the drag made its copy");
+    h.state_mut().run("layer.setProps", json!({"layer": paint.0, "opacity": 0.3})).unwrap();
+    h.run_steps(1);
+    let over_tab = tab(&h, "dest-doc");
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(over_tab + vec2(0.0, k as f32)));
+        h.run_steps(1);
+    }
+    let opacity = h.state().session.documents()[0].doc.layer(paint).unwrap().opacity;
+    assert!((opacity - 0.3).abs() < 1e-6, "the hover took the opacity edit back");
+    release_at(&mut h, over_tab);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
+}
+
 #[test]
 fn a_tab_hover_that_cannot_take_the_option_drag_back_keeps_the_move_going() {
     use std::sync::Arc;
@@ -379,7 +429,7 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
     h.run_steps(2);
     // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
-    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], false));
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }

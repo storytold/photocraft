@@ -82,7 +82,7 @@ fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
 /// The selected pixels move with the drag, so the selection is not a place to snap to (#6290).
 fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
     let transform = app.ui.transform.as_ref().is_some_and(|t| crate::transform_tool::moves_selection(app, t));
-    moving_pixels || transform
+    moving_pixels || transform || app.move_mods.takes_selection()
 }
 
 /// The layers a drag moves or resizes: they are not targets. The selected layers when the Move tool drags and,

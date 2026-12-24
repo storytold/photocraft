@@ -87,12 +87,12 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
 }
 
 /// Starts a Move-tool transfer of `layers` from the active document; `grab` is the document point
-/// the drag grabbed.
-fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2]) -> bool {
+/// the drag grabbed. `whole`: the drag moves whole layers although there is a selection.
+fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], whole: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
     // Several selected layers move whole; the engine's selected-pixel copy intentionally accepts
     // exactly one raster layer.
-    let selection_only = layers.len() == 1 && st.doc.selection.is_some();
+    let selection_only = !whole && layers.len() == 1 && st.doc.selection.is_some();
     let t = Transfer {
         source: st.doc.id,
         layers: layers.iter().map(|l| l.0).collect(),
@@ -115,15 +115,15 @@ fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
     app.canvas_tools.mover.layer_drag()
 }
 
-/// A Move-tool drag of whole layers (not a selection or a floating piece) under way: the document
-/// point it grabbed.
+/// A Move-tool drag that can become a transfer under way, of whole layers (also one pressed outside the
+/// selection, #27053) or the selected pixels: the document point it grabbed.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
     let st = app.session.active()?;
     let canvas = CanvasHost::primary(app, app.session.active_index()?).canvas_id();
     let plain = app.ui.transform.is_none()
         && craft::ui::canvas_controls::reading::running(ctx, canvas).is_none()
-        && ((st.doc.selection.is_none() && st.floating.is_none()) || d.moves_selection);
+        && ((st.doc.selection.is_none() && st.floating.is_none()) || d.moves_selection || app.move_mods.takes_selection());
     plain.then_some(d.start)
 }
 
@@ -265,7 +265,14 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         if app.session.active_index() == Some(index) {
             return false;
         }
+        // Asked before the Move drag ends below, which forgets it.
+        let whole = app.move_mods.takes_selection();
         let Some(previous) = layer_drag(app).map(|d| d.floating_before) else { return false };
+        // An ⌥-drag's copy of layers that can't be taken back (another edit came after it, or a background job holds
+        // the history): the drag stays a move in its own document.
+        if crate::move_mods::copy_is_stuck(app) {
+            return false;
+        }
         // An Option-drag of an existing float first drops it and floats a copy. Take that
         // compound start back before restoring the captured float, so document, history and
         // floating revision remain one consistent source state.
@@ -299,7 +306,7 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
             Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
             _ => vec![active],
         };
-        if !begin(app, ctx, layers, grab) {
+        if !begin(app, ctx, layers, grab, whole) {
             return false;
         }
     }
