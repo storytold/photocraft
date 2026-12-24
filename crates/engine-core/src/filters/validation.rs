@@ -62,6 +62,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            (Some(_), "points") if id == "filter.distort.shear" => {
+                (value.is_null() || is_curve(value), "a nonempty list of [position, offset] pairs of numbers".into())
+            }
             (Some(p), _) => (p.accepts(value), p.expected()),
             // The same selectors `commands::explicit_layer` already reads: an id, a name, or a
             // recorded Action object (`{"name":"Layer 1"}`, `{"background":true}`, index/ordinal).
@@ -97,6 +100,13 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `points` is a curve Shear can bend by (#31938): at least one pair, and nothing but pairs of finite numbers.
+fn is_curve(points: &Value) -> bool {
+    let number = |value: &Value| value.as_f64().is_some_and(|n| (n as f32).is_finite());
+    let pair = |entry: &Value| entry.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(number));
+    points.as_array().is_some_and(|points| !points.is_empty() && points.iter().all(pair))
 }
 
 #[cfg(test)]

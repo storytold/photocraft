@@ -193,7 +193,8 @@ fn curve_at(pts: &[[f32; 2]], t: f32) -> f32 {
 /// (`[t, offset]`, t top→bottom, offset in half-widths).
 pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], undefined: UndefinedAreas) -> Vec<f32> {
     let b = ctx.bounds;
-    let mut pts: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
+    // An offset past the dialog's grid counts as it is; the limit only keeps the sums finite. A single point moves nothing (#31938).
+    let mut pts: Vec<[f32; 2]> = points.iter().filter(|_| points.len() > 1).map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1e4, 1e4)]).collect();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
     let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
