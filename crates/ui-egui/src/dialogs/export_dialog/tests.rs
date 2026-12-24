@@ -326,7 +326,24 @@ fn remembering_keeps_only_the_dialog_settings() {
         let f = settings_from(&options, source);
         let mut keys: Vec<&str> = f.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        let mut want = SETTINGS.to_vec();
+        // ExportOptions is the standard form. The replay whitelist also accepts optional
+        // compact-form extensions, which must not add defaults to the standard dialog.
+        let mut want = [
+            "format",
+            "quality",
+            "lossless",
+            "transparency",
+            "scale",
+            "resample",
+            "metadata",
+            "tgaBits",
+            "sizing",
+            "width",
+            "height",
+            "lockAspect",
+            "profile",
+            "embedProfile",
+        ];
         want.sort_unstable();
         assert_eq!(keys, want);
         assert_eq!(options_of(&f), options);
