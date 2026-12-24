@@ -68,9 +68,9 @@ impl Prepared {
                     x += 1;
                 }
                 if coverage > 0.0 {
-                    // Convolution samples source(x-offset), so an impulse draws the selected
-                    // kernel in its original orientation rather than a mirrored shape.
-                    rows.push((ri - y as i32, ri - x as i32 + 1, ri - start as i32));
+                    // A single dot draws the shape upright and mirrored from left to right, as in the
+                    // reference application (#31910).
+                    rows.push((ri - y as i32, start as i32 - ri, x as i32 - 1 - ri));
                     weights.push(f64::from(coverage));
                     count += (x - start) as f64 * f64::from(coverage);
                 }
