@@ -697,6 +697,11 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
+/// The basic character attributes, which a redefined character style always holds: the font with its style, size, leading,
+/// kerning (automatic and manual), tracking and colour.
+const BASIC_CHAR_ATTRS: [&str; 11] =
+    ["font_family", "font_style", "postscript_name", "weight", "italic", "size_pt", "leading_pt", "kerning", "kern", "tracking", "color"];
+
 fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.redefine" } else { "type.characterStyle.redefine" };
     let mut st = styles(s)?;
@@ -715,9 +720,12 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
-        let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
+        let run = CharStyle { style_sheet: Some(id), ..run };
+        let over = st.char_overrides(&run, para.style_sheet, FAMILY);
+        let basic = ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str()));
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.attrs.extend(over);
+        d.attrs.extend(basic);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
@@ -806,3 +814,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../character_styles_redefine_tests.rs"]
+mod character_styles_redefine_tests;
