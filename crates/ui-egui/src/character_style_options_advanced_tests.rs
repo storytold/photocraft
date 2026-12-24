@@ -14,7 +14,7 @@ const SCALES: [(&str, &str); 2] = [("Vertical scale", "vertical_scale"), ("Horiz
 /// [`opened`], on the page Advanced Character Formats.
 fn advanced(attrs: Value) -> (Window, [u64; 2]) {
     let (mut h, layers) = opened(attrs);
-    click(&mut h, Role::ListBoxOption, "Advanced Character Formats");
+    click(&mut h, Role::ListItem, "Advanced Character Formats");
     (h, layers)
 }
 
