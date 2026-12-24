@@ -655,13 +655,16 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         preset.name = name.clone();
         if st.tool_presets_sorted {
             sort(&mut st.tool_presets);
-        } else {
-            // Manual ordering keeps other tools in place, even between two runs of this tool.
+        } else if name != from {
+            // Only the renamed preset moves: other tools and the neighbours keep their manual order.
             let tool = norm(&preset.tool);
+            let key = sort_key(preset);
             let different = |p: &ToolPreset| norm(&p.tool) != tool;
             let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
             let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
-            sort(&mut st.tool_presets[start..end]);
+            let preset = st.tool_presets.remove(at);
+            let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+            st.tool_presets.insert(to, preset);
         }
         presets_changed(s);
         return Ok(json!({"name": name}));

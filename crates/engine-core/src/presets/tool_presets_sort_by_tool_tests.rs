@@ -142,6 +142,20 @@ fn rename_with_sort_off_reorders_only_the_adjacent_run_and_survives_reload() {
     assert_eq!(list["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), names(&s));
 }
 
+/// Neighbours the user left out of alphabetical order stay as they are when another preset is renamed.
+#[test]
+fn rename_with_sort_off_moves_only_the_renamed_preset() {
+    let mut s = crate::session();
+    s.presets_mut().tool_presets.clear();
+    for name in ["C", "A", "B"] {
+        add(&mut s, name, "brush");
+    }
+    for (from, to, expected) in [("A", "A", ["C", "A", "B"]), ("B", "D", ["C", "A", "D"]), ("D", "B", ["B", "C", "A"])] {
+        s.execute("tool.presets.edit", json!({"action": "rename", "preset": from, "name": to})).unwrap();
+        assert_eq!(names(&s), expected, "{from} renamed {to}");
+    }
+}
+
 /// A preset renamed while the sort is on moves to its sorted place.
 #[test]
 fn a_renamed_preset_takes_its_sorted_place_while_on() {
