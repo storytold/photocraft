@@ -39,6 +39,20 @@ fn a_targeted_filter_mask_is_named_with_the_documents_depth() {
 }
 
 #[test]
+fn a_32_bit_document_keeps_the_layers_title_over_a_targeted_filter_mask() {
+    let (mut app, id) = app(32);
+    app.ui.filter_mask_target = Some(id);
+    assert!(app.filter_mask_targeted());
+    assert_eq!(title(&app), "oracle @ 100% (SO, RGB/32)");
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    app.run("layer.select", json!({"layer": id, "mode": "add"})).unwrap();
+    app.ui.filter_mask_target = Some(id);
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    assert!(app.filter_mask_targeted());
+    assert_eq!(title(&app), "oracle @ 100% (SO, RGB/32)", "two layers keep today's title with the filter mask targeted");
+}
+
+#[test]
 fn a_pending_crop_keeps_its_title_over_a_targeted_filter_mask() {
     let (mut app, id) = app(8);
     app.ui.extras.snap = false;
