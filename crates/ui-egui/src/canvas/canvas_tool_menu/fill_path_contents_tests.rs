@@ -1,5 +1,5 @@
 //! #29204: the Fill Path dialog has a Contents list, greyed as in Edit › Fill, in the sections Contents, Blending and
-//! Rendering. It starts on Foreground Color, and Color… opens the Color Picker.
+//! Rendering. It starts on Foreground Color, then on the entry confirmed last (#29250), and Color… opens the Color Picker.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
@@ -93,16 +93,20 @@ fn the_sections_stand_in_order_and_ok_fills_with_the_foreground() {
 }
 
 #[test]
-fn each_entry_fills_with_its_colour_and_is_not_remembered() {
+fn each_entry_fills_with_its_colour_and_is_remembered() {
     let mut h = dialog(&[]);
-    for (label, want) in
-        [("Background Color", [0, 0, 255, 255]), ("Black", [0, 0, 0, 255]), ("50% Gray", [128, 128, 128, 255]), ("White", [255; 4]), ("History", [0; 4])]
-    {
+    for (label, key, want) in [
+        ("Background Color", "background", [0, 0, 255, 255]),
+        ("Black", "black", [0, 0, 0, 255]),
+        ("50% Gray", "gray", [128, 128, 128, 255]),
+        ("White", "white", [255; 4]),
+        ("History", "history", [0; 4]),
+    ] {
         choose(&mut h, label);
         click_ok(&mut h);
         assert_eq!(filled(&h).1, want, "{label}");
         open(&mut h);
-        assert_eq!(contents(&h).as_deref(), Some("foreground"), "after {label}");
+        assert_eq!(contents(&h).as_deref(), Some(key), "after {label}");
     }
 }
 

@@ -1,18 +1,19 @@
 //! The path dialogs of the Pen's canvas menu, the Paths panel and the Pen options bar: Make
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
-//! the remembered-values key `photocraft.<command>`. Only Stroke Path's Simulate Pressure is
-//! remembered (#10527); every other row opens at its default.
+//! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
+//! Path its Simulate Pressure (#10527); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use serde_json::{Value, json};
 
 use super::pen_pending;
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, preserve_row};
+use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, preserve_row, remembered_preserve};
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
@@ -100,11 +101,11 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
         Param::section(tl!("Contents").to_string()),
         fill_contents(app),
         Param::section(tl!("Blending").to_string()),
-        number("opacity", "Opacity:", (0.0, 100.0), 100.0, 0),
-        preserve_row(forced).not_remembered(),
+        Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+        preserve_row(forced),
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
-        plain("antiAlias", "Anti-alias", ParamKind::bool(true)),
+        Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
+        Param::new("antiAlias", tl!("Anti-alias").to_string(), ParamKind::bool(true)),
     ]
 }
 
@@ -115,15 +116,40 @@ fn fill_contents(app: &PhotocraftApp) -> Param {
     let mode = app.session.active().map(|st| st.doc.mode);
     let greyed = mode.map_or(&[][..], photocraft_engine::fill_cmds::greyed_contents);
     let greyed = FILL_CONTENTS.iter().map(|(key, _)| *key).filter(|key| greyed.contains(key) || *key == "history" && !history);
-    plain("contents", "Contents:", ParamKind::choice(options, Some("foreground".into())))
+    Param::new("contents", tl!("Contents:").to_string(), ParamKind::choice(options, Some("foreground".into())))
         .separated_at(3)
         .separated_at(4)
         .disabled_options(greyed)
         .option_picks_color("color", "color", tl!("Fill Color"))
 }
 
+/// Keeps a confirmed Fill Path's settings for the next opening. The colour is kept with Color… only, so the picker
+/// otherwise opens on the foreground of that moment. A Preserve Transparency the layer forced is not
+/// the user's choice: the one remembered before stays.
+fn remember_fill(app: &PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+    let mut values = ParamDialog::remembered(&fill_params(app), &result.fields);
+    if values.text("contents") != Some("color") {
+        values.remove("color");
+    }
+    if !values.contains(PRESERVE)
+        && let Some(before) = remembered_preserve(ctx, &fill_memory())
+    {
+        values.set(PRESERVE, before);
+    }
+    set_saved_value(ctx, &fill_memory(), Some(values));
+}
+
+/// Drops the remembered Fill Path settings: the next dialog opens at its defaults.
+pub(crate) fn forget_fill(ctx: &egui::Context) {
+    set_saved_value(ctx, &fill_memory(), None::<DialogFields>);
+}
+
+fn fill_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("path.fill"))
+}
+
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
-/// current options) and Simulate Pressure, the one remembered row (#2978, #10527).
+/// current options) and Simulate Pressure, its one remembered row (#2978, #10527).
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
     vec![
@@ -229,14 +255,15 @@ fn title(command: &str) -> &'static str {
 /// OK in a dialog of this family: runs the command with the confirmed values. A combining Make
 /// Selection mode without a selection runs `replace`. OK in Make Selection deselects and hides the
 /// path, as ⌘↩ does (#6079); a new selection is the History step Selection Change, as in Photoshop
-/// (#12917). Simulate Pressure is remembered only after the stroke ran. [`check`] ran the command
-/// and named the step; this runs what follows a passed check.
+/// (#12917). Fill Path's settings and Simulate Pressure are remembered only after the command ran.
+/// [`check`] ran the command and named the step; this runs what follows a passed check.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     match result.key.as_str() {
         "path.toSelection" => {
             let name = result.fields.text("name").unwrap_or_default().to_string();
             crate::vector_ui::deselect_loaded_path(app, &name);
         }
+        "path.fill" => remember_fill(app, ctx, &result),
         "path.stroke" => result.remember(ctx),
         _ => {}
     }

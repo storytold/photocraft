@@ -1,5 +1,5 @@
-//! #29234: the Fill Path dialog has Edit › Fill's Preserve Transparency below Opacity: off at first, greyed off on the
-//! Background and greyed on with Lock Transparent Pixels. OK passes it to `path.fill`.
+//! #29234: the Fill Path dialog has Edit › Fill's Preserve Transparency below Opacity: off at first, then as confirmed
+//! last (#29250), greyed off on the Background and greyed on with Lock Transparent Pixels. OK passes it to `path.fill`.
 
 use egui::accesskit::Toggled;
 use egui_kittest::Harness;
@@ -81,17 +81,42 @@ fn the_box_starts_off_and_a_tick_keeps_the_empty_area_empty() {
     assert_eq!(alphas(h.state()), [1.0, 0.0]);
 }
 
-#[test]
-fn without_a_tick_the_whole_path_is_filled_and_the_box_is_not_remembered() {
-    let mut h = dialog(on_layer());
-    click(&mut h, LABEL);
-    click(&mut h, "OK");
+/// Clicks OK, opens the dialog again and returns its checkbox.
+fn reopened(h: &mut Harness<'_, Box<PhotocraftApp>>) -> (bool, bool) {
+    click(h, "OK");
     choose_open(h.state_mut(), "path.fill");
     h.run_steps(4);
-    assert_eq!(checkbox(&h), (true, false), "the next dialog starts off again");
+    checkbox(h)
+}
+
+#[test]
+fn without_a_tick_the_whole_path_is_filled() {
+    let mut h = dialog(on_layer());
     click(&mut h, "OK");
     assert_eq!(fill_params(h.state())["preserveTransparency"], json!(false));
     assert_eq!(alphas(h.state()), [1.0, 1.0]);
+}
+
+#[test]
+fn a_confirmed_tick_is_remembered_and_a_forced_state_is_not() {
+    let mut h = dialog(on_layer());
+    let lock = |h: &mut Harness<'_, Box<PhotocraftApp>>, on: bool| h.state_mut().run("layer.setProps", json!({"locks": {"transparency": on}})).unwrap();
+    assert_eq!(reopened(&mut h), (true, false), "confirmed without a tick");
+    click(&mut h, LABEL);
+    assert_eq!(reopened(&mut h), (true, true), "confirmed with a tick");
+    click(&mut h, LABEL);
+    assert_eq!(reopened(&mut h), (true, false), "confirmed without one again");
+    click(&mut h, "Cancel");
+
+    lock(&mut h, true);
+    choose_open(h.state_mut(), "path.fill");
+    h.run_steps(4);
+    assert_eq!(reopened(&mut h), (false, true), "forced on");
+    click(&mut h, "Cancel");
+    lock(&mut h, false);
+    choose_open(h.state_mut(), "path.fill");
+    h.run_steps(4);
+    assert_eq!(checkbox(&h), (true, false), "the choice from before the lock");
 }
 
 #[test]
@@ -109,6 +134,7 @@ fn lock_transparent_pixels_greys_the_box_on() {
     let mut h = dialog(app);
     assert_eq!(checkbox(&h), (false, true));
     click(&mut h, "OK");
+    assert_eq!(fill_params(h.state())["preserveTransparency"], json!(true));
     assert_eq!(alphas(h.state()), [1.0, 0.0]);
 }
 
