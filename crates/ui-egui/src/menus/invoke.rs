@@ -721,7 +721,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),

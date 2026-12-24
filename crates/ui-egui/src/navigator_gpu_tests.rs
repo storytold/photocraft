@@ -3,6 +3,8 @@
 //! thumbnail. Renders the real app offscreen; skips without a GPU adapter.
 
 use crate::PhotocraftApp;
+use crate::canvas::document_windows;
+use crate::render_path::CpuReason;
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
@@ -101,9 +103,45 @@ fn navigator_draws_the_gpu_canvas_texture_and_follows_edits() {
     h.run_steps(4);
 
     // A flipped view draws on the CPU: the Navigator goes back to its CPU thumbnail.
-    h.state_mut().ui.view.flip_horizontal = true;
+    h.state_mut().ui.views[0].flip_horizontal = true;
     h.run_steps(6);
     assert!(!h.state().navigator_gpu.contains_key(&id), "no GPU view while the canvas draws on the CPU");
     assert!(h.state().navigator_textures.contains_key(&id), "the CPU thumbnail again");
     assert!(near(preview_px(&mut h, 0.25, 0.5), [255, 0, 0]) && near(preview_px(&mut h, 0.75, 0.5), [0, 0, 255]), "same picture, unflipped");
+}
+
+/// #8461: of two views of one document side by side only one is mirrored, so one canvas draws on the CPU and the other
+/// on the GPU. The document's render path and the Navigator follow its front view and stay put between repaints.
+#[test]
+fn a_mirrored_view_beside_a_plain_one_keeps_one_render_path() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness() else { return };
+    h.run_steps(8);
+    if !h.state().perf.gpu {
+        eprintln!("skipping: the canvas fell back to the CPU here");
+        return;
+    }
+    let ctx = h.ctx.clone();
+    for id in ["window.arrange.newWindowForDocument", "window.arrange.twoUpVertical", "view.flipHorizontal"] {
+        crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+        h.run_steps(8);
+    }
+    let doc = h.state().session.active().expect("doc").doc.id;
+    let mirrored = document_windows::active_key(h.state()).expect("the active view");
+    let plain = document_windows::views_of(h.state(), doc).into_iter().find(|key| *key != mirrored).expect("the other view");
+    for (front, on_gpu) in [(mirrored, false), (plain, true)] {
+        document_windows::activate_view(h.state_mut(), front);
+        h.run_steps(8);
+        let changes = h.state().render_path.history().count();
+        for _ in 0..4 {
+            h.run_steps(1);
+            let app = h.state();
+            // A software adapter (CI's runners) runs the GPU canvas too and is then the reason named.
+            let reason = app.render_path.current(doc.0);
+            let gpu_canvas = matches!(reason, None | Some(CpuReason::SoftwareAdapter));
+            assert_eq!(gpu_canvas, on_gpu, "the front view's path: {reason:?}");
+            assert_eq!(app.navigator_gpu.contains_key(&doc), on_gpu, "the Navigator follows the front view");
+        }
+        assert_eq!(h.state().render_path.history().count(), changes, "repaints change nothing");
+    }
 }
