@@ -21,7 +21,8 @@ use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
 use crate::pixel_fill::{
-    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, lab8_source, snap_black_white, table_color,
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, blend_into_float_quick_mask, check_mode_available, keep_in_color_table, lab8_source,
+    snap_black_white, table_color,
 };
 use crate::{EngineError, Result, Session};
 
@@ -435,13 +436,15 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             // measured: Black at 50 % leaves 127/255 (#28218). Other modes and targets keep the fraction.
             let opacity_steps =
                 target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth != SampleType::U8 && how.mode == BlendMode::Normal;
+            let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
             let lab8 = lab8_source(surf, source, how.mode, how.opacity);
-            blend_into(
+            let blend = if float_quick_mask { blend_into_float_quick_mask } else { blend_into };
+            blend(
                 surf,
                 area,
                 lab8.as_ref().unwrap_or(source),
@@ -786,6 +789,10 @@ mod fill_multichannel_16_bit_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]
 mod fill_quick_mask_gray_weights_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_subtract_32_bit_command_tests.rs"]
+mod fill_quick_mask_subtract_32_bit_command_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_opacity_steps_command_tests.rs"]

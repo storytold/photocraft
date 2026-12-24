@@ -1,7 +1,7 @@
 use super::limit::admit_channel;
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
-use super::selection::{uniform, unselected_surface};
+use super::selection::{selects_nothing, unselected_surface};
 use super::targeting::{invert_region, target};
 use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
@@ -494,7 +494,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                         if unselected
                             && q.indicates == ColorIndicates::SelectedAreas
                             && o.indicates == ColorIndicates::MaskedAreas
-                            && uniform(&read_plane(&q.surface, area), 0.0)
+                            && selects_nothing(&read_plane(&q.surface, area))
                         {
                             q.surface = unselected_surface(area, fmt, o.indicates);
                         }
