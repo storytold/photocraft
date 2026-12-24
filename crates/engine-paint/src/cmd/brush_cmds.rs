@@ -735,6 +735,8 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 /// - In an 8- or 16-bit Grayscale document (#17644), a layer mask takes the foreground's grey in
 ///   the document's grey space ([`pencil_gray_in_doc`]), as the reference paints it (RGB 0,200,0
 ///   writes 153 with the default Dot Gain 20 % profile).
+/// - In Quick Mask of an 8-bit Multichannel document (#28476) the foreground's grey in the working
+///   gray space, on a whole level.
 /// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
 ///   an alpha channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
 /// - A single native RGB8 colour channel (#17643) takes that same grey; channel writeback
@@ -755,7 +757,9 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
         return brush;
     }
     let target = target_of(p);
-    if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
+    if st.doc.mode == ColorMode::Multichannel && target == Target::QuickMask && st.doc.depth == SampleType::U8 {
+        brush.color = working_gray_level(s, brush.color).unwrap_or(brush.color);
+    } else if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if st.doc.mode == ColorMode::Rgb {
         let measured = match target {
@@ -775,6 +779,20 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
         }
     }
     brush
+}
+
+/// `c` (straight RGB in the RGB working space) as its grey in the working gray space, relative
+/// colorimetric with black point compensation, on a whole 8-bit level, so that a dab stays flat.
+/// `None` when the conversion fails.
+fn working_gray_level(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let t = craft_cms::cached(&s.color().working(ColorMode::Rgb), &s.color().working(ColorMode::Grayscale), opts).ok()?;
+    let mut out = [0.0f32; 16];
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
+    let g = out[0].is_finite().then(|| (out[0].clamp(0.0, 1.0) * 255.0).round() / 255.0)?;
+    Some([g, g, g, c[3]])
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
@@ -2842,6 +2860,10 @@ mod eraser_block_sweep_tests;
 #[cfg(test)]
 #[path = "../pencil_rim_hardness_tests.rs"]
 mod pencil_rim_hardness_tests;
+
+#[cfg(test)]
+#[path = "../quick_mask_multichannel_level_tests.rs"]
+mod quick_mask_multichannel_level_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
