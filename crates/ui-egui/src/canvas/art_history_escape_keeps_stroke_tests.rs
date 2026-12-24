@@ -76,3 +76,40 @@ fn the_brushs_airbrush_setting_does_not_discard_the_stroke() {
     release(&mut app, [120.0, 70.0], NONE);
     assert_eq!(steps(&app), before + 1);
 }
+
+/// The pen is told by the pointer's kind, as a pen through Windows Ink and the control channel's pointer are.
+#[test]
+fn escape_keeps_a_pen_stroke_too() {
+    use craft::behavior::{PointerButton, PointerSample};
+    use craft::ui::runtime::windows::{InjectedPointer, WindowHost};
+    let mut app = app();
+    let before = steps(&app);
+    crate::canvas::testing::shown(&mut app);
+    let host = WindowHost::of(&crate::canvas::testing::ctx(&app));
+    let at = |app: &PhotocraftApp, x: f64| crate::canvas::testing::to_screen(app, [x, 70.0]);
+    let pen = Some(PointerSample::new(0.8));
+    let mods = craft::keymap::Mods::NONE;
+    let settle = |app: &mut PhotocraftApp| {
+        for _ in 0..64 {
+            crate::canvas::testing::frame(app);
+            if host.injected_idle() {
+                return;
+            }
+        }
+        panic!("the injected input was not taken");
+    };
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::down(PointerButton::Primary, at(&app, 40.0), mods, pen));
+    settle(&mut app);
+    for x in [80.0, 120.0] {
+        host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(at(&app, x), mods, pen));
+        settle(&mut app);
+    }
+    assert!(crate::canvas::paint_tool::stroking(&app).is_some_and(|stroke| stroke.pen), "a pen stroke is running");
+    key(&mut app, egui::Key::Escape, NONE);
+    let kept = restored(&app);
+    assert!(kept.contains(&80), "the paint along the drag stays: {kept:?}");
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::up(at(&app, 360.0), mods));
+    settle(&mut app);
+    assert_eq!(restored(&app), kept, "the release paints nothing");
+    assert_eq!(steps(&app), before + 1, "one state for the stroke");
+}

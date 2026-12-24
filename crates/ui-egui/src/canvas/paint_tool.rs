@@ -699,14 +699,14 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
-            // stroke keeps it too, as if the button were released there (#17608), and so does a mouse Art History
-            // Brush stroke (#31976): pen strokes and the Brush's Airbrush (Build-up) were not measured and keep the
-            // discard, as do the other tools and the other cancel reasons.
-            let no_pen = app.stylus.feed.get().is_none();
-            let build_up = app.session.tools.brush.build_up;
-            let keeps = |stroke: &PaintStroke| {
-                let tool = stroke.tool == Tool::ArtHistoryBrush || (stroke.tool == Tool::Brush && !build_up);
-                tool && no_pen && !stroke.pen
+            // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
+            // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
+            // An Art History Brush stroke is kept with a mouse and a pen (#31976).
+            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            let keeps = |stroke: &PaintStroke| match stroke.tool {
+                Tool::ArtHistoryBrush => true,
+                Tool::Brush => !stroke.pen && keep_brush,
+                _ => false,
             };
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
@@ -720,6 +720,7 @@ impl CanvasTool for PaintTool<'_> {
                 // for `finish`, whose commit reads its seed.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
+                    tap_at_peak_pressure(app, &mut stroke);
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
                         let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
