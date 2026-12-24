@@ -153,7 +153,7 @@ const AMOUNT: Shown = Shown::percent(0.0, 100.0);
 const TILT: Shown = Shown { factor: 100.0 / 90.0, min: -100.0, max: 100.0, unit: Some(UnitKind::Percent) };
 
 /// The captions of the pages' number rows, each on one line with its field.
-const ROW_CAPTIONS: [&str; 39] = [
+pub(super) const ROW_CAPTIONS: [&str; 39] = [
     "Size",
     "Angle:",
     "Roundness:",
@@ -208,13 +208,16 @@ impl PanelWidths {
     /// The widths under `cx`.
     pub(super) fn of(cx: &StyleCx<'_>) -> Self {
         let (space, control) = (&cx.tokens.space, cx.control());
-        let widest = |names: &mut dyn Iterator<Item = &'static str>| names.map(|name| cx.text_width(TypeRole::Label, tl!(name))).fold(0.0_f32, f32::max);
-        // A section row is its name between an enable box and a lock.
-        let list = widest(&mut SECTIONS.iter().map(|(name, _)| *name)) + 3.0 * control.height;
+        let widest = |role: TypeRole, names: &mut dyn Iterator<Item = &'static str>| names.map(|name| cx.text_width(role, tl!(name))).fold(0.0_f32, f32::max);
+        // A section row is its padded name between the columns of its enable box and its lock. The first row's name is
+        // in the strong weight, the widest face the list draws.
+        let names = widest(TypeRole::BodyStrong, &mut SECTIONS.iter().map(|(name, _)| *name));
+        let list = names + control.pad_x + space.pad.regular + 2.0 * (control.height + control.gap);
         // The body's padding, and the line between the list and the page with a gap on each side.
         let around = 2.0 * space.pad.regular + 2.0 * space.gap.inline + cx.tokens.stroke.thin;
-        let beside = list + around + control.number;
-        let caption = widest(&mut ROW_CAPTIONS.iter().copied());
+        // A page taller than the panel gives up its scroll bar's width.
+        let beside = list + around + cx.scroll_bar().thickness + control.number;
+        let caption = widest(TypeRole::Label, &mut ROW_CAPTIONS.iter().copied());
         Self { least: (beside + space.gap.inline + control.icon).ceil(), opening: (beside + space.gap.item + caption).ceil() }
     }
 }

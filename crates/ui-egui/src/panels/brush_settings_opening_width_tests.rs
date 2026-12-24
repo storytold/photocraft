@@ -6,8 +6,10 @@ use egui::accesskit::Role;
 use egui::{Rect, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use photocraft_engine::prefs::{UiDensity, UiFontSize};
 use serde_json::json;
 
+use super::super::brush_sections::ROW_CAPTIONS;
 use super::{PhotocraftApp, apply, probe, show_panel};
 
 const PANEL: &str = "brushSettings";
@@ -36,21 +38,40 @@ const PAGES: [&[&str]; 8] = [
 
 type App = Harness<'static, Box<PhotocraftApp>>;
 
-/// The app at its default workspace with a document, in a window tall enough for the longest page.
+/// The interface sizes the panel is measured at.
+const LOOKS: [(UiDensity, UiFontSize); 4] = [
+    (UiDensity::Compact, UiFontSize::Small),
+    (UiDensity::Compact, UiFontSize::Large),
+    (UiDensity::Comfortable, UiFontSize::Small),
+    (UiDensity::Comfortable, UiFontSize::Large),
+];
+
+/// The app at its default workspace, density and font size with a document.
 fn app() -> App {
-    let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
-    let app = PhotocraftApp::new(s, crate::Services::default());
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1440.0, 1600.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    app_at(LOOKS[0])
+}
+
+/// The app at a density and font size saved before it starts, in a window tall enough for the longest page.
+fn app_at((density, size): (UiDensity, UiFontSize)) -> App {
+    let ctx = egui::Context::default();
+    let mut session = photocraft_engine::Session::new();
+    session.edit_prefs(|p| {
+        p.interface.ui_font_size = size;
+        p.interface.density = density;
+    });
+    session.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    crate::theme::set_ui_font_size(&ctx, size);
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let app = PhotocraftApp::with_context(ctx.clone(), session, crate::Services::default());
+    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1440.0, 2200.0)).with_max_steps(64).build_eframe(move |_cc| app);
     h.run_steps(6);
     h
 }
 
-/// Opens Brush Settings as F5 does, in the flyout of its icon column, as tall as the window allows.
-fn open_flyout(h: &mut App) {
+/// Opens Brush Settings as F5 does, in the flyout of its icon column, `height` tall.
+fn open_flyout(h: &mut App, height: f32) {
     show_panel(h.state_mut(), PANEL, None).unwrap();
-    apply(h.state_mut(), vec![Action::resize_flyout_height(PANEL.to_owned(), Some(1500.0))]).unwrap();
+    apply(h.state_mut(), vec![Action::resize_flyout_height(PANEL.to_owned(), Some(height))]).unwrap();
     h.run_steps(6);
 }
 
@@ -59,13 +80,25 @@ fn show_page(h: &mut App, page: usize) {
     h.run_steps(4);
 }
 
-/// Every text painted this frame: its string, its rect and the rect it is clipped to.
-fn painted(h: &App) -> Vec<(String, Rect, Rect)> {
-    fn collect(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+/// A text painted this frame.
+struct Painted {
+    /// The whole string, also of a text cut short.
+    text: String,
+    rect: Rect,
+    clip: Rect,
+    /// The text is cut short with an ellipsis.
+    elided: bool,
+}
+
+/// Every text painted this frame.
+fn painted(h: &App) -> Vec<Painted> {
+    fn collect(shape: &Shape, clip: Rect, out: &mut Vec<Painted>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, clip, out)),
             Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, clip.intersect(shape.clip_rect), out)),
-            Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect(), clip)),
+            Shape::Text(text) => {
+                out.push(Painted { text: text.galley.text().to_owned(), rect: text.visual_bounding_rect(), clip, elided: text.galley.elided });
+            }
             _ => {}
         }
     }
@@ -74,11 +107,12 @@ fn painted(h: &App) -> Vec<(String, Rect, Rect)> {
     out
 }
 
-/// The panel's page, right of the section list: from the list's right edge to the panel's.
+/// The panel's page, right of the section list: from the list's right edge to the panel's, below the panel's top.
 fn page_rect(h: &App) -> Rect {
+    let panel = probe::group_rect(h, PANEL).expect("the panel shows");
     let list = h.get_by_label("Lock: Protect Texture").rect();
     let strip = h.get_by_label("Create new brush from these settings").rect();
-    Rect::from_x_y_ranges(list.right()..=strip.right() + 1.0, 0.0..=strip.top())
+    Rect::from_x_y_ranges(list.right()..=strip.right() + 1.0, panel.top()..=strip.top())
 }
 
 /// Asserts that the page shows every one of its captions and number fields in full.
@@ -87,14 +121,18 @@ fn assert_page_shows(h: &App, page: usize, context: &str) {
     let texts = painted(h);
     for caption in PAGES[page] {
         // A glyph's painted rect is rounded out to whole pixels.
-        let whole = |(text, rect, clip): &(String, Rect, Rect)| text == caption && clip.expand(1.0).contains_rect(*rect) && room.contains_rect(*rect);
+        let whole =
+            |shown: &Painted| shown.text == *caption && !shown.elided && shown.clip.expand(1.0).contains_rect(shown.rect) && room.contains_rect(shown.rect);
         assert!(texts.iter().any(whole), "{context}, page {page}: {caption} is not shown in full in {room:?}");
     }
-    let fields: Vec<Rect> =
-        h.query_all_by_role(Role::SpinButton).map(|node| node.rect()).filter(|rect| (room.left()..room.right()).contains(&rect.left())).collect();
-    assert!(!fields.is_empty(), "{context}, page {page}: no number fields");
-    for field in fields {
-        assert!(room.x_range().contains(field.left()) && room.x_range().contains(field.right()), "{context}, page {page}: {field:?} leaves {room:?}");
+    for caption in PAGES[page].iter().filter(|caption| ROW_CAPTIONS.contains(caption)) {
+        let name = caption.trim_end_matches(':');
+        let fields: Vec<Rect> = h
+            .query_all_by_role(Role::SpinButton)
+            .filter(|node| node.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == name))
+            .map(|node| node.rect())
+            .collect();
+        assert!(fields.iter().any(|field| room.contains_rect(*field)), "{context}, page {page}: the {caption} field is not inside {room:?}: {fields:?}");
     }
 }
 
@@ -107,29 +145,45 @@ fn assert_spacing_shows(h: &App, context: &str) {
 
 #[test]
 fn every_page_shows_its_captions_and_fields_at_the_opening_width() {
-    let mut h = app();
-    open_flyout(&mut h);
-    for page in 0..PAGES.len() {
-        show_page(&mut h, page);
-        assert_page_shows(&h, page, "default font size");
+    for look in LOOKS {
+        let mut h = app_at(look);
+        open_flyout(&mut h, 2000.0);
+        for page in 0..PAGES.len() {
+            show_page(&mut h, page);
+            assert_page_shows(&h, page, &format!("{look:?}"));
+        }
     }
-    let ctx = h.ctx.clone();
-    h.state_mut().run("prefs.set", json!({"path": "interface.uiFontSize", "value": "large"})).unwrap();
-    crate::theme::set_ui_font_size(&ctx, photocraft_engine::prefs::UiFontSize::Large);
-    for page in 0..PAGES.len() {
-        show_page(&mut h, page);
-        assert_page_shows(&h, page, "large font size");
+}
+
+/// A page taller than the panel has a scroll bar beside its rows, which still show whole captions.
+#[test]
+fn a_page_that_scrolls_cuts_no_caption_at_the_opening_width() {
+    for look in LOOKS {
+        let mut h = app_at(look);
+        // The page's sides, read while the panel is tall: a short one scrolls the section list.
+        open_flyout(&mut h, 2000.0);
+        let sides = page_rect(&h).x_range();
+        apply(h.state_mut(), vec![Action::resize_flyout_height(PANEL.to_owned(), Some(260.0))]).unwrap();
+        for (page, expected) in PAGES.iter().enumerate() {
+            show_page(&mut h, page);
+            let captions: Vec<Painted> =
+                painted(&h).into_iter().filter(|shown| expected.contains(&shown.text.as_str()) && sides.contains(shown.rect.left())).collect();
+            assert!(!captions.is_empty(), "{look:?}, page {page}: no captions");
+            for shown in captions {
+                assert!(!shown.elided, "{look:?}, page {page}: {} is cut short", shown.text);
+            }
+        }
     }
 }
 
 #[test]
 fn at_least_three_tips_fit_in_a_row_at_the_opening_width() {
     let mut h = app();
-    open_flyout(&mut h);
+    open_flyout(&mut h, 2000.0);
     show_page(&mut h, 0);
     let room = page_rect(&h);
     let tips: Vec<Rect> =
-        painted(&h).into_iter().filter(|(text, rect, _)| text.ends_with(" px") && room.contains_rect(*rect)).map(|(_, rect, _)| rect).collect();
+        painted(&h).into_iter().filter(|shown| shown.text.ends_with(" px") && room.contains_rect(shown.rect)).map(|shown| shown.rect).collect();
     let first = tips.iter().map(|rect| rect.center().y).reduce(f32::min).expect("the tip grid shows");
     let row = tips.iter().filter(|rect| (rect.center().y - first).abs() < 4.0).count();
     assert!(row >= 3, "{row} tips in the first row: {tips:?}");
@@ -170,4 +224,8 @@ fn the_brushes_flyout_keeps_its_column_width() {
     let settings = width(&mut h, PANEL);
     assert!(settings > before, "Brush Settings {settings} opens wider than Brushes {before}");
     assert_eq!(width(&mut h, "brushes"), before);
+
+    // Large text raises the least width of Brush Settings over the column's, which the other panels do not take on.
+    let mut large = app_at((UiDensity::Compact, UiFontSize::Large));
+    assert_eq!(width(&mut large, "brushes"), before, "the Brushes flyout at the large font size");
 }

@@ -304,7 +304,7 @@ impl DockSpecs {
             density,
             font_scale_bits,
             layers_min_width: layers_min_width(app, fonts_ready),
-            brush_settings_widths: fonts_ready.then(|| craft::ui::style::StyleCx::with_root(app.ctx(), |cx| PanelWidths::of(cx))),
+            brush_settings_widths: fonts_ready.then(|| craft::ui::style::StyleCx::with_root(app.ctx(), PanelWidths::of)),
         }
     }
 }
