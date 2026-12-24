@@ -360,11 +360,11 @@ fn with_transform_box(app: &mut PhotocraftApp, host: CanvasHost, view: &View, pi
     fit_transform_box(app, host, pixels_per_point, target).unwrap_or(target)
 }
 
-/// `target` with the transform box on `host`'s canvas as what Fit on Screen shows too. `None` without a box there, which
-/// a document's other views (New Window for Document) never have, and with one inside the document, which is in view with
-/// the document alone.
+/// `target` with the transform box on `host`'s canvas as what Fit on Screen shows too. `None` without a box there, and
+/// with one inside the document, which is in view with the document alone. A document's other views (New Window for
+/// Document) draw the Move tool's controls, but never an open Free Transform's box.
 pub(super) fn fit_transform_box(app: &mut PhotocraftApp, host: CanvasHost, pixels_per_point: f32, target: ViewTarget) -> Option<ViewTarget> {
-    if !host.is_primary(app) {
+    if app.ui.transform.is_some() && !host.is_primary(app) {
         return None;
     }
     let shown = super::transform_controls::shown_box(app, host.idx)?;

@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::document_windows::{active_key, view_mut, view_of, views_of};
 use crate::canvas::testing::{ctx, shown, view, window};
-use crate::state::Tool;
+use crate::state::{Tool, ViewKey};
 
 /// An 800 x 500 document whose layer covers 2400 x 1500 from its top-left corner, on the Move tool with Show Transform
 /// Controls as `controls`.
@@ -109,25 +109,48 @@ fn a_box_inside_the_canvas_leaves_the_fit_as_it_was() {
     assert_eq!(boxed.zoom, alone.zoom);
 }
 
-/// Window > Arrange > New Window for Document: only the document's front view draws the box, so the other one fits the
-/// canvas alone.
+/// Opens a second view of the document beside the first: the front view's key, then the other's.
+fn two_views(app: &mut PhotocraftApp) -> (ViewKey, ViewKey) {
+    invoke(app, "window.arrange.newWindowForDocument");
+    invoke(app, "window.arrange.twoUpVertical");
+    let front = active_key(app).expect("a document is open");
+    let other = views_of(app, front.doc).into_iter().find(|key| *key != front).expect("the document has two views");
+    (front, other)
+}
+
+/// The zoom the view of `key` comes to with Fit on Screen.
+fn fit(app: &mut PhotocraftApp, key: ViewKey) -> f32 {
+    view_mut(app, key).expect("the view is kept").request(ViewCommands::FitOnScreen);
+    shown(app);
+    view_of(app, key).expect("the view is kept").zoom
+}
+
+/// Window > Arrange > New Window for Document: only the document's front view draws an open Free Transform's box, so the
+/// other one fits the canvas alone.
 #[test]
 fn fit_on_screen_in_a_view_without_the_box_shows_the_canvas_alone() {
     let mut app = app(false);
-    invoke(&mut app, "window.arrange.newWindowForDocument");
-    invoke(&mut app, "window.arrange.twoUpVertical");
-    let front = active_key(&app).expect("a document is open");
-    let other = views_of(&app, front.doc).into_iter().find(|key| *key != front).expect("the document has two views");
-    let fit = |app: &mut PhotocraftApp, key| {
-        view_mut(app, key).expect("the view is kept").request(ViewCommands::FitOnScreen);
-        shown(app);
-        view_of(app, key).expect("the view is kept").zoom
-    };
+    let (front, other) = two_views(&mut app);
     let (front_alone, other_alone) = (fit(&mut app, front), fit(&mut app, other));
     invoke(&mut app, "edit.freeTransform");
     assert!(app.ui.transform.is_some(), "the box is open");
     assert_eq!(fit(&mut app, other), other_alone, "the view without the box");
     assert!(fit(&mut app, front) < front_alone, "the view that draws the box zooms out to it");
+}
+
+/// The Move tool's controls are drawn in every view of the document, so another view fits them too, until Free Transform
+/// opens its box on the front view alone.
+#[test]
+fn fit_on_screen_in_another_view_shows_the_move_tools_controls() {
+    let mut app = app(false);
+    let (_, other) = two_views(&mut app);
+    let alone = fit(&mut app, other);
+    app.ui.tool_options.move_show_transform = true;
+    shown(&mut app);
+    assert!(fit(&mut app, other) < alone, "the other view zooms out to the controls it draws");
+    invoke(&mut app, "edit.freeTransform");
+    assert!(app.ui.transform.is_some(), "the box is open");
+    assert_eq!(fit(&mut app, other), alone, "the view without the box");
 }
 
 /// The fit a document opens with (and its settle refit) is the app's, not the user's: it shows the canvas alone, whether
