@@ -10,7 +10,8 @@ New preferences use **70% of physical RAM** as the process ceiling. This is conf
 1–100%; from 95% up, the process, History, transforms and the automatic GPU budget all stop at
 95%, so the system keeps some memory. A limit in MB from older preferences
 (`performance.memoryUsageMb`) becomes the nearest whole percent, at least 1%, when it is loaded or
-set, so a limit below 1% of the memory grows to 1%; 8192, its default, counts as no limit. It stays the limit in MB where the machine's
+set, so a limit below 1% of the memory grows to 1%; 8192, its default, counts as no limit. Resetting
+that key restores 70%. It stays the limit in MB where the machine's
 memory is unknown. Other applications, non-tile process memory and bounded
 working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,

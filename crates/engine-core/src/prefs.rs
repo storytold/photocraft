@@ -1099,7 +1099,7 @@ fn effect_cache_budget_bytes_for(stored: u32, small: bool) -> u64 {
 pub struct Performance {
     /// Memory PhotoCraft may use, in MB, where the machine's memory is unknown (the browser). Elsewhere it is the
     /// setting of older installs: loading or setting it stores the nearest [`Performance::memory_usage_percent`]
-    /// ([`Performance::adopt_memory_percent`]).
+    /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default.
     pub memory_usage_mb: u32,
     /// Memory PhotoCraft may use, in percent of the machine's memory: bounds the process, each document's pixels plus
     /// its History (the oldest states are dropped beyond it), the result of one transform and the automatic GPU
@@ -2686,6 +2686,11 @@ impl Preferences {
             self.sync_tooltips(true);
         } else {
             self.notifications.show_tooltips = page_tooltips;
+        }
+        // Where the machine's memory is known, a limit set in MB is held as the percent, so resetting the MB key has
+        // to reset that too, or the limit would stay.
+        if path == "performance.memoryUsageMb" && crate::memory::physical_memory().is_some_and(|ram| ram > 0) {
+            self.performance.memory_usage_percent = Some(DEFAULT_MEMORY_USAGE_PERCENT);
         }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
             // Resetting just one field can pair its default with a unit or spacing outside that unit's range.

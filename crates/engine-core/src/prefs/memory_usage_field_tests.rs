@@ -21,6 +21,14 @@ fn ram() -> Option<u64> {
     crate::memory::physical_memory().filter(|&ram| ram > 0)
 }
 
+/// About a quarter of the machine as a limit in MB, and the percent it becomes. At least the 256 MB `prefs.set` takes,
+/// which is more than a quarter of a small simulated machine, and odd, so never the 8192 MB that every older file holds
+/// as its default.
+fn quarter(ram: u64) -> (u32, u8) {
+    let mb = u32::try_from((ram >> 20) / 4).unwrap().max(256) | 1;
+    (mb, super::nearest_memory_percent(mb, ram))
+}
+
 #[test]
 fn a_new_install_uses_seventy_percent_of_any_machine() {
     let p = Performance::default();
@@ -59,23 +67,23 @@ fn without_a_known_memory_size_the_limit_in_mb_stays() {
 #[test]
 fn loading_an_older_file_keeps_its_limit() {
     let Some(ram) = ram() else { return };
-    // Odd, so never the 8192 MB that every older file holds as its default.
-    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
+    let (mb, percent) = quarter(ram);
     let mut s = crate::session();
     s.load_prefs_json(&json!({"performance": {"memoryUsageMb": mb}}).to_string()).unwrap();
-    assert_eq!(s.prefs().performance.memory_usage_percent, Some(25));
+    assert_eq!(s.prefs().performance.memory_usage_percent, Some(percent));
     // The percent holds after another start too.
     let saved = s.prefs_to_json();
     s.load_prefs_json(&saved).unwrap();
-    assert_eq!(s.prefs().performance.memory_usage_percent, Some(25));
+    assert_eq!(s.prefs().performance.memory_usage_percent, Some(percent));
 }
 
 #[test]
 fn the_last_of_the_two_keys_set_is_the_limit() {
     let Some(ram) = ram() else { return };
     let mut p = Preferences::default();
-    p.set("performance.memoryUsageMb", json!(((ram >> 20) / 4) | 1)).unwrap();
-    assert_eq!(p.performance.memory_usage_percent, Some(25), "older clients set MB");
+    let (mb, percent) = quarter(ram);
+    p.set("performance.memoryUsageMb", json!(mb)).unwrap();
+    assert_eq!(p.performance.memory_usage_percent, Some(percent), "older clients set MB");
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
     let share = |percent: u64| budget(ram / 100 * percent);
     assert_eq!(p.performance.history_budget_bytes(), share(80), "no MB limit stays behind");
@@ -94,18 +102,28 @@ fn writing_back_the_default_mb_keeps_the_percent() {
     assert_eq!(p.performance.memory_usage_percent, Some(30));
 }
 
+/// The MB key set the percent, so resetting that key must release the limit it set.
+#[test]
+fn resetting_the_mb_key_releases_its_limit() {
+    let Some(ram) = ram() else { return };
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "performance.memoryUsageMb", "value": quarter(ram).0})).unwrap();
+    s.execute("prefs.reset", json!({"path": "performance.memoryUsageMb"})).unwrap();
+    assert_eq!(s.prefs().performance.history_budget_bytes(), Performance::default().history_budget_bytes());
+}
+
 /// Both limits in one `prefs.set` leave the lower one, as a file with both does, however the request spells them.
 #[test]
 fn one_request_with_both_limits_keeps_the_lower_one() {
     let Some(ram) = ram() else { return };
-    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
+    let (mb, percent) = quarter(ram);
     let pair = |mb: u32, percent: u8| json!({"memoryUsageMb": mb, "memoryUsagePercent": percent});
     for (request, kept) in [
-        (json!({"path": "performance", "value": pair(mb, 70)}), 25),
-        (json!({"path": "performance", "value": pair(mb, 10)}), 10),
+        (json!({"path": "performance", "value": pair(mb, 70)}), percent.min(70)),
+        (json!({"path": "performance", "value": pair(mb, 10)}), percent.min(10)),
         (json!({"path": "performance", "value": pair(8192, 70)}), 70), // 8192 MB is no limit
-        (json!({"path": "", "value": {"performance": pair(mb, 70)}}), 25),
-        (json!({"values": {"performance.memoryUsageMb": mb, "performance.memoryUsagePercent": 70}}), 25),
+        (json!({"path": "", "value": {"performance": pair(mb, 70)}}), percent.min(70)),
+        (json!({"values": {"performance.memoryUsageMb": mb, "performance.memoryUsagePercent": 70}}), percent.min(70)),
     ] {
         let mut s = crate::session();
         s.execute("prefs.set", request.clone()).unwrap();
@@ -118,10 +136,10 @@ fn one_request_with_both_limits_keeps_the_lower_one() {
 #[test]
 fn a_limit_in_mb_inside_the_whole_section_becomes_the_percent() {
     let Some(ram) = ram() else { return };
-    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
+    let (mb, percent) = quarter(ram);
     let mut p = Preferences::default();
     p.set("performance", json!({"memoryUsageMb": mb, "memoryUsagePercent": 70})).unwrap();
-    assert_eq!(p.performance.memory_usage_percent, Some(25), "the lower of the two");
+    assert_eq!(p.performance.memory_usage_percent, Some(percent.min(70)), "the lower of the two");
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
     assert_eq!(p.performance.history_budget_bytes(), budget(ram / 100 * 80), "no MB limit stays behind");
 }
