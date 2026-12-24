@@ -1,0 +1,359 @@
+//! View › Compare with Original (#28252): the opened image left of a line across the canvas and the current one right
+//! of it, a line the pointer, the keyboard, assistive technology and automation move, and a mode nothing edits in.
+
+use std::sync::Arc;
+
+use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::canvas::compare_split::{COMMAND, on};
+use crate::canvas::testing;
+use crate::{PhotocraftApp, Tool};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// A white document whose current image is red, with the Brush as the tool.
+fn harness() -> H {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+fn invoke(h: &mut H, id: &str, params: Value) -> Result<Value, String> {
+    let ctx = h.ctx.clone();
+    let answer = crate::menus::invoke(h.state_mut(), &ctx, id, params);
+    h.run_steps(4);
+    answer
+}
+
+fn compared() -> H {
+    let mut h = harness();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    assert!(on(h.state()));
+    h
+}
+
+/// The line's place as a share of the canvas's width, as `ui.inspect` reports it.
+fn position(h: &H) -> f64 {
+    crate::canvas::compare_split::report(h.state())["position"].as_f64().expect("the line has a place")
+}
+
+fn canvas(h: &H) -> egui::Rect {
+    testing::view(h.state()).expect("the canvas shows a view").rect
+}
+
+fn line_x(h: &H) -> f32 {
+    canvas(h).left() + canvas(h).width() * position(h) as f32
+}
+
+fn image_x(h: &H, at: f64) -> f32 {
+    testing::to_screen(h.state(), [at, 150.0]).x
+}
+
+fn pointer(h: &mut H, at: Pos2) {
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+}
+
+fn button(h: &mut H, at: Pos2, pressed: bool) {
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+fn drag(h: &mut H, from: Pos2, to: Pos2) {
+    pointer(h, from);
+    button(h, from, true);
+    pointer(h, from + (to - from) * 0.5);
+    pointer(h, to);
+    button(h, to, false);
+}
+
+fn press(h: &mut H, key: Key) {
+    h.key_press(key);
+    h.run_steps(4);
+}
+
+fn click(h: &mut H, at: Pos2) {
+    pointer(h, at);
+    button(h, at, true);
+    button(h, at, false);
+}
+
+fn enabled(h: &H, id: &str) -> bool {
+    crate::menus::is_enabled(h.state(), id)
+}
+
+#[test]
+fn the_entry_stands_before_screen_mode_and_needs_a_document_without_artboards() {
+    let mut h = harness();
+    let rows = crate::menus::menu_rows(h.state());
+    let at = rows.iter().position(|row| row.command.id.to_string() == COMMAND).expect("the View menu's row");
+    assert_eq!(rows[at].path, ["View"]);
+    assert_eq!(rows[at + 1].path, ["View", "Screen Mode"]);
+    assert!(enabled(&h, COMMAND));
+
+    h.state_mut().run("layer.new.artboard", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!enabled(&h, COMMAND), "greyed with artboards");
+    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !on(h.state()));
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    assert!(!crate::menus::is_enabled(&app, COMMAND), "greyed without a document");
+    assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).is_err());
+}
+
+#[test]
+fn the_line_starts_at_the_images_centre_and_stays_on_screen_while_the_view_moves() {
+    let mut h = harness();
+    // The view stands still as soon as a drag or a zoom is over.
+    h.state_mut().session.prefs.edit(|prefs| {
+        prefs.tools.enable_flick_panning = false;
+        prefs.general.animated_zoom = false;
+    });
+    h.state_mut().ui.views[0].center[0] += 90.0;
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    assert!((line_x(&h) - image_x(&h, 200.0)).abs() < 1.0, "the centre of the panned image");
+
+    // Far below the handle, and a few pixels beside the line.
+    let before = line_x(&h);
+    let from = Pos2::new(before + 5.0, canvas(&h).bottom() - 60.0);
+    pointer(&mut h, from);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+    drag(&mut h, from, from - vec2(120.0, 0.0));
+    let moved = line_x(&h);
+    assert!(moved < before - 60.0, "dragged from {before} to {moved}");
+
+    let image = image_x(&h, 200.0);
+    let from = Pos2::new(moved + 60.0, canvas(&h).center().y);
+    pointer(&mut h, from);
+    assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+    drag(&mut h, from, from + vec2(40.0, 0.0));
+    assert!((image_x(&h, 200.0) - image).abs() > 20.0, "the Hand pans beside the line");
+    assert!((line_x(&h) - moved).abs() < 1.0, "the line keeps its place");
+    invoke(&mut h, "view.zoomIn", json!({})).unwrap();
+    assert!((line_x(&h) - moved).abs() < 1.0);
+
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    assert!((line_x(&h) - image_x(&h, 200.0)).abs() < 1.0, "starting again puts it back at the centre");
+}
+
+#[test]
+fn the_line_is_a_named_splitter_the_keyboard_and_assistive_technology_move() {
+    let mut h = compared();
+    let splitter = |h: &H| {
+        let node = h.query_all_by_role(Role::Splitter).find(|n| n.accesskit_node().label().as_deref() == Some("Comparison Line"));
+        let node = node.expect("the line's node");
+        (node.accesskit_node().numeric_value().expect("its value"), node.accesskit_node().locate().0)
+    };
+    let (value, id) = splitter(&h);
+    assert!((value - position(&h)).abs() < 1e-6);
+    h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_tree: TreeId::ROOT, target_node: id, data: None }));
+    h.run_steps(3);
+    press(&mut h, Key::ArrowRight);
+    let right = position(&h);
+    assert!(right > value);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(position(&h) < value, "a Shift arrow steps further");
+    let set = ActionRequest { action: Action::SetValue, target_tree: TreeId::ROOT, target_node: id, data: Some(ActionData::NumericValue(0.25)) };
+    h.event(Event::AccessKitActionRequest(set));
+    h.run_steps(3);
+    assert_eq!((position(&h), splitter(&h).0), (0.25, 0.25));
+}
+
+#[test]
+fn every_way_out_gives_the_earlier_tool_back_and_another_tool_stands() {
+    let mut h = compared();
+    assert_eq!(h.state().ui.tool, Tool::Hand);
+    press(&mut h, Key::Z);
+    assert_eq!((h.state().ui.tool, on(h.state())), (Tool::Zoom, true), "Z switches to the mode's Zoom");
+    press(&mut h, Key::H);
+    assert_eq!((h.state().ui.tool, on(h.state())), (Tool::Hand, true));
+
+    let left = |h: &H, how: &str| assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Brush), "{how}");
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    left(&h, "the menu entry");
+    for key in [Key::Escape, Key::Enter] {
+        invoke(&mut h, COMMAND, json!({})).unwrap();
+        press(&mut h, key);
+        left(&h, "a key");
+    }
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let at = h.get_by_label("Close Comparison").rect().center();
+    click(&mut h, at);
+    left(&h, "the options bar's button");
+
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    press(&mut h, Key::E);
+    assert!(!on(h.state()) && h.state().ui.tool == Tool::Eraser, "a tool letter leaves with that tool");
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let _ = invoke(&mut h, "file.close", json!({}));
+    assert!(!on(h.state()), "Close ends the comparison first");
+}
+
+#[test]
+fn another_document_ends_it_and_does_not_show_it() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    h.state_mut().session.set_active(0);
+    assert!(!on(h.state()));
+    h.run_steps(4);
+    h.state_mut().session.set_active(1);
+    h.run_steps(4);
+    assert!(!on(h.state()) && h.state().ui.tool == Tool::Brush);
+}
+
+#[test]
+fn a_press_in_the_layers_panel_only_ends_it() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let active = |h: &H| h.state().session.active().unwrap().active_layer;
+    let before = active(&h);
+    let at = h.get_all_by_label_contains("Background").last().expect("the Background's row").rect().center();
+    click(&mut h, at);
+    assert_eq!((on(h.state()), active(&h)), (false, before), "the press only ends the comparison");
+    click(&mut h, at);
+    assert_ne!(active(&h), before, "the next click selects");
+}
+
+#[test]
+fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
+    let mut h = harness();
+    let saved = |h: &H| {
+        let st = h.state().session.active().unwrap();
+        (st.history.past_len(), st.revision, st.is_dirty(), Arc::as_ptr(&st.doc))
+    };
+    let before = saved(&h);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    for (path, _, _, id) in crate::menu_catalog::CATALOG {
+        if ["Image", "Layer", "Type", "Select", "Filter"].contains(&path[0]) && *id != "---" {
+            assert!(!enabled(&h, id), "{id} is greyed");
+        }
+    }
+    assert!(!enabled(&h, "edit.undo") && !enabled(&h, "edit.redo"));
+    for id in ["view.zoomIn", "view.flipHorizontal", "view.rulers", "view.extras", "file.close", COMMAND] {
+        assert!(enabled(&h, id), "{id} stays live");
+    }
+    for id in ["file.save", "file.saveAs", "file.saveACopy"] {
+        // This window has no export service, so only the mode's own rule is asked.
+        assert!(!crate::canvas::compare_split::blocks(h.state(), id), "{id} is not held back");
+    }
+    // Whatever reaches the engine, from a panel or automation, edits nothing.
+    let ids: Vec<&str> = photocraft_engine::commands::command_specs().iter().map(|command| command.id).collect();
+    let edits = |h: &mut H, id: &&str| {
+        let from = (saved(h), h.state().session.documents().len());
+        // Guides are no part of the image, and their commands stay live as in the View menu.
+        if id.starts_with("test.") || id.starts_with("file.") || id.to_lowercase().contains("guide") {
+            return false;
+        }
+        let _ = h.state_mut().run(id, json!({}));
+        (saved(h), h.state().session.documents().len()) != from
+    };
+    let editing: Vec<&str> = ids.into_iter().filter(|id| edits(&mut h, id)).collect();
+    assert!(editing.is_empty(), "commands that edit in the mode: {editing:?}");
+    assert!(on(h.state()));
+    assert!(h.state_mut().run("edit.fill", json!({"contents": "white"})).unwrap_err().contains("compare"), "the refusal says why");
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    assert_eq!(saved(&h), before, "leaving adds nothing either");
+    assert!(enabled(&h, "edit.undo"));
+}
+
+#[test]
+fn automation_switches_it_and_sets_and_reads_the_line() {
+    let mut h = harness();
+    let answer = invoke(&mut h, COMMAND, json!({"on": true, "position": 0.3})).unwrap();
+    assert_eq!(answer, json!({"on": true, "position": 0.3}));
+    assert_eq!(position(&h), 0.3);
+    assert_eq!(invoke(&mut h, COMMAND, json!({"on": true})).unwrap(), answer, "already on: nothing moves");
+    for bad in [json!({"position": 1.5}), json!({"position": "left"}), json!({"on": 1})] {
+        assert!(invoke(&mut h, COMMAND, bad).is_err());
+    }
+    assert_eq!(position(&h), 0.3);
+    assert_eq!(invoke(&mut h, COMMAND, json!({"on": false})).unwrap(), json!({"on": false, "position": null}));
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+}
+
+/// What the canvas draws, on a device of its own.
+mod gpu_tests {
+    use super::*;
+
+    /// Whether the screen shows the opened image (white) or the current one (red) at `at`.
+    fn shows_opened(h: &mut H, at: Pos2) -> bool {
+        let image = h.render().expect("the window renders");
+        let ppp = h.ctx.pixels_per_point();
+        let px = image.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+        assert!(px[0] > 200, "a pixel of the image at {at:?}: {px:?}");
+        px[1] > 200
+    }
+
+    #[test]
+    fn the_opened_image_is_left_of_the_line_and_the_current_one_right() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let mut h = compared();
+        let looks = |h: &mut H, case: &str| {
+            // Away from the handle, and inside the image on both sides of the line.
+            let (x, y) = (line_x(h), testing::to_screen(h.state(), [200.0, 150.0]).y + 40.0);
+            assert!(shows_opened(h, Pos2::new(x - 20.0, y)), "{case}: opened left of the line");
+            assert!(!shows_opened(h, Pos2::new(x + 20.0, y)), "{case}: current right of the line");
+        };
+        looks(&mut h, "as started");
+        h.state_mut().ui.views[0].zoom *= 0.6;
+        h.run_steps(4);
+        looks(&mut h, "zoomed out");
+        h.state_mut().ui.views[0].rotation = 30.0;
+        h.run_steps(4);
+        looks(&mut h, "turned");
+        h.state_mut().ui.view.flip_horizontal = true;
+        h.run_steps(4);
+        looks(&mut h, "flipped");
+        let (right, y) = (canvas(&h).right(), canvas(&h).center().y + 40.0);
+        invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+        let middle = Pos2::new(image_x(&h, 200.0), y);
+        assert!(line_x(&h) >= right - 1.0 && shows_opened(&mut h, middle), "a line past the image shows one version");
+    }
+
+    #[test]
+    fn both_images_stay_aligned_in_a_turned_and_flipped_view() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let mut h = harness();
+        // Black stands at the same place in both images, so both sides show it there.
+        h.state_mut().run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        h.state_mut().run("select.rect", json!({"x": 300, "y": 0, "width": 100, "height": 300})).unwrap();
+        h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        h.state_mut().run("select.deselect", json!({})).unwrap();
+        h.state_mut().run("image.imageRotation.90cw", json!({})).unwrap();
+        h.run_steps(6);
+        h.state_mut().ui.view.flip_horizontal = true;
+        h.state_mut().ui.views.last_mut().unwrap().rotation = 20.0;
+        h.run_steps(4);
+        let ink = |h: &mut H, at: [f64; 2]| {
+            let at = testing::to_screen(h.state(), at);
+            let ppp = h.ctx.pixels_per_point();
+            h.render().unwrap().get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0[0] < 100
+        };
+        // The filled part lies at the bottom after the quarter turn.
+        assert!(ink(&mut h, [40.0, 350.0]) && !ink(&mut h, [40.0, 100.0]));
+        invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+        assert!(!ink(&mut h, [40.0, 350.0]) && !ink(&mut h, [40.0, 100.0]), "the opened image is white, over exactly the image's place");
+        for corner in [[3.0, 3.0], [297.0, 3.0], [297.0, 397.0], [3.0, 397.0]] {
+            assert!(!ink(&mut h, corner), "the opened image reaches the corner {corner:?}");
+        }
+    }
+}
