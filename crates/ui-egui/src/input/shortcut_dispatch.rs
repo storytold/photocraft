@@ -824,6 +824,9 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     {
         return reason;
     }
+    if crate::crop_ui::blocks(app, id) {
+        return crate::crop_ui::COMMIT_FIRST.into();
+    }
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),

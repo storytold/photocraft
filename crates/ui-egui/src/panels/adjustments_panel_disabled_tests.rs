@@ -96,6 +96,9 @@ fn a_greyed_button_says_why_and_adds_no_layer() {
     h.get_by_role_and_label(Role::Button, "Levels").click();
     h.run_steps(4);
     assert_eq!(layers(&h), before + 1, "Levels is live in Grayscale");
+    let st = h.state().session.active().unwrap();
+    let added = &st.doc.layer(st.active_layer.unwrap()).unwrap().name;
+    assert!(added.starts_with("Levels"), "the Levels button adds a Levels layer, not {added}");
 }
 
 /// An open transform box greys every kind, as it greys the Layer menu; the panel's buttons and the Layers panel's
@@ -105,6 +108,7 @@ fn an_open_transform_box_greys_every_kind_and_says_why() {
     let mut h = panel(photocraft_engine::Session::new());
     run(&mut h, &[(NEW, json!({"width": 16, "height": 16})), ("layer.new.layer", json!({})), ("edit.fill", json!({"color": "#b04020"}))]);
     assert!(greyed(&h).is_empty(), "RGB takes every kind");
+    let live = super::region_versions::panel(h.state(), "adjustments");
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(4);
@@ -121,4 +125,12 @@ fn an_open_transform_box_greys_every_kind_and_says_why() {
     for entry in menu.iter().filter(|e| e.value().is_some()) {
         assert_eq!(entry.why_disabled().map(|l| l.as_str()), Some(why), "{:?}", entry.value());
     }
+
+    // The dock replays a panel whose version stands, and Cancel runs no command.
+    let shut = super::region_versions::panel(h.state(), "adjustments");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert!(greyed(&h).is_empty(), "cancelled: every kind is live again");
+    assert_ne!(super::region_versions::panel(h.state(), "adjustments"), shut, "the dock draws the panel again");
+    assert_ne!(live, shut);
 }

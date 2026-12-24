@@ -461,6 +461,9 @@ pub fn holds_history(app: &PhotocraftApp, id: &str) -> bool {
     pending(app) && matches!(id, "history.selectState" | "history.selectSnapshot" | "history.stepBackward" | "history.stepForward" | "history.deleteState")
 }
 
+/// Why [`blocks`] greys a command (English; shown translated).
+pub(crate) const COMMIT_FIRST: &str = "commit or cancel the current crop first";
+
 /// Menu commands Photoshop greys out while a crop is pending, until it is committed or cancelled.
 pub fn blocks(app: &PhotocraftApp, id: &str) -> bool {
     pending(app) && !available_while_pending(id)

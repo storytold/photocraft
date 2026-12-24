@@ -247,7 +247,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold))
+            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold, refusals(app)))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -307,6 +307,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
         }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
+        // Its buttons grey with their commands.
+        "adjustments" => version(app, refusals(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -322,6 +324,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),
     }
+}
+
+/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and can start or
+/// end without a command or a document edit: an open transform box, a pending crop, a job on the active document.
+fn refusals(app: &PhotocraftApp) -> (bool, bool, bool) {
+    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().is_some())
 }
 
 /// The version of a panel in the dock whose body does not show: its title, in the UI language, and its icon.
