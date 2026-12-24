@@ -2088,6 +2088,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod export_options;
 
 #[cfg(test)]
+#[path = "artboard_cmds/delete_history_name_tests.rs"]
+mod delete_history_name_tests;
+#[cfg(test)]
 #[path = "artboard_cmds/export_options_tests.rs"]
 mod export_options_tests;
 #[cfg(test)]
