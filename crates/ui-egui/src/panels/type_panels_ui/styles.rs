@@ -22,6 +22,39 @@ pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command
     false
 }
 
+/// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
+fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize, end: usize) -> bool {
+    let (mut at, mut last) = (0, None::<T>);
+    runs.into_iter().all(|(len, value)| {
+        let from = at;
+        at += len;
+        if at <= start || from >= end {
+            return true;
+        }
+        let same = last.as_ref().is_none_or(|last| *last == value);
+        last = Some(value);
+        same
+    })
+}
+
+/// Whether a running text edit has characters selected that all have the same formatting. What New does with mixed
+/// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
+/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
+/// that stays in a background document is not one: the command applies in the active document, where its layer id
+/// is missing or names another layer.
+fn edits_one_look(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
+        return false;
+    }
+    let Some((_, Some([start, end]))) = crate::type_tool::target(app) else { return false };
+    let Some(text) = crate::type_tool::target_text(app) else { return false };
+    let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
+    let (start, end) = (byte(start), byte(end));
+    alike(text.char_runs().into_iter().map(|run| (run.len, run.style)), start, end)
+        && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
+}
+
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
@@ -78,10 +111,20 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
+            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // not made from the selection (no target in the active document) is not put on any text.
+            let applied = !paragraph && from_selection && edits_one_look(app);
+            if applied {
+                p["apply"] = json!(true);
+            }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
                 app.ui.type_panels.options = Some((paragraph, nid as u32));
+                // Applied, it is part of the edit's one state, also as its first step.
+                if applied {
+                    crate::type_tool::name_edit_history(app);
+                }
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
