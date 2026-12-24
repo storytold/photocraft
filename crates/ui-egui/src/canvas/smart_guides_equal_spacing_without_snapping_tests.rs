@@ -33,14 +33,18 @@ const UNSNAPPED: [Unsnapped; 3] = [Unsnapped::SnapOff, Unsnapped::LayersOff, Uns
 fn document(layers: &[[i32; 4]], state: Unsnapped) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
-    app.run("view.actualPixels", json!({})).unwrap();
     app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    // The document centred in the frames' window: every point these tests use lands on the canvas.
+    app.ui.views[0].center = [500.0, 400.0];
+    app.ui.views[0].clear_pending();
     for [x, y, width, height] in layers {
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
         app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
     }
     app.run("select.deselect", json!({})).unwrap();
+    app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = !matches!(state, Unsnapped::SnapOff);
@@ -117,10 +121,10 @@ fn smart_guides_off_marks_nothing() {
 
 #[test]
 fn the_background_is_no_neighbour() {
-    // C and D 100 px apart, B dropped left of the canvas 100 px before C: the canvas edge is nearer to B than C is.
-    let layers = [[50, 100, 100, 100], [250, 100, 100, 100], [600, 400, 150, 120]];
+    // Two layers 40 px apart, B dropped left of the canvas 40 px before them: the canvas edge is nearer to B.
+    let layers = [[20, 100, 40, 100], [100, 100, 40, 100], [600, 400, 40, 120]];
     for state in UNSNAPPED {
-        let marked = gaps(&layers, state, [-200, 107]);
+        let marked = gaps(&layers, state, [-60, 107]);
         assert_eq!(marked.len(), 2, "{state:?}: {marked:?}");
     }
 }
