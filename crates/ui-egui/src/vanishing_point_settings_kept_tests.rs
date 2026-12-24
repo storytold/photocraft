@@ -58,9 +58,22 @@ fn stamp_options_and_grid_size_are_kept_after_ok_and_cancel() {
         open(&mut h);
         let (again, planes) = opened(&h);
         assert_eq!((again.grid_size, again.stamp), (changed.grid_size, changed.stamp), "after {close}");
-        assert_eq!((again.grid_size, again.stamp.diameter, again.stamp.aligned), (40.0, 77.0, false), "after {close}");
+        let kept = (again.grid_size, again.stamp.diameter, again.stamp.hardness, again.stamp.opacity, again.stamp.aligned);
+        assert_eq!(kept, (40.0, 77.0, 20.0, 60.0, false), "after {close}");
         if close == "cancel" {
             assert_eq!(planes, 0, "a cancelled session's planes are not kept");
         }
     }
+}
+
+#[test]
+fn an_edit_and_a_cancel_in_one_request_keep_the_edit() {
+    let mut h = harness();
+    open(&mut h);
+    set(&mut h, json!({"gridSize": 40, "stamp": {"diameter": 77}, "cancel": true}));
+    assert!(h.state().vanishing.is_none(), "cancel closed the workspace");
+
+    open(&mut h);
+    let (again, _) = opened(&h);
+    assert_eq!((again.grid_size, again.stamp.diameter), (40.0, 77.0));
 }
