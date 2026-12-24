@@ -16,7 +16,7 @@ fn bands(depth: u32) -> Session {
         let surf = doc.layers[0].surface_mut().unwrap();
         for (i, [r, g, b]) in BANDS.into_iter().enumerate() {
             let x = i as i32 * 50;
-            surf.fill_rect(Rect::new(x, 0, x + 50, 100), &[r, g, b].map(|v| f32::from(v) / 255.0));
+            surf.fill_rect(Rect::new(x, 0, x + 50, 100), &[r, g, b, 255].map(|v| f32::from(v) / 255.0));
         }
         Ok(())
     })
@@ -39,9 +39,10 @@ fn unchanged() -> Vec<[i32; 3]> {
 }
 
 /// The left half of a gray plane is `a`, the right half `b`.
-fn halves(surf: &mut Surface, a: u8, b: u8) {
+fn halves(surf: &mut Surface, a: u8, b: u8) -> Result<()> {
     surf.fill_rect(Rect::new(0, 0, 100, 100), &[f32::from(a) / 255.0]);
     surf.fill_rect(Rect::new(100, 0, 200, 100), &[f32::from(b) / 255.0]);
+    Ok(())
 }
 
 /// The plane an Auto item edits in these tests: a mask, an alpha channel or the Quick Mask, holding 80 and 160.
@@ -58,17 +59,17 @@ fn with_plane(depth: u32, plane: Plane) -> Session {
     match plane {
         Plane::Alpha => {
             s.execute("channel.new", json!({"fill": "black"})).unwrap();
-            s.edit("fill", |doc, _| Ok(halves(&mut doc.channels[0].surface, 80, 160))).unwrap();
+            s.edit("fill", |doc, _| halves(&mut doc.channels[0].surface, 80, 160)).unwrap();
             s.execute("channel.target", json!({"channel": 0})).unwrap();
         }
         Plane::LayerMask => {
             s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-            s.edit("fill", |doc, _| Ok(halves(&mut doc.layers[0].mask.as_mut().unwrap().surface, 80, 160))).unwrap();
+            s.edit("fill", |doc, _| halves(&mut doc.layers[0].mask.as_mut().unwrap().surface, 80, 160)).unwrap();
             s.execute("channel.target", json!({"channel": "mask"})).unwrap();
         }
         Plane::QuickMask => {
             s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-            s.edit("fill", |doc, _| Ok(halves(&mut doc.quick_mask.as_mut().unwrap().surface, 80, 160))).unwrap();
+            s.edit("fill", |doc, _| halves(&mut doc.quick_mask.as_mut().unwrap().surface, 80, 160)).unwrap();
         }
     }
     s
