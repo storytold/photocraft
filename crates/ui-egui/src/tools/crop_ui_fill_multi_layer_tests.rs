@@ -135,17 +135,33 @@ fn a_second_layer_or_a_cleared_selection_resets_the_chosen_fill_for_good() {
     }
 }
 
-/// A frame grown past the right edge with two layers selected and Fill on its default is a plain crop.
+/// The `[x, y, width, height]` of layer `name`'s pixels, as `document.inspect` reports them.
+fn bounds(h: &mut H, name: &str) -> Value {
+    let doc = h.state_mut().run("document.inspect", json!({})).unwrap();
+    let layers = doc["layers"].as_array().unwrap();
+    layers.iter().find(|l| l["name"] == name).unwrap_or_else(|| panic!("no layer {name}"))["bounds"].clone()
+}
+
+/// A frame grown past the right edge with two layers selected and Fill on its default is a plain crop: both layers stay
+/// where they are in the image, also when the frame starts inside the canvas and so moves the origin.
 #[test]
 fn a_crop_with_two_layers_selected_is_plain_and_keeps_both() {
-    let mut h = bar();
-    select(&mut h, &["A", "B"]);
-    let app = h.state_mut();
-    let selected = app.session.active().unwrap().selected_layers().to_vec();
-    app.canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(0.0, 0.0, 170.0, 90.0), 0.0));
-    assert!(crate::crop_ui::apply(app));
-    let st = app.session.active().unwrap();
-    assert_eq!(st.doc.size, photocraft_doc::Size::new(170, 90));
-    assert_eq!(st.history.undo_label(), Some("Crop"));
-    assert_eq!(st.selected_layers(), selected, "both stay selected");
+    for left in [0, 5] {
+        let mut h = bar();
+        select(&mut h, &["A", "B"]);
+        for name in ["A", "B"] {
+            assert_eq!(bounds(&mut h, name), json!([10, 10, 40, 30]), "{name} before");
+        }
+        let app = h.state_mut();
+        let selected = app.session.active().unwrap().selected_layers().to_vec();
+        app.canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(f64::from(left), 0.0, 170.0, 90.0), 0.0));
+        assert!(crate::crop_ui::apply(app));
+        let st = app.session.active().unwrap();
+        assert_eq!((st.doc.size.width, st.doc.size.height), (170 - left, 90));
+        assert_eq!(st.history.undo_label(), Some("Crop"));
+        assert_eq!(st.selected_layers(), selected, "both stay selected");
+        for name in ["A", "B"] {
+            assert_eq!(bounds(&mut h, name), json!([10 - left, 10, 40, 30]), "{name}, frame from {left}");
+        }
+    }
 }
