@@ -217,6 +217,8 @@ fn open_session(
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
+    // Masks, channels and the layers of a Grayscale document.
+    let gray = surf.format().mode == photocraft_color::ColorMode::Grayscale;
     // Builds the GPU pass the first time any Camera Raw dialog opens.
     let gpu = crate::camera_raw_gpu::for_app(app);
     let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(
@@ -238,7 +240,7 @@ fn open_session(
     let source = Arc::new(PcRawSource::new(SourceInit {
         proxy,
         selection,
-        gray: matches!(&target, Target::NewFilter(t) if photocraft_engine::channel_cmds::gray_target(&json!({"target":t})).is_some()),
+        gray,
         proxy_size: (pw, ph),
         full_size: (w, h),
         block: k,

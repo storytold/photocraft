@@ -459,6 +459,19 @@ fn raw_filter_previews_and_develops_the_targeted_plane() {
     }
 }
 
+/// A Grayscale document's layer stores one gray channel, so a colour adjustment previews gray there too.
+#[test]
+fn a_grayscale_layer_previews_gray() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width":32, "height":32, "mode":"grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color":"#808080"})).unwrap();
+    develop(&mut app, &ctx, json!({"ui":{"set":{"temperature":60}}}));
+    let [r, g, b, _] = processed(&app)[0];
+    assert!(r == g && g == b, "{r} {g} {b}");
+}
+
 /// Colour rows left selected under a shown mask don't stop RAW Develop: it edits the mask.
 #[test]
 fn a_shown_mask_opens_raw_develop_with_several_colour_rows_selected() {
@@ -476,7 +489,7 @@ fn a_shown_mask_opens_raw_develop_with_several_colour_rows_selected() {
     assert!(plane(&app, &params).sample_channel(0, 0, 0) > before.sample_channel(0, 0, 0), "OK edits the mask");
 }
 
-/// A file that finishes opening in the background becomes the active document under the open workspace.
+/// Another document can become active under the open workspace, as when a file finishes opening in the background.
 #[test]
 fn raw_filter_ok_never_edits_another_document() {
     use crate::distort_ui::component_tests::{gray_target, plane};
@@ -488,10 +501,11 @@ fn raw_filter_ok_never_edits_another_document() {
     let before = plane(&app, &params).clone();
     develop(&mut app, &ctx, json!({"ui":{"set":{"exposure":1.0}}}));
 
-    // The other document has a mask on a layer with the same id, so the command itself would run there.
-    app.session.execute("file.new", json!({"width":120, "height":80})).unwrap();
-    app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    // The copy keeps the layer ids and the mask, so the command itself would run there.
+    let mut copy = (*app.session.active().unwrap().doc).clone();
+    copy.id = photocraft_doc::DocId::fresh();
+    app.session.add_document(copy, None);
+    assert_ne!(app.session.active_index(), Some(first));
     assert_eq!(app.session.active().unwrap().active_layer, layer);
     let other = app.session.active().unwrap().doc.clone();
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().is_err());
