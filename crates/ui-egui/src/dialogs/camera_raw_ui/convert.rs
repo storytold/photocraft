@@ -1,4 +1,6 @@
 use photocraft_engine::color_cmds::ColorExt;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 use std::sync::Arc;
 
 use craft::behavior::PixelSize;
@@ -69,25 +71,32 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
     let mut proxy = vec![[0.0f32; 4]; pw * ph];
-    let mut row = vec![[0.0f32; 4]; w];
-    for py in 0..ph {
+    let average = |row: &mut Vec<[f32; 4]>, (py, out): (usize, &mut [[f32; 4]])| {
         // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
         let mut acc = vec![[0.0f64; 5]; pw];
         for sy in py * k..((py + 1) * k).min(h) {
             let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
             let y = area.y0 + sy as i32;
-            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
-            for (x, q) in row.iter().enumerate() {
-                let a = &mut acc[x / k];
-                for c in 0..4 {
-                    a[c] += f64::from(q[c]) * weight;
+            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), row);
+            for (a, block) in acc.iter_mut().zip(row.chunks(k)) {
+                for q in block {
+                    for c in 0..4 {
+                        a[c] += f64::from(q[c]) * weight;
+                    }
+                    a[4] += weight;
                 }
-                a[4] += weight;
             }
         }
-        for (x, a) in acc.iter().enumerate() {
-            proxy[py * pw + x] = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
+        for (o, a) in out.iter_mut().zip(&acc) {
+            *o = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
         }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    proxy.par_chunks_mut(pw.max(1)).enumerate().for_each_init(|| vec![[0.0f32; 4]; w], average);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut row = vec![[0.0f32; 4]; w];
+        proxy.chunks_mut(pw.max(1)).enumerate().for_each(|item| average(&mut row, item));
     }
     proxy
 }
