@@ -24,6 +24,8 @@ const PRESET: &str = "Hard Round Fine";
 fn panel(id: &'static str, section: usize) -> Panel {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.brush_section = section;
+    // The page of a section that is off is greyed and takes no clicks.
+    app.session.tools.brush.dual_brush.enabled = section == DUAL_BRUSH;
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 820.0)).build_ui_state(
         move |ui, app| {
