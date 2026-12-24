@@ -64,10 +64,8 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     let mut menu = cx.keep::<TabMenu>().clone();
     // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas) and ends
     // over the bar asks for no menu.
-    if let Some(at) = secondary_press(&ctx) {
-        menu.pressed_here = response.rect.contains(at);
-    }
-    let empty = out.empty_context_release.filter(|_| menu.pressed_here);
+    let began_here = follow_secondary(&ctx, response.rect, out.empty_context_release, &mut menu.pressed_here);
+    let empty = out.empty_context_release.filter(|_| began_here);
     if let Some(asked) = apply(app, &ctx, out) {
         menu.asked = Some(asked);
         menu.on = MenuOn::Tab;
@@ -81,14 +79,23 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     *cx.keep::<TabMenu>() = menu;
 }
 
-/// Where the secondary button last went down in this pass's input.
-fn secondary_press(ctx: &egui::Context) -> Option<Pos2> {
+/// Follows the secondary button through this pass's input, in order. `pressed_here` holds whether its last press went
+/// down on `bar`, from pass to pass. Returns whether the press that the release at `release` ended went down there: a
+/// pass can hold another press after that release.
+fn follow_secondary(ctx: &egui::Context, bar: egui::Rect, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+    let mut began_here = false;
     ctx.input(|i| {
-        i.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, .. } => Some(*pos),
-            _ => None,
-        })
-    })
+        for event in &i.events {
+            if let egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } = event {
+                if *pressed {
+                    *pressed_here = bar.contains(*pos);
+                } else if release == Some(*pos) {
+                    began_here = *pressed_here;
+                }
+            }
+        }
+    });
+    began_here
 }
 
 /// The tab strip: a tab per docked view, in document order (a document's views side by side), then one per file

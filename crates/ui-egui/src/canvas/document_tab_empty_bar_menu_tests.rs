@@ -183,6 +183,25 @@ fn a_right_click_elsewhere_does_not_open_the_bars_menu() {
     assert!(!labels(&h).iter().any(|label| label == "Close Others"), "a drag from the canvas released on the bar: {:?}", labels(&h));
 }
 
+/// A pass can hold a release and the next press: the press that began the click decides, not the later one.
+#[test]
+fn a_press_after_the_release_in_the_same_pass_does_not_decide() {
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    let mut h = harness();
+    let canvas = h.state().last_canvas_rect.center();
+    let at = empty_bar(&h);
+    secondary(&mut h, canvas, true);
+    h.input_mut().events.extend([Event::PointerMoved(at), button(at, false), button(at, true)]);
+    h.run_steps(3);
+    assert!(!labels(&h).iter().any(|label| label == "Close Others"), "the drag began on the canvas: {:?}", labels(&h));
+
+    let mut h = harness();
+    secondary(&mut h, at, true);
+    h.input_mut().events.extend([button(at, false), Event::PointerMoved(canvas), button(canvas, true)]);
+    h.run_steps(3);
+    assert_eq!(labels(&h), ROWS, "the click began and ended on the bar");
+}
+
 /// Not measured in the reference, so unchanged: no menu while the active document is in a floating window.
 #[test]
 fn no_menu_while_the_active_document_floats() {
