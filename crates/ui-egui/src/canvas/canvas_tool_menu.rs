@@ -1159,6 +1159,22 @@ fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     on_shape || crate::shape_controls::inside_widget_shape(app, doc)
 }
 
+/// Is the Pen's or Path Selection's menu on the own path of the one selected layer, a shape layer of one component
+/// (#27724)? That path is the shape's vector mask. Other tools, several selected layers and paths of several
+/// components weren't measured.
+fn own_shape_path(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    matches!(menu.tool, Tool::Pen | Tool::PathSelection)
+        && !pen_pending(app)
+        && menu.path_name.as_deref() == Some("layer")
+        && !menu.path_saved
+        && !several_layers_selected(app)
+        && app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(st.active_layer?))
+            .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.path.components().len() == 1))
+}
+
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
 /// Photoshop (#12913): the points of the path being drawn, or nothing when the document has no
 /// path at all. A path that exists but isn't active, and the Path Selection and Direct Selection
@@ -1193,6 +1209,9 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             _ => {}
         }
     }
+    if command == "path.delete" && own_shape_path(app, menu) {
+        return "Delete Vector Mask";
+    }
     if menu.tool == Tool::PathSelection {
         return path_selection_row_label(app, menu, label, command);
     }
@@ -1218,7 +1237,7 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
 fn path_selection_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     match command {
         "path.transform" if !menu.has_path => "Free Transform",
-        "path.fill" | "path.stroke" => {
+        "path.fill" | "path.stroke" if !own_shape_path(app, menu) => {
             let Some(components) = selected_components(app, menu) else { return label };
             match (command, components.len() > 1) {
                 ("path.fill", false) => "Fill Subpath…",
@@ -2211,7 +2230,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
-        "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
+        "edit.defineCustomShape" | "path.toSelection" | "path.transform" => has_path,
+        "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu),
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
         "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection) && !pending,
@@ -2876,6 +2896,7 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
             match shown {
                 // Spelled out so `cargo xtask i18n-coverage` lists the new label.
                 "Free Transform Points" => tl!("Free Transform Points"),
+                "Delete Vector Mask" => tl!("Delete Vector Mask"),
                 "Fill Subpath…" => tl!("Fill Subpath…"),
                 "Fill Subpaths…" => tl!("Fill Subpaths…"),
                 "Stroke Subpath…" => tl!("Stroke Subpath…"),
@@ -3100,11 +3121,18 @@ mod pen_anchor_row_tests;
 mod pen_free_transform_label_tests;
 
 #[cfg(test)]
+#[path = "canvas_tool_menu/shape_layer_rows_tests.rs"]
+mod shape_layer_rows_tests;
+
+#[cfg(test)]
 #[path = "canvas_tool_menu/path_selection_states_tests.rs"]
 mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod fill_path_remembered_tests;
 
 #[cfg(test)]
 mod saved_layer_path_tests;
