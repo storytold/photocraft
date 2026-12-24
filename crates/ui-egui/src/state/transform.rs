@@ -3,9 +3,9 @@ use super::{Deserialize, Serialize};
 use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
-use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSettings, TransformWarp};
-use craft::imaging::ui::warp::WarpMesh;
+use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
 use photocraft_geom::warp::BezierMesh;
@@ -37,9 +37,10 @@ fn mode_name(mode: TransformMode) -> &'static str {
 /// with the control mesh the imaging warp grid edits, copied once when the warp is made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionWarp {
-    /// The warp the engine commands take.
+    /// The warp before [`moved`](Self::moved); [`applied`](Self::applied) is the one the engine commands take.
     pub warp: photocraft_geom::warp::Warp,
-    /// The same warp's control mesh in the imaging library's form.
+    /// The warp's control mesh in the imaging library's form, where the canvas shows it: moved by
+    /// [`moved`](Self::moved).
     pub mesh: WarpMesh,
     /// The warp is Warp Text on an editable type layer: committing it changes the style even when it is the
     /// identity warp (a Warp Text set back to None).
@@ -58,8 +59,14 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
+    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
+    /// the warp, since a preset style is defined over its box and has no place of its own.
+    pub moved: Vec2,
+    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// not each step, so in a turned view the warp keeps to the arrow's direction.
+    pub nudged: Vec2,
     /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
-    /// the warp ([`flat_grid`](Self::flat_grid)).
+    /// the warp, and like the warp it is without [`moved`](Self::moved) ([`flat_grid`](Self::flat_grid) has both).
     pub flat: BezierMesh,
 }
 
@@ -71,7 +78,18 @@ impl SessionWarp {
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let flat = BezierMesh::identity(warp.bounds, 1, 1);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, replaces_stored: false, flat_over_stored: None, entered_from: None, flat }
+        Self {
+            warp,
+            mesh,
+            on_type,
+            stored: false,
+            replaces_stored: false,
+            flat_over_stored: None,
+            entered_from: None,
+            moved: Vec2::ZERO,
+            nudged: Vec2::ZERO,
+            flat,
+        }
     }
 }
 
@@ -80,6 +98,34 @@ impl SessionWarp {
     pub fn stored(mut self) -> Self {
         self.stored = true;
         self
+    }
+
+    /// This warp moved by `by` in all ([`nudged`](Self::nudged)). Steps in a turned view are not whole numbers, so
+    /// arrows that cancel out end a rounding error away from no move: that is no move.
+    pub fn moved_by(mut self, by: Vec2) -> Self {
+        let moved = if self.on_type || by.hypot() < 1e-9 { by.round() } else { by };
+        self.mesh = Self::new(self.warp.clone(), self.on_type).mesh;
+        self.mesh.points.iter_mut().for_each(|p| *p += moved);
+        self.moved = moved;
+        self.nudged = by;
+        self
+    }
+
+    /// The warp with its move in it: a cylinder stays one, a moved preset is the custom warp of its shape.
+    pub fn applied(&self) -> photocraft_geom::warp::Warp {
+        use photocraft_geom::warp::Warp;
+        let by = self.moved;
+        if by == Vec2::ZERO {
+            return self.warp.clone();
+        }
+        self.cylinder()
+            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
+            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+    }
+
+    /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
+    pub fn cylinder(&self) -> Option<CylinderValues> {
+        crate::transform_tool::cylinder_values(&self.warp).map(|v| cylinder_moved(v, self.moved))
     }
 
     /// This warp as an edit of the layer's stored warp ([`replaces_stored`](Self::replaces_stored)).
@@ -101,10 +147,20 @@ impl SessionWarp {
         self
     }
 
-    /// The grid with no edits in this warp's own patches.
+    /// The grid with no edits in this warp's own patches, moved as the arrow keys moved the warp: that is no edit of the
+    /// grid.
     pub fn flat_grid(&self) -> BezierMesh {
-        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone())
+        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone()).map_points(|p| [p[0] + self.moved.x, p[1] + self.moved.y])
     }
+}
+
+/// The cylinder `v` moved by `by`.
+pub fn cylinder_moved(mut v: CylinderValues, by: Vec2) -> CylinderValues {
+    v.left += by.x;
+    v.right += by.x;
+    v.top += by.y;
+    v.bottom += by.y;
+    v
 }
 
 impl TransformWarp for SessionWarp {
@@ -113,7 +169,7 @@ impl TransformWarp for SessionWarp {
     }
 
     fn is_identity(&self) -> bool {
-        !self.on_type && !self.replaces_stored && self.warp.is_identity()
+        !self.on_type && !self.replaces_stored && self.moved == Vec2::ZERO && self.warp.is_identity()
     }
 }
 
@@ -356,6 +412,7 @@ impl FreeTransform {
             "pivot": [pivot.x, pivot.y],
             "interpolation": s.interpolation().id(),
             "warp": s.warp().map(|w| &w.warp),
+            "warpMoved": s.warp().map(|w| [w.moved.x, w.moved.y]),
             "selection": self.selection,
             "target": self.target,
             "path": self.path,

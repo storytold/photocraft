@@ -250,11 +250,12 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
 }
 
 /// Free Transform, every Transform submenu item (Again too), Puppet Warp and Perspective Warp are
-/// greyed while the one active layer is a hidden smart object, as the reference greys the whole
-/// Transform submenu there (#25398): they would open a box on, or transform, a layer you cannot see.
-/// Hidden pixel layers and several selected layers keep today's state (not measured). An open
+/// greyed while the one active layer is a hidden pixel layer or smart object, as the reference greys
+/// the whole Transform submenu there (#25398, #28115): they would open a box on, or transform, a
+/// layer you cannot see.
+/// Other hidden layer kinds and several selected layers keep today's state (not measured). An open
 /// transform box is left alone so it can still be committed.
-fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if !(id.starts_with("edit.transform.") || matches!(id, "edit.freeTransform" | "edit.puppetWarp" | "edit.perspectiveWarp")) {
         return false;
     }
@@ -263,17 +264,39 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
         return false;
     }
     // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. The
-    // items that open a box frame a path the same way; Again, Rotate and Flip turn the layer then. The two warps always
+    // items that open a box frame a path the same way. A colour channel is the layer's own. Again, Rotate and Flip turn the layer then. The two warps always
     // open on the layer.
     if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
         let target = crate::canvas::paint_target(app);
         let opens_box = id != "edit.transform.again" && crate::transform_tool::preset_for_command(id).is_none();
         let path = opens_box && crate::vector_ui::free_transform_path(app).is_some();
-        if path || target.is_object() || target == "quickMask" {
+        if path || target.get("channel").is_some() || target == "quickMask" {
             return false;
         }
     }
-    st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Smart(_)))
+    st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
+}
+
+/// [`hidden_layer_blocks`] for a call with `params`: one that names the `layer` it works on is judged on that layer,
+/// not the active one (#28115). The engine judges a warp that names its layer, and a flip or rotation that names its
+/// layer or its `target` (an alpha channel turns instead of the hidden layer). The items that open a box take neither
+/// and always open on the active layer.
+fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
+    let given = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
+    let preset = crate::transform_tool::preset_for_command(id).is_some();
+    if preset && (given("layer") || given("target")) {
+        return false;
+    }
+    let names_layer = given("layer") && photocraft_engine::commands::find(id).is_some_and(|spec| spec.params.contains("\"layer\":id"));
+    if !names_layer {
+        return hidden_layer_blocks(app, id);
+    }
+    if id == "edit.transform.warp" {
+        return false;
+    }
+    let named = photocraft_engine::cmd::explicit_layer(&app.session, params).ok().flatten();
+    (id.starts_with("edit.transform.") || matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp"))
+        && named.and_then(|l| app.session.active()?.doc.layer(l)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
 }
 
 /// One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
@@ -343,7 +366,7 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
-    if hidden_smart_object_blocks(app, id) {
+    if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
     // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
@@ -390,7 +413,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_smart_object_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart

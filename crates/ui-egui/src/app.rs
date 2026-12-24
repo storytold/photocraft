@@ -143,6 +143,7 @@ impl PhotocraftApp {
             properties_hidden: 0,
             properties_transform_rect: None,
             properties_transform_holds_enter: false,
+            warp_apply_waits: None,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
