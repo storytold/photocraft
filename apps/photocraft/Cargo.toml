@@ -29,11 +29,13 @@ photocraft-automation = { workspace = true }
 photocraft-ui-egui = { workspace = true }
 # Pen tablet input on macOS, Windows (Ink and WinTab), X11 and Wayland.
 craft-tablet = { workspace = true }
+# Haptic mouse pulses (Windows; a no-op elsewhere).
+craft-haptics = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch);
 # `craft::platform::trash` for RAW Develop's Done (raws marked for deletion); `ui-app` for
 # `craft::ui::shell::embed::listed_monitors`, the window system that lists the connected monitors (#13599).
-craft = { workspace = true, features = ["ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash", "platform-clipboard-system"] }
+craft = { workspace = true, features = ["agent", "ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash", "platform-clipboard-system"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
 egui = { workspace = true }
@@ -57,13 +59,6 @@ arboard = { version = "3.7", features = ["wayland-data-control"] }
 open = "5"
 # Reads the saved window layout (eframe persistence) to drop values that would abort startup.
 ron = "0.12"
-# Remove Background and Select Subject through the Craft suite's shared AI layer (subject_ai.rs).
-craft-ai-client = { workspace = true }
-craft-ai-core = { workspace = true }
-craft-ai-features = { workspace = true }
-craft-ai-native = { workspace = true }
-# One GPU stream for every model job (subject_ai.rs `one_stream`); the version Burn already uses.
-cubecl-environment = { version = "=0.11.3", default-features = false, features = ["std"] }
 # Background release checks; HTTPS with Rust TLS, no async runtime.
 
 [target.'cfg(windows)'.dependencies]

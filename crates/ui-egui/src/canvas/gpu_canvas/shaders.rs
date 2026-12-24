@@ -2,7 +2,7 @@ pub(super) const CANVAS_WGSL: &str = r#"
 struct View {
     a: vec4<f32>, // screen_w, screen_h, scale (device px per doc px), pixels_per_point
     b: vec4<f32>, // doc origin x, y (device px), doc w, h (doc px)
-    c: vec4<f32>, // filter mode, lod, exact doc origin - snapped origin x, y (device px)
+    c: vec4<f32>, // filter mode (0 trilinear, 1 bilinear, 2 sharp, 3 nearest), lod, exact doc origin - snapped origin x, y (device px)
     d: vec4<f32>, // unused, unused, display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper), output linear
     e: vec4<f32>, // unused rgb, gamut warning opacity
     f: vec4<f32>, // unused rgb, 32-bit preview gain (2^exposure; 0 = off)
@@ -166,7 +166,7 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         col = area_average(t * per, view.c.y + log2(max(per.x, per.y)));
     } else if (mode < 1.5) {
         col = textureSampleLevel(tex, samp, t / size, 0.0);
-    } else {
+    } else if (mode < 2.5) {
         // Crisp texels with a one-device-pixel anti-aliased edge ("sharp bilinear"), worked out
         // in stored texels: a reduced viewport page's texel covers several document pixels, so
         // the edge must not depend on the reduction, only on where and how large it is drawn
@@ -177,6 +177,12 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         let i = floor(tt);
         let f = clamp((tt - i - 0.5) * (scale / per) + 0.5, vec2(0.0), vec2(1.0));
         col = textureSampleLevel(tex, samp, (i + 0.5 + f) / texels, 0.0);
+    } else {
+        // View › Pixel Art Preview: the one stored texel under the pixel centre, from the full-resolution level, never
+        // an average of several (#9831).
+        let texels = vec2<f32>(textureDimensions(tex, 0));
+        let i = clamp(floor(t * texels / size), vec2(0.0), texels - 1.0);
+        col = textureLoad(tex, vec2<i32>(i), 0);
     }
     if (view.f.w > 0.0 && col.a > 0.0) {
         // View › 32-bit Preview Options: exposure and gamma in linear light on the sRGB-encoded

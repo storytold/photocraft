@@ -765,7 +765,16 @@ impl PhotocraftMcp {
     }
 
     fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
-        let message = if matches!(&*self.backend, Backend::Live(_)) {
+        let message = if let Backend::Live(live) = &*self.backend
+            && live.confined()
+        {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps \
+                 agents to folders outside this session's automation roots. Save any headless work you want to keep before \
+                 restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold \
+                 them, then restart this MCP session."
+            )
+        } else if matches!(&*self.backend, Backend::Live(_)) {
             format!(
                 "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
                  Save any headless work you want to keep before restarting. \
@@ -882,7 +891,7 @@ impl PhotocraftMcp {
             return to_result(r);
         }
         match &*self.backend {
-            Backend::Live(live) => match live.window_folders().await {
+            Backend::Live(live) => match live.agent_folders().await {
                 Ok(folders) => Ok(ok_json(&craft::control::agents::folders_answer(&folders))),
                 Err(e) => Ok(fail(e)),
             },
@@ -1491,6 +1500,8 @@ impl PhotocraftMcp {
 }
 
 mod conventions;
+/// What the server tells MCP clients about its tools when they connect.
+pub use conventions::INSTRUCTIONS as MCP_INSTRUCTIONS;
 mod progress;
 mod transport;
 

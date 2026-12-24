@@ -55,6 +55,7 @@ command.list
 document.pixel
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
+layer.newAdjustmentLayer.grain
 layer.newAdjustmentLayer.levels
 image.adjustments.levels
 layer.newAdjustmentLayer.curves
@@ -107,6 +108,7 @@ layer.newFilterLayer.other.maximum
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
@@ -328,7 +330,6 @@ select.subject
 select.refineEdge
 select.focusArea
 layer.removeBackground
-select.subjectModel.install
 paint.setSymmetry
 paint.transformSymmetry
 paint.symmetryFromPath
@@ -580,6 +581,9 @@ type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
 type.togglePointParagraph
+type.dynamicText.block
+type.dynamicText.off
+type.dynamicText.set
 type.warpText
 type.attachToPath
 type.setPathPlacement
@@ -692,6 +696,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetOnQuit
 prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface

@@ -956,7 +956,7 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
-    for _ in 1..crate::layer_style::MAX_STROKES {
+    for _ in 1..crate::layer_style::MAX_INSTANCES {
         s.execute("layer.layerStyle.stroke", json!({"add": true})).unwrap();
     }
     s.execute("layer.select", json!({"layer": a.0})).unwrap();

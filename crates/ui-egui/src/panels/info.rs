@@ -725,6 +725,32 @@ fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     }
 }
 
+/// The Info panel hint while a transform box is open (#25382): the running drag, then how the box is applied and
+/// cancelled and what the spacebar does. A corner's scale drag leaves the spacebar out, as measured.
+fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 2] {
+    use crate::state::TransformHint;
+
+    let mac = cfg!(target_os = "macos");
+    let line = match state {
+        TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
+        TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner => tl!("Drag to scale the box from its corner. Enter applies the transform; Escape cancels it."),
+        TransformHint::Rotate if mac => tl!("Drag to rotate the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Rotate => tl!("Drag to rotate the box. Enter applies the transform; Escape cancels it."),
+    };
+    let spacebar = (state != TransformHint::ScaleCorner).then(|| tl!("The spacebar switches to the navigation tools."));
+    [Some(line), spacebar]
+}
+
+/// The hint of an open transform box: `None` without a box, `Some(None)` for a box that has no hint of its own. An
+/// applied transform that still commits in the background counts as no box: it is off the canvas and Enter does nothing.
+pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::state::TransformHint>> {
+    app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(crate::state::FreeTransform::hint_state)
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -732,8 +758,11 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let mods = pointer::mods(ui.ctx());
+    let transform = open_transform_hint(app);
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        _ if let Some(Some(state)) = transform => transform_hint(state),
+        crate::state::Tool::Move if transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -830,6 +859,14 @@ mod info_rotate_view_hint_tests;
 mod info_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "info_move_tool_hint_tests.rs"]
+mod info_move_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "info_free_transform_hint_tests.rs"]
+mod info_free_transform_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
 
@@ -861,9 +898,9 @@ mod info_temporary_hand_hint_tests;
 #[path = "info_type_hint_tests.rs"]
 mod info_type_hint_tests;
 
-/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
-/// composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String), std::sync::Arc<Vec<Value>>);
+/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
+/// drag carries one) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -875,13 +912,16 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     let Some(st) = app.session.active() else { return std::sync::Arc::default() };
     // Working-space edits leave document revision unchanged, but must refresh the CMYK cells.
     let working = if st.doc.mode == photocraft_doc::ColorMode::Rgb { app.session.color().settings.working_cmyk.clone() } else { String::new() };
-    let key = (st.doc.id, st.revision, size, working);
+    // A drag that carries a point shows its colour before the release places it (#14734).
+    let points = crate::analysis::canvas::live_samplers(app);
+    let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let key = (st.doc.id, st.revision, size, working, carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {
         return v.clone();
     }
-    let list = app.session.execute("view.colorSamplers.list", json!({"size": size})).ok();
+    let list = photocraft_engine::sampler_cmds::readouts(&app.session, &points, size).ok();
     let v = std::sync::Arc::new(list.as_ref().and_then(|v| v["samplers"].as_array()).cloned().unwrap_or_default());
     app.info_samplers = Some((key, v.clone()));
     v

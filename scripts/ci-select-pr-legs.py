@@ -86,9 +86,13 @@ def emit(outputs):
 
 
 def resolve_diff_base(base, gpu_select, cwd=None):
-    """Return `(diff_base, changed_files)` from `base`, falling back to `HEAD^1` on merge commits."""
+    """Return `(diff_base, changed_files)` from `base`, falling back to `HEAD^1` on merge commits.
+
+    `diff_base` is the commit ID Git resolved, so the helper's argument list never carries the
+    command-line text."""
     try:
-        return base, gpu_select.changed_files(base, cwd=cwd)
+        commit = gpu_select.commit_id(base, cwd=cwd)
+        return commit, gpu_select.changed_files(commit, cwd=cwd)
     except (subprocess.CalledProcessError, ValueError):
         pass
     is_merge = subprocess.run(
@@ -97,7 +101,8 @@ def resolve_diff_base(base, gpu_select, cwd=None):
     )
     if is_merge.returncode == 0:
         try:
-            return 'HEAD^1', gpu_select.changed_files('HEAD^1', cwd=cwd)
+            commit = gpu_select.commit_id('HEAD^1', cwd=cwd)
+            return commit, gpu_select.changed_files(commit, cwd=cwd)
         except (subprocess.CalledProcessError, ValueError):
             pass
     return None, None

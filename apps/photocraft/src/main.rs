@@ -60,7 +60,6 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
-mod subject_ai;
 // macOS gets one instance from LaunchServices (open-documents Apple events).
 #[cfg(any(not(target_os = "macos"), test))]
 mod single_instance;
@@ -122,6 +121,15 @@ fn automation_workspace_for_profile(
 
 /// The app's name in its default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`.
 const AGENT_APP_NAME: &str = "PhotoCraft";
+
+/// The default agent folder of this launch's profile, as [`automation_workspace`] uses it; `None`
+/// when it can't be had.
+fn agent_default_folder() -> Option<std::path::PathBuf> {
+    match launch_profile::current().root() {
+        Some(root) => profile_root::agent_directory(root).ok(),
+        None => craft::control::agents::default_folder(AGENT_APP_NAME),
+    }
+}
 
 /// [`automation_workspace`] with `default` as the default agent folder (tests use a temporary one).
 fn automation_workspace_in(
@@ -795,7 +803,13 @@ fn main() -> eframe::Result {
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
             let interface = settings.0.get().prefs.interface.clone();
-            let mut services = services::native(automation, wake, settings);
+            let mut services = services::native(
+                automation,
+                wake,
+                settings,
+                #[cfg(target_os = "linux")]
+                cc.winit_window().cloned(),
+            );
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             {
@@ -936,6 +950,8 @@ fn main() -> eframe::Result {
                     craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version())
                 };
                 app.services.agent_link = Some(link);
+                // Window › Agent works through the same link (`photocraft_automation::in_app`).
+                app.services.agent_tools = Some(services::agent_tools());
             }
 
             #[cfg(target_os = "macos")]

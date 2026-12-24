@@ -159,8 +159,8 @@ pub struct ExportSettings {
     /// Embed the document's ICC profile when the format supports it. On for Save As and, unless
     /// Export As turns it off, for export.
     pub embed_icc: bool,
-    /// Embed EXIF, resolution and other non-XMP metadata when the format supports it. Export As
-    /// turns this off for Metadata: None; Save As leaves it on.
+    /// Embed EXIF and other non-XMP metadata when the format supports it. Export As turns this off
+    /// for Metadata: None; Save As leaves it on. JPEG, PNG and TIFF keep the resolution either way.
     pub embed_metadata: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB embed are
     /// resolved against ([`photocraft_io::ExportOptions::document_path`]).
@@ -405,10 +405,28 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
+    pub write_location: Option<AutomationLocateFn>,
     pub replaces_file: Option<SameFileFn>,
     pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
+}
+
+/// Starts answering an agent thread's tool calls ([`AgentToolsService::serve`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub type AgentServeFn = Box<dyn Fn(craft::agent::bridge::Bridge, &craft::automation::agents::AgentSettings)>;
+
+/// The in-app agent's tools (`Services::agent_tools`): the app's MCP tool set, answered on a thread of
+/// their own so a call can wait for the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct AgentToolsService {
+    /// Answers the calls of the agent thread behind `bridge` on a thread of its own, confined to the
+    /// agent folders of the settings given (as the agent link applies them), until that agent thread
+    /// is gone.
+    pub serve: AgentServeFn,
+    /// What the agent is told about the tools when it connects (the MCP server's instructions).
+    pub instructions: &'static str,
 }
 
 /// What agent requests may read, write and run with the agent settings' folders, and why a folder
@@ -588,8 +606,6 @@ pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 /// I/O dependencies.
 #[derive(Default)]
 pub struct Services {
-    /// The model behind Select Subject and Remove Background; `None` keeps their built-in method.
-    pub subject_model: Option<photocraft_engine::subject_model::SharedSubjectModel>,
     /// Explicit interactive SVG smart-object editing; unavailable in browser and automation.
     pub open_external_svg: Option<OpenExternalSvgFn>,
     /// A capture source for the screen picker; `None` uses the platform capture (`ScreenPick::tick`).
@@ -644,6 +660,12 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    /// Where an automation save's file is on disk (absolute, below the write root), recorded as
+    /// the document's file: File › Save writes there, where a root-relative request path would
+    /// name a file in the working directory (#21863). Without the service the request path is
+    /// recorded. With it but without a location (none that is UTF-8), an automation save or open
+    /// records no file, so File › Save asks where to save.
+    pub automation_write_location: Option<AutomationLocateFn>,
     pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
@@ -663,6 +685,9 @@ pub struct Services {
     /// file access for them.
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_automation: Option<AgentAutomationFn>,
+    /// The in-app agent's tools (Window › Agent, `agent_panel`); `None`: the panel can't work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_tools: Option<AgentToolsService>,
     /// Open a URL in the system browser (native). Falls back to `ctx.open_url` (web) when unset.
     pub open_url: Option<OpenUrlFn>,
     /// Preferences ▸ General ▸ Beep When Done: the platform's default beep, played when a
@@ -672,6 +697,9 @@ pub struct Services {
     /// (Tab, Alt; see `zoom_field`). No platform sets it yet, so the alert falls back to
     /// [`Self::beep`].
     pub alert: Option<fn()>,
+    /// Plays pulses on a haptic mouse (desktop; see [`crate::haptics`]). `None` in the web build
+    /// and in tests.
+    pub haptics: Option<craft_haptics::Haptics>,
     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
     /// documents.
     pub inbox: Option<Inbox>,
@@ -695,7 +723,8 @@ pub struct Services {
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
-    /// text from image content (#18253); `None` when the host can't probe.
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
     pub clipboard_has_text: Option<ClipboardHasFn>,
     /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
     /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
@@ -784,6 +813,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_write_location = a.write_location;
         self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;

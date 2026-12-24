@@ -35,11 +35,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     super::agents::sync_agent_link(app, ctx);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
-    if let Some(gpu) = app.gpu.as_ref()
-        && app.prefs_rt.gpu_style != Some(style)
-    {
-        gpu.set_style(style);
-        app.prefs_rt.gpu_style = Some(style);
+    if let Some(gpu) = app.gpu.as_ref() {
+        if app.prefs_rt.gpu_style != Some(style) {
+            gpu.set_style(style);
+            app.prefs_rt.gpu_style = Some(style);
+        }
+        gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {

@@ -96,6 +96,54 @@ fn an_unbent_style_on_type_removes_its_warp_text() {
     assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
 }
 
+/// A `move` with the Warp Text is one step whatever the history holds (#27831): with only one past state kept, Undo
+/// still takes both back. Other layers and fractions are refused.
+#[test]
+fn a_type_warp_with_a_move_is_one_step_in_a_full_history() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    s.active_mut().unwrap().history.max_states = 2;
+    let look = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        (t.transform.m, t.warp.clone())
+    };
+    let before = look(&s);
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3, -2]})).unwrap();
+    let after = look(&s);
+    assert_eq!((after.0[4] - before.0[4], after.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(after.1.as_ref().map(|w| (w.style.as_str(), w.value)), Some(("warpFlag", 30.0)), "the style and bend come with the move");
+    assert!(s.undo());
+    assert_eq!(look(&s), before);
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [0.5, 0]})).is_err());
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3e10, 0]})).is_err());
+    assert_eq!(look(&s), before, "refused moves change nothing");
+    // Whole numbers sent as JSON floats move like integers, as `layer.translate`'s offsets do.
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3.0, -2.0]})).unwrap();
+    let floated = look(&s);
+    assert_eq!((floated.0[4] - before.0[4], floated.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(floated.1, after.1, "the float move stores the same Warp Text");
+    let mut pixels = session(8);
+    assert!(pixels.execute("edit.transform.warp", json!({"style": "arc", "bend": 30, "move": [3, 0]})).is_err());
+}
+
+/// The move of a type warp is `layer.translate`'s: a hidden layer is refused it, and nothing changes. Its Warp Text alone
+/// is still set.
+#[test]
+fn a_type_warp_with_a_move_is_refused_on_a_hidden_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.hideLayers", json!({"layer": id.0})).unwrap();
+    let n = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.translate", json!({"layer": id.0, "dx": 3, "dy": 0})).is_err(), "a direct move is refused");
+    assert!(s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30, "move": [3, 0]})).is_err());
+    assert_eq!(s.active().unwrap().history.past_len(), n, "no step");
+    s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30})).unwrap();
+}
+
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
 const CYL: [f64; 7] = [10.0, 40.0, 60.0, 10.0, 0.3, 0.3, 0.5];
 
@@ -333,9 +381,9 @@ fn split_cuts_existing_sections_instead_of_replacing_the_grid() {
     let plain = Warp::custom(BezierMesh::identity(b, 1, 1), b);
     let cut = split_warp(&plain, Some([b[0] + 0.25 * 90.0, 30.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
-    assert_eq!(m.us.len(), 3, "the cut at 0.25 replaces the vertical thirds: {:?}", m.us);
+    assert_eq!(m.us.len(), 3, "only the cut at 0.25: {:?}", m.us);
     assert!((m.us[1] - 0.25).abs() < 1e-6, "{:?}", m.us);
-    assert_eq!(m.vs, vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    assert_eq!(m.vs, vec![0.0, 1.0]);
     let grid = BezierMesh::identity(b, 3, 3);
     let cut = split_warp(&Warp::custom(grid.clone(), b), Some([45.0, 10.0]), Split::Vertical).unwrap();
     let m = cut.mesh.unwrap();
@@ -401,16 +449,35 @@ fn smart_object_warp_is_lossless() {
 }
 
 #[test]
-fn crosswise_split_of_an_identity_custom_warp_is_four_by_four() {
+fn crosswise_split_of_an_identity_custom_warp_is_two_by_two() {
     let mut s = session(8);
     let r = s.execute("edit.transform.splitWarpCrosswise", json!({"style": "custom", "rect": [0.0, 0.0, 90.0, 60.0]})).unwrap();
     let out: Warp = serde_json::from_value(r["warp"].clone()).unwrap();
     let m = out.mesh.unwrap();
-    assert_eq!((m.us.len(), m.vs.len()), (5, 5), "thirds, then the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
-    for u in [0.0, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0] {
+    assert_eq!((m.us.len(), m.vs.len()), (3, 3), "only the centre cut: {:?}", (m.us.clone(), m.vs.clone()));
+    for u in [0.0, 0.5, 1.0] {
         assert!(m.us.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.us);
         assert!(m.vs.iter().any(|k| (k - u).abs() < 1e-6), "{:?}", m.vs);
     }
+}
+
+#[test]
+fn a_crosswise_split_adds_the_line_that_fits() {
+    let w = Warp::custom(BezierMesh::identity([200.0, 150.0, 600.0, 450.0], 1, 1), [200.0, 150.0, 600.0, 450.0]);
+    // At s = 0.005, inside the refused 1 % of the box edge, and past the bottom edge: one line of the two.
+    for (at, knots) in [([202.0, 300.0], (2, 3)), ([400.0, 451.0], (3, 2)), ([400.0, 300.0], (3, 3))] {
+        let m = split_warp(&w, Some(at), Split::Crosswise).unwrap().mesh.unwrap();
+        assert_eq!((m.us.len(), m.vs.len()), knots, "{at:?}");
+    }
+    // In the corner neither fits.
+    assert!(split_warp(&w, Some([202.0, 151.0]), Split::Crosswise).is_none());
+    // A crossing on a line the mesh has already makes the other line only.
+    let cut = split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).unwrap();
+    let again = split_warp(&cut, Some([400.0, 200.0]), Split::Crosswise).unwrap();
+    let m = again.mesh.unwrap();
+    assert_eq!((m.us.len(), m.vs.len()), (3, 4));
+    // Both lines already there: nothing to change.
+    assert!(split_warp(&cut, Some([400.0, 300.0]), Split::Crosswise).is_none());
 }
 
 #[test]
@@ -596,7 +663,7 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
+    let r = warp_layer(Some(Lift::of(&sel)), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
 }
 

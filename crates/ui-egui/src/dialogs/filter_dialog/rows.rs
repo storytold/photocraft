@@ -20,7 +20,7 @@ use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::choice::Swatch;
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::layout_components::Row;
@@ -258,6 +258,21 @@ fn is_installed_id(id: &str) -> bool {
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
 }
 
+/// `p` with a separator line between its built-in profiles and the installed ones after them (#9851), so a long menu
+/// shows where the installed group starts. A menu without installed profiles, or one of `cmd` that lists none
+/// ([`installed_filter`]), stays as it is.
+pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+    if installed_filter(cmd, &p.key).is_none() {
+        return p;
+    }
+    let built_in = options.iter().take_while(|(id, _)| !is_installed_id(id)).count();
+    if built_in == 0 || built_in == options.len() {
+        return p;
+    }
+    p.separated_at(built_in)
+}
+
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
 pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
@@ -270,6 +285,7 @@ pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));
             options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
+            *p = separate_installed(command, p.clone());
         }
     }
 }
@@ -461,6 +477,14 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     if let Some(source) = row(params, "source") {
         *source = source.clone().resets(["sourceLayer"]);
     }
+    for (key, label) in [
+        ("useSelectionInSource", tl!("Use Selection in Source to Calculate Colors")),
+        ("useSelectionInTarget", tl!("Use Selection in Target to Calculate Adjustment")),
+    ] {
+        if let Some(param) = row(params, key) {
+            *param = match_color_selection_checkbox(key, Label::from(label));
+        }
+    }
     let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
         documents
             .iter()
@@ -488,6 +512,24 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+}
+
+fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
+    Param::custom(key, label.clone(), move |ui, fields, _| {
+        let (enabled, checked) = super::match_color_selection_checkbox(fields, key);
+        let shown = Checkbox::new(Bind::given(checked)).label(label.clone()).id_salt(key).enabled(enabled).show(ui);
+        if let Some(value) = shown.value().copied() {
+            super::set_match_color_selection_checkbox(fields, key, value);
+        }
+        shown.response().clone()
+    })
+    .full_width()
+    .opens_with(false)
+    .on_set(|fields, key, value| {
+        let checked = value.as_bool().ok_or("Use Selection requires a boolean")?;
+        super::set_match_color_selection_checkbox(fields, key, checked);
+        Ok(())
+    })
 }
 
 /// The source layer a form holds: the row's own choice, or the id a caller set through the row's key.
