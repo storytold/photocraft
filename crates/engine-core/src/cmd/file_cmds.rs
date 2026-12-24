@@ -48,7 +48,7 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, normalize_date_created, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
@@ -401,7 +401,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            r##"{"title":str?,"author":str|[str]?,"authorTitle":str?,"description":str?,"keywords":str|[str]?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"contactAddress":str?,"contactCity":str?,"contactState":str?,"contactPostalCode":str?,"contactCountry":str?,"contactPhones":str|[str]?,"contactEmails":str|[str]?,"contactWebsites":str|[str]?,"dateCreated":str?,"intellectualGenre":str?,"sceneCodes":str|[str]?,"sublocation":str?,"city":str?,"state":str?,"country":str?,"countryCode":str?,"headline":str?,"altText":str?,"extendedDescription":str?,"subjectCodes":str|[str]?,"descriptionWriter":str?,"transmissionReference":str?,"instructions":str?,"creditLine":str?,"source":str?,"rightsUsageTerms":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; list strings split on comma or semicolon, and dateCreated accepts ISO XMP dates or YYYY/MM/DD HH:MM:SS; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
             has_doc,
             file_info
         ),
@@ -534,6 +534,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_iptc_tests.rs"]
+mod file_info_iptc_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]

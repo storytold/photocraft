@@ -494,3 +494,126 @@ fn valid_names_and_comments_between_elements_still_format() {
     // Tab, line feed and characters up to U+10FFFF outside the excluded ranges are text.
     assert_eq!(raw_data_text("<a><b>x\ty\u{E000}\u{FFFD}\u{10000}</b></a>"), "<a>\n   <b>x\ty\u{E000}\u{FFFD}\u{10000}</b>\n</a>");
 }
+
+#[test]
+fn raw_data_and_ok_share_an_iptc_edit_without_rewriting_an_untouched_creator() {
+    let creator = "<dc:creator><rdf:Seq><rdf:li>Smith, John</rdf:li></rdf:Seq></dc:creator>";
+    let packet = PACKET.replace("</rdf:Description>", &format!("{creator}</rdf:Description>"));
+    let mut h = harness(Some(&packet));
+    open(&mut h);
+    assert_eq!(fields(&mut h)["author"], "Smith, John");
+    set(&mut h, "category", json!("iptc"));
+    set(&mut h, "city", json!("Synthetic Station"));
+    show_raw_data(&mut h);
+    let draft = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    assert!(draft.contains("<photoshop:City>Synthetic Station</photoshop:City>"));
+    assert!(draft.contains("<rdf:li>Smith, John</rdf:li>"));
+    let active = h.state().session.active().unwrap();
+    assert_eq!(active.doc.metadata.xmp.as_deref(), Some(packet.as_str()));
+    let history = active.history.entries().len();
+
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    let active = h.state().session.active().unwrap();
+    let stored = active.doc.metadata.xmp.as_deref().unwrap();
+    assert!(stored.contains(creator), "the creator source range is unchanged");
+    assert_eq!(raw_data_text(stored), draft);
+    assert_eq!(active.history.entries().len(), history + 1);
+}
+
+#[test]
+fn untouched_ok_initializes_only_missing_or_blank_packets() {
+    let malformed = "<x:xmpmeta>unfinished";
+    for input in [None, Some("  \n"), Some(PACKET), Some(malformed)] {
+        let mut h = harness(input);
+        open(&mut h);
+        show_raw_data(&mut h);
+        let draft = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        let history = h.state().session.active().unwrap().history.entries().len();
+
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        let stored = active.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(stored), draft);
+        if let Some(nonblank) = input.filter(|value| !value.trim().is_empty()) {
+            assert_eq!(stored, nonblank);
+            assert_eq!(active.history.entries().len(), history);
+        } else {
+            assert_eq!(stored, photocraft_engine::file_cmds::write_file_info(None, &json!({})));
+            assert_eq!(active.history.entries().len(), history + 1);
+        }
+    }
+}
+
+#[test]
+fn iptc_raw_preview_and_ok_create_the_same_packet_from_blank_or_no_xmp() {
+    let mut absent_result = None;
+    for input in [None, Some(" \t\r\n ")] {
+        let mut h = harness(input);
+        open(&mut h);
+        set(&mut h, "category", json!("iptc"));
+        set(&mut h, "city", json!("Synthetic Harbor"));
+        show_raw_data(&mut h);
+        let preview = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        assert!(preview.contains("<photoshop:City>Synthetic Harbor</photoshop:City>"));
+        let history = h.state().session.active().unwrap().history.entries().len();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        let stored = active.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(stored), preview);
+        assert_eq!(active.history.entries().len(), history + 1);
+        if let Some(absent) = &absent_result {
+            assert_eq!(stored, absent);
+        } else {
+            absent_result = Some(stored.to_owned());
+        }
+    }
+}
+
+#[test]
+fn author_edits_keep_comma_names_as_ordered_creator_items() {
+    let creator = "<dc:creator><rdf:Seq><rdf:li>Smith, John</rdf:li></rdf:Seq></dc:creator>";
+    let packet = PACKET.replace("</rdf:Description>", &format!("{creator}</rdf:Description>"));
+    let mut h = harness(Some(&packet));
+    let mut opening = "Smith, John";
+    for (input, canonical, items) in [
+        ("Smith, Jane", "Smith, Jane", "<rdf:li>Smith, Jane</rdf:li>"),
+        (" Smith, Jane ; ; Díaz, Alex ; ", "Smith, Jane; Díaz, Alex", "<rdf:li>Smith, Jane</rdf:li><rdf:li>Díaz, Alex</rdf:li>"),
+        ("", "", ""),
+    ] {
+        open(&mut h);
+        assert_eq!(fields(&mut h)["author"], opening);
+        set(&mut h, "category", json!("basic"));
+        set(&mut h, "author", json!(input));
+        show_raw_data(&mut h);
+        let draft = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        let old_history = h.state().session.active().unwrap().history.entries().len();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        let stored = active.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(stored), draft);
+        assert_eq!(active.history.entries().len(), old_history + 1);
+        if items.is_empty() {
+            assert!(!stored.contains("<dc:creator>"), "{stored}");
+        } else {
+            assert!(stored.contains(&format!("<dc:creator><rdf:Seq>{items}</rdf:Seq></dc:creator>")), "{stored}");
+        }
+        let before = active.doc.metadata.xmp.clone();
+        open(&mut h);
+        assert_eq!(fields(&mut h)["author"], canonical);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        assert_eq!(active.doc.metadata.xmp, before);
+        assert_eq!(active.history.entries().len(), old_history + 1);
+        opening = canonical;
+    }
+}
