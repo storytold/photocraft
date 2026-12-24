@@ -929,5 +929,9 @@ mod art_history_mask_refusal_tests;
 mod art_history_hsl_lab_cmyk_tests;
 
 #[cfg(test)]
+#[path = "art_history_transparent_source_tests.rs"]
+mod art_history_transparent_source_tests;
+
+#[cfg(test)]
 #[path = "art_history_near_white_tests.rs"]
 mod art_history_near_white_tests;

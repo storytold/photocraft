@@ -1140,9 +1140,10 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
     Ok(written)
 }
 
-/// The source's colour around `at`, averaged with a Gaussian of spread `sigma` (by coverage where
-/// the source has alpha), or `None` where the source has nothing there. Wide kernels read a grid
-/// of at most about 25 x 25 pixels.
+/// The source's colour around `at`, averaged with a Gaussian of spread `sigma`, or `None` where no
+/// source pixel is in reach. A see-through source counts as it looks over [`StampParams::white`],
+/// so its colour is opaque and a transparent one is white (#31974); without a white it is averaged
+/// by coverage and stays see-through. Wide kernels read a grid of at most about 25 x 25 pixels.
 fn stroke_colour(p: &StampParams<'_>, at: [f32; 2], sigma: f32) -> Option<Vec<f32>> {
     if !(at[0].is_finite() && at[1].is_finite() && sigma.is_finite()) || sigma <= 0.0 {
         return None;
@@ -1179,6 +1180,14 @@ fn stroke_colour(p: &StampParams<'_>, at: [f32; 2], sigma: f32) -> Option<Vec<f3
         let coverage = out.get(a).copied().unwrap_or(0.0);
         for v in out.iter_mut().take(a) {
             *v = if coverage > 0.0 { *v / coverage } else { 0.0 };
+        }
+        if let Some(white) = p.white.filter(|white| coverage < 1.0 && white.len() >= a) {
+            for (v, w) in out.iter_mut().take(a).zip(white) {
+                *v = *v * coverage + w * (1.0 - coverage);
+            }
+            if let Some(v) = out.get_mut(a) {
+                *v = 1.0;
+            }
         }
     }
     out.iter().all(|v| v.is_finite()).then_some(out)
