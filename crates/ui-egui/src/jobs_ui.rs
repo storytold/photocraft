@@ -32,6 +32,7 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::shell::OpeningCard;
 use craft::ui::style::TypeRole;
 use photocraft_doc::DocId;
+use photocraft_engine::Opening;
 use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, JobId, JobInfo, JobOutcome, OPEN_JOB, OpenSource, Started};
 use serde_json::{Value, json};
 
@@ -67,6 +68,16 @@ pub struct OpenOrder {
     pub seq: usize,
 }
 
+/// A member of a set whose document is in place.
+#[derive(Clone, Debug)]
+struct OpenMember {
+    /// The file's position in the set.
+    seq: usize,
+    document: DocId,
+    /// The opening of `document` that is this member: once it is closed, the same id opened again is not.
+    opening: Option<Opening>,
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
@@ -74,8 +85,8 @@ pub(crate) struct OpenBatch {
     /// The tab position of the set's first document: after the documents and opens there when it
     /// started.
     base: usize,
-    /// The `seq` and document of every member whose document is in place.
-    opened: Vec<(usize, DocId)>,
+    /// Every member whose document is in place.
+    opened: Vec<OpenMember>,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -449,9 +460,10 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 /// A member of a set opened at once (not in the background): its document is in place at the
 /// end, so later members go after it.
 #[cfg(test)]
-pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder, document: DocId) {
-    if let Some(batch) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push((order.seq, document));
+pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, document: DocId) {
+    let opening = app.session.tracked(document).map(|st| st.opening);
+    if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) {
+        batch.opened.push(OpenMember { seq: order.seq, document, opening });
     }
 }
 
@@ -477,14 +489,15 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|(seq, _)| *seq < order.seq).count();
+    let slot = batch.base + batch.opened.iter().filter(|m| m.seq < order.seq).count();
     // Next to the nearest member still open: after one before it, else before one after it.
-    let places: std::collections::HashMap<DocId, usize> =
-        app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().map(|(at, id)| (*id, at)).collect();
-    let open = || batch.opened.iter().filter_map(|(seq, id)| Some((*seq, *places.get(id)?)));
+    let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
+    let places: std::collections::HashMap<Opening, usize> =
+        app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().filter_map(|(at, id)| Some((*openings.get(id)?, at))).collect();
+    let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
     let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
     let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
-    batch.opened.push((order.seq, document));
+    batch.opened.push(OpenMember { seq: order.seq, document, opening: openings.get(&document).copied() });
     if let Some(place) = place {
         app.session.move_in_opening_order(document, place);
     }
@@ -493,10 +506,12 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
 
 /// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
 /// opening find their place next to the new one.
-pub(crate) fn replaced_in_batch(jobs: &mut JobsUi, previous: DocId, document: DocId) {
-    for (_, id) in jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
-        if *id == previous {
-            *id = document;
+pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, document: DocId) {
+    let opening = app.session.tracked(document).map(|st| st.opening);
+    for member in app.jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
+        if member.document == previous {
+            member.document = document;
+            member.opening = opening;
         }
     }
 }
@@ -858,7 +873,7 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
         if let JobOutcome::Done(v) = &e.outcome {
             let id = |key: &str| v.get(key).and_then(Value::as_u64).map(DocId);
             if let (Some(previous), Some(document)) = (id("previous"), id("docId")) {
-                replaced_in_batch(&mut app.jobs, previous, document);
+                replaced_in_batch(app, previous, document);
             }
         }
     }

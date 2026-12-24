@@ -380,7 +380,7 @@ pub(super) fn finish_redevelop(
     for id in app.view_docs.iter_mut().filter(|id| **id == raw.document) {
         *id = replacement;
     }
-    crate::jobs_ui::replaced_in_batch(&mut app.jobs, raw.document, replacement);
+    crate::jobs_ui::replaced_in_batch(app, raw.document, replacement);
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));

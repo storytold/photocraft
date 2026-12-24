@@ -35,8 +35,8 @@ fn ctrl_tab_follows_opening_order_after_a_tab_is_dragged() {
 }
 
 /// Files opened together count as opened in the set's order, not the order their loads finish in: a load that
-/// finishes last still goes next to its neighbours, also after another file opened, one of the set was closed or a
-/// raw of the set was replaced by its re-developed document.
+/// finishes last still goes next to its neighbours, also after another file opened, one of the set was closed (and
+/// perhaps opened again on its own) or a raw of the set was replaced by its re-developed document.
 #[test]
 fn files_opened_together_are_cycled_in_the_order_of_the_set() {
     let app = || {
@@ -96,6 +96,18 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
     finish(&mut a, batch, 3);
     finish(&mut a, batch, 2);
     assert_eq!(cycle(&mut a), ["f0", "f2", "f3", "other", "first"]);
+
+    // A member that was closed is no longer one when its document is opened again, even under the same id.
+    let mut a = app();
+    let batch = begin(&mut a, 2);
+    let closed = finish(&mut a, batch, 0);
+    let at = a.session.documents().iter().position(|st| st.doc.id == closed).unwrap();
+    let state = a.session.close(at).unwrap();
+    a.session.add_document((*state.doc).clone(), None);
+    assert_eq!(a.session.active().unwrap().doc.id, closed);
+    a.run("file.new", json!({"width": 4, "height": 4, "name": "other"})).unwrap();
+    finish(&mut a, batch, 1);
+    assert_eq!(cycle(&mut a), ["f0", "other", "f1", "first"]);
 
     // A member's document is replaced in the poll that ends another member's load, whose event comes first.
     let mut a = app();
