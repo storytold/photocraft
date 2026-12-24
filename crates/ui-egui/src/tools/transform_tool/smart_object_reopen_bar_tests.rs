@@ -105,20 +105,50 @@ fn typing_the_shown_values_changes_nothing() {
     let quad = [[190.0, 45.0], [310.0, 62.0], [330.0, 170.0], [205.0, 140.0]];
     let mut h = harness();
     commit_and_reopen(&mut h, quad);
-    let before = h.state().ui.transform.as_ref().unwrap().quad_array();
+    let before = *h.state().ui.transform.as_ref().unwrap().session.state();
     for label in FIELDS {
         let value = text(&h, label);
-        h.get_by_label(label).click();
+        // Another value moves the box, so what is typed does reach the field.
+        let off = type_and_measure(&mut h, label, "42");
+        assert!(off > 1.0, "42 typed into {label} moved the corners by {off} only");
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|state| *state = before);
         h.run_steps(3);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.run_steps(2);
-        h.event(egui::Event::Text(value.clone()));
-        h.run_steps(2);
-        h.key_press(egui::Key::Tab);
-        h.run_steps(3);
-        let after = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
+        assert_eq!(text(&h, label), value, "{label} shows the box that was put back");
+
         // The fields show hundredths, so a typed value may round the box by as much.
-        let off = after.iter().flatten().zip(before.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let off = type_and_measure(&mut h, label, &value);
         assert!(off < 0.03, "{value} typed into {label} moved a corner by {off}");
     }
+}
+
+/// Types `value` into the bar's field `label`; how far the box's corners moved at most, along X or Y.
+fn type_and_measure(h: &mut AppHarness, label: &str, value: &str) -> f64 {
+    let before = h.state().ui.transform.as_ref().unwrap().quad_array();
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text(value.to_owned()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let after = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
+    after.iter().flatten().zip(before.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_flip_of_a_reopened_distorted_smart_object_leaves_its_outline() {
+    let quad = [[180.0, 50.0], [320.0, 50.0], [300.0, 150.0], [200.0, 150.0]];
+    let mut h = harness();
+    commit_and_reopen(&mut h, quad);
+    let ctx = h.ctx.clone();
+    for (id, swapped) in [("edit.transform.flipVertical", [3, 2, 1, 0]), ("edit.transform.flipHorizontal", [2, 3, 0, 1])] {
+        crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+        h.run_steps(3);
+        let now = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
+        let want = swapped.map(|k: usize| quad[k]);
+        assert!(now.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6), "{id}: {now:?}, not {want:?}");
+    }
+    let [x, y, ..] = shown(&h);
+    assert!((x - 250.0).abs() < 0.011 && (y - 100.0).abs() < 0.011, "X and Y read {x} / {y}");
 }
