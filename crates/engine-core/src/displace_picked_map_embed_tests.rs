@@ -178,6 +178,33 @@ fn a_new_map_replaces_the_embedded_one_and_an_unreadable_one_changes_nothing() {
     assert_eq!((filter(&s), pixels(&s)), (absolute, moved));
 }
 
+/// The dialog passes every row back, the empty ones too: they are not stored, as PSD can't hold them.
+#[test]
+fn empty_map_rows_do_not_block_writing_the_filter_to_psd() {
+    let d = tempfile::tempdir().unwrap();
+    let path = map(&d.path().join("map.png"), (8, 8), |_, _| [255, 128, 0]);
+    let (mut s, _) = document();
+    s.execute(DISPLACE, json!({"mapPath": path, "horizontal": 10, "vertical": 0})).unwrap();
+    s.execute(SET, json!({"params": {"horizontal": 20, "mapPath": "", "mapLayer": null, "mapDocument": -1}})).unwrap();
+    let edited = filter(&s);
+    assert!(displace_embedded_map(&edited.params).is_some());
+    item_for_filter(&edited).unwrap();
+}
+
+/// `mapLayer` names a layer of the stored map's file. A new map too large to embed stays a file, which is read without it.
+#[test]
+fn a_new_linked_map_does_not_keep_the_layer_of_the_old_one() {
+    let d = tempfile::tempdir().unwrap();
+    let old = map(&d.path().join("old.png"), (8, 8), |_, _| [0, 128, 0]);
+    let large = map(&d.path().join("large.png"), (4097, 4097), |_, _| [255, 128, 0]);
+    let (mut s, id) = document();
+    s.active_mut().unwrap().path = Some(d.path().join("doc.pcraft").to_string_lossy().into_owned());
+    store(&mut s, id, stored_path(json!({"horizontal": 10, "vertical": 0, "mapPath": old, "mapLayer": 7})));
+    s.execute(SET, json!({"params": {"mapPath": large}})).unwrap();
+    let params = filter(&s).params;
+    assert_eq!((params["mapPath"].as_str(), params.get("mapLayer")), (Some(large.as_str()), None));
+}
+
 /// A `filterFX` item as Photoshop writes a Displace that names its map (`DspF`) without embedding it.
 fn path_only_item(path: &str) -> Descriptor {
     let units: Vec<u16> = path.encode_utf16().chain([0]).collect();
