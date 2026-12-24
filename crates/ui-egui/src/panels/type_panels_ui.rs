@@ -1,4 +1,4 @@
-//! Type panels: the Style Options editor of the Character Styles and Paragraph Styles panels, the colour picker
+//! Type panels: the Style Options of the Character Styles panel (a dialog) and the Paragraph Styles panel, the colour picker
 //! of a style's text colour, and the shared view state ([`TypePanelsUi`]).
 //!
 //! Everything acts through engine commands (`type.characterStyle.*`, `type.paragraphStyle.*`,
@@ -13,6 +13,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod color_picker;
 pub(crate) mod glyphs;
+pub(crate) mod options_dialog;
 pub(crate) mod spelling;
 pub(crate) mod style_options;
 pub(crate) mod styles;
@@ -25,7 +26,8 @@ pub use spelling::{SPELLING, SpellDialog, open_spelling};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TypePanelsUi {
-    /// Style Options editor open for (paragraph?, id).
+    /// Style Options editor open for (paragraph?, id) under the Paragraph Styles list; a character style's options
+    /// are the dialog of `options_dialog`.
     pub options: Option<(bool, u32)>,
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
@@ -46,7 +48,7 @@ pub struct TypePanelsUi {
 }
 
 /// Edit › Check Spelling… (opens the dialog when run without an `action`), and Character/Paragraph Styles with an
-/// `options` param (opens the panel on that style's Style Options). Every other panel id is a panel id of
+/// `options` param (opens the panel and that style's Style Options). Every other panel id is a panel id of
 /// `panel_docking::command`.
 pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id == "edit.checkSpelling" && params.get("action").is_none() && params.get("ui").is_none_or(|u| u.as_bool() != Some(false)) {
@@ -68,9 +70,15 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         _ => return None,
     };
     let style = params.get("options").and_then(Value::as_u64)?;
+    if !paragraph {
+        let opened = u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| options_dialog::open(app, style));
+        return Some(opened.and_then(|dialog| {
+            let visible = crate::panel_docking::show_panel(app, "characterStyles", Some(true))?;
+            Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
+        }));
+    }
     app.ui.type_panels.options = Some((paragraph, style as u32));
-    let panel = if paragraph { "paragraphStyles" } else { "characterStyles" };
-    Some(crate::panel_docking::show_panel(app, panel, Some(true)).map(|visible| json!({ "visible": visible })))
+    Some(crate::panel_docking::show_panel(app, "paragraphStyles", Some(true)).map(|visible| json!({ "visible": visible })))
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> {
