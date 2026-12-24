@@ -67,7 +67,6 @@ fn render(
     let hex = format!("#{:02x}{:02x}{:02x}", (rgb[0] * 255.0).round() as u8, (rgb[1] * 255.0).round() as u8, (rgb[2] * 255.0).round() as u8);
     let app = harness.state_mut();
     let previous_doc = app.session.active().map(|state| state.doc.id);
-    app.ui.view.flip_horizontal = false;
     app.run("file.new", json!({"width": 512, "height": 512, "mode": "rgb", "depth": 8})).expect("new");
     app.run("edit.assignProfile", json!({"profile": profile})).expect("assign");
     app.run("edit.fill", json!({"color": hex})).expect("fill");
@@ -156,7 +155,8 @@ fn render(
         photocraft_ui_egui::adjust_preview::display_doc(harness.state_mut(), 0).expect("rebuilt adjustment preview");
         close_dialog(harness, adjustment_dialog);
     }
-    harness.state_mut().ui.view.flip_horizontal = true;
+    let active = harness.state().session.active_index().expect("the document is open");
+    harness.state_mut().ui.views[active].flip_horizontal = true;
     let cpu = sample(harness);
     eprintln!("{profile}: gpu {gpu:?} cpu {cpu:?}");
     (gpu, cpu)
