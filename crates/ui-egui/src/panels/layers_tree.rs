@@ -1419,11 +1419,12 @@ impl LayerThumbDisplay {
         // after blending. Other profiles use the shared canvas transform before the UI blend.
         if self.canvas.encode_srgb && self.canvas.transform.is_none() {
             for (i, pixel) in sampled.px.iter_mut().enumerate() {
-                let a = pixel[3].clamp(0.0, 1.0);
+                let a = photocraft_color::alpha_coverage(pixel[3]).min(1.0);
                 let paper = paper_at(i);
-                if a > 0.0 {
+                let weight = if photocraft_color::has_associated_rgb(pixel[3]) { 1.0 } else { a };
+                if weight > 0.0 {
                     for (value, paper) in pixel[..3].iter_mut().zip(paper) {
-                        *value = *value * a + paper * (1.0 - a);
+                        *value = *value * weight + paper * (1.0 - a);
                     }
                 } else {
                     pixel[..3].copy_from_slice(&paper);
@@ -1446,7 +1447,9 @@ impl LayerThumbDisplay {
                 }
                 let a = f32::from(a) / 255.0;
                 let paper = paper_at(i);
-                let blend = |v: u8, p: f32| linear_to_srgb(srgb_to_linear(f32::from(v) / 255.0) * a + p * (1.0 - a));
+                let (weight, a) =
+                    if photocraft_color::has_associated_rgb(sampled.px[i][3]) { (1.0, photocraft_color::alpha_coverage(sampled.px[i][3])) } else { (a, a) };
+                let blend = |v: u8, p: f32| linear_to_srgb(srgb_to_linear(f32::from(v) / 255.0) * weight + p * (1.0 - a));
                 let [r, g, b, _] = rgba8([blend(r, paper[0]), blend(g, paper[1]), blend(b, paper[2]), 1.0]);
                 egui::Color32::from_rgb(r, g, b)
             })
@@ -1486,10 +1489,6 @@ impl<'a> PhotoThumbs<'a> {
     }
 }
 
-fn rgba8(c: [f32; 4]) -> [u8; 4] {
-    c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
-}
-
 /// The most layer pixels a thumbnail texel averages along each axis (#12055).
 const THUMB_SAMPLES: u32 = 4;
 
@@ -1512,7 +1511,7 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
     let mut out = Vec::with_capacity(w * h);
     for rows in ys.chunks_exact(n) {
         for cols in xs.chunks_exact(n) {
-            let mut sum = [0.0f32; 4];
+            let mut sum = [0.0f64; 4];
             for &y in rows {
                 for &x in cols {
                     let [r, g, b, a] = read(x, y);
@@ -1520,8 +1519,9 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
                     // pixel cannot spoil the texel; non-finite colour is shown as the canvas does (NaN black, inf
                     // clamped). Finite colour keeps its full range: 32-bit values above 1 are clipped by the display
                     // after the average, not before it.
-                    let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
-                    if a == 0.0 {
+                    let emission = photocraft_color::has_associated_rgb(a);
+                    let a = if a.is_finite() { photocraft_color::alpha_coverage(a).min(1.0) } else { 0.0 };
+                    if a == 0.0 && !emission {
                         continue;
                     }
                     let [r, g, b] = [r, g, b].map(|v| match v {
@@ -1529,13 +1529,14 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
                         v if v.is_infinite() => v.clamp(0.0, 1.0),
                         v => v,
                     });
-                    for (total, v) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
-                        *total += v;
+                    let weight = if emission { 1.0 } else { a };
+                    for (total, v) in sum.iter_mut().zip([r * weight, g * weight, b * weight, a]) {
+                        *total += f64::from(v);
                     }
                 }
             }
-            let [r, g, b, a] = sum;
-            out.push(if a > 0.0 { [r / a, g / a, b / a, a / (n * n) as f32] } else { [0.0; 4] });
+            let count = (n * n) as f64;
+            out.push(photocraft_compose::psblend::from_associated(sum.map(|v| v / count)));
         }
     }
     (w, h, out)
@@ -1544,10 +1545,7 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
 /// [`reduced`] as a picture.
 fn reduced_image(frame: Rect, side: u32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
     let (w, h, px) = reduced(frame, side, read);
-    let pixels = px.into_iter().map(|c| {
-        let [r, g, b, a] = rgba8(c);
-        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-    });
+    let pixels = px.into_iter().map(crate::canvas::float_color_pixel);
     egui::ColorImage::new([w, h], pixels.collect())
 }
 

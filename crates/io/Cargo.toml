@@ -31,6 +31,7 @@ photocraft-algo = { workspace = true }
 craft-psd = { workspace = true }
 craft = { workspace = true, features = ["imaging"] }
 photocraft-codecs = { workspace = true }
+craft-exr = { git = "https://github.com/storytold/craft-libs", rev = "ecd3e1e8e5110ef6c3e4767d39c589cc3a4bbbea", features = ["decode"] }
 photocraft-formats = { workspace = true }
 photocraft-raw = { workspace = true }
 craft-affinity = { workspace = true }
@@ -77,6 +78,7 @@ kurbo = { version = "0.13", optional = true }
 winapi-util = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
 lopdf = { version = "0.38", default-features = false }
 miniz_oxide = "0.9"
 crc32fast = "1.5"

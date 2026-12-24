@@ -366,6 +366,15 @@ fn filter_modes() {
 }
 
 #[test]
+fn faint_coverage_with_visible_hdr_colour_is_not_additive() {
+    let bytes = premultiply_rgba16f(&[[2.0f32.powi(24), 0.0, 0.0, 2.0f32.powi(-26)], [0.25, 0.0, 0.0, photocraft_color::EMISSIVE_ALPHA]]);
+    assert_eq!(bytes[..6], bytes[8..14]);
+    assert_ne!(bytes[..2], [0, 0]);
+    assert_ne!(bytes[6..8], [0, 0]);
+    assert_eq!(bytes[14..], [0, 0]);
+}
+
+#[test]
 fn mips_and_premultiply() {
     assert_eq!(mip_count(1, 1), 1);
     assert_eq!(mip_count(4096, 100), 13);

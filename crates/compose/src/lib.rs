@@ -192,9 +192,10 @@ impl Buffer {
     pub fn over_background(&self, bg: [f32; 3]) -> Buffer {
         let mut out = self.clone();
         for p in &mut out.px {
-            let a = p[3];
+            let a = photocraft_color::alpha_coverage(p[3]);
+            let colour_weight = if photocraft_color::has_associated_rgb(p[3]) { 1.0 } else { a };
             for i in 0..3 {
-                p[i] = p[i] * a + bg[i] * (1.0 - a);
+                p[i] = p[i] * colour_weight + bg[i] * (1.0 - a);
             }
             p[3] = 1.0;
         }
@@ -310,6 +311,9 @@ mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;
+
+#[cfg(test)]
+mod emission_tests;
 
 #[cfg(test)]
 mod exposure_dark_toe_tests;

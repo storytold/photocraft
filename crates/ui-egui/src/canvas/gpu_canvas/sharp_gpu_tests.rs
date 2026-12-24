@@ -129,3 +129,39 @@ fn sharp_edges_match_at_every_page_reduction() {
         }
     }
 }
+
+#[test]
+fn unity_preview_preserves_an_emitting_edge_over_black() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let rs = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(wgpu_setup(), Default::default()));
+    let Ok(rs) = rs else {
+        eprintln!("skipping emitting edge readback: no GPU adapter");
+        return;
+    };
+    let gpu = GpuCanvas::new(&rs);
+    let core = Rect::new(0, 0, 4, 4);
+    let mut tex = Buffer::filled(core, [0.0, 0.0, 0.0, 1.0]);
+    for row in tex.px.chunks_exact_mut(4) {
+        row[..2].fill([1.0, 0.0, 0.0, photocraft_color::EMISSIVE_ALPHA]);
+    }
+    let size = [4, 4];
+    assert!(gpu.upload_page(PageUpload { key: 1, page: 1, size, depth: SampleType::F32, factor: 1, core, buf: &tex }));
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(64.0, 32.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui(move |ui| {
+        let o = ui.ctx().content_rect().min;
+        let mut params = view(1, size, 1.5);
+        for i in 0..2 {
+            let rect = egui::Rect::from_min_size(o + egui::vec2(i as f32 * 32.0, 0.0), egui::vec2(32.0, 32.0));
+            ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+            GpuCanvas::paint(ui.painter(), rect, params);
+            params.view_key = 2;
+            params.hdr = Some([0.0, 1.0]);
+        }
+    });
+    h.run_steps(2);
+    let image = h.render().expect("render");
+    assert!(gpu.health.is_ok(), "{:?}", gpu.fault());
+    let red = |x| image.get_pixel(x, 16).0[0];
+    assert!(red(14) > red(15) && red(15) > red(16));
+    assert!(red(15).abs_diff(red(47)) <= 2, "preview changed edge from {} to {}", red(15), red(47));
+}

@@ -66,9 +66,9 @@ pub(crate) enum TexKind {
     Rgba8Direct,
     /// Other 8-bit formats converted to RGBA8.
     Rgba8,
-    /// 16/32-bit formats converted to RGBA16F.
+    /// 16-bit formats converted to RGBA16F.
     Rgba16F,
-    /// A 32-bit clip base's pixels at full precision (`Role::Coverage`).
+    /// Float layer pixels retain their full range and coverage.
     Rgba32F,
     /// GRAY8 masks copied verbatim.
     R8Direct,
@@ -87,6 +87,7 @@ impl TexKind {
             Role::HidingMask if f != PixelFormat::GRAY8 => TexKind::R32F,
             Role::Content | Role::ShapeFill | Role::Stroke if f == PixelFormat::RGBA8 => TexKind::Rgba8Direct,
             Role::Content | Role::ShapeFill | Role::Stroke if f.sample == SampleType::U8 => TexKind::Rgba8,
+            Role::Content | Role::Stroke if f.sample == SampleType::F32 => TexKind::Rgba32F,
             Role::Content | Role::ShapeFill | Role::Stroke => TexKind::Rgba16F,
             Role::Mask | Role::VisibleMask | Role::HidingMask if f == PixelFormat::GRAY8 => TexKind::R8Direct,
             Role::Mask | Role::VisibleMask | Role::HidingMask if f.sample == SampleType::F32 => TexKind::R32F,
