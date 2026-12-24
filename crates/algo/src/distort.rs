@@ -181,30 +181,32 @@ pub(crate) fn polar(src: &Image, out: Rect, ctx: &Ctx, mode: PolarMode) -> Vec<f
     let b = ctx.bounds;
     let (w, h) = (b.width().max(1) as f32, b.height().max(1) as f32);
     let (cx, cy) = (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0);
-    let rmax = w.min(h) / 2.0;
     // Photoshop 27.11: the angle runs counter-clockwise from 12 o'clock, and points past the
     // source's edge repeat its edge pixels (the corners outside the circle are filled, not empty).
     // Photoshop evaluates the map at pixel corners and reads the source at the resulting index
     // (half a pixel from `remap`'s centres): within 2 levels on a whole test chart in both directions.
-    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy), rmax))
+    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy)))
 }
 
-fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32), rmax: f32) -> (f32, f32) {
+/// The polar side of the map is the ellipse inscribed in the bounds, a circle only when they are square (#31638): its
+/// distances count in half the width across and half the height down.
+fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32)) -> (f32, f32) {
+    let (hx, hy) = (w / 2.0, h / 2.0);
     let (sx, sy) = match mode {
         PolarMode::RectangularToPolar => {
             // Output is polar: angle from 12 o'clock counter-clockwise → source x, radius → source y.
-            let (dx, dy) = (x - cx, y - cy);
+            let (dx, dy) = (x - cx, (y - cy) * (hx / hy));
             // The 12 o'clock seam itself reads the source's right edge (360°, not 0°).
             let theta = (-dx).atan2(-dy);
             let theta = if theta <= 0.0 { theta + std::f32::consts::TAU } else { theta };
             let r = (dx * dx + dy * dy).sqrt();
-            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / rmax * h)
+            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / hx * h)
         }
         PolarMode::PolarToRectangular => {
             // Photoshop's angle is one column ahead of its radius row (fitted exactly).
             let theta = (x + 1.0 - b.x0 as f32) / w * std::f32::consts::TAU;
-            let r = (y - b.y0 as f32) / h * rmax;
-            (cx - r * theta.sin(), cy - r * theta.cos())
+            let r = (y - b.y0 as f32) / h;
+            (cx - r * hx * theta.sin(), cy - r * hy * theta.cos())
         }
     };
     (sx + 0.5, sy + 0.5)
