@@ -204,6 +204,8 @@ pub(crate) fn note_current_save(app: &mut PhotocraftApp) {
 /// notice says so. The run looks right after each place its save can journal, so its step is the
 /// newest save there; once found, later saves are the user's own (File › Save on another tab while
 /// this one writes in the background) and stay, as do steps from before the recording started.
+/// The one exception: a save that goes on from its smart object to the Save dialog (see [`save`])
+/// starts looking again for the dialog's answer.
 fn note_saves(app: &mut PhotocraftApp) {
     let Some(from) = app.save_all.as_ref().filter(|run| !run.wrote).map(|run| run.journal) else { return };
     let Some(at) = app.session.journal.iter().enumerate().skip(from).rfind(|(_, (id, _))| is_save(id)).map(|(at, _)| at) else { return };
@@ -235,7 +237,16 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     }
     let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
     note_saves(app);
+    // Contents with a file of their own save into their smart object first (journaled, taken out
+    // just now) and then open the Save dialog for that file: its answer journals a second step,
+    // which is looked for anew. A cancelled dialog leaves the save unwritten.
+    let dialog_open = app.file_dialog_open();
+    let journal = app.session.journal.len();
     let Some(run) = app.save_all.as_mut() else { return };
+    if dialog_open && result.is_ok() {
+        run.wrote = false;
+        run.journal = journal;
+    }
     match result {
         Ok(_) => follow_dialog(app, doc),
         // Backing out of the Save dialog skips the document.

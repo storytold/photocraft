@@ -1377,6 +1377,26 @@ fn resized_contents_keep_each_parent_frame() {
 }
 
 #[test]
+fn save_contents_leaves_a_separate_contents_file_unsaved() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    let parent = s.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Without a file of their own, the parent is the only place to save to.
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    s.active_mut().unwrap().path = Some("contents.psd".into());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(s.active().unwrap().is_dirty(), "the contents' own file was not written");
+    s.set_active(0);
+    assert!(s.active().unwrap().is_dirty(), "the parent holds the edits");
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);
