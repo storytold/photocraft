@@ -527,7 +527,13 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
     // (which picking the Crop tool made 0), so it isn't copied (#9308).
     let crop = crate::crop_ui::turns_view(app);
     let rotation = if crop { 0.0 } else { src.rotation };
-    let spaces = loc.then(|| match_location_spaces(app));
+    // Match Rotation alone turns each view about its image's centre; with the location matched, that decides the position.
+    let turn = rot && !loc;
+    let spaces = if turn {
+        Some(app.session.documents().iter().map(|d| view_body(app, app.ui.extra_views.front(d.doc.id))).collect())
+    } else {
+        loc.then(|| match_location_spaces(app))
+    };
     let aspect = app.ui.view.display_aspect();
     let take = |d: usize, v: &mut View, space: Option<CanvasSpace>| {
         let [w, h] = sizes.get(d).copied().unwrap_or(v.doc_size);
@@ -546,15 +552,19 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
             });
         }
         if rot && !(crop && d == i) {
-            v.rotation = rotation;
+            if turn {
+                turn_about_image(v, rotation, size, space, aspect);
+            } else {
+                v.rotation = rotation;
+            }
         }
-        if let Some(space) = space {
+        if let Some(space) = space.filter(|_| loc) {
             clamp_matched_location(v, size, space, aspect);
         }
         v.clear_pending();
     };
     for (d, v) in app.ui.views.iter_mut().enumerate() {
-        if loc && d == i {
+        if (loc || rot) && d == i {
             // The source keeps its camera, but a queued view command would move it off the matched one.
             v.clear_pending();
         } else {
@@ -570,7 +580,13 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
         .iter()
         .filter_map(|(key, _)| {
             let d = crate::canvas::tabs::document_index(app, key.doc)?;
-            let space = if loc && !full_screen { host_of(app, *key).and_then(|host| shown_space(app, host)) } else { None };
+            let space = if turn {
+                view_body(app, *key)
+            } else if loc && !full_screen {
+                host_of(app, *key).and_then(|host| shown_space(app, host))
+            } else {
+                None
+            };
             Some((*key, d, space))
         })
         .collect();
@@ -590,6 +606,49 @@ fn shown_space(app: &PhotocraftApp, host: CanvasHost) -> Option<CanvasSpace> {
     ToolHost::shown_space(app.ctx(), host.canvas_id())
         .filter(|space| space.view.rect.is_positive() && space.view.rect.is_finite() && space.pixels_per_point.is_finite() && space.pixels_per_point > 0.0)
 }
+
+/// The canvas body that shows the view `key`, or takes it once its tab is picked: a hidden tab gets the body of the
+/// window, pane or tabbed canvas it is in. `None` before that canvas has drawn.
+fn view_body(app: &PhotocraftApp, key: ViewKey) -> Option<CanvasSpace> {
+    if crate::canvas::document_windows::full_screen_shows_active(app) {
+        // The windows are put away: the main area shows whichever document is active.
+        return shown_space(app, CanvasHost::main_front(app, app.session.active_index()?));
+    }
+    let shown = |key: ViewKey| host_of(app, key).and_then(|host| shown_space(app, host));
+    let windows = &app.ui.document_windows;
+    let front_tab = |documents: &[ViewKey], tab: Option<ViewKey>| tab.or_else(|| documents.first().copied()).and_then(shown);
+    if let Some((group, _)) = windows.floating.iter().find(|(group, _)| group.documents.contains(&key)) {
+        return front_tab(&group.documents, group.shown);
+    }
+    shown(key)
+        .or_else(|| windows.docked.iter().find(|group| group.documents.contains(&key)).and_then(|group| front_tab(&group.documents, group.shown)))
+        .or_else(|| crate::canvas::tabs::main_canvas_key(app).and_then(shown))
+}
+
+/// Match Rotation on one view: turns it to `rotation` about the centre of its image, which stays where it is on the
+/// screen. An image centre out of sight in `space` comes to the middle, also when the angle is already the same
+/// (#28288). Without a drawn canvas nothing says what is out of sight, so the position on the screen is kept.
+fn turn_about_image(view: &mut View, rotation: f32, size: Size, space: Option<CanvasSpace>, aspect: f32) {
+    let (room, ppp) = space.map_or((egui::Rect::ZERO, 1.0), |space| (space.view.rect, space.pixels_per_point));
+    let image = Point::new(size.width / 2.0, size.height / 2.0);
+    // Flip Horizontal mirrors the screen after the turn, so it cancels between the two mappings here and only changes the
+    // sign of the offset's x: the result is the same for a mirrored view, and the flip need not be read.
+    let before = view.canvas_view(room, ppp, false, aspect);
+    let offset = before.map_vec(before.center - image);
+    // A view still waiting for its first fit has no position to keep.
+    let placed = !view.pending.iter().any(|request| matches!(request, ViewRequest::Open | ViewRequest::Place(_)));
+    let visible = placed && (space.is_none() || (offset.x.abs() <= room.width() / 2.0 && offset.y.abs() <= room.height() / 2.0));
+    if visible && view.rotation == rotation {
+        return;
+    }
+    view.rotation = rotation;
+    let center = if visible { image + view.canvas_view(room, ppp, false, aspect).unmap_vec(offset) } else { image };
+    view.center = [center.x as f32, center.y as f32];
+}
+
+#[cfg(test)]
+#[path = "arrange_match_rotation_position_tests.rs"]
+mod arrange_match_rotation_position_tests;
 
 /// Whether the document area shows panes: as there, only with an arrangement and at least two docked groups.
 fn panes_show(app: &PhotocraftApp) -> bool {
