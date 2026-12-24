@@ -40,7 +40,9 @@ fn state(h: &H) -> (String, usize) {
 
 #[test]
 fn shift_enter_and_ctrl_enter_leave_the_name_field_as_it_is() {
-    for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
+    // The Control key of macOS is a key of its own and still commits.
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::COMMAND } else { Modifiers::CTRL };
+    for mods in [Modifiers::SHIFT, ctrl, Modifiers::COMMAND] {
         let mut h = typed();
         let before = state(&h);
         press(&mut h, mods, Key::Enter);
