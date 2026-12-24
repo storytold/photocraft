@@ -141,6 +141,8 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod split_names_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
