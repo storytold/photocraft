@@ -2,7 +2,7 @@
 
 use craft::ui::dialog::DialogId;
 use egui::accesskit::{Role, Toggled};
-use egui::vec2;
+use egui::{Key, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -47,6 +47,14 @@ fn click(h: &mut H, role: Role, label: &str) {
     h.run_steps(3);
 }
 
+/// The mode the live preview of the open dialog is asked for.
+fn previewed_mode(h: &mut H) -> Option<String> {
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    crate::canvas::ensure_filter_preview(app, 0, &ctx);
+    app.filter_preview.as_ref().and_then(|preview| preview.key.params["mode"].as_str().map(str::to_owned))
+}
+
 #[test]
 fn mode_is_a_radio_group_remembered_after_ok_only() {
     let mut h = harness();
@@ -58,6 +66,7 @@ fn mode_is_a_radio_group_remembered_after_ok_only() {
 
     click(&mut h, Role::RadioButton, "Anisotropic");
     assert_eq!(mode(&h, id).as_deref(), Some("anisotropic"));
+    assert_eq!(previewed_mode(&mut h).as_deref(), Some("anisotropic"), "a click updates the preview");
     click(&mut h, Role::Button, "OK");
 
     let id = open(&mut h);
@@ -67,6 +76,17 @@ fn mode_is_a_radio_group_remembered_after_ok_only() {
     set(h.state_mut(), id, "mode", json!("lightenOnly")).unwrap();
     h.run_steps(3);
     assert_eq!(selected(&h), ["Lighten Only"], "a value set from outside selects its button");
+
+    // Keyboard alone: focus a button, then Space selects it; an arrow key moves the focus to the next one.
+    h.get_by_role_and_label(Role::RadioButton, "Normal").focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(selected(&h), ["Darken Only"], "arrow and Space choose a mode");
+    assert_eq!(mode(&h, id).as_deref(), Some("darkenOnly"));
+    assert_eq!(previewed_mode(&mut h).as_deref(), Some("darkenOnly"), "a key choice updates the preview");
     click(&mut h, Role::Button, "Cancel");
 
     open(&mut h);
