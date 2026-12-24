@@ -2,7 +2,6 @@
 //! shared dialog's; these tests pick the cards of the installed dialog and press Create.
 
 use egui_kittest::kittest::Queryable;
-use photocraft_engine::prefs::SavedPrefsExt;
 
 use crate::new_doc_remember_tests::{app, harness, open, press_create};
 
