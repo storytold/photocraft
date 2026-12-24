@@ -21,8 +21,7 @@ const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.save
 /// The engine commands among the Character Styles panel menu's rows.
 const ENGINE_ROWS: [&str; 3] = [LOAD_CHARACTER_STYLES, DEFAULT_TYPE_STYLES[0], DEFAULT_TYPE_STYLES[1]];
 
-/// The Character Styles panel menu's rows, in the reference application's groups (#27590). Rename Style (#27589) goes
-/// after Delete Style.
+/// The Character Styles panel menu's rows, in the reference application's groups (#27590).
 pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |command: TextStyleCommand| PanelRow::Command(command.into());
     let mut rows = vec![
@@ -31,6 +30,7 @@ pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         PanelRow::Separator,
         command(TextStyleCommand::Duplicate),
         command(TextStyleCommand::Delete),
+        command(TextStyleCommand::Rename),
         command(TextStyleCommand::Redefine),
         PanelRow::Labelled(tl!("Load Character Styles…").to_string().into(), CommandRef::new(LOAD_CHARACTER_STYLES)),
         PanelRow::Separator,
@@ -209,10 +209,17 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     // Two documents share style ids, so a selection and the list's keyboard row count only in the
     // document they were made in (#27582, #31492).
     let document = app.session.active_tracked().map(|st| st.source());
+    // Each window counts its own frames, and the panel can move to another window: the root's count is common to all.
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     if app.ui.type_panels.style_selection_document[kind_index] != document {
         app.ui.type_panels.style_selection_document[kind_index] = document;
+        if !paragraph {
+            app.ui.type_panels.character_styles_switched = frame;
+        }
         selection = Default::default();
     }
+    // A frame can run the panel again and drop what its first pass did, so the whole frame counts as the switch.
+    let same_document = app.ui.type_panels.character_styles_switched != frame;
     // Deleted styles no longer count as selected (#27582).
     if list.is_some() && !selection.items.is_empty() {
         selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
@@ -228,6 +235,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
+        // Type that uses several styles has no current one, and the row clicked before is not its style.
+        .renamable(!paragraph && same_document && (!has_target || cur_id.is_some()))
         .four_button_footer(!paragraph)
         .pick_several(true)
         .empty(tl!("No document"));
@@ -242,6 +251,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(message) = &output.status {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
+    }
+    if let Some(renamed) = &output.renamed {
+        super::run(app, &format!("{prefix}.rename"), json!({ "id": renamed.id, "name": renamed.name }));
     }
     // After a delete the list's keyboard row moves to a neighbour that nobody selected: the next Delete key leaves it alone
     // (#31492), unless the text uses it. A Delete from a row's menu acts on that row, selected or not.
