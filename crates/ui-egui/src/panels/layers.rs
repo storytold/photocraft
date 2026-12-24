@@ -431,6 +431,10 @@ mod transform_greyed_after_change_tests;
 mod long_name_row_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_spaces_tests.rs"]
+mod rename_spaces_tests;
+
+#[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
 
