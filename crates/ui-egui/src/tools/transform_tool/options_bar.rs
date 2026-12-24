@@ -146,7 +146,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ctx.request_repaint();
     }
     if out.apply && !app.properties_transform_holds_enter {
-        apply_box(app);
+        match app.ui.transform.as_ref().filter(|t| t.session.warp().is_some()).map(|t| t.id) {
+            // After the canvas has read its keys: an arrow pressed with Enter belongs to the warp.
+            Some(session) => {
+                app.warp_apply_waits = Some(session);
+                ctx.request_repaint();
+            }
+            None => apply_box(app),
+        }
     } else if out.discard {
         cancel(app);
     }
@@ -277,7 +284,7 @@ fn guide_gear(guides: &mut WarpGuideOptions, alert: &mut Option<RangeAlert>, ui:
                 .value()
                 .cloned();
             if let Some(picked) = picked {
-                guides.show = picked;
+                guides.set_show(picked);
             }
         });
     });
@@ -525,6 +532,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
         crate::dialogs::alerts::report_error(app, error);
     }
 }
+
+#[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]

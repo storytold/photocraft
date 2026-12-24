@@ -33,15 +33,20 @@ pub fn has_pixel_or_channel(s: &Session) -> std::result::Result<(), String> {
     has_pixel_layer(s)
 }
 
-/// Why Edit › Fill (`id`) with `p` (its target filled in) can't run while several layers are
-/// selected: it fills the pixels of one layer, so the others would silently stay as they are. A
-/// call that names its `"layer"` fills that one whatever else is selected, and a targeted mask,
-/// alpha channel or Quick Mask is one surface; those stay available.
+/// Why Edit › Fill or Stroke Path (`id`) with `p` (its target filled in) can't run while several
+/// layers are selected (#29335): each paints the pixels of one layer, so the others would silently
+/// stay as they are. A call that names its `"layer"` paints that one whatever else is selected, and
+/// a targeted mask, alpha channel or Quick Mask is one surface; those stay available.
 pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
-    if id != "edit.fill" || crate::distort_cmds::names_layer(p) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    let why = match id {
+        "edit.fill" => "several layers selected; select one layer to fill it",
+        "path.stroke" => "several layers selected; select one layer to stroke the path",
+        _ => return None,
+    };
+    if crate::distort_cmds::names_layer(p) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return None;
     }
-    (s.active()?.selected_layers().len() > 1).then_some("several layers selected; select one layer to fill it")
+    (s.active()?.selected_layers().len() > 1).then_some(why)
 }
 
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a
