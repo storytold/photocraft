@@ -188,13 +188,7 @@ fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &unifo
                 None => Part::Px(render(tile.part)),
             }
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let parts: Vec<Part> = {
-            use rayon::prelude::*;
-            tiles.par_iter().map(one).collect()
-        };
-        #[cfg(target_arch = "wasm32")]
-        let parts: Vec<Part> = tiles.iter().map(one).collect();
+        let parts = super::par::map(&tiles, one);
         for (tile, part) in tiles.iter().zip(&parts) {
             let (c0, c1) = tile.cols;
             for ty in tile.rows.0..tile.rows.1 {
@@ -358,15 +352,7 @@ pub(crate) fn render_reduced_cells(
             }
         };
         let part = &mut acc[(t0 - oy0) * ow..(t1 - oy0) * ow];
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            part.par_chunks_mut(ow).enumerate().for_each(|(i, out)| sum_row(t0 + i, out));
-        }
-        #[cfg(target_arch = "wasm32")]
-        for (i, out) in part.chunks_mut(ow).enumerate() {
-            sum_row(t0 + i, out);
-        }
+        super::par::for_each_chunk(part, ow, |i, out| sum_row(t0 + i, out));
     };
     let add = |o: &mut [f32; 4], p: &[f32; 4]| {
         for i in 0..3 {
@@ -422,13 +408,7 @@ pub(crate) fn render_reduced_cells(
                     None => Part::Px(render(*part)),
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
-            let parts: Vec<Part> = {
-                use rayon::prelude::*;
-                tiles.par_iter().map(one).collect()
-            };
-            #[cfg(target_arch = "wasm32")]
-            let parts: Vec<Part> = tiles.iter().map(one).collect();
+            let parts = super::par::map(&tiles, one);
             stats.composited += parts.iter().map(|p| if let Part::Px(b) = p { b.px.len() as u64 } else { 0 }).sum::<u64>();
             let (by0, by1) = (y.max(sy0 as i64) as usize, y1 as usize);
             let n = tile_cols.len();
@@ -491,15 +471,7 @@ pub(crate) fn render_reduced_cells(
             }
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        acc.par_chunks_mut(ow).enumerate().for_each(|(row, out)| norm_row(row, out));
-    }
-    #[cfg(target_arch = "wasm32")]
-    for (row, out) in acc.chunks_mut(ow).enumerate() {
-        norm_row(row, out);
-    }
+    super::par::for_each_chunk(&mut acc, ow, norm_row);
     interrupt.check().map_err(|e| e.to_string())?;
     Ok(Buffer { rect: out, px: acc })
 }

@@ -1172,8 +1172,26 @@ fn apply_numerals(st: &mut photocraft_doc::text::CharStyle, style: NumeralsStyle
     }
 }
 
+/// Changes the OpenType features of the targets as one history step with the reference application's name (#27153): Set
+/// Character Style, or Edit Type Layer inside a text edit. The type editor sends its layer with its typing session's
+/// key, `type-` and a number.
+fn with_opentype_targets(s: &mut Session, p: &Value, f: impl FnMut(&mut TextLayer, (usize, usize)) -> Result<()>) -> Result<()> {
+    const EDIT: &str = "Edit Type Layer";
+    let key = p.get("coalesce").and_then(Value::as_str).filter(|key| p.get("layer").is_some() && key.starts_with("type-"));
+    with_text_targets(s, p, if key.is_some() { EDIT } else { "Set Character Style" }, f)?;
+    // A size or colour chosen before it in the same edit opened the edit's state under `type.setStyle`'s name.
+    if let Some(st) = s.active_mut()
+        && key.is_some()
+        && st.coalesce.as_deref() == key
+        && matches!(st.history.current_label(), "Set Character Style" | "Set Paragraph Style" | "Set Type Style")
+    {
+        st.history.set_current_label(EDIT);
+    }
+    Ok(())
+}
+
 fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Value> {
-    with_text_targets(s, p, "Change OpenType Numerals", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| apply_numerals(st, style));
         Ok(())
     })?;
@@ -1215,7 +1233,7 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| {
             if on {
                 apply_japanese_form(st, form);
@@ -1233,7 +1251,7 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
@@ -1378,7 +1396,7 @@ pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Opt
 fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
     let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
             if language_is_japanese(style.language.as_deref()) {
                 set_feature(style, tag, on);
@@ -1553,10 +1571,13 @@ pub fn missing_fonts(doc: &Document) -> Vec<String> {
     }
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
+    // Families listed so far, so a document of many distinct missing families does not rescan
+    // the list per run while holding the shared engine.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for t in layers {
         for r in t.char_runs() {
             if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
-                && !out.contains(&name)
+                && seen.insert(name.clone())
             {
                 out.push(name);
             }
@@ -1590,9 +1611,10 @@ pub fn missing_faces(doc: &Document) -> Vec<(String, String)> {
 pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for r in t.char_runs() {
         if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
-            && !out.contains(&name)
+            && seen.insert(name.clone())
         {
             out.push(name);
         }

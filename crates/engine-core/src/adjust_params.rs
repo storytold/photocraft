@@ -78,6 +78,103 @@ pub fn default_space(mode: ColorMode) -> ToneSpace {
     }
 }
 
+/// Turns a Light adjustment for a document of `mode` and `depth` that does not hold Light into the
+/// Brightness/Contrast layer that takes its place there, as the reference application does; the
+/// warning names the settings this drops.
+pub(crate) fn fit_light(adj: &mut Adjustment, mode: ColorMode, depth: photocraft_color::SampleType) -> Option<String> {
+    let Adjustment::Light { contrast, .. } = *adj else { return None };
+    if Adjustment::holds_light(mode, depth) {
+        return None;
+    }
+    let loss = light_settings_loss(adj);
+    *adj = Adjustment::light_as_brightness_contrast(contrast);
+    loss.map(|loss| format!("Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, {loss}"))
+}
+
+/// What the Brightness/Contrast layer that takes the place of the Light layer `adj` leaves out, if anything.
+fn light_settings_loss(adj: &Adjustment) -> Option<&'static str> {
+    let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = adj else { return None };
+    let others = [exposure, highlights, shadows, whites, blacks].iter().any(|v| **v != 0.0);
+    let clipped = matches!(Adjustment::light_as_brightness_contrast(*contrast), Adjustment::BrightnessContrast { contrast: kept, .. } if kept != *contrast);
+    match (others, clipped) {
+        (true, false) => Some("without exposure, highlights, shadows, whites and blacks"),
+        (true, true) => Some("without exposure, highlights, shadows, whites and blacks, and with the contrast held at -50, its lowest there"),
+        (false, true) => Some("with the contrast held at -50, its lowest there"),
+        (false, false) => None,
+    }
+}
+
+/// The names of the Light layers of `doc` that `test` accepts, quoted, for a warning; `None` without one.
+fn light_layer_names(doc: &photocraft_doc::Document, test: impl Fn(&Adjustment) -> bool) -> Option<String> {
+    let names: Vec<String> = doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| matches!(&l.content, photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Light { .. }) if test(adj)))
+        .map(|(_, _, l)| format!("\"{}\"", l.name))
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// Whether a visible layer of `layers`, groups included, is a Light layer.
+pub(crate) fn holds_light_layer<'a>(layers: impl IntoIterator<Item = &'a photocraft_doc::Layer>) -> bool {
+    layers.into_iter().filter(|l| l.visible).any(|l| match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj) => matches!(adj, Adjustment::Light { .. }),
+        photocraft_doc::LayerContent::Group(g) => holds_light_layer(&g.children),
+        _ => false,
+    })
+}
+
+/// What [`fit_light_layers`] will drop once `doc` is in `mode`: a warning for each kind of loss, naming the
+/// Light layers it concerns.
+pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Vec<String> {
+    if Adjustment::holds_light(mode, doc.depth) {
+        return Vec::new();
+    }
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for (_, _, l) in doc.walk() {
+        if let photocraft_doc::LayerContent::Adjustment(adj) = &l.content
+            && let Some(loss) = light_settings_loss(adj)
+            && !kinds.contains(&loss)
+        {
+            kinds.push(loss);
+        }
+    }
+    kinds
+        .into_iter()
+        .filter_map(|loss| {
+            let names = light_layer_names(doc, |adj| light_settings_loss(adj) == Some(loss))?;
+            Some(format!("Light needs an 8 or 16-bit RGB document: {names} became Brightness/Contrast with the contrast, {loss}"))
+        })
+        .collect()
+}
+
+/// What a change of `doc` to 32 bits says about its Light layers, which it removes, with the look of the visible ones merged into any pixels beneath.
+pub(crate) fn light_merged(doc: &photocraft_doc::Document) -> Option<String> {
+    let names = light_layer_names(doc, |_| true)?;
+    Some(format!("a 32-bit document holds no Light layers: {names} removed; pixels beneath a visible one keep its look"))
+}
+
+/// [`fit_light`] for every layer of `doc` after its colour mode or bit depth changed.
+pub(crate) fn fit_light_layers(doc: &mut photocraft_doc::Document) {
+    fn walk<'a>(layers: impl IntoIterator<Item = &'a mut photocraft_doc::Layer>, mode: ColorMode, depth: photocraft_color::SampleType) {
+        for l in layers {
+            match &mut l.content {
+                photocraft_doc::LayerContent::Adjustment(adj) => {
+                    fit_light(adj, mode, depth);
+                }
+                photocraft_doc::LayerContent::Group(g) => walk(&mut g.children, mode, depth),
+                _ => {}
+            }
+        }
+    }
+    let (mode, depth) = (doc.mode, doc.depth);
+    if !Adjustment::holds_light(mode, depth)
+        && doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Adjustment(Adjustment::Light { .. })))
+    {
+        walk(&mut doc.layers, mode, depth);
+    }
+}
+
 /// The neutral adjustment of `kind` (what "Reset to defaults" restores).
 pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
@@ -250,6 +347,28 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             // Use Legacy narrows Brightness to −100..100 and widens Contrast to −100..100.
             let (b_lo, b_hi, c_lo) = if legacy { (-100.0, 100.0, -100.0) } else { (-150.0, 150.0, -50.0) };
             Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, b_lo, b_hi)?, contrast: r.num("contrast", c0, c_lo, 100.0)?, legacy }
+        }
+        "light" => {
+            let [e, c, h, s, w, k] = match base {
+                Some(Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks }) => {
+                    [*exposure, *contrast, *highlights, *shadows, *whites, *blacks]
+                }
+                _ => [0.0; 6],
+            };
+            // A setting is a whole number, but one the edit leaves as it was (omitted, or given back unchanged)
+            // keeps the value it has: a PSD can hold fractions, and changing one setting must not move the others.
+            let whole = |key: &str, from: f32| -> Result<f32> {
+                let v = r.num(key, from, -100.0, 100.0)?;
+                Ok(if v == from { v } else { v.round() })
+            };
+            Adjustment::Light {
+                exposure: r.num("exposure", e, -5.0, 5.0)?,
+                contrast: whole("contrast", c)?,
+                highlights: whole("highlights", h)?,
+                shadows: whole("shadows", s)?,
+                whites: whole("whites", w)?,
+                blacks: whole("blacks", k)?,
+            }
         }
         "threshold" => {
             let l0 = match base {
@@ -444,6 +563,9 @@ pub fn to_params(adj: &Adjustment) -> Value {
     match adj {
         Adjustment::Invert | Adjustment::Unsupported { .. } => json!({}),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => json!({"brightness": brightness, "contrast": contrast, "legacy": legacy}),
+        Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } => {
+            json!({"exposure": exposure, "contrast": contrast, "highlights": highlights, "shadows": shadows, "whites": whites, "blacks": blacks})
+        }
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
@@ -582,9 +704,9 @@ fn check_raw_develop_params(cmd: &str, p: &Value) -> Result<()> {
 }
 
 /// The ranges inside a RAW Develop object or array param, which the schema states but `Param::accepts` doesn't check:
-/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each calibration value -100..100. Only the parts given are
-/// checked, so a partial wheel edit stays valid.
-fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
+/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each colour mixer and calibration value -100..100. Only the
+/// parts given are checked, so a partial wheel edit stays valid. `filter.cameraRaw` checks a new call with it too (#27257).
+pub(crate) fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
     let out_of = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| !(lo..=hi).contains(&n));
     match key {
         "gradeShadows" | "gradeMidtones" | "gradeHighlights" | "gradeGlobal" => {
@@ -594,8 +716,10 @@ fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
                 }
             }
         }
-        "calibrationHue" | "calibrationSat" if value.as_array().is_some_and(|items| items.iter().any(|v| out_of(v, -100.0, 100.0))) => {
-            return Err(bad(cmd, format!("`{key}` values must be numbers in -100..100")));
+        "hslHue" | "hslSat" | "hslLum" | "calibrationHue" | "calibrationSat" => {
+            if let Some(i) = value.as_array().and_then(|items| items.iter().position(|v| out_of(v, -100.0, 100.0))) {
+                return Err(bad(cmd, format!("`{key}[{i}]` must be a number in -100..100")));
+            }
         }
         _ => {}
     }

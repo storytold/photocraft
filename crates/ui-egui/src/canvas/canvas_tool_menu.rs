@@ -697,6 +697,7 @@ fn choose_crop(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
             crate::crop_presets::open_delete(app);
         }
         _ => {
+            let before = app.ui.tool_options.crop.clone();
             if let Some(choice) = crop_choices(users).find(|c| crop_id(*c) == command) {
                 let saved = crate::crop_presets::user_presets(app);
                 let Some(document) = crate::crop_ui::document(app) else { return Ok(()) }; // PLAN: assumed `crop_ui::document(app) -> Option<CropDocument>`, the document the bar and the tool run over (tools-w45)
@@ -709,7 +710,7 @@ fn choose_crop(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
                 app.ui.tool_options.crop.guide_show = k;
             }
             // As the options bar does: a ratio or W x H change refits the frame.
-            crate::crop_ui::refit(app, false);
+            crate::crop_ui::refit(app, &before, false);
         }
     }
     Ok(())
@@ -1173,6 +1174,15 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             return label;
         }
     }
+    // The marquees' menu with a selection over one shape layer (#27743). The other selection tools keep their labels.
+    if menu.has_selection
+        && matches!(menu.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+        && matches!(command, "layer.new.layerViaCopy" | "layer.new.layerViaCut")
+        && !several_layers_selected(app)
+        && app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+    {
+        return if command == "layer.new.layerViaCopy" { "Shape Layer Via Copy" } else { "Shape Layer Via Cut" };
+    }
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
     }
@@ -1417,7 +1427,10 @@ pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool
         None => true,
         Some(MenuTarget::Layer(id)) => app.session.active().is_some_and(|st| {
             let id = photocraft_doc::LayerId(id);
-            st.active_layer == Some(id) && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+            // The type layer menu also opens on the active shape layer (#27745).
+            let shape_too = matches!(menu.kind, MenuKind::TypeLayer { .. });
+            st.active_layer == Some(id)
+                && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)) || (shape_too && matches!(l.content, LayerContent::Shape(_))))
         }),
         Some(target @ MenuTarget::CropFrame(_)) => crop_target(app) == Some(target),
     }
@@ -1630,6 +1643,40 @@ fn pen_point_allowed(app: &PhotocraftApp, target: PathRef, hit: &BezierHit) -> b
     crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.get(subpath).is_some_and(|sub| sub.closed))
 }
 
+/// With no anchor selected, the Pen's entry on a corner of a one-component shape layer is Add
+/// Anchor Point, not Delete (#27727). The new anchor goes just before the corner, on the segment
+/// arriving at it (the engine refuses `t` 0 and 1). The shape's components are counted, not its
+/// subpaths: a component's later loops are joined subpaths. A corner with no arriving segment (a
+/// one-knot subpath, the first knot of an open one) keeps `entry`, and so does every other case.
+fn pen_shape_corner(app: &PhotocraftApp, target: PathRef, hit: BezierHit, entry: (String, Value, (u64, u64))) -> (String, Value, (u64, u64)) {
+    let (BezierHit::Anchor { knot, .. }, PathRef::Layer(id)) = (hit, target) else { return entry };
+    let Some(layer) = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(id))) else { return entry };
+    let is_shape = matches!(layer.content, LayerContent::Shape(_));
+    let ds = &app.ui.direct_selection;
+    let selected = ds.target == Some(target) && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
+    if !is_shape || selected {
+        return entry;
+    }
+    let Some(path) = crate::direct_select::path_of(app, &target) else { return entry };
+    let [_] = path.components().as_slice() else { return entry };
+    let Some(subpath) = path.subpaths.get(knot.subpath) else { return entry };
+    let count = subpath.knots.len();
+    // A segment arrives at the corner only when the subpath has two knots or more and, for its
+    // first knot, is closed (`path.addAnchor` refuses the rest).
+    let before = match knot.knot {
+        _ if count < 2 || knot.knot >= count => return entry,
+        0 if subpath.closed => count - 1,
+        0 => return entry,
+        k => k - 1,
+    };
+    let (_, mut params, stamp) = entry;
+    if let Some(o) = params.as_object_mut() {
+        o.insert("knot".into(), json!(before));
+        o.insert("t".into(), json!(0.99));
+    }
+    (POINT_ADD.to_string(), params, stamp)
+}
+
 const POINT_DELETE: &str = "path.deleteAnchor";
 const POINT_ADD: &str = "path.addAnchor";
 
@@ -1806,6 +1853,24 @@ pub fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Opti
     crate::type_tool::hit_layer(app, doc[0], doc[1])
 }
 
+/// The active shape layer when a right-click inside it with the Horizontal Type tool opens the type
+/// layer menu (#27745): the only selected layer, in a document with no selection and no type.
+pub fn type_menu_shape_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Option<photocraft_doc::LayerId> {
+    if tool != Tool::Type || app.ui.text_edit.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    if st.selected_layers().len() != 1 || st.doc.selection.is_some() || photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) || !active_is_shape(app) {
+        return None;
+    }
+    crate::layer_pick_ui::layers_at(app, doc[0], doc[1]).iter().any(|(layer, _)| *layer == id.0).then_some(id)
+}
+
+fn active_is_shape(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+}
+
 /// Make the right-clicked type layer `id` the active layer, which the structural rows (Rasterize
 /// Type, Convert to Shape…) act on and the checks show. Inside a multiselection the selection stays,
 /// so the formatting rows still act on every selected type layer, as the Type menu's do; outside it
@@ -1845,6 +1910,8 @@ fn active_type_shape(app: &PhotocraftApp) -> TypeShape {
                 photocraft_doc::text::TextShape::Box { .. } => TypeShape::Paragraph,
                 _ => TypeShape::Other,
             },
+            // Over a shape the menu lists the single Convert to Paragraph Text row (#27745).
+            LayerContent::Shape(_) => TypeShape::Point,
             _ => TypeShape::Other,
         },
         None => TypeShape::Other,
@@ -2085,6 +2152,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         }
         MenuKind::TypeLayer { .. } => {
             return match command {
+                // #27745: over a shape only the two text searches are live.
+                c if active_is_shape(app) => matches!(c, "edit.checkSpelling" | "edit.findAndReplaceText") && crate::menus::is_enabled(app, c),
                 // #12043: over committed type the faux rows toggle the whole layer: they run as
                 // `type.setStyle` on its type layers, so they are live exactly when that command
                 // takes them.
@@ -2117,9 +2186,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if command == "filter.lastFilter"
             && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
         {
-            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, &filter);
         }
-        if crate::enable_rules::selection_menu_layer_blocks(app, command) {
+        if crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, command) {
             return false;
         }
     }
@@ -2213,7 +2282,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         | "layer.combineShapes.intersectShapeAreas"
         | "layer.combineShapes.excludeOverlappingShapes" => !pending && shape_layer.is_some_and(|sh| sh.path.subpaths.len() > 1),
         "path.style.copyFill" => !pending && shape_layer.is_some_and(|sh| sh.fill.is_some()),
-        "path.style.copyStroke" => !pending && shape_layer.is_some_and(|sh| sh.stroke.is_some()),
+        // The Pen and Path Selection copy "no stroke" as well (#27725); the other menus weren't measured.
+        "path.style.copyStroke" => !pending && shape_layer.is_some_and(|sh| sh.stroke.is_some() || matches!(menu.tool, Tool::Pen | Tool::PathSelection)),
         "path.style.pasteFill" => !pending && shape && app.session.path_fill_clipboard.is_some(),
         "path.style.pasteStroke" => !pending && shape && app.session.path_stroke_clipboard.is_some(),
         "select.isolateLayers" => layer.is_some(),
@@ -2362,10 +2432,14 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             capture(app, &mut menu, doc, None);
         }
         MenuKind::TypeLayer { .. } => {
-            let Some(id) = type_layer_at(app, tool, doc) else { return false };
-            if !target_type_layer(app, id) {
-                return false;
-            }
+            let id = match type_layer_at(app, tool, doc) {
+                Some(id) if target_type_layer(app, id) => id,
+                Some(_) => return false,
+                None => match type_menu_shape_at(app, tool, doc) {
+                    Some(id) => id,
+                    None => return false,
+                },
+            };
             // The clicked layer is the menu's target; its shape picks the Convert row (#12043).
             menu.kind = MenuKind::TypeLayer { shape: active_type_shape(app) };
             menu.target = Some(MenuTarget::Layer(id.0));
@@ -2425,7 +2499,9 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     } else if menu.tool == Tool::Pen && menu.has_path {
         // The Pen's overlay reports the right-click's hit as the anchor tools' does; only the
         // measured configuration heads the menu with the entry (#12915).
-        menu.point = point.filter(|(target, hit)| pen_point_allowed(app, *target, hit)).and_then(|(target, hit)| point_at(app, target, hit));
+        menu.point = point
+            .filter(|(target, hit)| pen_point_allowed(app, *target, hit))
+            .and_then(|(target, hit)| point_at(app, target, hit).map(|entry| pen_shape_corner(app, target, hit, entry)));
     }
     menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
     menu.pixel_layer = app.session.active().is_some_and(|st| {
@@ -2534,7 +2610,7 @@ fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
         WAND_INTERSECT => 3,
         _ => {
             let o = &app.ui.tool_options;
-            let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
+            let p = json!({"tolerance": o.magic_wand_tolerance, "sampleAllLayers": o.sample_all.magic_wand});
             // Through `invoke`, as every other row runs, so the command palette lists it among the recent commands (#13058).
             return crate::menus::invoke(app, ctx, command, p).map(|_| ());
         }
@@ -2870,6 +2946,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
                 "Stroke Subpath…" => tl!("Stroke Subpath…"),
                 "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
                 "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                "Shape Layer Via Copy" => tl!("Shape Layer Via Copy"),
+                "Shape Layer Via Cut" => tl!("Shape Layer Via Cut"),
                 // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
                 "Duplicate Layer…" => tl!("Duplicate Layer…"),
                 "Delete Layer" => tl!("Delete Layer"),
@@ -3089,11 +3167,18 @@ mod pen_anchor_row_tests;
 mod pen_free_transform_label_tests;
 
 #[cfg(test)]
+#[path = "canvas_tool_menu/pen_shape_anchor_tests.rs"]
+mod pen_shape_anchor_tests;
+
+#[cfg(test)]
 #[path = "canvas_tool_menu/path_selection_states_tests.rs"]
 mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod clipping_path_reopen_tests;
 
 #[cfg(test)]
 mod saved_layer_path_tests;
@@ -3162,11 +3247,17 @@ mod ellipse_menu_tests;
 mod shape_fill_rows_tests;
 
 #[cfg(test)]
+mod stroke_path_tool_list_tests;
+
+#[cfg(test)]
 #[path = "star_canvas_menu_tests.rs"]
 mod star_canvas_menu_tests;
 
 #[cfg(test)]
 mod quick_selection_menu_tests;
+
+#[cfg(test)]
+mod shape_via_copy_label_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
@@ -3258,3 +3349,6 @@ mod type_edit_menu_paste_attributes_tests {
 
 #[cfg(test)]
 mod combine_single_layer_tests;
+#[cfg(test)]
+#[path = "canvas_tool_menu/copy_no_stroke_tests.rs"]
+mod copy_no_stroke_tests;

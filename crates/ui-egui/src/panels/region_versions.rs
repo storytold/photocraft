@@ -294,6 +294,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
+                // A changed box greys the menu's closing rows (#25389).
+                super::properties::masks_flyout::close_held(app),
                 // Over several layers they follow the box, also while it is dragged (#19064).
                 app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
@@ -576,7 +578,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::perspective_ui::bar_key(app),
         crate::crop_ui::bar::bar_key(app),
         // The options bar asks for the key focus with nothing else changed, and only a run of the canvas takes it (#27757).
-        ui.transform.as_ref().is_some_and(|t| t.canvas_focus_pending),
+        ui.transform.as_ref().is_some_and(|t| t.canvas_focus_pending) || app.canvas_tools.crop.canvas_focus_pending,
     );
     let crop = app.canvas_tools.crop.tool.frame().map(|frame| [frame.rect.x0, frame.rect.y0, frame.rect.x1, frame.rect.y1, frame.angle].map(f64::to_bits));
     let task_bars = (
@@ -624,7 +626,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
-        [view.zoom.to_bits(), view.rotation.to_bits()],
+        [view.zoom.to_bits(), view.rotation.to_bits(), u32::from(view.flip_horizontal)],
         bits(view.center),
         view.doc_size,
         view.pending.len(),

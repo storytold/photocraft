@@ -16,8 +16,8 @@
 //! - Free Transform transforms that path on the Background, and on another pixel layer the path a
 //!   selected component is on, instead of the layer (#19686).
 //! - On a locked layer, Remove background stays live: it adds a mask and leaves the locks on (#23448).
-//! - On a video layer with Lock All on or hidden (by itself or by a group around it), Free Transform is greyed where it
-//!   would move the layer; a plain pixel layer keeps it.
+//! - On a hidden layer, or one locked in place by itself or by a group around it, Free Transform is greyed where it
+//!   would move the layer (#29037). Lock image pixels alone keeps it.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -93,15 +93,20 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
-/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, itself or
-/// by a group around it, the reference greys that control on a video layer (#19743). A targeted path, unlinked mask or
-/// Quick Mask transforms instead of the layer, so it keeps the control live.
-fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
-    if layer.video.is_none() {
-        return false;
+/// Whether the bar greys Free Transform on `layer`: hidden, or locked in place (Lock All or Lock position) by itself or by
+/// a group around it, the reference greys that control (#19743, #29037). A targeted path, unlinked mask or Quick Mask
+/// transforms instead of the layer, so it keeps the control live.
+fn transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
+    // Edit › Free Transform is greyed on a hidden smart object whichever of its masks is targeted; the icon runs it.
+    if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && !crate::menus::is_enabled(app, "edit.freeTransform")
+    {
+        return true;
     }
-    let Some(path) = doc.path_of(layer.id) else { return false };
-    if !doc.effective_locks(layer.id).all && doc.shown_at(&path) {
+    // A group that hides the layer was measured on a video layer only; other layers keep the control then.
+    let hidden = !layer.visible || (layer.video.is_some() && doc.path_of(layer.id).is_some_and(|path| !doc.shown_at(&path)));
+    if !hidden && !photocraft_engine::transform_cmds::locked_for_transform(doc, layer.id) {
         return false;
     }
     let target = crate::canvas::paint_target(app);
@@ -210,14 +215,14 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // The path Free Transform takes instead of the layer (#19686): on the Background the path
-        // active in the Paths panel, on another pixel layer the path a selected component is on.
+        // The path Free Transform takes instead of the layer (#19686): the path active
+        // in the Paths panel (#28377) or, on a pixel layer, the one a selected component is on.
         // On the Background with no such path, Free Transform is greyed. It is also greyed on a
-        // locked or hidden video layer where it would move the layer: the reference greys only
-        // that control there.
+        // locked or hidden layer where it would move the layer: the reference greys only that
+        // control there.
         let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
         let can_transform =
-            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !video_transform_held(app, &st.doc, layer));
+            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !transform_held(app, &st.doc, layer));
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {

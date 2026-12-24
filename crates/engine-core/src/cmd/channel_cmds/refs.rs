@@ -23,7 +23,8 @@ pub enum ChanRef {
 /// Resolve channel references; a color-name object cannot fall back to a named alpha channel.
 pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
-    let is_index = |name: &str| doc.mode == ColorMode::Indexed && name.eq_ignore_ascii_case(composite_name(doc.mode));
+    // Indexed Color and Bitmap rows have a name of their own, unlike the pixels they are stored as.
+    let is_doc_name = |name: &str| matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) && name.eq_ignore_ascii_case(composite_name(doc.mode));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -33,7 +34,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
-                if is_index(name) {
+                if is_doc_name(name) {
                     return Some(ChanRef::Composite);
                 }
                 let names = color_names(mode);
@@ -62,7 +63,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_index(s).then_some(ChanRef::Composite))
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_doc_name(s).then_some(ChanRef::Composite))
         }
         _ => None,
     }
@@ -134,7 +135,7 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
 /// Photoshop action refers to it), `{"name":"merged"}` for a literal name, `{"background":true}`,
 /// or `"merged"` (default).
 /// An unknown name or a missing requested Background is an error.
-fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
+pub(super) fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
     let name = match p.get("layer") {
         Some(Value::Number(n)) => return Ok(n.as_u64().map(LayerId)),
         Some(v) if *v == serde_json::json!({"background": true}) => {
@@ -227,7 +228,9 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
                             .map(|p| p[3])
                             .collect(),
                     ],
-                    // Groups, adjustment and fill layers cover the whole canvas.
+                    // Groups, adjustment and fill layers cover the whole canvas as a channel source (Apply Image,
+                    // Calculations). Loading the transparency of a group that isn't an artboard as a selection loads
+                    // nothing instead (`selection::group_transparency`, #17050).
                     _ => vec![vec![1.0; area.width() as usize * area.height() as usize]],
                 },
             }

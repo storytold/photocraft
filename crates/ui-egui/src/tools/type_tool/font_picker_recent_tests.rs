@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::font_picker_first_style_tests::scroll_until;
+use super::font_picker_first_style_tests::{scroll_until, shown_rows};
 use crate::{PhotocraftApp, Services};
 
 const SETTLE_STEPS: u64 = 64;
@@ -99,15 +99,19 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["JetBrains Mono", "Inter"], "an Enter pick moves its family to the top: {shown:?}");
+    // Under the two recents: all families, as far as they show.
+    let all = shown_rows(&h).split_off(2);
     close(&mut h);
 
     // At most the preference's number of families shows.
     h.state_mut().run("prefs.set", json!({"path": "type.recentFonts", "value": 1})).unwrap();
     h.run();
     open(&mut h);
-    let shown = rows(&h);
-    assert!(shown.iter().filter(|r| *r == "Inter").count() <= 1, "the older recent leaves the section: {shown:?}");
+    let shown = shown_rows(&h);
     assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
+    assert!(shown[1..].starts_with(&all), "the older recent leaves the section, all families follow: {shown:?}, {all:?}");
+    assert!(shown.iter().filter(|r| *r == "Inter").count() <= 1, "Inter is listed once: {shown:?}");
+    scroll_until(&mut h, "Inter among all families", |rows| rows.iter().any(|row| row == "Inter"));
 }
 
 #[test]

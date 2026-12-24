@@ -202,24 +202,27 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
-            if background && let Some(surf) = l.surface_mut() {
+            if background {
                 // The Background stays a Background: rotated pixels over the background colour.
-                let src = surf.content_bounds();
-                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-                if interp == Interp::Bicubic {
-                    clamp_float_overshoot(surf, &mut rotated, &h);
-                }
-                if transparent_index {
-                    // The Index layer's clear pixels stay clear: no background colour under them.
-                    *surf = rotated;
-                } else {
-                    let mut base = Surface::new(fmt);
-                    let fill = photocraft_raster::from_rgba(&fmt, bg);
-                    // One shared tile per full tile, not a canvas-sized float buffer.
-                    base.fill_rect(canvas, &fill);
-                    crate::transform_cmds::composite_over(&mut base, &rotated);
-                    base.prune();
-                    *surf = base;
+                // A generative Background's variations turn too, so picking another one shows it turned.
+                for surf in super::image_cmds::background_surfaces(l) {
+                    let src = surf.content_bounds();
+                    let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                    if interp == Interp::Bicubic {
+                        clamp_float_overshoot(surf, &mut rotated, &h);
+                    }
+                    if transparent_index {
+                        // The Index layer's clear pixels stay clear: no background colour under them.
+                        *surf = rotated;
+                    } else {
+                        let mut base = Surface::new(fmt);
+                        let fill = photocraft_raster::from_rgba(&fmt, bg);
+                        // One shared tile per full tile, not a canvas-sized float buffer.
+                        base.fill_rect(canvas, &fill);
+                        crate::transform_cmds::composite_over(&mut base, &rotated);
+                        base.prune();
+                        *surf = base;
+                    }
                 }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
@@ -892,6 +895,10 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Bitmap", |doc, active| {
+        // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
+        if doc.quick_mask.is_none() {
+            doc.selection = None;
+        }
         if (nw, nh) != (doc.size.width, doc.size.height) {
             crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Bicubic)?;
         }
@@ -967,6 +974,11 @@ fn parse_inks(cmd: &str, v: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
     Ok(out)
 }
 
+/// The number of inks a PSD Duotone block describes; None when it is not a block this reads.
+fn raw_ink_count(raw: &[u8]) -> Option<usize> {
+    craft_psd::duotone::DuotoneView::parse(raw).map(|v| v.ink_count())
+}
+
 fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.duotone";
     let n = match str_or(p, "type", "duotone") {
@@ -978,18 +990,26 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("type `{t}` (monotone|duotone|tritone|quadtone)")));
         }
     };
-    let mut inks = match p.get("inks") {
-        Some(v) => parse_inks(CMD, v, n)?,
-        None => default_inks(n),
+    // Without `inks`, a Duotone document keeps its own: a smaller type takes the first ones, a larger type adds built-in ones.
+    let own = s.active().and_then(|st| st.doc.duotone.as_ref().filter(|_| st.doc.mode == ColorMode::Duotone));
+    let (mut inks, psd_raw) = match (p.get("inks"), own) {
+        (Some(v), _) => (parse_inks(CMD, v, n)?, None),
+        // The data read from a PSD describes exactly these inks, so it only survives an unchanged count. The count is the
+        // one the data itself states: an uninterpreted import holds a single stand-in ink next to the file's own block.
+        (None, Some(d)) => (d.inks.clone(), d.psd_raw.clone().filter(|raw| d.inks.len() == n && raw_ink_count(raw) == Some(n))),
+        (None, None) => (default_inks(n), None),
     };
     if inks.len() < n {
         inks.extend(default_inks(n).into_iter().skip(inks.len()));
     }
     inks.truncate(n);
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
-    s.edit("Duotone", |doc, _| {
+    // Converting is "Duotone"; changing the inks of a document that is already Duotone is "Duotone Options", as the
+    // reference names them (#29021).
+    let already = s.active().is_some_and(|st| st.doc.mode == ColorMode::Duotone);
+    s.edit(if already { "Duotone Options" } else { "Duotone" }, |doc, _| {
         doc.mode = ColorMode::Duotone;
-        doc.duotone = Some(Duotone { inks, psd_raw: None });
+        doc.duotone = Some(Duotone { inks, psd_raw });
         doc.color_table = None;
         Ok(())
     })?;
@@ -1066,6 +1086,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
 }
 
 #[cfg(test)]
+#[path = "bitmap_selection_tests.rs"]
+mod bitmap_selection_tests;
+#[cfg(test)]
 #[path = "rotate_canvas_right_angle_tests.rs"]
 mod rotate_canvas_right_angle_tests;
 #[cfg(test)]
@@ -1095,3 +1118,7 @@ mod image_mode_gray16_special_modes_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_history_name_tests.rs"]
+mod duotone_history_name_tests;
