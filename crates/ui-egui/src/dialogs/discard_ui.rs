@@ -13,6 +13,7 @@ use photocraft_engine::jobs::JobId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::state::ViewKey;
 
 const EXIT: &str = "file.exit";
 
@@ -26,6 +27,8 @@ pub struct Prompt {
     original_active: Option<DocId>,
     /// `ask` made the document asked about the active tab.
     shown: bool,
+    /// The tab the main window showed before that: not the active document's while that one floats.
+    original_tab: Option<ViewKey>,
     docs: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
@@ -189,6 +192,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         target,
         original_active: app.session.active().map(|state| state.doc.id),
         shown: false,
+        original_tab: crate::canvas::tabs::main_canvas_key(app),
         docs,
         asked: None,
         auto: None,
@@ -213,10 +217,11 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 /// Puts up `prompt`. A close shows the document it asks about first (over several documents,
 /// each later one is shown as it comes up, see [`advance`]). A single Close does so only for a
 /// document in the tab strip: one with a floating view, or in an arranged layout, keeps what it shows.
+/// So does an edit still open in the active document: switching tabs would apply or drop it.
 fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
     prompt.shown = match prompt.id.as_str() {
         "file.revert" => false,
-        "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc)),
+        "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc) && !(edit_open(app) && app.active_doc_id().ok() != Some(doc))),
         _ => true,
     };
     if prompt.shown {
@@ -232,6 +237,31 @@ fn in_tab_strip(app: &PhotocraftApp, doc: DocId) -> bool {
     let floats = windows.floating.iter().any(|(group, _)| group.documents.iter().any(|key| key.doc == doc));
     let in_panes = windows.arrangement.is_some() && windows.docked.len() >= 2;
     !floats && !in_panes
+}
+
+/// Whether the active document has an edit open that ends when another document becomes active.
+fn edit_open(app: &PhotocraftApp) -> bool {
+    let ui = &app.ui;
+    ui.transform.is_some()
+        || ui.text_edit.is_some()
+        || ui.pen.is_some()
+        || ui.cam_transform.is_some()
+        || crate::crop_ui::pending(app)
+        || crate::perspective_crop_ui::pending(app)
+}
+
+/// Gives the tab `ask` switched away from back, before the tab it showed closes.
+fn show_original(app: &mut PhotocraftApp, doc: DocId) {
+    let Some((active, tab)) = app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab)) else { return };
+    if app.session.active().is_none_or(|d| d.doc.id != doc) {
+        return;
+    }
+    show_tab(app, active);
+    if let Some(tab) = tab
+        && let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&tab))
+    {
+        group.shown = Some(tab);
+    }
 }
 
 /// Makes `doc` the active tab, if it is still open, and shows it over a background open's card.
@@ -551,11 +581,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => {
-            // If `ask` showed the tab being closed, give the previous one back before it closes.
-            let original = app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").and_then(|p| p.original_active);
-            if app.session.active().is_some_and(|d| d.doc.id == doc) {
-                show_tab(app, original);
-            }
+            show_original(app, doc);
             advance(app, ctx);
         }
         Answer::Save => {

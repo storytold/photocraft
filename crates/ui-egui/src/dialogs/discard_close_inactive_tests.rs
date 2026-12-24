@@ -1,20 +1,16 @@
 //! Closing a modified background tab shows that document before asking about it (#27772).
 
-use craft::ui::dialog::DialogId;
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 
 type Prompted = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 fn active(h: &Prompted) -> Option<DocId> {
     h.state().session.active().map(|d| d.doc.id)
-}
-
-fn question(h: &Prompted) -> DialogId {
-    crate::discard_ui::host_id(h.state()).expect("the question is open")
 }
 
 /// Two documents with the second active, and a close of the first (modified if `dirty`).
@@ -49,10 +45,16 @@ fn close_first(dirty: bool, arrange: impl FnOnce(&mut PhotocraftApp)) -> (Prompt
 }
 
 fn answer(h: &mut Prompted, choice: &str) {
-    let (ctx, id) = (h.ctx.clone(), question(h));
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "choice", json!(choice)).unwrap();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("the question takes the answer");
+    give(h.state_mut(), choice);
     h.run_steps(2);
+}
+
+/// Answers the open question with `choice`; the next frame acts on it.
+fn give(app: &mut PhotocraftApp, choice: &str) {
+    let ctx = app.ctx().clone();
+    let id = crate::discard_ui::host_id(app).expect("the question is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!(choice)).unwrap();
+    crate::dialogs::confirm(app, &ctx, id).expect("the question takes the answer");
 }
 
 #[test]
@@ -118,4 +120,61 @@ fn closing_a_floating_document_keeps_what_the_main_window_shows() {
         assert_eq!(active(&h), Some(second));
         assert_eq!(h.state().jobs.focus, Some(JobId(42)), "the answer leaves the card, first_active={first_active}");
     }
+}
+
+/// Another document becoming active applies an open transform or text edit, which Cancel could not take back.
+#[test]
+fn an_edit_open_in_the_active_document_stays_open() {
+    for transform in [false, true] {
+        let (mut h, _, second) = close_first(true, |app| {
+            app.run("type.create", json!({"text": "A", "size": 8, "x": 0, "y": 8})).unwrap();
+            app.sync_views();
+            let ctx = app.ctx().clone();
+            if transform {
+                crate::transform_tool::begin(app, &ctx).unwrap();
+            } else {
+                app.ui.tool = crate::state::Tool::Type;
+                crate::type_tool::edit_active(app, &ctx).unwrap();
+            }
+        });
+        answer(&mut h, "cancel");
+        let app = h.state_mut();
+        crate::type_tool::end_if_left(app);
+        crate::transform_tool::end_if_left(app);
+        assert!(if transform { app.ui.transform.is_some() } else { app.ui.text_edit.is_some() }, "the edit is still open, transform={transform}");
+        assert_eq!(active(&h), Some(second));
+    }
+}
+
+/// While the active document floats, the main window shows another tab, and Don't Save gives that one back too.
+#[test]
+fn dont_save_gives_the_main_windows_tab_back_while_the_active_document_floats() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for _ in 0..4 {
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    }
+    app.session.set_active(0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    testing::frame(&mut app);
+    let ids: Vec<DocId> = app.session.documents().iter().map(|d| d.doc.id).collect();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": ids[3].0})).unwrap();
+    for shown in [2, 3] {
+        app.session.set_active(shown);
+        testing::frame(&mut app);
+    }
+    let state = |app: &PhotocraftApp| (app.session.active().map(|d| d.doc.id), crate::canvas::tabs::main_canvas_key(app).map(|key| key.doc));
+    assert_eq!(state(&app), (Some(ids[3]), Some(ids[2])));
+
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    assert_eq!(state(&app), (Some(ids[0]), Some(ids[0])), "the document asked about is shown");
+    give(&mut app, "dontSave");
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    assert_eq!(app.session.documents().len(), 3);
+    assert_eq!(state(&app), (Some(ids[3]), Some(ids[2])));
 }
