@@ -79,6 +79,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crop_rows(app, ui, st, rows);
         return;
     }
+    let doc = st.doc.id;
     // While the drag shows another document, its rows take no drop.
     let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
     let settings = &app.ui.layers_settings;
@@ -158,8 +159,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
         app.layers_rename = None;
-        app.dock_model.layers_name.commit = false;
-        app.dock_model.layers_name.editing = ctx.text_edit_focused();
+        app.dock_model.layers_name.editing = ctx.text_edit_focused().then_some(doc);
     }
     if filter != before || on == app.ui.layer_filter_off {
         let was = crate::layer_filter_ui::selected::isolating(&app.ui);

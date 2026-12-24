@@ -13,12 +13,20 @@ use crate::panel_docking::{is_front, show_panel};
 const OLD: &str = "Old name";
 const NEW: &str = "New name";
 
-/// The window with `text` typed over the name in the open name field of the active layer, which is [`OLD`].
-fn typed(text: &str) -> H {
+/// The window over one document whose active layer is [`OLD`].
+fn window() -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
     s.execute("layer.new.layer", json!({"name": OLD})).unwrap();
-    let mut h = harness(s);
+    harness(s)
+}
+
+/// The window with `text` typed over the name in the open name field of the active layer.
+fn typed(text: &str) -> H {
+    type_over(window(), text)
+}
+
+fn type_over(mut h: H, text: &str) -> H {
     let id = layer_id(h.state(), OLD);
     h.state_mut().layers_rename = Some(id);
     h.run_steps(4);
@@ -116,13 +124,47 @@ fn a_command_that_hides_layers_while_renaming_keeps_the_typed_name_in_one_histor
     for command in [("window.toggle.layers", json!({"show": false})), ("window.panel.close", json!({"panel": "layers"}))] {
         let mut h = typed(NEW);
         let before = states(&h);
-        h.state_mut().run(command.0, command.1).unwrap();
+        let answer = h.state_mut().run(command.0, command.1).unwrap();
+        assert!(!is_front(h.state(), "layers"), "{}: the change applies at once", command.0);
+        assert_eq!(answer["layout"], json!(h.state().ui.docking.layout()), "{}: the answer holds it", command.0);
         h.run_steps(6);
-        assert!(!is_front(h.state(), "layers"), "{}: the panel hides", command.0);
+        assert!(!is_front(h.state(), "layers"), "{}: the panel stays hidden", command.0);
         assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1), "{}: the typed name is kept in one state", command.0);
         show_panel(h.state_mut(), "layers", Some(true)).unwrap();
         h.run_steps(6);
         assert!(!field_open(&h, NEW) && !field_open(&h, OLD), "{}: no name field is left open", command.0);
         assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1), "{}: coming back changes nothing", command.0);
     }
+}
+
+#[test]
+fn a_second_toggle_before_the_next_pass_shows_layers_again() {
+    let mut h = typed(NEW);
+    let before = states(&h);
+    for shown in [false, true] {
+        let answer = h.state_mut().run("window.toggle.layers", json!({})).unwrap();
+        assert_eq!(answer["shown"], json!(shown));
+    }
+    h.run_steps(6);
+    assert!(is_front(h.state(), "layers"));
+    // The panel was never drawn hidden, so the rename is still open.
+    assert!(field_open(&h, NEW));
+    assert_eq!((name(&h).as_str(), states(&h)), (OLD, before));
+}
+
+#[test]
+fn a_workspace_switch_that_hides_layers_while_renaming_keeps_the_typed_name() {
+    let mut h = window();
+    let first = h.state().workspaces.set.current.clone();
+    show_panel(h.state_mut(), "channels", Some(true)).unwrap();
+    let id = crate::workspace_ui::save(h.state_mut(), "Channels in front").unwrap();
+    crate::workspace_ui::select(h.state_mut(), &first).unwrap();
+    show_panel(h.state_mut(), "layers", Some(true)).unwrap();
+    h.run_steps(4);
+    let mut h = type_over(h, NEW);
+    let before = states(&h);
+    crate::workspace_ui::select(h.state_mut(), &id).unwrap();
+    h.run_steps(6);
+    assert!(!is_front(h.state(), "layers"), "the workspace shows Channels");
+    assert_eq!((name(&h).as_str(), states(&h)), (NEW, before + 1));
 }
