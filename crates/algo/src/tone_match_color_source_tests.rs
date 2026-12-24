@@ -161,13 +161,20 @@ fn another_intensity_or_neutralize_with_a_source_keeps_the_lab_transfer() {
     }
 }
 
-/// Two more sources measured on the same target: each one's colours in equal parts, and the result on
-/// the 17 colour strips.
-const OTHER_SOURCES: [(&str, &[[u8; 3]], [[u8; 3]; 17]); 2] = [
-    (
-        "a gray source",
-        &[[60, 60, 60], [180, 180, 180]],
-        [
+/// Another source measured on the same target.
+struct OtherSource {
+    name: &'static str,
+    /// Its colours, in equal parts.
+    colours: &'static [[u8; 3]],
+    /// The result on the 17 colour strips.
+    want: [[u8; 3]; 17],
+}
+
+const OTHER_SOURCES: [OtherSource; 2] = [
+    OtherSource {
+        name: "a gray source",
+        colours: &[[60, 60, 60], [180, 180, 180]],
+        want: [
             [96, 96, 96],
             [147, 147, 147],
             [138, 138, 138],
@@ -186,11 +193,11 @@ const OTHER_SOURCES: [(&str, &[[u8; 3]], [[u8; 3]; 17]); 2] = [
             [166, 166, 166],
             [53, 53, 53],
         ],
-    ),
-    (
-        "a source of four colours",
-        &[[200, 40, 40], [40, 180, 60], [30, 60, 200], [240, 230, 200]],
-        [
+    },
+    OtherSource {
+        name: "a source of four colours",
+        colours: &[[200, 40, 40], [40, 180, 60], [30, 60, 200], [240, 230, 200]],
+        want: [
             [255, 103, 0],
             [240, 236, 0],
             [0, 255, 0],
@@ -209,13 +216,13 @@ const OTHER_SOURCES: [(&str, &[[u8; 3]], [[u8; 3]; 17]); 2] = [
             [179, 174, 157],
             [115, 84, 54],
         ],
-    ),
+    },
 ];
 
 #[test]
 fn other_sources_give_the_reference_result_and_a_gray_one_makes_the_layer_gray() {
     let mut wrong = Vec::new();
-    for (name, colours, want) in OTHER_SOURCES {
+    for OtherSource { name, colours, want } in OTHER_SOURCES {
         let pixels: Vec<[f32; 4]> = colours.iter().map(|&c| pixel(c)).collect();
         let source = match_stats(&pixels, None).expect("the source is opaque");
         let mut px = target();
