@@ -660,6 +660,10 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
     {
         dialog.state.error = Some(error.clone());
     }
+    // What was written is the saved look from here on, also for a theme chosen before the next frame starts, and after a
+    // refusal that stopped a later batch (#25942).
+    let ctx = app.ctx().clone();
+    super::appearance::sync_appearance(app, &ctx);
     result
 }
 
