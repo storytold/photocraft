@@ -2687,7 +2687,7 @@ fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
         WAND_INTERSECT => 3,
         _ => {
             let o = &app.ui.tool_options;
-            let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
+            let p = json!({"tolerance": o.magic_wand_tolerance, "sampleAllLayers": o.sample_all.magic_wand});
             // Through `invoke`, as every other row runs, so the command palette lists it among the recent commands (#13058).
             return crate::menus::invoke(app, ctx, command, p).map(|_| ());
         }

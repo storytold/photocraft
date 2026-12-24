@@ -337,7 +337,7 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
     }
 }
 
-/// The Anti-alias checkbox over the shared tool option.
+/// The Anti-alias checkbox over the marquees' and lassos' shared option.
 fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.anti_alias, enabled) {
         app.ui.tool_options.anti_alias = next;
@@ -587,12 +587,14 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.tool_options.magic_wand_sample_size = size.pixels();
     }
     divider(ui);
-    if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
-        app.ui.tool_options.tolerance = next as f32;
+    if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.magic_wand_tolerance), 0.0..=255.0, None, None) {
+        app.ui.tool_options.magic_wand_tolerance = next as f32;
     }
-    anti_alias(app, ui, true);
-    if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.contiguous, true) {
-        app.ui.tool_options.contiguous = next;
+    if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.magic_wand_anti_alias, true) {
+        app.ui.tool_options.magic_wand_anti_alias = next;
+    }
+    if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.magic_wand_contiguous, true) {
+        app.ui.tool_options.magic_wand_contiguous = next;
     }
     if let Some(next) = check(ui, label("Sample All Layers"), app.ui.tool_options.sample_all.magic_wand, true) {
         app.ui.tool_options.sample_all.magic_wand = next;
