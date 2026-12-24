@@ -1086,11 +1086,12 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 }
 
 /// The background colour as the Eraser paints it where it can't remove opacity (the Background, a layer with locked
-/// transparency). In an 8-bit Grayscale document (#28504), and an 8-bit Duotone document with one or two inks (#28503), that
-/// is the colour's gray in the document's gray profile (Working Gray when untagged): RGB 0,200,0 becomes 171 with Gray
-/// Gamma 2.2 and 153 with Dot Gain 20 %, whatever the inks (measured). Every other document, including the unmeasured
-/// three and four inks and deeper Grayscale and Duotone, takes [`swatch_in_doc`], as Edit › Fill does. So does an automation session whose working space here is a profile
-/// file, which it may not read (see [`ColorState::working_reads_file`]).
+/// transparency). In an 8-bit Grayscale document (#28504), and an 8-bit Duotone document with one or two inks
+/// (#28503), that is the colour's gray in the document's gray profile (Working Gray when untagged): RGB 0,200,0 becomes
+/// 171 with Gray Gamma 2.2 and 153 with Dot Gain 20 %, whatever the inks (measured). Every other document, including
+/// the unmeasured three and four inks and deeper Grayscale and Duotone, takes [`swatch_in_doc`], as Edit › Fill does.
+/// So does an automation session whose working space here is a profile file, which it may not read (see
+/// [`ColorState::working_reads_file`]).
 pub fn eraser_swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     s.active()
         .filter(|st| {
