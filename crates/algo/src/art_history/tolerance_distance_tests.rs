@@ -25,6 +25,7 @@ fn written(source: [f32; 4], current: [f32; 4], tolerance: f32) -> u32 {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     })
     .unwrap()
 }
