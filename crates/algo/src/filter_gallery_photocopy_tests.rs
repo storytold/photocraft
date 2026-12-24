@@ -25,7 +25,7 @@ fn across_edge(left: [f32; 3], right: [f32; 3], detail: f32, darkness: f32) -> V
     e.background = [PAPER, 0.6, 0.8, 1.0];
     let fp = FilterParams::FilterGallery { effects: vec![e] };
     let out = apply_tiled(&s, &fp, b, b, None, 256, Some(b)).read_region(b);
-    out.chunks_exact(4).skip(8 * 128).take(128).map(|p| p[0]).collect()
+    out.as_chunks::<4>().0.iter().skip(8 * 128).take(128).map(|p| p[0]).collect()
 }
 
 fn is_paper(v: f32) -> bool {
