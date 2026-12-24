@@ -516,6 +516,7 @@ layer.new.backgroundFromLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder
+file.setContentCredentials
 file.revert
 file.saveACopy
 file.openAs

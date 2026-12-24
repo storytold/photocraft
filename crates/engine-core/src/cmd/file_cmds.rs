@@ -316,8 +316,8 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
     let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
     let index = match p.get("document") {
+        None | Some(Value::Null) => s.active_index().ok_or(EngineError::NoDocument)?,
         Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("`document` must be an index".into()))?,
-        None => s.active_index().ok_or(EngineError::NoDocument)?,
     };
     let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
     let (id, before) = (st.doc.id, st.doc.clone());
@@ -325,7 +325,8 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
     if before.content_credentials == on {
         return Ok(reply);
     }
-    // A running job applies its result only to the document it started on. The dispatcher checks the active one.
+    // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
+    // command (`independent_of_document`), since it may name another document than the active one.
     if s.job_locks(id) {
         return Err(EngineError::Other("a command is still running on this document; wait for it to finish or cancel it (Esc)".into()));
     }

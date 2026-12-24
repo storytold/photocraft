@@ -508,6 +508,39 @@ fn jobs_list_puts_running_jobs_before_ended_ones() {
     wait_event(&mut s, running);
 }
 
+/// Content Credentials (#27779) can name a document that isn't active: only a job on that document refuses the switch.
+#[test]
+fn content_credentials_wait_only_for_a_job_on_the_document_they_name() {
+    const CMD: &str = "file.setContentCredentials";
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_gate = Arc::clone(&gate);
+    let work = move |ctx: &JobCtx| {
+        while !worker_gate.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.check()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let id = job(s.start_job("filter.blur.gaussianBlur", json!({"radius": 2}), "Held Blur", true, work, |_, ()| Ok(json!({}))).unwrap());
+    let flags = |s: &Session| s.documents().iter().map(|st| st.doc.content_credentials).collect::<Vec<_>>();
+
+    s.execute(CMD, json!({"document": 0, "enabled": true})).unwrap();
+    assert_eq!(flags(&s), [true, false], "the idle document switches");
+    for params in [json!({"enabled": true}), json!({"document": 1, "enabled": true})] {
+        assert!(s.execute(CMD, params.clone()).is_err(), "{params}");
+    }
+    assert!(s.set_active(0));
+    assert!(s.execute(CMD, json!({"document": 1, "enabled": true})).is_err(), "the job's document, now inactive");
+    assert_eq!(flags(&s), [true, false]);
+
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_event(&mut s, id);
+    s.execute(CMD, json!({"document": 1, "enabled": true})).unwrap();
+    assert_eq!(flags(&s), [true, true]);
+}
+
 #[test]
 fn background_job_finishes_bookkeeping_on_edited_document_after_tab_switch() {
     let mut s = session(64, 64);

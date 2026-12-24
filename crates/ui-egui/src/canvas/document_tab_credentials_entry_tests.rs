@@ -188,6 +188,9 @@ fn the_command_sets_every_state_of_the_document_and_checks_its_parameters() {
 
     app.run(COMMAND, json!({"document": 2, "enabled": false})).unwrap();
     assert!(!on(app));
+    app.run(COMMAND, json!({"document": null, "enabled": true})).unwrap();
+    assert!(on(app), "null is the active document");
+    app.run(COMMAND, json!({"enabled": false})).unwrap();
     for bad in [json!({}), json!({"enabled": 1}), json!({"enabled": true, "document": 3}), json!({"enabled": true, "document": -1})] {
         assert!(app.run(COMMAND, bad.clone()).is_err(), "{bad}");
     }
