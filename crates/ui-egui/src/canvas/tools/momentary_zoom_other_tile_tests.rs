@@ -45,6 +45,8 @@ fn window(tool: Tool, active: usize) -> Window {
     window.run_steps(4);
     assert_eq!(window.state().session.active_index(), Some(active));
     assert!(!window.state().ui.tool_options.zoom_all_windows, "Zoom All Windows is off by default");
+    let overlap = shown(&window, 0).rect.intersect(shown(&window, 1).rect);
+    assert!(!overlap.is_positive(), "the documents are tiled beside each other, not tabbed: {overlap:?}");
     window
 }
 
