@@ -131,6 +131,15 @@ fn the_background_and_artboards_keep_their_place() {
     choose(&mut s, &["B", "Background"]);
     assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
 
+    for select in [["L", "R"], ["Left", "Right"], ["L", "Right"], ["Left", "L"]] {
+        for command in ["sendToBack", "bringToFront"] {
+            assert_only_the_active_layer_moves(two_artboards, &select, command);
+        }
+    }
+}
+
+/// Artboard Right with layer R above artboard Left with layer L.
+fn two_artboards() -> Session {
     let mut s = crate::session();
     run(&mut s, "file.new", json!({"width": 8, "height": 8}));
     for (board, layer) in [("Left", "L"), ("Right", "R")] {
@@ -140,19 +149,24 @@ fn the_background_and_artboards_keep_their_place() {
         let layer = id(&s, layer);
         run(&mut s, "layer.moveTo", json!({"layer": layer.0, "target": board.0, "position": "into"}));
     }
-    let before = rows(&s);
-    for select in [["L", "R"], ["Left", "Right"], ["L", "Right"]] {
-        choose(&mut s, &select);
-        let _ = s.execute("layer.arrange.sendToBack", json!({}));
-        for (board, layer) in [("Left", "L"), ("Right", "R")] {
-            assert_eq!(s.active().unwrap().doc.artboard_of(id(&s, layer)), Some(id(&s, board)), "{select:?} from {before}: {}", rows(&s));
-        }
-    }
+    s
 }
 
-#[test]
-fn a_layer_in_a_frame_stays_in_it() {
-    let mut s = stack(&["G1", "C"]);
+/// With `select` selected, the last of them active, `command` does what it does with that one selected alone.
+fn assert_only_the_active_layer_moves(document: fn() -> Session, select: &[&str], command: &str) {
+    let result_of = |select: &[&str]| {
+        let mut s = document();
+        choose(&mut s, select);
+        let result = s.execute(&format!("layer.arrange.{command}"), json!({})).map_err(|e| e.to_string());
+        (result, rows(&s))
+    };
+    let alone = &select[select.len() - 1..];
+    assert_eq!(result_of(select), result_of(alone), "{command} {select:?}");
+}
+
+/// The stack with Grp as a frame.
+fn framed_stack() -> Session {
+    let mut s = stack(&["Grp"]);
     let group = id(&s, "Grp");
     s.edit("Frame", |doc, _| {
         let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0)])]);
@@ -160,8 +174,18 @@ fn a_layer_in_a_frame_stays_in_it() {
         Ok(())
     })
     .unwrap();
+    s
+}
+
+#[test]
+fn a_layer_in_a_frame_stays_in_it() {
+    let mut s = framed_stack();
+    choose(&mut s, &["G1", "C"]);
     arrange(&mut s, "bringToFront");
     assert_eq!(rows(&s), "C E D Grp{ G1 G2 } B A Background", "only the active layer moves");
+    for select in [["C", "G1"], ["Grp", "G1"], ["G1", "Grp"]] {
+        assert_only_the_active_layer_moves(framed_stack, &select, "bringToFront");
+    }
 }
 
 #[test]

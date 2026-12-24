@@ -66,18 +66,18 @@ fn arranged_layers(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     if !crate::layer_multi_cmds::multi(s, p) {
         return Ok(vec![one]);
     }
-    let block = crate::layer_multi_cmds::top_level(doc, &crate::layer_multi_cmds::selected(s));
-    Ok(if moves_as_block(doc, &block) { block } else { vec![one] })
+    let selected = crate::layer_multi_cmds::selected(s);
+    Ok(if moves_as_block(doc, &selected) { crate::layer_multi_cmds::top_level(doc, &selected) } else { vec![one] })
 }
 
 /// The Background stays at the bottom, and artboards and frames keep their layers: with one of them involved only the
 /// active layer moves.
-fn moves_as_block(doc: &Document, block: &[LayerId]) -> bool {
+fn moves_as_block(doc: &Document, selected: &[LayerId]) -> bool {
     let bg = crate::background_cmds::background_id(doc);
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
-    let one_board = block.windows(2).all(|pair| doc.artboard_of(pair[0]) == doc.artboard_of(pair[1]));
+    let one_board = selected.windows(2).all(|pair| doc.artboard_of(pair[0]) == doc.artboard_of(pair[1]));
     let in_frame = |id: LayerId| crate::frame_cmds::frame_of(doc, id).is_some_and(|frame| frame != id);
-    one_board && !block.iter().any(|&id| bg == Some(id) || is_board(id) || in_frame(id))
+    one_board && !selected.iter().any(|&id| bg == Some(id) || is_board(id) || in_frame(id))
 }
 
 fn arrange_one(doc: &mut Document, id: LayerId, delta: i32) -> Result<()> {
