@@ -157,14 +157,17 @@ impl Headless {
     }
 
     /// Apply background jobs that finished since the last request, so every request (save,
-    /// export, inspect, preview, `session.list`, commands) sees their result. Cheap when no job
-    /// runs. The JSON-lines server and the MCP server call it before each request.
+    /// export, inspect, preview, `session.list`, commands) sees their result, and redraw the type
+    /// layers that were waiting for a job to end before an installed font could reach them. Cheap
+    /// when no job runs. The JSON-lines server and the MCP server call it before each request.
     pub fn sync_jobs(&mut self) {
         for event in self.session.poll_jobs() {
             if let Some(slot) = self.waited.get_mut(&event.id) {
                 *slot = Some(event);
             }
         }
+        // No desktop shell redraws these here once the job that held their document has ended.
+        self.session.retry_stale_type_layers();
     }
 
     fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {

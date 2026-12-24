@@ -308,8 +308,9 @@ pub struct Session {
     pub font_store: Option<Arc<dyn craft_font_manager::store::Installer>>,
     /// Type layers whose document was busy with a background job when a font installed by
     /// `type.resolveMissingFonts` arrived: they keep their fallback-font pixels until they are
-    /// redrawn. The next install retries them, and so does the desktop shell's installed-font
-    /// follow-up (which takes them from here).
+    /// redrawn. The next install retries them, and so do the desktop shell's installed-font
+    /// follow-up (which takes them from here) and headless automation once the job ends
+    /// ([`Session::retry_stale_type_layers`]). Closing the document drops them.
     pub stale_type_layers: Vec<TypeLayerRef>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
     pub quick_mask_options: state::QuickMaskOptions,

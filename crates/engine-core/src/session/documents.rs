@@ -347,6 +347,8 @@ impl Session {
                 self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
+            // A saved copy opened later can have the same ID: it keeps the pixels its file came with.
+            self.stale_type_layers.retain(|l| l.doc != id);
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);

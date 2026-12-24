@@ -105,6 +105,15 @@ impl Session {
         }
         busy
     }
+
+    /// Redraws the type layers in [`Session::stale_type_layers`] whose document is free again; the
+    /// others stay there. For a host without the desktop shell's installed-font follow-up.
+    pub fn retry_stale_type_layers(&mut self) {
+        if !self.stale_type_layers.is_empty() {
+            let layers = std::mem::take(&mut self.stale_type_layers);
+            self.stale_type_layers = self.refresh_type_layers(&layers);
+        }
+    }
 }
 
 fn restore_selection(st: &mut DocState, active: Option<LayerId>, selected: &[LayerId], anchor: Option<LayerId>) -> Result<()> {
