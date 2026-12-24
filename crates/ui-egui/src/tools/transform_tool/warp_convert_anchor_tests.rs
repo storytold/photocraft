@@ -148,6 +148,23 @@ fn a_picked_point_becomes_a_corner_from_the_right_click_menu_and_smooth_again() 
 }
 
 #[test]
+fn a_warp_moved_with_the_arrow_keys_keeps_a_corner() {
+    let mut h = warping();
+    drag(&mut h, CENTRE, vec2(20.0, 10.0));
+    invoke(&mut h, CONVERT, json!({}));
+    let before = warp_mesh(h.state());
+    super::super::nudge_warp(h.state_mut(), Vec2::new(10.0, 0.0), 1.0);
+    h.run_steps(2);
+    assert_ne!(warp_mesh(h.state()).points[CENTRE], before.points[CENTRE], "the warp moved");
+    assert!(session_warp(h.state()).applied().is_corner(CENTRE), "what is committed and held under a box mode");
+    // A handle of the moved warp still moves alone.
+    let left = handle(&h, LEFT);
+    drag(&mut h, RIGHT, vec2(0.0, -40.0));
+    assert!((handle(&h, LEFT) - left).hypot() < 1e-6);
+    assert!(session_warp(h.state()).applied().is_corner(CENTRE));
+}
+
+#[test]
 fn a_box_moved_in_a_box_mode_keeps_a_corner() {
     let mut h = warping();
     drag(&mut h, CENTRE, vec2(20.0, 10.0));
