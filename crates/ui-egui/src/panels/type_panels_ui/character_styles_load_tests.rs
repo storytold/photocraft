@@ -37,7 +37,7 @@ fn list(styles: &[(&str, f64)]) -> Vec<(String, f64)> {
 }
 
 fn enabled(app: &PhotocraftApp) -> bool {
-    source_states(app, "characterStyles").iter().any(|(command, state)| command.id == LOAD_CHARACTER_STYLES && state.enabled)
+    source_states(app, "characterStyles").iter().any(|(command, state)| command.id == LOAD_CHARACTER_STYLES && state.is_enabled())
 }
 
 /// Clicks the menu row and picks `path` in the file dialog.
