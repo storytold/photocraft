@@ -620,7 +620,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
         // With or without a transparent entry, the one layer has the Background traits.
         single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
-        if transparent.is_some() && let Some(layer) = doc.layers.first_mut() {
+        if transparent.is_some()
+            && let Some(layer) = doc.layers.first_mut()
+        {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
