@@ -9,6 +9,8 @@ use serde_json::json;
 use crate::PhotocraftApp;
 
 const RESET: &str = "Reset to defaults";
+/// The button's name while its click returns to the settings the panel found.
+const RESET_OPENED: &str = "Reset to opened settings";
 
 /// The Properties panel of a Vibrance layer that already has the settings `opening` when the panel first shows it.
 fn properties(opening: serde_json::Value) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
@@ -73,7 +75,9 @@ fn reset_returns_to_the_found_settings_before_the_defaults() {
     edit(&mut h, id, json!({"vibrance": 55, "tint": 15, "useLegacy": false}));
     let edited = steps(&h);
 
-    reset(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, RESET).is_none(), "the name says what the click does");
+    h.get_by_role_and_label(Role::Button, RESET_OPENED).click();
+    h.run_steps(4);
     assert_eq!(adjustment(&h, id), found, "first Reset: the settings the panel found");
     assert_eq!(steps(&h), edited, "within the edit's history step");
     assert!(!disabled(&h));
