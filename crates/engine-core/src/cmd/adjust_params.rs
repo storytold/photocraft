@@ -45,7 +45,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         if p.get("amount").is_some_and(|amount| !amount.is_null())
             && let LayerContent::Adjustment(adjustment) = &mut l.content
         {
-            crate::adjust_params::assign_grain_seed(adjustment, l.id);
+            crate::adjust_params::assign_grain_seed(adjustment);
         }
         l.opacity = opacity;
         l.blend = mode;
@@ -159,6 +159,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::ClarityDehaze { .. } => "clarityDehaze",
         Adjustment::Grain { .. } => "grain",
         Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",

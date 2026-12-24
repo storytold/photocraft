@@ -1,5 +1,6 @@
 //! Free Transform over a smart object with smart filters, alone or inside a group, says first that
-//! the filters are applied again when the transform is committed (#17909).
+//! the filters are turned off during the preview and applied again when the transform is committed
+//! (#17909, #21137).
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::alerts::{self, AlertOnce};
-use crate::transform_tool::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+use crate::transform_tool::{SMART_FILTERS_GROUP, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 
 /// A document with a filled pixel layer converted to a smart object, blurred as a smart filter when `filtered`.
 fn smart_app(filtered: bool) -> Box<PhotocraftApp> {
@@ -49,7 +50,7 @@ fn notice(app: &PhotocraftApp) -> Option<String> {
     let host = app.framework.host();
     let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
     assert_eq!(buttons, ["OK"], "the notice has OK alone");
-    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL)
+    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL || m == SMART_FILTERS_GROUP)
 }
 
 fn confirm(app: &mut PhotocraftApp, skip: bool) {
@@ -179,7 +180,7 @@ fn a_group_and_its_filtered_smart_object_selected_together_get_the_notice() {
     let group = group_active(&mut app);
     app.run("layer.select", json!({"layers": [group, filtered]})).unwrap();
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the box moves the filtered child with its group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the box moves the filtered child with its group");
 }
 
 #[test]
@@ -187,7 +188,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let mut app = smart_app(true);
     let group = group_active(&mut app);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the group alone");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the group alone");
     confirm(&mut app, false);
     crate::transform_tool::cancel(&mut app);
 
@@ -195,7 +196,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let outer = group_active(&mut app);
     assert_ne!(outer, group);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "a group nested in the selected group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "a group nested in the selected group");
 }
 
 #[test]
@@ -327,4 +328,43 @@ fn a_held_notice_is_dropped_when_another_box_opens_on_the_same_layer_before_the_
     assert!(second.0 != first.0 && second.1 == first.1, "another box is open on the same layer: {first:?} -> {second:?}");
     pointer(&mut app, "up", [750.0, 470.0]);
     assert!(notice(&app).is_none(), "the first box's notice does not show on another box over the same layer");
+}
+
+#[test]
+fn each_notice_says_filters_are_off_during_the_preview_and_applied_on_commit() {
+    let mut single = smart_app(true);
+    invoke(&mut single, "edit.freeTransform");
+    let one = notice(&single).expect("one-layer notice");
+
+    let mut multi = smart_app(true);
+    let filtered = multi.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut multi, false);
+    multi.run("layer.select", json!({"layers": [filtered, plain]})).unwrap();
+    invoke(&mut multi, "edit.freeTransform");
+    let several = notice(&multi).expect("several-layers notice");
+
+    let mut grouped = smart_app(true);
+    group_active(&mut grouped);
+    invoke(&mut grouped, "edit.freeTransform");
+    let group = notice(&grouped).expect("group notice");
+
+    assert!(one != several && one != group && several != group, "the notices differ");
+    for (kind, text) in [("one", &one), ("several", &several), ("group", &group)] {
+        let lower = text.to_ascii_lowercase();
+        assert!(lower.contains("preview") && lower.contains("off"), "{kind} notice says filters are off during preview: {text}");
+        assert!(lower.contains("applied") && lower.contains("commit"), "{kind} notice says filters are applied on commit: {text}");
+    }
+}
+
+/// A group selected with other layers gets the notice over several layers.
+#[test]
+fn a_group_holding_a_filtered_smart_object_and_another_layer_get_the_several_layers_notice() {
+    let mut app = smart_app(true);
+    let filtered = app.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut app, false);
+    app.run("layer.select", json!({"layer": filtered})).unwrap();
+    let group = group_active(&mut app);
+    app.run("layer.select", json!({"layers": [group, plain]})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL));
 }
