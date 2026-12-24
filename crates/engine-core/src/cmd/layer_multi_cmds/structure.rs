@@ -479,6 +479,40 @@ pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
         && !crate::clip_group::clipped_to(doc, id).is_empty()
 }
 
+/// Merge Down with one layer selected: it and the layer directly below it in the same parent must be visible and without
+/// Lock all of their own, and the one below can't be a group, nor a shape under a type layer (#27146). The other pairs,
+/// a lock held by a group and several selected layers were not measured and stay available.
+pub(crate) fn can_merge_down(s: &Session) -> std::result::Result<(), String> {
+    let upper = crate::active_layer_of(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let below = super::super::ops::layer_below(&d.doc, upper.id).map_err(|e| e.to_string())?;
+    let lower = d.doc.layer(below).ok_or("no layer below to merge into")?;
+    let refusal = match (&upper.content, &lower.content) {
+        _ if !upper.visible => "the layer is hidden",
+        _ if upper.locks.all => "the layer is locked",
+        _ if !lower.visible => "the layer below is hidden",
+        _ if lower.locks.all => "the layer below is locked",
+        (_, LayerContent::Group(_)) => "the layer below is a group",
+        (LayerContent::Text(_), LayerContent::Shape(_)) => "a type layer can't be merged into a shape layer",
+        _ => return Ok(()),
+    };
+    Err(refusal.into())
+}
+
+/// Merge Layers (⌘E): with one layer selected that is neither a clip base nor a group it is Merge Down, so it needs what
+/// that needs.
+pub(super) fn can_merge_layers(s: &Session) -> std::result::Result<(), String> {
+    super::has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.selected_layers() {
+        [id] if !merges_clipping_mask(&d.doc, *id) && !d.doc.layer(*id).is_some_and(Layer::is_group) => can_merge_down(s),
+        _ => Ok(()),
+    }
+}
+
 /// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
 /// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
 /// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.
