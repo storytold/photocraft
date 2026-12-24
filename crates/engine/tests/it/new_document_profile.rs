@@ -132,3 +132,29 @@ fn invalid_profile_requests_do_not_open_a_document() {
         }
     }
 }
+
+/// The background of a new CMYK document is separated through the profile the document carries, so it shows
+/// the colour that was asked for (#27810), whatever the working CMYK is.
+#[test]
+fn a_cmyk_background_shows_the_requested_colour_in_a_non_default_working_cmyk() {
+    let wanted = [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0xcc as f32 / 255.0];
+    for working in ["coated-cmyk", "coated-fogra39"] {
+        let mut session = Session::new();
+        session.execute("edit.colorSettings", json!({"workingCmyk": working})).unwrap();
+        session.execute("file.new", json!({"width": 4, "height": 4, "mode": "cmyk", "background": "#3366cc"})).unwrap();
+        assert_eq!(embedded(&session), Some(session.color().working(ColorMode::Cmyk).to_bytes().as_slice()));
+        let doc = &session.active().unwrap().doc;
+        let mut px = [0.0; 5];
+        doc.background().unwrap().surface().unwrap().read_pixel(1, 1, &mut px);
+        let space = photocraft_compose::cmyk_space(doc);
+        // What the colour becomes in this profile: the profile's gamut may not hold it, but the two sides must agree.
+        let (shown, expected) = photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+            (
+                photocraft_color::convert::cmyk_to_rgb([px[0], px[1], px[2], px[3]]),
+                photocraft_color::convert::cmyk_to_rgb(photocraft_color::convert::rgb_to_cmyk(wanted)),
+            )
+        });
+        let off = shown.iter().zip(expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 0.02, "{working}: shows {shown:?}, expected {expected:?}");
+    }
+}

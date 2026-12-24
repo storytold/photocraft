@@ -44,29 +44,43 @@ pub fn specs() -> Vec<CommandSpec> {
                         Some(Color::rgba(c[0], c[1], c[2], c[3]))
                     }
                 };
-                let mut doc = if p.get("artboard").and_then(Value::as_bool).unwrap_or(false) {
-                    crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
-                } else if let Some(c) = background {
-                    Document::with_background(name, Size::new(w, h), mode, depth, c)
-                } else {
-                    let mut d = Document::new(name, Size::new(w, h), mode, depth);
-                    d.layers.push(Layer::raster("Layer 1", d.pixel_format()));
-                    d
-                };
-                doc.resolution_dpi = res;
-                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Capture the selected working space when the document opens (#8832), so a document without a
-                // profile is an untagged one (#27810).
-                if spec != "none" && (spec != "working" || crate::document_preset_cmds::captures_working(doc.mode)) {
-                    let prof = s.color().resolve(spec, Some(&doc), None)?;
-                    if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
+                // profile is an untagged one (#27810). It is resolved and checked before the document is built:
+                // a CMYK background is separated through the profile the document will carry.
+                let profile = if spec != "none" && (spec != "working" || crate::document_preset_cmds::captures_working(mode)) {
+                    let probe = Document::new("", Size::new(1, 1), mode, SampleType::U8);
+                    let prof = s.color().resolve(spec, Some(&probe), None)?;
+                    if prof.color_space != crate::color_cmds::mode_space(mode) {
                         return Err(EngineError::BadParams {
                             cmd: "file.new".into(),
-                            msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode),
+                            msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, mode),
                         });
                     }
-                    doc.icc_profile = Some(prof.to_bytes());
-                }
+                    Some(prof.to_bytes())
+                } else {
+                    None
+                };
+                let artboard = p.get("artboard").and_then(Value::as_bool).unwrap_or(false);
+                let make = move || {
+                    if artboard {
+                        crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
+                    } else if let Some(c) = background {
+                        Document::with_background(name, Size::new(w, h), mode, depth, c)
+                    } else {
+                        let mut d = Document::new(name, Size::new(w, h), mode, depth);
+                        d.layers.push(Layer::raster("Layer 1", d.pixel_format()));
+                        d
+                    }
+                };
+                let mut doc = if mode == ColorMode::Cmyk {
+                    let space = photocraft_color::convert::CmykSpace::for_profile(profile.as_ref());
+                    photocraft_color::convert::with_cmyk_space(space.as_ref(), make)
+                } else {
+                    make()
+                };
+                doc.icc_profile = profile;
+                doc.resolution_dpi = res;
+                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 let i = s.add_document(doc, None);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).

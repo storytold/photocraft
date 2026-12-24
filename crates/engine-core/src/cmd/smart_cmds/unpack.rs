@@ -38,10 +38,18 @@ fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
 /// (it can't sit above others).
 fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>, Rect)> {
     let mode = doc.pixel_format().mode;
-    if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
+    // Compared by the profiles the two are really shown in: untagged contents and a document tagged with the
+    // space they are taken in hold the same colours, and CMYK converted through one profile and back doesn't
+    // keep its inks, as the smart object's own render doesn't convert them either (#27810).
+    let destination = s.color().document_profile(doc);
+    let same_space = src.pixel_format().mode == mode
+        && (src.icc_profile == doc.icc_profile
+            || crate::color_cmds::embedded_profile(&src).unwrap_or_else(|| crate::color_cmds::working_profile(src.mode)).same_bytes(&destination));
+    if same_space {
+        src.icc_profile = doc.icc_profile.clone();
+    } else {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
         // into that space so they keep their look once they are layers on this canvas.
-        let destination = s.color().document_profile(doc);
         crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
         if src.pixel_format().mode != mode {
             return Err(other(format!("can't convert the smart object's contents to the document's {:?} mode", doc.mode)));

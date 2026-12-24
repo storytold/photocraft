@@ -371,6 +371,17 @@ fn native_rgb_route_preserves_pdf_only_color_and_page_content() {
     assert!(!native_rgb_compatible(&page, "printerManages"), "preserve embedded source ICC in the PDF route");
     assert!(native_rgb_compatible(&page, "photocraftManages"));
     assert!(native_rgb_compatible(&page, "photoshopManages"));
+    // The profile a new document carries by default prints as an untagged page did (#27810); any other stays on the PDF route.
+    for (channels, default) in [(3, craft_cms::Builtin::Srgb), (1, craft_cms::Builtin::DotGain20Compat)] {
+        let mut page = page_of(channels, vec![0; 2 * channels], false);
+        page.image.icc = Some(default.profile().to_bytes().to_vec());
+        assert!(native_rgb_compatible(&page, "printerManages"), "{default:?}");
+        page.image.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec());
+        assert!(!native_rgb_compatible(&page, "printerManages"), "{default:?} channels with another profile");
+    }
+    let mut mismatched = page_of(1, vec![0; 2], false);
+    mismatched.image.icc = Some(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
+    assert!(!native_rgb_compatible(&mismatched, "printerManages"), "sRGB is not a gray document's default");
     assert!(!native_rgb_compatible(&page_of(4, vec![0; 8], false), "photocraftManages"));
     assert!(native_rgb_compatible(&page_of(1, vec![0; 2], false), "noColorManagement"));
 }

@@ -373,8 +373,8 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
 
 /// The tab's mark for `st`'s profile, or the one the Assign Profile dialog previews on it: "#" for an RGB, CMYK or
 /// Gray document without one at 8 or 16 bits, "*" for an RGB document whose profile differs in colour from the working
-/// RGB (#14240) and for every tagged 32-bit RGB document, which holds linear light and so is never in the working space
-/// itself (#27810). Other documents carry no mark: they were not measured.
+/// RGB (#14240) and for every tagged 32-bit RGB document, whatever its profile (#27810). Other documents carry no mark:
+/// they were not measured.
 fn profile_mark(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> &'static str {
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_engine::color_cmds::ColorExt;

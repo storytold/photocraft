@@ -199,6 +199,10 @@ pub struct NewParams {
     pub resolution: Option<f64>,
     #[serde(default)]
     pub name: Option<String>,
+    /// The colour profile the document is tagged with: `working` (default: the working space of its mode), `none`
+    /// (untagged, Don't Color Manage) or a built-in profile id. Paths and the other working-space aliases are refused.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -1035,6 +1039,9 @@ impl PhotocraftMcp {
         }
         if let Some(v) = p.name {
             params.insert("name".into(), v.into());
+        }
+        if let Some(v) = p.profile {
+            params.insert("profile".into(), v.into());
         }
         self.run_command("file.new".into(), Value::Object(params), true).await
     }

@@ -232,3 +232,66 @@ fn converted_copies_keep_their_inner_links_apart() {
         assert_ne!(trees[0][0], trees[1][0], "{case}: each copy has its own link, {trees:?}");
     }
 }
+
+/// #27810: Convert to Layers on an untagged CMYK smart object in a new CMYK document, which carries the built-in
+/// CMYK profile the contents are taken in, keeps the inks exactly: nothing is converted, as the object's own
+/// render converts nothing.
+mod untagged_cmyk_contents {
+    use std::sync::Arc;
+
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, LayerContent, SmartObject, SmartSource};
+    use photocraft_geom::{Affine, Size};
+    use serde_json::json;
+
+    use crate::Session;
+
+    const BLACK: [f32; 5] = [0.0, 0.0, 0.0, 1.0, 1.0];
+
+    /// A CMYK document of `profile` (`file.new`'s) holding a smart object whose contents are an untagged CMYK document
+    /// with a pure black ink pixel at (1, 1).
+    fn session_with_untagged_contents(profile: &str) -> Session {
+        let mut contents = Document::new("contents", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+        assert!(contents.icc_profile.is_none());
+        let mut ink = Layer::raster("Ink", contents.pixel_format());
+        ink.surface_mut().unwrap().write_pixel(1, 1, &BLACK);
+        contents.layers.push(ink);
+        let source = SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: Arc::new(crate::smart_cmds::encode_source(&contents).unwrap()) };
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "profile": profile})).unwrap();
+        s.edit("Place", |doc, _| {
+            let id = doc.insert_above(None, Layer::new("Contents", LayerContent::Smart(SmartObject::new(source.clone(), Affine::IDENTITY, None))));
+            assert!(doc.layer(id).is_some());
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    /// The ink values at (1, 1) of the layers that are not the Background.
+    fn unpacked_inks(s: &Session) -> Vec<[f32; 5]> {
+        let doc = &s.active().unwrap().doc;
+        doc.walk()
+            .into_iter()
+            .filter(|(_, _, l)| !doc.is_background(l.id))
+            .filter_map(|(_, _, l)| {
+                l.surface().map(|surface| {
+                    let mut px = [0.0; 5];
+                    surface.read_pixel(1, 1, &mut px);
+                    px
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn untagged_cmyk_contents_keep_their_inks_in_a_new_cmyk_document() {
+        for profile in ["working", "none"] {
+            let mut s = session_with_untagged_contents(profile);
+            let layer = s.active().unwrap().doc.layers.iter().find(|l| l.name == "Contents").unwrap().id;
+            s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+            s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+            assert_eq!(unpacked_inks(&s), vec![BLACK], "{profile}");
+        }
+    }
+}

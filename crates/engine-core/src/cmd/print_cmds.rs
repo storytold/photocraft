@@ -1518,11 +1518,24 @@ fn dll_loads(dll: &std::path::Path) -> bool {
     dll.to_str().is_some_and(|p| winsafe::HINSTANCE::LoadLibrary(p).is_ok())
 }
 
+/// Whether `icc` is the profile a new document of `channels` channels carries by default: the built-in sRGB
+/// for three, the Dot Gain 20 %-compatible gray for one (#27810). Such a page prints as an untagged one did.
+fn carries_default_profile(icc: &[u8], channels: usize) -> bool {
+    use craft_cms::Builtin;
+    let default = match channels {
+        3 => Builtin::Srgb,
+        1 => Builtin::DotGain20Compat,
+        _ => return false,
+    };
+    icc == default.profile().to_bytes().as_slice()
+}
+
 /// Keep CMYK output profiles and page text on the existing PDF composition path. GDI currently
 /// draws RGB/gray and vector marks only; it must never silently omit requested page content.
 fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
     matches!(page.image.channels, 1 | 3)
-        && (page.image.icc.is_none() || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
+        && (page.image.icc.as_deref().is_none_or(|icc| carries_default_profile(icc, page.image.channels))
+            || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
         // The GDI route has no filled shape, so a painted background takes the PDF route.
         && page.style.background.is_none()
         && page.description.as_deref().is_none_or(str::is_empty)
