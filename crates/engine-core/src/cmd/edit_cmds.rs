@@ -1382,10 +1382,11 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
-    // `orientation` is required for new/move/delete (clearing takes none): anything but the two
-    // documented values is refused, rather than silently acting on the horizontal guides.
+    // An omitted `orientation` defaults to horizontal, as in `view.editGuide`; a present but
+    // wrong-typed or misspelled one is refused, rather than silently acting on horizontal guides.
     let vertical = match (op, p.get("orientation").map(|v| v.as_str())) {
         ("clear", _) => false,
+        (_, None) => false,
         (_, Some(Some("vertical"))) => true,
         (_, Some(Some("horizontal"))) => false,
         _ => return Err(EngineError::Other("`orientation` must be \"horizontal\" or \"vertical\"".into())),
