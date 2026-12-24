@@ -835,6 +835,21 @@ fn a_fractional_warp_box_far_from_the_origin_is_read_back() {
     }
 }
 
+/// Only a turn by 45 degrees leaves the box open, where Warp mode renders the object to find it; a box no commit
+/// stored, as after a later transform, is told without that (#27072).
+#[test]
+fn a_box_no_commit_stored_is_told_from_one_the_lines_leave_open() {
+    let boxed = |degrees: f64, stored: [f64; 4]| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let place = Homography([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0]);
+        let near = hull(box_corners(stored).map(|p| hom_apply(&place, p)));
+        warped_box(stored, &place, &place.inverse().unwrap(), near)
+    };
+    assert_eq!(boxed(45.0, [0.0, 0.0, 100.0, 100.0]), Err(NoBox::Untold));
+    // Far too long and thin for any upright box seen from 30 degrees.
+    assert_eq!(boxed(30.0, [0.0, 0.0, 300.0, 10.0]), Err(NoBox::Unstored));
+}
+
 /// A smart object turned by 30 degrees with a grid stored on it that moves one point, and the grid Warp mode shows.
 fn turned_smart_object_with_a_warp() -> (Session, LayerId, Warp) {
     let mut s = session(8);

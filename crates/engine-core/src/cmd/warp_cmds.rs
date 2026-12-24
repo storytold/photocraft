@@ -165,11 +165,13 @@ fn smart_warp_to_edit_in(doc: &Document, layer: &Layer, ctx: &crate::jobs::JobCt
         let b = hull(box_corners(c).map(|p| hom_apply(&place, p)));
         // Else whole pixels, as the box a first warp opens on.
         let solved = match warped_box(w.bounds, &place, &inv, b) {
-            Some(solved) => Some(solved),
-            None => {
+            Ok(solved) => Some(solved),
+            // Rendered only where it can tell: a box no commit stored, as after a later transform, isn't this one either.
+            Err(NoBox::Untold) => {
                 ctx.check()?;
                 opening_box(doc, sm, &inv)
             }
+            Err(NoBox::Unstored) => None,
         };
         let b = solved.unwrap_or([(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()]);
         if w.is_identity() {
@@ -250,19 +252,26 @@ fn patch_quarters(k: &[f64]) -> Vec<f64> {
     k.windows(2).flat_map(|c| [0.25, 0.5, 0.75].map(|q| c[0] + q * (c[1] - c[0]))).collect()
 }
 
+/// Why [`warped_box`] gives no box.
+#[derive(Debug, PartialEq)]
+enum NoBox {
+    /// The lines don't tell which: under a rotation by exactly 45 degrees different boxes have the same stored box.
+    Untold,
+    /// No upright box was stored as this one, as after a later transform of the object.
+    Unstored,
+}
+
 /// The document box whose image in source space a commit stored as the warp's box `sb`; `near` is a
 /// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
-/// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. `None` when no box does, as
-/// after a later transform of the object, or when the lines don't tell which: under a rotation by exactly 45 degrees
-/// different boxes have the same `sb`.
-fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]) -> Option<[f64; 4]> {
+/// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides.
+fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]) -> std::result::Result<[f64; 4], NoBox> {
     let image = box_corners(near).map(|p| hom_apply(inv, p));
     let sides = box_corners(sb).map(|p| hom_apply(place, p));
     // Top, right, bottom, left: the coordinate of the image it bounds, and whether from above.
     let mut rows = [[0.0f64; 5]; 4];
     for (k, (axis, most)) in [(1, false), (0, true), (1, true), (0, false)].into_iter().enumerate() {
         let sign = if most { -1.0 } else { 1.0 };
-        let corner = (0..4).min_by(|&i, &j| (sign * image[i][axis]).total_cmp(&(sign * image[j][axis])))?;
+        let corner = (0..4).min_by(|&i, &j| (sign * image[i][axis]).total_cmp(&(sign * image[j][axis]))).ok_or(NoBox::Untold)?;
         let (p, q) = (sides[k], sides[(k + 1) % 4]);
         let len = (q[0] - p[0]).hypot(q[1] - p[1]);
         let normal = [(q[1] - p[1]) / len, (p[0] - q[0]) / len];
@@ -273,11 +282,11 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
         rows[k][4] = normal[0] * p[0] + normal[1] * p[1];
     }
     for col in 0..4 {
-        let pivot = (col..4).max_by(|&i, &j| rows[i][col].abs().total_cmp(&rows[j][col].abs()))?;
+        let pivot = (col..4).max_by(|&i, &j| rows[i][col].abs().total_cmp(&rows[j][col].abs())).ok_or(NoBox::Untold)?;
         rows.swap(col, pivot);
         let lead = rows[col];
         if lead[col].is_nan() || lead[col].abs() < 1e-6 {
-            return None;
+            return Err(NoBox::Untold);
         }
         for (_, row) in rows.iter_mut().enumerate().filter(|(i, _)| *i != col) {
             let f = row[col] / lead[col];
@@ -291,7 +300,7 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
         let side = rows[i][4] / rows[i][i];
         if (side - side.round()).abs() <= box_noise(side) { side.round() } else { side }
     });
-    (b[2] > b[0] && b[3] > b[1] && is_stored_as(b, inv, sb)).then_some(b)
+    (b[2] > b[0] && b[3] > b[1] && is_stored_as(b, inv, sb)).then_some(b).ok_or(NoBox::Unstored)
 }
 
 /// The box of the placed picture without its warp, which a first warp opens on, when a commit on it stored the warp of
