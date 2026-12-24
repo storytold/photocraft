@@ -32,6 +32,7 @@ impl RoundDab {
             && dab.angle.is_finite()
             && dab.alpha.is_finite()
             && (dab.angle == 0.0 || ro == 1.0)
+            && dab.height_factor() == 1.0
             && dab.proj_scale >= 0.999)
         {
             return None;

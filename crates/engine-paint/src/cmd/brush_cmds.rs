@@ -1714,8 +1714,8 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
     let stroke = Stroke { brush, points: pts };
     // The working copy is dense over the stroke's bounds (#8666).
     crate::retouch_cmds::reject_huge_stroke(cmd, &stroke)?;
-    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
-    crate::retouch_cmds::reject_huge_extent(cmd, &stroke, 0, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
+    // The full rendered dab rectangle is read, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_area(cmd, photocraft_paint::retouch::color_replacement_area(&stroke), crate::retouch_cmds::MAX_STROKE_PIXELS)?;
     Ok((stroke, rs, id))
 }
 
