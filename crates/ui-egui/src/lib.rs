@@ -1189,6 +1189,8 @@ mod color_picker_position_memory_tests;
 mod color_swatch_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
+#[cfg(test)]
+mod displace_scripted_values_tests;
 
 #[cfg(test)]
 mod profile_open_tests;

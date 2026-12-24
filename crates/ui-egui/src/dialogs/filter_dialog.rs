@@ -452,9 +452,9 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
-/// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
+/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
+/// OK.
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -489,7 +489,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
             ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
             ParamKind::Range { .. } => v.as_f64().map(FieldValue::Number),
-            ParamKind::Choice { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
+            ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
         if let Some(value) = value {
