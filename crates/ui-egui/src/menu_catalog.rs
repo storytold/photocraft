@@ -124,6 +124,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Transform"], "Split Warp Crosswise", None, "edit.transform.splitWarpCrosswise"),
     (&["Edit", "Transform"], "Remove Warp Split", None, "edit.transform.removeWarpSplit"),
     (&["Edit", "Transform"], "---", None, "---"),
+    (&["Edit", "Transform"], "Convert Warp Anchor Point", None, "edit.transform.convertWarpAnchorPoint"),
+    (&["Edit", "Transform"], "---", None, "---"),
     (&["Edit", "Transform"], "Toggle Guides", None, "edit.transform.toggleWarpGuides"),
     (&["Edit", "Transform"], "---", None, "---"),
     (&["Edit", "Transform"], "Rotate 180°", None, "edit.transform.rotate180"),

@@ -122,9 +122,9 @@ impl SessionWarp {
         if by == Vec2::ZERO {
             return self.warp.clone();
         }
-        self.cylinder()
-            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
-            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+        self.cylinder().and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds)).unwrap_or_else(|| {
+            Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds).with_corners(&self.warp.corners)
+        })
     }
 
     /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
