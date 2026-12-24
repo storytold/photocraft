@@ -85,7 +85,7 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 }
 
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
-/// own tool the mode would take away.
+/// own tool the mode would take away. Clicked corners of an unfinished Perspective Crop leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
@@ -97,7 +97,7 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !crate::actions::playback::pending(app)
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
-        && !crate::perspective_crop_ui::pending(app)
+        && crate::perspective_crop_ui::quad(app).is_none()
         && !crate::retouch_ui::bar::strokes_wait(app)
         && !super::tools::in_gesture(app)
 }

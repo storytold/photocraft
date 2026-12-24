@@ -243,7 +243,10 @@ fn it_waits_for_an_open_edit() {
     let corner = Pos2::new(image_x(&h, 40.0), canvas(&h).center().y);
     click(&mut h, corner);
     assert!(crate::perspective_crop_ui::pending(h.state()) && crate::perspective_crop_ui::quad(h.state()).is_none(), "one corner is set");
-    assert!(!enabled(&h, COMMAND), "a started Perspective Crop");
+    assert!(enabled(&h, COMMAND), "clicked corners leave the menus alone");
+    let corners = [(100.0, 50.0), (300.0, 60.0), (310.0, 250.0), (90.0, 240.0)].map(|(x, y)| craft::behavior::kurbo::Point::new(x, y));
+    h.state_mut().canvas_tools.perspective.tool.set(Some(corners));
+    assert!(!enabled(&h, COMMAND), "a complete Perspective Crop quad");
     crate::perspective_crop_ui::cancel(h.state_mut());
     h.run_steps(2);
     assert!(enabled(&h, COMMAND));
