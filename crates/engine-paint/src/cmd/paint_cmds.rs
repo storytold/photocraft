@@ -854,6 +854,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    // The ramp becomes inks through the document's own CMYK profile, as the Brush's colour does (#28529).
+    // 32-bit CMYK was not measured and keeps the built-in conversion.
+    let cmyk =
+        s.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk && st.doc.depth != SampleType::F32).then(|| crate::brush_cmds::doc_cmyk_space(s)).flatten();
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
@@ -896,8 +900,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        photocraft_algo::paint::in_document_mode(doc_mode, || {
-            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+            photocraft_algo::paint::in_document_mode(doc_mode, || {
+                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            });
         });
         Ok(())
     })?;
@@ -1494,6 +1500,10 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_cmyk_profile_tests.rs"]
+mod gradient_cmyk_profile_tests;
 
 #[cfg(test)]
 #[path = "gradient_mode_gray_doc_mask_tests.rs"]
