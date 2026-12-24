@@ -316,6 +316,12 @@ fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, fac
     })
 }
 
+/// Whether [`render`] of `v` is only the Quick Mask tint of the lone ink's view (#28410), to be drawn
+/// over the composite of `doc`, which prints the ink in its own colour, not a picture on its own.
+pub(crate) fn is_tint_over_composite(doc: &Document, v: &ChannelView) -> bool {
+    lone_ink(doc).is_some() && v.shown_layer_mask(doc).is_none() && doc.quick_mask.is_some() && !v.quick_mask_hidden && v.alpha_shown(0)
+}
+
 /// The channel view of `r` (document pixels, sampled every `factor` px) as premultiplied pixels,
 /// or `None` when the plain composite is all there is to show.
 pub fn render(doc: &Document, v: &ChannelView, r: Rect, factor: u32, look: Look, active: Option<photocraft_doc::LayerId>) -> Option<Vec<Color32>> {
