@@ -365,6 +365,35 @@ fn the_trim_box_stays_positive_as_written() {
     assert!(e.contains("leaves no trim"), "width: {e}");
     let out = save(&doc(ColorMode::Rgb), &x1a(None, 0.5), &Interrupt::NONE).unwrap();
     assert!(has(&out.bytes, "/TrimBox [0.50 0.50 3.50 1.50]"));
+    // On a page 3 pt high both edges can round to the same 0.01 pt: 1.495 pt from each side.
+    let mut three = doc(ColorMode::Rgb);
+    three.size = Size { width: 30, height: 3 };
+    let bleed = |mm: f64| x1a(None, millimetres_to_points(mm));
+    let e = save(&three, &bleed(0.5274027777777778), &Interrupt::NONE).unwrap_err().to_string();
+    assert!(e.contains("leaves no trim"), "{e}");
+    let out = save(&three, &bleed(0.5), &Interrupt::NONE).unwrap();
+    assert!(has(&out.bytes, "/TrimBox [1.42 1.42 28.58 1.58]"), "a trim that is still positive is written");
+}
+
+/// A page higher than one band of tile rows keeps every row, in order, converted or not.
+#[test]
+fn a_page_of_several_bands_keeps_its_rows() {
+    let mut d = doc(ColorMode::Rgb);
+    let (w, h) = (3, photocraft_geom::TILE_SIZE + 9);
+    d.size = Size { width: w as u32, height: h as u32 };
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut page = solid(fmt, 0, 0, w, h, &[1.0, 1.0, 1.0, 1.0]);
+    let row = [0.0f32, 0.0, 0.0, 1.0].repeat(w as usize);
+    page.write_region(Rect::new(0, h - 1, w, h), &row);
+    d.layers = vec![Layer::new("Page", LayerContent::Raster(page))].into();
+    for (options, channels) in [(x1a(None, 0.0), 4), (pdfx(PdfXStandard::X4, None, false, 0.0), 3)] {
+        let img = stream_after(&save(&d, &options, &Interrupt::NONE).unwrap().bytes, "/Subtype /Image");
+        let row = w as usize * channels;
+        assert_eq!(img.len(), row * h as usize);
+        let (paper, last) = img.split_at(img.len() - row);
+        assert!(paper.iter().all(|v| Some(v) == paper.first()), "blank above the last row");
+        assert!(last.iter().any(|v| Some(v) != paper.first()), "the dark row stays the last one");
+    }
 }
 
 #[test]

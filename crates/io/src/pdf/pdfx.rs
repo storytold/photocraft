@@ -10,6 +10,7 @@ use std::io::Write as _;
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::Document;
+use photocraft_geom::{Rect, TILE_SIZE};
 
 use super::PrintImage;
 use crate::{ExportResult, IoError};
@@ -248,7 +249,11 @@ fn write_pdf_x(img: &PrintImage, (pw, ph): (f64, f64), x: &XPage) -> Vec<u8> {
     obj(
                 &mut out,
                 format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /BleedBox [0 0 {pw:.2} {ph:.2}] /TrimBox [{tx0:.2} {ty0:.2} {tx1:.2} {ty1:.2}] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>"
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /BleedBox [0 0 {pw:.2} {ph:.2}] /TrimBox [{} {} {} {}] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>",
+                    box_number(tx0),
+                    box_number(ty0),
+                    box_number(tx1),
+                    box_number(ty1)
                 )
                 .as_bytes(),
             );
@@ -298,35 +303,50 @@ fn write_pdf_x(img: &PrintImage, (pw, ph): (f64, f64), x: &XPage) -> Vec<u8> {
     out
 }
 
-/// The document flattened over paper for a PDF page: `(channels, samples)`, one row after
-/// another, 1 (gray), 3 (RGB) or 4 (CMYK, 1 = full ink) values per pixel in `0..=1`.
-fn page_samples(doc: &Document) -> std::result::Result<(usize, Vec<f32>), IoError> {
-    let (w, h) = (usize::try_from(doc.size.width).unwrap_or(0), usize::try_from(doc.size.height).unwrap_or(0));
-    if w == 0 || h == 0 {
+/// The channels a PDF page of `doc` has per pixel: 1 (gray), 3 (RGB) or 4 (CMYK).
+fn page_channels(doc: &Document) -> std::result::Result<usize, IoError> {
+    if doc.size.width == 0 || doc.size.height == 0 {
         return Err(IoError::Unsupported("PDF needs a document with non-zero width and height; nothing was written".into()));
     }
-    let device = match doc.mode {
-        ColorMode::Rgb => 3,
-        ColorMode::Grayscale => 1,
-        ColorMode::Cmyk => 4,
-        m => return Err(IoError::Unsupported(format!("PDF saves RGB, Grayscale and CMYK documents; {m:?} needs converting to RGB first (Image > Mode)"))),
-    };
+    match doc.mode {
+        ColorMode::Rgb => Ok(3),
+        ColorMode::Grayscale => Ok(1),
+        ColorMode::Cmyk => Ok(4),
+        m => Err(IoError::Unsupported(format!("PDF/X saves RGB, Grayscale and CMYK documents; {m:?} needs converting to RGB first (Image > Mode)"))),
+    }
+}
+
+/// The document flattened over paper, handed to `band` one band of tile rows at a time, top to
+/// bottom: `device` values per pixel in `0..=1` (CMYK: 1 = full ink), so a large page needs no
+/// full-size float copy beside its composite.
+fn page_bands(
+    doc: &Document,
+    device: usize,
+    ctl: &photocraft_raster::Interrupt,
+    mut band: impl FnMut(&[f32]) -> std::result::Result<(), IoError>,
+) -> std::result::Result<(), IoError> {
     let fmt = doc.pixel_format();
     let n = fmt.channels().max(1);
-    let canvas = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
+    let canvas = doc.bounds();
     let surface = photocraft_compose::flatten_to_surface(doc, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-    let values = surface.read_region(canvas);
     // Straight alpha, composited here over paper: white in RGB/Gray (1 = full light), zero ink
     // in CMYK (0 = paper).
     let paper = if doc.mode == ColorMode::Cmyk { 0.0 } else { 1.0 };
-    let mut data = Vec::with_capacity((w * h).saturating_mul(device));
-    for px in values.chunks(n) {
-        let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
-        for v in px.iter().take(device) {
-            data.push(v * a + paper * (1.0 - a));
+    let (mut values, mut samples) = (Vec::new(), Vec::new());
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let rows = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(TILE_SIZE).min(canvas.y1));
+        surface.read_region_into(rows, &mut values);
+        samples.clear();
+        for px in values.chunks(n) {
+            let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
+            samples.extend(px.iter().take(device).map(|v| v * a + paper * (1.0 - a)));
         }
+        band(&samples)?;
+        y = rows.y1;
     }
-    Ok((device, data))
+    Ok(())
 }
 
 fn to8(v: f32) -> u8 {
@@ -334,9 +354,29 @@ fn to8(v: f32) -> u8 {
 }
 
 /// The page size in points: pixels ÷ resolution × 72.
-fn page_size(doc: &Document) -> (f64, f64) {
+pub fn page_size(doc: &Document) -> (f64, f64) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     (f64::from(doc.size.width) * 72.0 / dpi, f64::from(doc.size.height) * 72.0 / dpi)
+}
+
+/// `mm` in points.
+pub fn millimetres_to_points(mm: f64) -> f64 {
+    mm * 72.0 / 25.4
+}
+
+/// The trim box (x0, y0, x1, y1 in points, origin bottom-left) `bleed_pt` inside a page of
+/// `page_pt`, rounded as the file writes it; `None` when that leaves no trim. A box that is
+/// positive only before rounding would be written empty.
+pub fn trim_box((pw, ph): (f64, f64), bleed_pt: f64) -> Option<(f64, f64, f64, f64)> {
+    let b = bleed_pt.max(0.0);
+    let written = |v: f64| box_number(v).parse::<f64>().ok().filter(|v| v.is_finite());
+    let (x0, y0, x1, y1) = (written(b)?, written(b)?, written(pw - b)?, written(ph - b)?);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// A page box coordinate as the file writes it: to 0.01 pt.
+fn box_number(v: f64) -> String {
+    format!("{v:.2}")
 }
 
 const FLATTENED: &str = "PDF was saved flattened: layers, masks-as-editable and transparency are not preserved";
@@ -417,14 +457,8 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
     }
     let (pw, ph) = page_size(doc);
     let b = x.bleed_pt.max(0.0);
-    // The boxes are written to 0.01 pt: the trim box has to stay positive as written, not only
-    // before rounding.
-    let q = |v: f64| (v * 100.0).round() / 100.0;
-    if !b.is_finite() || q(pw - b) - q(b) < 0.005 || q(ph - b) - q(b) < 0.005 {
-        return Err(bad(format!("a {b:.2} pt bleed leaves no trim on a {pw:.2} × {ph:.2} pt page")));
-    }
-    let (device, samples) = page_samples(doc)?;
-    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let trim = trim_box((pw, ph), b).ok_or_else(|| bad(format!("a {b:.2} pt bleed leaves no trim on a {pw:.2} × {ph:.2} pt page")))?;
+    let device = page_channels(doc)?;
     let mut warnings = vec![FLATTENED.to_string()];
     // A plain PDF gets a page per artboard; this writer has one page, the whole canvas.
     if !doc.artboards().is_empty() {
@@ -464,25 +498,14 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
         Ok((src, bytes))
     };
     let keeps_numbers = matches!((doc.mode, &x.source), (ColorMode::Cmyk | ColorMode::Grayscale, None));
-    let (channels, samples, icc) = if keeps_numbers {
-        (device, samples, None)
+    let failed = |e: craft_cms::CmsError| bad(format!("can't convert to \"{}\" ({e})", dst.description));
+    let (transform, icc) = if keeps_numbers {
+        (None, None)
     } else if x.convert || !x.standard.keeps_icc_colour() {
         let (src, _) = source()?;
-        let t = Transform::new(&src, &dst, x.intent, x.bpc).map_err(|e| bad(format!("can't convert to \"{}\" ({e})", dst.description)))?;
-        let mut out = vec![0.0f32; samples.len() / device * 4];
-        t.convert_f32(&samples, device, &mut out, 4, false).map_err(|e| bad(format!("can't convert to \"{}\" ({e})", dst.description)))?;
-        // Paper stays paper: the transform lands white a fraction of a percent off zero ink,
-        // which would print a tint over every blank area. Not for absolute colorimetric, whose
-        // point is to simulate the source's paper white (the CMS leaves its white alone too).
-        if doc.mode != ColorMode::Cmyk && x.intent != craft_cms::Intent::AbsoluteColorimetric {
-            for (src, ink) in samples.chunks_exact(device).zip(out.as_chunks_mut::<4>().0) {
-                if src.iter().all(|&v| v >= 1.0) {
-                    ink.fill(0.0);
-                }
-            }
-        }
+        let t = Transform::new(&src, &dst, x.intent, x.bpc).map_err(failed)?;
         warnings.push(format!("{name}: colour converted from \"{}\" to \"{}\"", src.description, dst.description));
-        (4, out, None)
+        (Some(t), None)
     } else {
         let (src, bytes) = source()?;
         if !x.standard.takes_icc_version(src.version.0) {
@@ -493,12 +516,36 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
                 if x.standard == PdfXStandard::X4 { "" } else { ", or save PDF/X-4" }
             )));
         }
-        (device, samples, Some(bytes.to_vec()))
+        (None, Some(bytes.to_vec()))
     };
     if !doc.metadata.text.is_empty() {
         warnings.push("free-form text metadata is not supported by PDF; it will be dropped".into());
     }
-    let data: Vec<u8> = samples.into_iter().map(to8).collect();
+    let channels = if transform.is_some() { 4 } else { device };
+    // Paper stays paper: the transform lands white a fraction of a percent off zero ink, which
+    // would print a tint over every blank area. Not for absolute colorimetric, whose point is to
+    // simulate the source's paper white (the CMS leaves its white alone too).
+    let clean_paper = doc.mode != ColorMode::Cmyk && x.intent != craft_cms::Intent::AbsoluteColorimetric;
+    let mut data: Vec<u8> = Vec::new();
+    let mut inks: Vec<f32> = Vec::new();
+    page_bands(doc, device, ctl, |samples| {
+        let Some(t) = &transform else {
+            data.extend(samples.iter().copied().map(to8));
+            return Ok(());
+        };
+        inks.clear();
+        inks.resize(samples.len() / device * 4, 0.0);
+        t.convert_f32(samples, device, &mut inks, 4, false).map_err(failed)?;
+        if clean_paper {
+            for (src, ink) in samples.chunks_exact(device).zip(inks.as_chunks_mut::<4>().0) {
+                if src.iter().all(|&v| v >= 1.0) {
+                    ink.fill(0.0);
+                }
+            }
+        }
+        data.extend(inks.iter().copied().map(to8));
+        Ok(())
+    })?;
     // Control characters become spaces, in the Info title and the XMP alike, so the two agree.
     let title: String = doc.name.rsplit_once('.').map_or(doc.name.as_str(), |(stem, _)| stem).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let title = match title.trim() {
@@ -510,7 +557,7 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
     let id = file_id(&data, &[title, x.standard.id(), &dst.description, &bleed, &profile_hash], secs);
     let image = PrintImage { width: doc.size.width, height: doc.size.height, channels, data, icc };
     let created = i64::try_from(secs).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).unwrap_or_default();
-    let xp = XPage { standard: x.standard, profile: &x.profile, condition: &dst.description, title, trim: (b, b, pw - b, ph - b), created, id };
+    let xp = XPage { standard: x.standard, profile: &x.profile, condition: &dst.description, title, trim, created, id };
     Ok(ExportResult { bytes: write_pdf_x(&image, (pw, ph), &xp), warnings })
 }
 

@@ -229,6 +229,68 @@ fn a_bleed_too_wide_is_refused_and_cancel_drops_the_save() {
     assert!(!open(&h) && h.state().parked_save.is_none() && writes.borrow().is_empty());
 }
 
+/// The dialog refuses exactly the bleeds the writer refuses: the trim box counts as it is written,
+/// to 0.01 pt. The 8 px page at 72 ppi is 8 pt wide, 1.41 mm is 3.997 pt.
+#[test]
+fn the_bleed_is_checked_as_the_file_writes_it() {
+    let (mut h, _writes) = pdf_app_with("t.pdf", |app| resolution(app, 72.0));
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    set(&mut h, "pdfBleedMm", json!(1.40));
+    assert_eq!(fields(&h)["problem"], Value::Null, "0.06 pt of trim is left");
+    set(&mut h, "pdfBleedMm", json!(1.41));
+    assert!(fields(&h)["problem"].is_string(), "both edges are written as 4.00 pt");
+}
+
+/// Only a printer (output) profile is offered as the destination: the writer takes no other.
+#[test]
+fn a_cmyk_profile_that_is_no_printer_profile_is_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = craft::cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    bytes[12..16].copy_from_slice(b"spac");
+    let path = dir.path().join("space.icc");
+    std::fs::write(&path, bytes).unwrap();
+    let (mut h, _writes) = pdf_app_with("s.pdf", |app| {
+        app.run("edit.colorSettings", json!({"workingCmyk": path.to_string_lossy()})).unwrap();
+        assert_eq!(app.session.color().working(photocraft_doc::ColorMode::Cmyk).class, craft::cms::ProfileClass::ColorSpace);
+    });
+    ask(&mut h);
+    let offered = fields(&h)["profiles"].clone();
+    assert!(offered.as_array().unwrap().iter().all(|p| p != "working-cmyk"), "{offered}");
+}
+
+/// A mode no PDF holds is said in the dialog, for a plain PDF too, and nothing is written.
+#[test]
+fn a_mode_no_pdf_holds_is_refused_in_the_dialog() {
+    let (mut h, writes) = pdf_app_with("lab.pdf", |app| {
+        app.run("image.mode.lab", json!({})).unwrap();
+    });
+    crate::pdf_options_ui::park(h.state_mut(), "lab.pdf".into(), true, "file.saveACopy").unwrap();
+    h.run_steps(2);
+    for standard in ["none", "x4-2008"] {
+        set(&mut h, "pdfStandard", json!(standard));
+        assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("color mode")), "{standard}");
+        press(&mut h, Key::Enter);
+        assert!(open(&h) && writes.borrow().is_empty(), "{standard}: still asking, nothing written");
+    }
+}
+
+/// PDF/X has no plate for a spot ink: the dialog says so before the save, and a plain PDF, which
+/// keeps the plates, doesn't.
+#[test]
+fn pdf_x_says_it_leaves_spot_channels_out() {
+    let (mut h, _writes) = pdf_app_with("spot.pdf", |app| {
+        app.run("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    });
+    ask(&mut h);
+    let said = |h: &Prompted| h.query_by_label_contains("Varnish").is_some();
+    assert!(!said(&h), "a plain PDF");
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    assert!(said(&h), "PDF/X");
+}
+
 /// Save a Copy to a PDF asks too, and the copy leaves the document's path alone.
 #[test]
 fn save_a_copy_to_a_pdf_asks_and_keeps_the_document() {
@@ -267,6 +329,13 @@ fn replayed_copies_and_automation_saves_write_pdf_x() {
     save("a.png", &file).unwrap();
     let written: Vec<(String, bool)> = writes.borrow().iter().map(|(path, asked)| (path.clone(), asked.is_some())).collect();
     assert_eq!(written, [("copy.pdf".to_string(), true), ("auto.pdf".to_string(), true), ("a.png".to_string(), false)]);
+    // Nor through Color Settings, whose working space can be a file of the user's.
+    let dir = tempfile::tempdir().unwrap();
+    v2_working_cmyk(h.state_mut(), dir.path());
+    for params in [x4, json!({"pdfStandard": "x4-2008"})] {
+        let choices = FormatChoices::from_params(&params, "app.save").unwrap();
+        assert!(h.state_mut().save_automation_with(Some("working.pdf".into()), choices).unwrap_err().contains("profile file"), "{params}");
+    }
 }
 
 /// The sections are reached by keyboard: arrows in the section list move between them.

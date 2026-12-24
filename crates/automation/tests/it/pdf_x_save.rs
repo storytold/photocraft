@@ -34,5 +34,12 @@ fn doc_save_writes_pdf_x_and_reads_no_ungranted_profile_file() {
         let inside = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": granted_profile.to_str().unwrap()});
         assert!(has(&saved(&mut headless, &pdf, inside).unwrap(), "GTS_PDFX"), "a profile file in the granted folder");
         assert!(saved(&mut headless, &pdf, json!({"pdfBleedMm": 3})).is_err(), "a bleed without a standard");
+        // Only a PDF reads the output profile, whether the name or `format` makes it one.
+        let unknown = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"});
+        assert!(saved(&mut headless, &work.path().join(format!("{trusted}.png")), unknown.clone()).is_ok(), "a PNG");
+        assert!(saved(&mut headless, &pdf, unknown.clone()).is_err(), "a PDF");
+        let mut by_format = unknown;
+        by_format["format"] = "pdf".into();
+        assert!(saved(&mut headless, &work.path().join(format!("{trusted}.out")), by_format).is_err(), "a PDF by `format`");
     }
 }

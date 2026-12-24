@@ -455,16 +455,17 @@ impl Headless {
             (Some(spec), Filesystem::Workspace(workspace)) => {
                 let icc = workspace.read(spec)?;
                 let named = file_cmds::PdfParams { profile: None, ..params.clone() };
-                let request = file_cmds::PdfRequest::resolve(self.session.color(), &named).map_err(|e| bad(e.to_string()))?;
+                let request = file_cmds::PdfRequest::resolve_automated(self.session.color(), &named).map_err(|e| bad(e.to_string()))?;
                 request.map(|request| request.with_output(&icc)).transpose().map_err(|e| bad(e.to_string()))?
             }
             (Some(_), Filesystem::Denied) => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
-            _ => file_cmds::PdfRequest::resolve(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+            (_, Filesystem::TrustedLocal) => file_cmds::PdfRequest::resolve(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+            (None, _) => file_cmds::PdfRequest::resolve_automated(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
         };
         let doc = &self.session.documents()[self.doc_index(index)?].doc;
-        Ok(request.map(|request| request.options_for(doc)).unwrap_or_default())
+        Ok(request.map(|request| request.options_for(doc)).transpose().map_err(|e| bad(e.to_string()))?.unwrap_or_default())
     }
 
     /// Save (`.pcraft` or any export format by extension). With no path,

@@ -33,9 +33,9 @@ use craft::ui::text::NumberField;
 use egui::Ui;
 use photocraft_color::ColorMode;
 use photocraft_doc::Document;
-use photocraft_engine::color_cmds::ColorExt as _;
+use photocraft_engine::color_cmds::{ColorExt as _, embedded_profile};
 use photocraft_engine::file_cmds::{PdfParams, PdfRequest, same_profile};
-use photocraft_io::PdfXStandard;
+use photocraft_io::{PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_trim_box};
 use serde_json::{Value, json};
 
 use super::format_prompts::{self, ParkedFormat, ParkedSave};
@@ -137,16 +137,27 @@ struct Work {
 /// What the dialog knows of the document and the computer; it doesn't change while it is open.
 struct Facts {
     candidates: Vec<Candidate>,
-    /// The document's own profile, as its colour is read, and its mode.
+    /// What the document's colour is read in (its own profile, or the working space of an untagged
+    /// one, as the canvas shows it), and its mode.
     source: Arc<Profile>,
     mode: ColorMode,
     /// The document carries a profile of its own (rather than reading as the working space).
     embedded: bool,
-    /// The page in millimetres, which the bleed has to leave a trim in.
-    page_mm: (f64, f64),
+    /// Whether a plain PDF, and a PDF/X, can hold a document of this mode.
+    saves: (bool, bool),
+    /// The names of the spot channels, which PDF/X has no plate for.
+    spots: Vec<String>,
+    /// The page in points, which the bleed has to leave a trim in.
+    page_pt: (f64, f64),
 }
 
 impl Facts {
+    /// The page in millimetres.
+    fn page_mm(&self) -> (f64, f64) {
+        let mm = |pt: f64| pt * 25.4 / 72.0;
+        (mm(self.page_pt.0), mm(self.page_pt.1))
+    }
+
     /// Whether the colour is converted to the output condition.
     fn converts(work: &Work) -> bool {
         !work.keep_colour || work.standard.is_none_or(|s| !s.keeps_icc_colour())
@@ -165,12 +176,17 @@ impl Facts {
 
     /// What stops the save as chosen, if anything.
     fn problem(&self, work: &Work) -> Option<String> {
+        let (plain, pdf_x) = self.saves;
+        if !(if work.standard.is_some() { pdf_x } else { plain }) {
+            return Some(tl!("A PDF can't hold this document's color mode. Convert the document with Image > Mode and save again.").to_string());
+        }
         let standard = work.standard?;
-        let (w, h) = self.page_mm;
-        if 2.0 * work.bleed_mm >= w.min(h) {
+        // As the file writes it: the trim box is rounded there.
+        if pdf_x_trim_box(self.page_pt, millimetres_to_points(work.bleed_mm)).is_none() {
+            let (w, h) = self.page_mm();
             return Some(crate::i18n::fmt(
                 tl!("A {bleed} mm bleed leaves no trim on this {width} × {height} mm page."),
-                &[("bleed", &format!("{:.1}", work.bleed_mm)), ("width", &format!("{w:.1}")), ("height", &format!("{h:.1}"))],
+                &[("bleed", &format!("{:.2}", work.bleed_mm)), ("width", &format!("{w:.1}")), ("height", &format!("{h:.1}"))],
             ));
         }
         let Some(condition) = self.candidates.get(work.profile) else {
@@ -279,6 +295,12 @@ impl StackDialog for PdfOptionsDialog {
             // What stops the save, whatever section shows.
             if let Some(problem) = facts.problem(work) {
                 Notice::new(Tone::Warn, label(&problem)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+            } else if work.standard.is_some() && !facts.spots.is_empty() {
+                let text = crate::i18n::fmt(
+                    tl!("PDF/X leaves out the spot channels ({names}). A plain PDF keeps them as spot plates."),
+                    &[("names", &facts.spots.join(", "))],
+                );
+                Notice::new(Tone::Warn, label(&text)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
             }
             true
         });
@@ -466,7 +488,7 @@ fn output(ui: &mut Ui, facts: &Facts, work: &mut Work) {
 }
 
 fn summary(ui: &mut Ui, facts: &Facts, work: &Work) {
-    let (w, h) = facts.page_mm;
+    let (w, h) = facts.page_mm();
     let size = |w: f64, h: f64| format!("{w:.1} × {h:.1} mm");
     let standard = work.standard.map_or_else(|| tl!("None"), |s| s.name());
     group(ui, "settings", tl!("Settings"), |ui| {
@@ -497,7 +519,8 @@ pub fn choice_param(params: &Value, cmd: &str) -> Result<Option<PdfParams>, Stri
 fn candidates(app: &PhotocraftApp, doc: &Document) -> Vec<Candidate> {
     let mut list: Vec<Candidate> = Vec::new();
     let mut push = |name: String, spec: String, profile: Arc<Profile>| {
-        if profile.color_space != ColorSpace::Cmyk || list.iter().any(|c| same_profile(&c.profile, &profile)) {
+        // The writer takes a printer's profile only.
+        if profile.color_space != ColorSpace::Cmyk || profile.class != ProfileClass::Output || list.iter().any(|c| same_profile(&c.profile, &profile)) {
             return;
         }
         let label = if list.iter().any(|c| c.label == name) {
@@ -528,14 +551,14 @@ fn candidates(app: &PhotocraftApp, doc: &Document) -> Vec<Candidate> {
 /// The dialog for the active document, on the last answer.
 fn dialog(app: &PhotocraftApp) -> Result<PdfOptionsDialog, String> {
     let doc = app.session.active().ok_or("no document")?.doc.clone();
-    let dpi = f64::from(doc.resolution_dpi.max(1.0));
-    let mm = |px: u32| f64::from(px) * 25.4 / dpi;
     let facts = Facts {
         candidates: candidates(app, &doc),
-        source: photocraft_engine::color_cmds::document_profile(&doc),
+        source: app.session.color().document_profile(&doc),
         mode: doc.mode,
-        embedded: doc.icc_profile.is_some(),
-        page_mm: (mm(doc.size.width), mm(doc.size.height)),
+        embedded: embedded_profile(&doc).is_some(),
+        saves: (pdf_saves(&doc, false), pdf_saves(&doc, true)),
+        spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
+        page_pt: pdf_page_size(&doc),
     };
     // The document's own condition when every standard takes it, else the first that fits.
     let mut work = Work { profile: facts.candidates.iter().position(|c| c.fits(PdfXStandard::X1a2001)).unwrap_or(0), ..Work::default() };
@@ -576,8 +599,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     let mut settings = save.settings(app);
     // The document may have been closed meanwhile; the write below reports that.
     if let Some(doc) = app.session.documents().iter().find(|d| d.doc.id == save.doc).map(|d| d.doc.clone()) {
-        match PdfRequest::resolve(app.session.color(), &params) {
-            Ok(Some(request)) => settings.pdf = request.options_for(&doc),
+        match PdfRequest::resolve(app.session.color(), &params).and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
+            Ok(Some(options)) => settings.pdf = options,
             Ok(None) => {}
             Err(error) => {
                 app.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &error.to_string())]);

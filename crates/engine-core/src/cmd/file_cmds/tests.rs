@@ -5358,7 +5358,8 @@ fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
 /// and write nothing.
 #[test]
 fn save_a_copy_writes_pdf_x1a_from_its_params() {
-    let dir = tmp("pdfx");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
     let mut v2 = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
     v2[8] = 2;
     v2[9] = 0x10;
@@ -5387,6 +5388,7 @@ fn save_a_copy_writes_pdf_x1a_from_its_params() {
     for p in [
         json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": "coated-cmyk"}),
         json!({"path": refused, "pdfStandard": "x5"}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": icc, "pdfSpotPlates": true}),
         json!({"path": refused, "pdfStandard": "x1a2001", "pdfConvert": false}),
         json!({"path": refused, "pdfConvert": true}),
         json!({"path": refused, "pdfStandard": "x3-2002", "pdfConvert": "no"}),
@@ -5404,7 +5406,8 @@ fn save_a_copy_writes_pdf_x1a_from_its_params() {
 /// false, and X-3 refuses a v4 profile it would have to embed.
 #[test]
 fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
-    let dir = tmp("pdfx34");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
     let mut s = session(72, 36, 8);
     let x4 = join(&dir, "x4.pdf");
     s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfConvert": false})).unwrap();
@@ -5430,7 +5433,7 @@ fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
 /// unless No Conversion keeps a gray profile it carries.
 #[test]
 fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
-    use craft_cms::{Builtin, Intent, Profile};
+    use craft_cms::{Builtin, Profile};
     use photocraft_io::PdfXStandard;
     let coated = Builtin::CoatedCmyk.profile().to_bytes();
     let mut other = coated.to_vec();
@@ -5443,7 +5446,12 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
     let mut s = session(4, 4, 8);
     s.execute("image.mode.cmyk", json!({"profile": "coated-cmyk"})).unwrap();
     let mut d = doc(&s).clone();
-    let x = |d: &Document, dest: &Profile, convert: bool| pdf_x_options(d, PdfXStandard::X4, dest, convert, Intent::RelativeColorimetric, true, 0.0).x.unwrap();
+    let color = s.color();
+    let x = |d: &Document, dest: &Profile, convert: bool| {
+        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert };
+        let request = PdfRequest::resolve(color, &params).unwrap().unwrap().with_output(&dest.to_bytes()).unwrap();
+        request.options_for(d).unwrap().x.unwrap()
+    };
     d.icc_profile = Some(coated.clone());
     assert!(x(&d, &dest, true).source.is_none(), "the same profile keeps the numbers");
     assert!(x(&d, &other, true).source.is_some(), "the same name with other data is converted");
@@ -5456,6 +5464,54 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
     gray.icc_profile = Some(Builtin::SGray.profile().to_bytes());
     assert!(x(&gray, &dest, true).source.is_none(), "converting keeps gray as the black ink");
     assert!(x(&gray, &dest, false).source.is_some(), "No Conversion keeps its gray profile");
+}
+
+/// The PDF/X-4 params that convert to `profile`.
+fn x4_to(profile: Option<&str>) -> PdfParams {
+    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true }
+}
+
+/// An untagged RGB document goes into a PDF/X in the working RGB the session shows it in, not in
+/// sRGB; a profile it carries comes first.
+#[test]
+fn pdf_x_reads_untagged_rgb_in_the_working_space() {
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
+    let mut d = doc(&s).clone();
+    let source = |d: &Document| PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap().options_for(d).unwrap().x.unwrap().source.unwrap();
+    d.icc_profile = None;
+    assert_eq!(source(&d), s.color().working(ColorMode::Rgb).to_bytes());
+    assert_ne!(source(&d), craft_cms::Builtin::Srgb.profile().to_bytes());
+    d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes());
+    assert_eq!(source(&d), craft_cms::Builtin::DisplayP3.profile().to_bytes(), "the embedded profile stays in charge");
+}
+
+/// An automated save reads no working space that is a profile file, by name or by default, and is
+/// refused only when the document needs one.
+#[test]
+fn an_automated_pdf_x_reads_no_working_profile_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = |name: &str, profile: craft_cms::Builtin| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, profile.profile().to_bytes().as_slice()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (cmyk, rgb) = (file("press.icc", craft_cms::Builtin::CoatedCmyk), file("screen.icc", craft_cms::Builtin::DisplayP3));
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingCmyk": cmyk, "workingRgb": rgb})).unwrap();
+    let mut tagged = doc(&s).clone();
+    tagged.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+    let mut untagged = tagged.clone();
+    untagged.icc_profile = None;
+    let automated = |profile: Option<&str>| PdfRequest::resolve_automated(s.color(), &x4_to(profile)).map(Option::unwrap);
+
+    assert!(automated(Some("working-cmyk")).is_err(), "the working CMYK by name");
+    assert!(automated(None).unwrap().options_for(&tagged).is_err(), "the working CMYK as the default");
+    let built_in = automated(Some("coated-cmyk")).unwrap();
+    assert!(built_in.options_for(&untagged).is_err(), "the working RGB of an untagged document");
+    assert!(built_in.options_for(&tagged).is_ok(), "neither working space is needed");
+    let trusted = PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap();
+    assert!(trusted.options_for(&untagged).is_ok(), "the user's own save reads both");
 }
 
 #[test]
@@ -5472,7 +5528,8 @@ fn profile_files_are_told_from_profile_ids() {
 /// writes its PNG, while the same answers on a PDF save are refused.
 #[test]
 fn pdf_answers_matter_only_for_a_pdf_target() {
-    let dir = tmp("pdfonly");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
     let mut s = session(8, 8, 8);
     let png = join(&dir, "a.png");
     s.execute("file.saveACopy", json!({"path": png, "pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"})).unwrap();

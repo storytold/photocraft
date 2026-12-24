@@ -363,6 +363,10 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         Some(s) if convert == Some(false) && !s.keeps_icc_colour() => {
             Err(bad(format!("{} converts all colour to the output profile; `\"pdfConvert\": false` needs PDF/X-3 or PDF/X-4", s.name())))
         }
+        // A plate asked for by name must not go missing from a print file.
+        Some(s) if p.get("pdfSpotPlates") == Some(&Value::Bool(true)) => {
+            Err(bad(format!("{} files have no spot plates; leave out `pdfSpotPlates`, or save a plain PDF to keep them", s.name())))
+        }
         None => Ok(Some(PdfParams::PLAIN)),
         Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(true) })),
     }
@@ -373,36 +377,78 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
 #[derive(Clone, Debug)]
 pub struct PdfRequest {
     standard: photocraft_io::PdfXStandard,
-    /// `None`: the document's own CMYK profile, else `working`.
+    /// `None`: the document's own CMYK profile, else the working CMYK.
     output: Option<Arc<craft_cms::Profile>>,
-    working: Arc<craft_cms::Profile>,
+    cmyk: WorkingSpace,
+    /// What an untagged RGB document's colour is read in, as the session shows it.
+    rgb: WorkingSpace,
     intent: craft_cms::Intent,
     bpc: bool,
     bleed_mm: f64,
     convert: bool,
 }
 
-impl PdfRequest {
-    /// `None` for a plain PDF. Under an automation authorization a profile named by its file is
-    /// refused: reading it would bypass the granted paths, and its bytes go into the PDF.
-    pub fn resolve(color: &crate::color_cmds::ColorState, params: &PdfParams) -> Result<Option<Self>> {
-        let Some(standard) = params.standard else { return Ok(None) };
-        if let Some(spec) = params.profile.as_deref().filter(|s| names_a_profile_file(s))
-            && crate::jobs::authorization_installed()
-        {
-            return Err(EngineError::BadParams {
-                cmd: "pdfOutputProfile".into(),
-                msg: format!("\"{spec}\": an automated save can't read a profile file; pass a built-in id, \"working-cmyk\" or \"document\""),
-            });
+/// A working space of Color Settings as a save may use it.
+#[derive(Clone, Debug)]
+enum WorkingSpace {
+    Profile(Arc<craft_cms::Profile>),
+    /// A profile file, and the save is an automated one: reading it would bypass the granted
+    /// paths. Only a document that needs the space is refused.
+    Ungranted(ColorMode),
+}
+
+impl WorkingSpace {
+    fn of(color: &crate::color_cmds::ColorState, mode: ColorMode, automated: bool) -> Self {
+        if automated && color.working_reads_file(None, mode) { WorkingSpace::Ungranted(mode) } else { WorkingSpace::Profile(color.working(mode)) }
+    }
+
+    fn profile(&self) -> Result<Arc<craft_cms::Profile>> {
+        match self {
+            WorkingSpace::Profile(profile) => Ok(profile.clone()),
+            WorkingSpace::Ungranted(mode) => Err(EngineError::Other(format!(
+                "the working {mode:?} space in Color Settings is a profile file, which an automated save can't read; {}",
+                if *mode == ColorMode::Cmyk {
+                    "pass a built-in `pdfOutputProfile`"
+                } else {
+                    "assign the document a built-in profile first (`edit.assignProfile`)"
+                }
+            ))),
         }
+    }
+}
+
+impl PdfRequest {
+    /// `None` for a plain PDF. Under an automation authorization no profile file is read, as for
+    /// [`Self::resolve_automated`].
+    pub fn resolve(color: &crate::color_cmds::ColorState, params: &PdfParams) -> Result<Option<Self>> {
+        Self::resolve_for(color, params, crate::jobs::authorization_installed())
+    }
+
+    /// [`Self::resolve`] for a save an automation client asked for. A profile named by its file is
+    /// refused, and so is a working space of Color Settings that is one, once a document needs it:
+    /// reading it would bypass the granted paths, and its bytes go into the PDF.
+    pub fn resolve_automated(color: &crate::color_cmds::ColorState, params: &PdfParams) -> Result<Option<Self>> {
+        Self::resolve_for(color, params, true)
+    }
+
+    fn resolve_for(color: &crate::color_cmds::ColorState, params: &PdfParams, automated: bool) -> Result<Option<Self>> {
+        let Some(standard) = params.standard else { return Ok(None) };
         let output = match params.profile.as_deref() {
             None | Some("document") => None,
+            Some(spec) if automated && (names_a_profile_file(spec) || color.working_reads_file(Some(spec), ColorMode::Cmyk)) => {
+                return Err(EngineError::BadParams {
+                    cmd: "pdfOutputProfile".into(),
+                    msg: format!("\"{spec}\": an automated save can't read a profile file; pass a built-in id or \"document\""),
+                });
+            }
             Some(spec) => Some(color.resolve(spec, None, Some(ColorMode::Cmyk))?),
         };
+        let working = |mode| WorkingSpace::of(color, mode, automated);
         Ok(Some(PdfRequest {
             standard,
             output,
-            working: color.working(ColorMode::Cmyk),
+            cmyk: working(ColorMode::Cmyk),
+            rgb: working(ColorMode::Rgb),
             intent: color.settings.intent(),
             bpc: color.settings.bpc,
             bleed_mm: params.bleed_mm,
@@ -417,50 +463,40 @@ impl PdfRequest {
         Ok(self)
     }
 
-    /// The PDF/X options for saving `doc`.
-    pub fn options_for(&self, doc: &Document) -> photocraft_io::PdfOptions {
+    /// The PDF/X options for saving `doc`: a gray document, or a CMYK one already in the output
+    /// condition, keeps its numbers; anything else is converted from the document's profile
+    /// (always for PDF/X-1a) or kept in it, embedded. An untagged RGB document is in the
+    /// working space the session shows it in. The PDF writer refuses an output condition that
+    /// isn't a CMYK profile of a version the standard takes.
+    pub fn options_for(&self, doc: &Document) -> Result<photocraft_io::PdfOptions> {
+        let embedded = crate::color_cmds::embedded_profile(doc);
         let dest = match &self.output {
             Some(p) => p.clone(),
             None if doc.mode == ColorMode::Cmyk => crate::color_cmds::document_profile(doc),
-            None => self.working.clone(),
+            None => self.cmyk.profile()?,
         };
-        pdf_x_options(doc, self.standard, &dest, self.convert, self.intent, self.bpc, self.bleed_mm)
-    }
-}
-
-/// `standard` for the output condition `dest` for `doc`: a gray document, or a CMYK one already
-/// in that condition, keeps its numbers; anything else is converted from the document's profile
-/// (`convert`, always for PDF/X-1a) or kept in it, embedded. The PDF writer refuses a `dest` that
-/// isn't a CMYK profile of a version the standard takes.
-pub fn pdf_x_options(
-    doc: &Document,
-    standard: photocraft_io::PdfXStandard,
-    dest: &craft_cms::Profile,
-    convert: bool,
-    intent: craft_cms::Intent,
-    bpc: bool,
-    bleed_mm: f64,
-) -> photocraft_io::PdfOptions {
-    let src = crate::color_cmds::document_profile(doc);
-    let convert = convert || !standard.keeps_icc_colour();
-    let same = match doc.mode {
-        // The same profile, by its data: two profiles can share a name and differ in colour.
-        ColorMode::Cmyk => same_profile(&src, dest),
-        // Gray goes out as DeviceGray (the black ink) unless No Conversion keeps a gray profile
-        // the document carries.
-        ColorMode::Grayscale => convert || doc.icc_profile.is_none(),
-        _ => false,
-    };
-    photocraft_io::PdfOptions {
-        x: Some(photocraft_io::PdfX {
-            standard,
-            profile: dest.to_bytes(),
-            source: (!same).then(|| src.to_bytes()),
-            convert,
-            intent,
-            bpc,
-            bleed_pt: bleed_mm.max(0.0) * 72.0 / 25.4,
-        }),
+        let convert = self.convert || !self.standard.keeps_icc_colour();
+        let source = match doc.mode {
+            // The same profile, by its data: two profiles can share a name and differ in colour.
+            ColorMode::Cmyk => Some(crate::color_cmds::document_profile(doc)).filter(|src| !same_profile(src, &dest)),
+            // Gray goes out as DeviceGray (the black ink) unless No Conversion keeps a gray
+            // profile the document carries.
+            ColorMode::Grayscale => embedded.filter(|_| !convert),
+            ColorMode::Rgb => Some(embedded.map_or_else(|| self.rgb.profile(), Ok)?),
+            // The writer refuses the other modes.
+            _ => None,
+        };
+        Ok(photocraft_io::PdfOptions {
+            x: Some(photocraft_io::PdfX {
+                standard: self.standard,
+                profile: dest.to_bytes(),
+                source: source.map(|src| src.to_bytes()),
+                convert,
+                intent: self.intent,
+                bpc: self.bpc,
+                bleed_pt: photocraft_io::millimetres_to_points(self.bleed_mm.max(0.0)),
+            }),
+        })
     }
 }
 
@@ -520,7 +556,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
     let pdf_target = super::extension(path).as_deref().unwrap_or(path).eq_ignore_ascii_case("pdf");
     if let Some(pdf) = save.pdf.as_ref().filter(|_| pdf_target) {
         match pdf {
-            Ok(request) => opts.pdf = request.options_for(doc),
+            Ok(request) => opts.pdf = request.options_for(doc)?,
             Err(msg) => return Err(EngineError::BadParams { cmd: "pdfOutputProfile".into(), msg: msg.clone() }),
         }
     }

@@ -17,7 +17,17 @@ pub(crate) mod pdfx;
 mod shapes;
 mod text;
 
-pub use pdfx::{PdfOptions, PdfX, PdfXStandard};
+pub use pdfx::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, page_size as pdf_page_size, trim_box as pdf_x_trim_box};
+
+/// Whether a PDF (`pdf_x`: a PDF/X file) can hold a document of `doc`'s mode. A plain PDF also
+/// takes a Multichannel document that has channels, as its spot plates.
+pub fn pdf_saves(doc: &Document, pdf_x: bool) -> bool {
+    match doc.mode {
+        ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk => true,
+        ColorMode::Multichannel => !pdf_x && !doc.channels.is_empty(),
+        _ => false,
+    }
+}
 
 /// Neutral page records and PDF syntax are owned by craft-pdf; this module only maps the
 /// PhotoCraft document to those records and supplies its product-level cancellation policy.

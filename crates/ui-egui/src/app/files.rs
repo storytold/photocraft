@@ -350,18 +350,22 @@ impl PhotocraftApp {
     }
 
     /// `settings` for writing `doc` to `path` with the PDF/X choice in `choices`: its output
-    /// profile is read and fitted to the document. Another format never reads the choice.
+    /// profile is read and fitted to the document. Another format never reads the choice. An
+    /// `automated` save reads no profile file: its bytes would go into the PDF.
     pub(crate) fn with_pdf_choice(
         &self,
         choices: &FormatChoices,
         doc: &photocraft_engine::doc::Document,
         path: &str,
         mut settings: ExportSettings,
+        automated: bool,
     ) -> Result<ExportSettings, String> {
+        use photocraft_engine::file_cmds::PdfRequest;
+        let resolve = if automated { PdfRequest::resolve_automated } else { PdfRequest::resolve };
         if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path))
-            && let Some(request) = photocraft_engine::file_cmds::PdfRequest::resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
+            && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
         {
-            settings.pdf = request.options_for(doc);
+            settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
         }
         Ok(settings)
     }
@@ -692,7 +696,7 @@ impl PhotocraftApp {
     fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
         let copy = self.saves_copy(&path, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
-        let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings)?;
+        let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
         match self.write_document(path.clone(), &settings, copy)? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
@@ -1063,17 +1067,8 @@ impl PhotocraftApp {
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
-        // Nor is a profile file: its bytes would go into the PDF.
-        if let Some(spec) = choices.pdf.as_ref().and_then(|pdf| pdf.profile.as_deref())
-            && pdf_options_ui::is_pdf_path(&target)
-            && photocraft_engine::file_cmds::names_a_profile_file(spec)
-        {
-            return Err(invalid(format!(
-                "`pdfOutputProfile` \"{spec}\": an automated save can't read a profile file; pass a built-in id, \"working-cmyk\" or \"document\""
-            )));
-        }
         let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
-        let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings).map_err(invalid)?;
+        let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);
