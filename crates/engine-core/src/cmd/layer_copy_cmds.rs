@@ -1169,17 +1169,106 @@ fn destination_artboard(ddoc: &Document, p: &Value) -> Result<Option<(LayerId, R
     }
 }
 
+/// The artboard of the same document that `layer.duplicate`'s `artboardId` or `artboard` picks for the copy of layer `id`
+/// (#27140), with its rectangle. `None` without one, and for the artboard the layer is already on: the copy then stays
+/// beside its original. A group or an artboard was not measured and can't go into another one yet.
+pub(crate) fn duplicate_board(doc: &Document, id: LayerId, p: &Value) -> Result<Option<(LayerId, Rect)>> {
+    let board = destination_artboard(doc, p).map_err(|e| match e {
+        EngineError::BadParams { msg, .. } => EngineError::BadParams { cmd: "layer.duplicate".into(), msg },
+        e => e,
+    })?;
+    let Some(board) = board.filter(|(board, _)| doc.artboard_of(id) != Some(*board)) else { return Ok(None) };
+    if doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Group(_))) {
+        return Err(EngineError::BadParams { cmd: "layer.duplicate".into(), msg: "a group or an artboard can't be duplicated into another artboard".into() });
+    }
+    Ok(Some(board))
+}
+
+/// Puts `copy`, a duplicate of layer `id`, on top of the artboard `board` of the same document (#27140), at the place it
+/// has relative to its own artboard, or to the canvas outside every artboard. One that would lie wholly off the board is
+/// centred in it. Its masks come along, linked or not.
+pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, (board, rect): (LayerId, Rect)) -> Result<LayerId> {
+    let own = doc.artboard_of(id).and_then(|b| doc.layer(b)).and_then(Layer::artboard).map_or(Rect::EMPTY, |b| b.rect);
+    // Linked masks are measured and moved with the layer; the copy gets its own links back below.
+    let mask_linked = copy.mask.as_mut().map(|m| std::mem::replace(&mut m.linked, true));
+    let vector_linked = copy.vector_mask.as_mut().map(|m| std::mem::replace(&mut m.linked, true));
+    prepare_shapes(std::slice::from_mut(&mut copy), doc, false);
+    let snapshot = doc.clone();
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(&snapshot);
+    let mut moved = copy.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    if matches!(copy.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
+        moved = moved.union(&moving_pixels(&copy, &snapshot, &paints));
+    }
+    // One layer with linked masks only, so nothing stays behind. A filter layer has no place of its own.
+    let placement = match copy.content {
+        LayerContent::Filter(_) => None,
+        _ => copy_placement(&copy, false, &snapshot, rect, &paints, &mut moved),
+    };
+    let placed = match placement {
+        Some(CopyPlacement::Bounds(r) | CopyPlacement::Unbounded(r)) => r,
+        _ => Rect::EMPTY,
+    };
+    // In i64: a board can lie at either end of the coordinates (#931). Each axis: the layer, the board, the own origin.
+    let axes = [(placed.x0, placed.x1, rect.x0, rect.x1, own.x0), (placed.y0, placed.y1, rect.y0, rect.y1, own.y0)]
+        .map(|(p0, p1, b0, b1, o)| [p0, p1, b0, b1, o].map(i64::from));
+    // Nothing that has a place (an unmasked fill or adjustment, an empty layer) keeps its own.
+    let off = !placed.is_empty() && axes.iter().any(|[p0, p1, b0, b1, o]| *p1 <= *o || *p0 >= o + (b1 - b0));
+    let [dx, dy] = axes.map(|[p0, p1, b0, b1, o]| {
+        if !off {
+            return b0 - o;
+        }
+        // Centred as measured: right or down it ends on the last whole pixel before the centre, left or up on the
+        // centre (a half rounded down). One pixel on a board one pixel wide or high would end beside it: it stays on.
+        let twice = (b0 + b1) - (p0 + p1);
+        if twice > 0 { (twice - 1).div_euclid(2).max(b0 - p1 + 1) } else { twice.div_euclid(2) }
+    });
+    let fits = |v: i32, d: i64| i32::try_from(i64::from(v) + d).is_ok();
+    let (Ok(sx), Ok(sy), true) = (i32::try_from(dx), i32::try_from(dy), fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy))
+    else {
+        return Err(EngineError::Other("the copy would land outside the coordinates a layer can have on that artboard".into()));
+    };
+    crate::commands::translate_layer(&snapshot, &mut copy, sx, sy);
+    crate::vector_cmds::translate_vectors(&snapshot, &mut copy, f64::from(sx), f64::from(sy));
+    if let (Some(m), Some(linked)) = (copy.mask.as_mut(), mask_linked) {
+        m.linked = linked;
+    }
+    if let (Some(m), Some(linked)) = (copy.vector_mask.as_mut(), vector_linked) {
+        m.linked = linked;
+    }
+    let top = doc.layer(board).and_then(Layer::children).and_then(<[Layer]>::last).map(|l| l.id);
+    if top.is_some() {
+        return Ok(crate::layer_place::insert_new(doc, top, copy, crate::layer_place::Place::Above));
+    }
+    // Nothing below it on the empty board to clip to.
+    copy.clipped = false;
+    let nid = copy.id;
+    doc.layer_mut(board).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(board))?.push(copy);
+    Ok(nid)
+}
+
 /// The `run_params` hook: a journaled step names the artboard its `artboardId` picked, since ids mean nothing in another
 /// document. Resolved as the copy starts: `document` is a tab index, and the tabs can move while the copy runs as a job.
 pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
-    if id != CMD {
+    if id != CMD && id != "layer.duplicate" {
         return;
     }
-    let Some(board) = params.as_object_mut().and_then(|p| p.remove("artboardId")).and_then(|v| v.as_u64()).map(LayerId) else { return };
-    let Ok(Some(dest)) = doc_index(s, params, "document") else { return };
-    let name = s.documents().get(dest).and_then(|d| d.doc.layer(board)).map(|l| l.name.clone());
-    if let (Some(name), Some(p)) = (name, params.as_object_mut()) {
-        p.insert("artboard".into(), json!(name));
+    let Some(board) = params.get("artboardId").map(|v| v.as_u64().map(LayerId)) else { return };
+    // Duplicate Layer takes an artboard only within the active document (#27140).
+    let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
+    let doc = dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc);
+    let layer = board.and_then(|board| doc.and_then(|d| d.layer(board)));
+    // A name alone means the topmost artboard of that name. Duplicate Layer's step keeps the id of another one, so a
+    // replay in the same document puts the copy on that artboard or fails, and never on a different one (#27140).
+    let topmost = |name: &str| doc.and_then(|d| d.artboards().into_iter().rfind(|(_, n, _)| *n == name)).map(|(top, ..)| top);
+    let keep_id = id != CMD && layer.is_some_and(|l| topmost(&l.name).is_some_and(|top| Some(top) != board));
+    let Some(p) = params.as_object_mut() else { return };
+    if keep_id {
+        p.remove("artboard");
+        return;
+    }
+    p.remove("artboardId");
+    if let Some(layer) = layer {
+        p.insert("artboard".into(), json!(layer.name.clone()));
     }
 }
 

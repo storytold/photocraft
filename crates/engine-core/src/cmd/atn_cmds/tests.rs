@@ -3313,6 +3313,8 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     assert!(export("Audit5", &[&in_place], &[], false).is_err());
     let (_, skipped) = export("Audit5", &[&in_place], &[], true).unwrap();
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "layer.duplicate".into() }]);
+    let to_board = Action { name: "Board".into(), steps: vec![ActionStep::new("layer.duplicate", json!({"artboard": "One"}))], ..Default::default() };
+    assert!(export("Audit5", &[&to_board], &[], false).is_err(), "nor is one into another artboard");
     for params in [json!({}), json!({"inPlace": false})] {
         let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("layer.duplicate", params)], ..Default::default() };
         let (bytes, skipped) = export("Audit5", &[&plain], &[], false).unwrap();
