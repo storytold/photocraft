@@ -11,11 +11,22 @@ const N: i32 = 40;
 
 /// Glowing Edges at Smoothness 1 over an `N` square of grey `v(x, y)`; the RGBA result.
 fn run(v: impl Fn(i32, i32) -> f32, width: f32, tile: i32) -> Vec<f32> {
+    run_rgba(
+        |x, y| {
+            let c = v(x, y);
+            [c, c, c, 1.0]
+        },
+        width,
+        tile,
+    )
+}
+
+/// Like `run`, over an `N` square of any RGBA pixels `v(x, y)`.
+fn run_rgba(v: impl Fn(i32, i32) -> [f32; 4], width: f32, tile: i32) -> Vec<f32> {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
     for y in 0..N {
         for x in 0..N {
-            let c = v(x, y);
-            s.write_pixel(x, y, &[c, c, c, 1.0]);
+            s.write_pixel(x, y, &v(x, y));
         }
     }
     let mut e = GalleryEffect::new(GalleryFilter::GlowingEdges);
@@ -27,6 +38,10 @@ fn run(v: impl Fn(i32, i32) -> f32, width: f32, tile: i32) -> Vec<f32> {
 
 fn red(out: &[f32], x: i32, y: i32) -> f32 {
     out[((y * N + x) * 4) as usize]
+}
+
+fn channel(out: &[f32], c: usize, x: i32, y: i32) -> f32 {
+    out[((y * N + x) * 4) as usize + c]
 }
 
 #[test]
@@ -41,6 +56,40 @@ fn a_step_gives_a_line_edge_width_pixels_wide() {
             assert_eq!(red(&down, 7, i), want, "width {width}, row {i}");
         }
         assert!(across.chunks(4).all(|p| p[3] == 1.0), "alpha changed");
+    }
+}
+
+#[test]
+fn each_channel_has_its_own_range_and_alpha_is_kept() {
+    let width = 4;
+    let lit = 20 - width / 2..20 - width / 2 + width;
+    // A step in one channel only lights that channel; the others stay black.
+    for lit_channel in 0..3 {
+        let out = run_rgba(
+            |x, _| {
+                let mut p = [0.0, 0.0, 0.0, 1.0];
+                p[lit_channel] = if x < 20 { 0.0 } else { 1.0 };
+                p
+            },
+            width as f32,
+            256,
+        );
+        for c in 0..3 {
+            for x in 0..N {
+                let want = if c == lit_channel && lit.contains(&x) { 1.0 } else { 0.0 };
+                assert_eq!(channel(&out, c, x, 7), want, "step in channel {lit_channel}: channel {c}, column {x}");
+            }
+        }
+    }
+    // Partial alpha, different on each pixel, comes out unchanged and does not move the line.
+    let alpha = |x: i32, y: i32| 0.25 + ((x + y) % 3) as f32 * 0.25;
+    let out = run_rgba(|x, y| [if x < 20 { 0.0 } else { 1.0 }, 0.0, 0.0, alpha(x, y)], width as f32, 256);
+    for y in [0, 7, N - 1] {
+        for x in 0..N {
+            assert_eq!(channel(&out, 3, x, y), alpha(x, y), "alpha at {x},{y}");
+            let want = if lit.contains(&x) { 1.0 } else { 0.0 };
+            assert_eq!(channel(&out, 0, x, y), want, "red at {x},{y}");
+        }
     }
 }
 
