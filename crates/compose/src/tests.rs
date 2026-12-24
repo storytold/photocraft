@@ -4716,6 +4716,31 @@ fn a_stroked_frame_is_not_a_one_colour_area() {
     assert_eq!(all.px, reference.px);
 }
 
+/// The counterpart: a frame stroke with no width, or no opacity, draws nothing, so it must not
+/// rule the one-colour shortcut out.
+#[test]
+fn an_invisible_frame_stroke_keeps_the_one_colour_shortcut() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    for (width, opacity) in [(0.0, 1.0), (16.0, 0.0)] {
+        let mut d = doc_white(256, 256);
+        let mut frame = Layer::group("Frame 1", vec![]);
+        frame.frame = Some(Box::new(photocraft_doc::Frame {
+            path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
+            transform: photocraft_geom::Affine { m: [128.0, 0.0, 0.0, 128.0, 64.0, 64.0] },
+            stroke: Some(ShapeStroke { width, opacity, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() }),
+        }));
+        let mut mask = VectorMask::new(frame.frame.as_ref().unwrap().outline());
+        mask.enabled = false;
+        frame.vector_mask = Some(mask);
+        d.layers.push(frame);
+        let reference = render_reduced_with(&d, d.bounds(), 1, 1, None, 0, false, &mut ReducedStats::default());
+        let mut stats = ReducedStats::default();
+        let all = render_reduced_with(&d, d.bounds(), 1, 1, None, 0, true, &mut stats);
+        assert!(stats.uniform, "width {width}, opacity {opacity}");
+        assert_eq!(all.px, reference.px, "width {width}, opacity {opacity}");
+    }
+}
+
 #[test]
 fn a_gigapixel_new_document_reduces_without_compositing_its_canvas() {
     // #4017: the reduced canvas of a 10 x 5 m, 200 ppi document (3.1 GP) composited every pixel

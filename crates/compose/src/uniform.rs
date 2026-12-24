@@ -36,8 +36,14 @@ impl<'a> UniformAreas<'a> {
         for l in crate::visible_layers(&doc.layers) {
             let effects = crate::effects::has_effects(l);
             // A frame's stroke is drawn along its outline (`shape_split::frame_stroke`), so it
-            // depends on where a pixel sits, not on any surface's value there.
-            let frame_stroke = l.frame.as_ref().is_some_and(|frame| frame.stroke.is_some());
+            // depends on where a pixel sits, not on any surface's value there. A stroke with no
+            // width or no opacity draws nothing (the `shape_split::frame_shape` predicate), so
+            // it keeps the shortcut.
+            let frame_stroke = l
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.stroke.as_ref())
+                .is_some_and(|stroke| stroke.width.is_finite() && stroke.width > 0.0 && stroke.opacity > 0.0);
             if effects || frame_stroke || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled) || l.video.is_some() || l.blend == BlendMode::Dissolve {
                 return None;
             }
