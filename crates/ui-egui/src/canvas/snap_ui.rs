@@ -585,6 +585,9 @@ mod snap_slices_drawing_tests;
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
 #[cfg(test)]
+#[path = "snap_start_position_centre_line_length_tests.rs"]
+mod snap_start_position_centre_line_length_tests;
+#[cfg(test)]
 #[path = "snap_start_position_no_pull_tests.rs"]
 mod snap_start_position_no_pull_tests;
 #[cfg(test)]
