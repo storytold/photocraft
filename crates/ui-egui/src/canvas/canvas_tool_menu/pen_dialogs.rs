@@ -260,9 +260,15 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
 /// #16182), and puts the live brush back after.
-pub(crate) fn stroke(app: &mut PhotocraftApp, params: Value) -> Result<(), String> {
+pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    // Capture the chosen tool's mode in the command so Action replay keeps it too.
+    if tool == Tool::SpotHealing
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.entry("mode").or_insert_with(|| json!(app.ui.tool_options.spot_mode));
+    }
     let brush = crate::paint_mouse::tool_brush(app, tool);
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
     let result = app.run("path.stroke", params);
