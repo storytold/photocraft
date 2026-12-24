@@ -72,6 +72,8 @@ fn in_quick_mask_the_keys_switch_between_the_channel_and_the_mask() {
     for (name, mut session) in single_channel_documents() {
         press(&mut session, 3);
         session.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        press(&mut session, 3);
+        assert!((0..3).all(|k| view(&session).color_visible(k)), "{name}: the ink keeps its colour under the overlay");
         for (channel_eye, mask_eye) in [(true, true), (false, true), (true, false)] {
             session.execute("channel.setVisible", json!({"channel": 0, "visible": channel_eye})).unwrap();
             session.execute("channel.setVisible", json!({"channel": "quickMask", "visible": mask_eye})).unwrap();

@@ -633,8 +633,9 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
-            // Picking the only channel in Quick Mask leaves both rows' eyes alone.
-            ChannelTarget::Alpha(_) if lone && quick => {}
+            // Picking the only channel in Quick Mask leaves both rows' eyes alone and keeps the ink in colour
+            // under the overlay: the colour planes have no rows here, so none stays hidden.
+            ChannelTarget::Alpha(_) if lone && quick => v.color_hidden.clear(),
             ChannelTarget::Alpha(i) => {
                 v.color_hidden = vec![true; colors];
                 v.alpha_visible = (0..n).map(|c| c == i).collect();
