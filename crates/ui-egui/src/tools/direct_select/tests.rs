@@ -710,3 +710,46 @@ fn pen_command_drag_on_a_visible_handle_survives_a_key_press() {
         }
     }
 }
+
+#[test]
+fn pen_command_drag_on_a_visible_handle_survives_a_key_in_the_release_pass() {
+    use egui::{Event, PointerButton, vec2};
+    use egui_kittest::Harness;
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for repeat in [false, true] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            let before = app.ui.pen.as_ref().unwrap().triples();
+            let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(
+                move |ui, app: &mut Box<PhotocraftApp>| {
+                    egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+                },
+                app,
+            );
+            h.run_steps(4);
+            let from = testing::to_screen(h.state(), [170.0, 140.0]);
+            let to = testing::to_screen(h.state(), [170.0, 165.0]);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+            h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+            h.event(Event::PointerMoved(from));
+            h.run_steps(2);
+            h.input_mut().events.push(button(from, true));
+            h.run_steps(1);
+            h.event(Event::PointerMoved((from + to.to_vec2()) / 2.0));
+            h.run_steps(2);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(2);
+            let key = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat, modifiers: Modifiers::COMMAND };
+            h.input_mut().events.push(key);
+            h.input_mut().events.push(button(to, false));
+            h.run_steps(1);
+            h.run_steps(2);
+            let knots = h.state().ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots[2][2], [170.0, 165.0], "{mode:?} repeat={repeat}");
+            assert_eq!(knots[2][0], before[2][0], "{mode:?} repeat={repeat}: the anchor stays");
+        }
+    }
+}

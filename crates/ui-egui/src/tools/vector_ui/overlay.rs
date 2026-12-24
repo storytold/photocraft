@@ -183,10 +183,12 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         // Expose those handles to the pointer, but leave anchor clicks (including
         // Shift toggles) and keyboard edits to the real selection (#24011).
         let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
-        let held = pointer.buttons.contains(Buttons::PRIMARY);
+        // The pass that brings the release no longer holds the button, yet its release still ends the drag.
+        let held = pointer.buttons.contains(Buttons::PRIMARY) || pointer.release == Some(PointerButton::Primary);
         let held_id = egui::Id::unique("pen-draft-handle-press");
-        // Whether the primary button is held after a press that hit one of the endpoint's handles. A key
-        // pressed during that drag must not take the handle out of the overlay's layout, or the drag is lost.
+        // Whether the primary button is held, or released in this pass, after a press that hit one of the
+        // endpoint's handles. A key pressed during that drag, in the release pass too, must not take the
+        // handle out of the overlay's layout, or the drag is lost.
         let mut on_handle = held && ui.ctx().data(|data| data.get_temp::<bool>(held_id)).unwrap_or(false);
         if !picked.anchors.contains(&endpoint) {
             if on_handle || !craft::ui::runtime::keys::keyed(ui.ctx()) {
@@ -207,7 +209,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         } else {
             on_handle = false;
         }
-        ui.ctx().data_mut(|data| data.insert_temp(held_id, on_handle && held));
+        ui.ctx().data_mut(|data| data.insert_temp(held_id, on_handle && pointer.buttons.contains(Buttons::PRIMARY)));
         picked
     } else {
         overlay_selection(app, tool)
