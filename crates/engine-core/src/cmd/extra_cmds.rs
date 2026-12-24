@@ -355,10 +355,14 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
 /// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
 pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
 pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+/// What Rotate 180° and Flip Horizontal say when a selected layer is linked to the Background (#28317).
+pub const ROTATE_LINKED_LOCKED: &str = "Could not rotate because linked layers are locked.";
+pub const FLIP_LINKED_LOCKED: &str = "Could not flip because linked layers are locked.";
 
 /// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
-/// (#28315). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
-/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+/// (#28315), and Rotate 180° and Flip Horizontal of a layer linked to it (#28317). `edit.transform` doesn't:
+/// [`transform_preset`] hands it a list. Refused here, before a floating selection drops, so that nothing changes.
+/// A named layer or a target that turns by itself runs.
 pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
     if !crate::transform_cmds::PRESETS.contains(&id) {
         return Ok(());
@@ -369,12 +373,20 @@ pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result
     if crate::commands::explicit_layer(s, p)?.is_some()
         || !matches!(targeted_vector_mask(s, p), Ok(None))
         || !matches!(crate::transform_cmds::selection_lone_target(d, None, p), Ok(None))
-        || crate::transform_cmds::background_among(&d.doc, &crate::transform_cmds::selection_targets(d)).is_none()
     {
         return Ok(());
     }
-    let flip = matches!(id, "edit.transform.flipHorizontal" | "edit.transform.flipVertical");
-    Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()))
+    let ids = crate::transform_cmds::selection_targets(d);
+    let background = crate::transform_cmds::background_among(&d.doc, &ids).is_some();
+    // The other three entries were not measured with a linked Background and still turn the layer alone.
+    let message = match id {
+        "edit.transform.flipHorizontal" | "edit.transform.flipVertical" if background => FLIP_LOCKED,
+        _ if background => ROTATE_LOCKED,
+        "edit.transform.rotate180" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => ROTATE_LINKED_LOCKED,
+        "edit.transform.flipHorizontal" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => FLIP_LINKED_LOCKED,
+        _ => return Ok(()),
+    };
+    Err(EngineError::Other(message.into()))
 }
 
 /// Flips and turns about the centre of the box Free Transform would open: with a selection

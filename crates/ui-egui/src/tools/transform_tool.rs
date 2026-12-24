@@ -24,9 +24,9 @@ use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
 mod clip;
-pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+pub(crate) use begin::{refuses_linked, video_layer_to_convert};
 mod commit;
 mod draw;
 mod in_place;
@@ -42,8 +42,8 @@ pub(crate) use begin::moving_layers;
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, refuse_locked, show_held_notice};
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_scaling, begin_selection, begin_symmetry, begin_warp,
-    enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_rotating, begin_scaling, begin_selection, begin_symmetry,
+    begin_warp, enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
@@ -559,6 +559,12 @@ struct Follow {
 /// starts on a layer locked in place, by its own lock or a group's.
 pub const LOCKED: &str = "Could not complete the Free Transform command because the layer is locked.";
 
+/// [`LOCKED`] when only a layer linked to the selection is locked in place (#28317).
+pub const LINKED_LOCKED: &str = "Could not complete the Free Transform command because linked layers are locked.";
+
+/// The text of Edit › Transform › Scale when a selected layer is linked to the Background (#28317).
+pub const TRANSFORM_LINKED_LOCKED: &str = "Could not transform because linked layers are locked.";
+
 /// Why Edit › Transform's modes and Warp refuse while Content-Aware Scale's box is open.
 pub const CAS_ONLY_SCALES: &str = "Content-Aware Scale only scales: commit or cancel it first";
 
@@ -700,6 +706,9 @@ mod locked_alert_text_tests;
 
 #[cfg(test)]
 mod scale_rotate_locked_alert_tests;
+
+#[cfg(test)]
+mod linked_locked_tests;
 
 #[cfg(test)]
 mod warp_position_lock_selection_tests;
