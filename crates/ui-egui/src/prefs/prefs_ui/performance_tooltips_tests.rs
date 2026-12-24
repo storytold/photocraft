@@ -11,9 +11,10 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// The page's controls by role and label, as the accessibility tree names them. GPU Backend is in the dialog of Advanced
 /// Settings….
 const CONTROLS: &[(Role, &str)] = &[
-    (Role::SpinButton, "Per-document RAM limit (MB)"),
-    (Role::CheckBox, "Memory Usage Percent"),
-    (Role::SpinButton, "Memory Usage Percent"),
+    (Role::SpinButton, "Let PhotoCraft Use:"),
+    (Role::Slider, "Let PhotoCraft Use:"),
+    (Role::Button, "Use Less Memory"),
+    (Role::Button, "Use More Memory"),
     (Role::SpinButton, "History States:"),
     (Role::SpinButton, "Cache Levels:"),
     (Role::ComboBox, "Cache Tile Size:"),
