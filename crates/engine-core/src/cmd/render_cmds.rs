@@ -182,7 +182,8 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: TreeSpec = spec_from(m)?;
     let prims = render2::tree(&spec, canvas(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
-    draw(s, "Tree…", p, prims, json!({ "treeType": name }))
+    // The History step drops the menu entry's ellipsis, as the reference names it (#32290).
+    draw(s, "Tree", p, prims, json!({ "treeType": name }))
 }
 
 fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
