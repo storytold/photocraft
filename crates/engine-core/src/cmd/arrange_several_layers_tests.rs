@@ -188,17 +188,39 @@ fn a_layer_in_a_frame_stays_in_it() {
     }
 }
 
-#[test]
-fn layers_moved_together_keep_their_clip_group() {
-    let mut s = stack(&["B", "C"]);
-    let c = id(&s, "C");
+/// The stack with the layer named `clipped` clipped to the one below it, and `select` selected.
+fn stack_with_clipped(clipped: &str, select: &[&str]) -> Session {
+    let mut s = stack(select);
+    let clipped = id(&s, clipped);
     s.edit("Clip", |doc, _| {
-        doc.layer_mut(c).unwrap().clipped = true;
+        doc.layer_mut(clipped).unwrap().clipped = true;
         Ok(())
     })
     .unwrap();
+    s
+}
+
+#[test]
+fn layers_moved_together_keep_their_clip_group() {
+    let mut s = stack_with_clipped("C", &["B", "C"]);
     arrange(&mut s, "bringToFront");
     assert_eq!(rows(&s), "C* B E D Grp{ G1 G2 } A Background");
+}
+
+#[test]
+fn a_base_that_stays_in_place_keeps_its_clipped_layers() {
+    for (clipped, select, command, want) in [
+        // The whole block is at its end already.
+        ("C", ["B", "A"], "sendBackward", "E D Grp{ G1 G2 } C* B A Background"),
+        // Only A is there already: B, clipped to it, stays clipped and D comes in between.
+        ("B", ["D", "A"], "sendBackward", "E Grp{ G1 G2 } C B* D* A Background"),
+        // Both move away from the layer that was clipped to B.
+        ("C", ["B", "A"], "bringToFront", "B A E D Grp{ G1 G2 } C Background"),
+    ] {
+        let mut s = stack_with_clipped(clipped, &select);
+        arrange(&mut s, command);
+        assert_eq!(rows(&s), want, "{command} {select:?}, {clipped} clipped");
+    }
 }
 
 #[test]

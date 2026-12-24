@@ -33,6 +33,13 @@ fn neighbour(doc: &Document, id: LayerId, delta: isize) -> Option<&Layer> {
     list.get(idx.checked_add_signed(delta)?)
 }
 
+/// Where `id` sits: its group and the layer `delta` slots above (+) or below (−) it.
+pub(crate) fn place(doc: &Document, id: LayerId, delta: isize) -> Option<(Option<LayerId>, Option<LayerId>)> {
+    let path = doc.path_of(id)?;
+    let (_, parent) = path.split_last()?;
+    Some((doc.layer_at(parent).map(|group| group.id), neighbour(doc, id, delta).map(|layer| layer.id)))
+}
+
 /// The clip group `id` belongs to, base first, when it has one (a clipped layer, or a base with
 /// layers clipped to it).
 fn group_of(doc: &Document, id: LayerId) -> Vec<LayerId> {

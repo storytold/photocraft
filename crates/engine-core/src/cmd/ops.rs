@@ -45,18 +45,31 @@ pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool 
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
     let block = arranged_layers(s, p)?;
     let edited = s.edit(label, |doc, _| {
-        let before = crate::clip_group::Before::read(doc, &block);
+        let old = doc.clone();
         match block.as_slice() {
             &[id] => arrange_one(doc, id, delta)?,
             _ => arrange_block(doc, &block, delta)?,
         }
-        crate::clip_group::settle(doc, &block, &before, false);
+        let moved = moved_layers(&old, doc, &block, delta);
+        let before = crate::clip_group::Before::read(&old, &moved);
+        crate::clip_group::settle(doc, &moved, &before, false);
         Ok(())
     });
     match edited {
         Err(EngineError::Other(m)) if m == ALREADY_THERE => Ok(json!({"moved": false})),
         r => r.map(|_| Value::Null),
     }
+}
+
+/// The layers of `block` that left their place: all but the leading ones that were at the end already.
+fn moved_layers(old: &Document, new: &Document, block: &[LayerId], delta: i32) -> Vec<LayerId> {
+    let ahead = if delta > 0 { 1 } else { -1 };
+    let stayed = |id: &LayerId| crate::clip_group::place(old, *id, ahead) == crate::clip_group::place(new, *id, ahead);
+    let mut from_the_lead = block.to_vec();
+    if delta > 0 {
+        from_the_lead.reverse();
+    }
+    from_the_lead.into_iter().skip_while(stayed).collect()
 }
 
 /// The layers an Arrange command acts on, bottom to top: the selected ones, or the one given by `layer`.
