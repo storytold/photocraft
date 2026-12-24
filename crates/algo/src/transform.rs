@@ -6,7 +6,7 @@
 //! or Photoshop's Keys bicubic), processed per destination tile (in parallel on native) so memory stays
 //! bounded by the tile working set. Reductions are pre-filtered with a proper resize first, each
 //! source axis by its own scale, so shrinking a layer neither aliases nor blurs the axis that keeps
-//! its size; a perspective map with Bicubic filters each pixel for its own scale ([`per_pixel`]).
+//! its size; a perspective map with Bicubic filters each pixel for its own scale (`per_pixel`).
 
 use photocraft_color::PixelFormat;
 pub use photocraft_geom::Interpolation as Interp;
@@ -1098,9 +1098,14 @@ fn warp(
     };
     let interp = if interp == Interp::BicubicAutomatic && axes.is_none() { Interp::Bicubic } else { interp };
     // Each axis has its own scale: one factor for both blurs the axis that shrinks less (#27069).
-    // Perspective Crop's Bicubic keeps the one factor, and so does a perspective map with Smoother
-    // or Sharper; with Bicubic it is filtered per pixel below, with no reduction here.
-    let scales = if crop_method.is_some() && interp == Interp::Bicubic { None } else { axes.or_else(|| affine_scales(&h, src_rect, scale)) };
+    // Perspective Crop keeps what it had: the one factor for Bicubic, and the axis scales of a map
+    // that keeps the axes (else the one factor) for the other bicubics. So does a perspective map
+    // with Smoother or Sharper; with Bicubic it is filtered per pixel below, with no reduction here.
+    let scales = match crop_method {
+        Some(_) if interp == Interp::Bicubic => None,
+        Some(_) => axes,
+        None => axes.or_else(|| affine_scales(&h, src_rect, scale)),
+    };
     let per_pixel = interp == Interp::Bicubic && crop_method.is_none() && scales.is_none();
     let (kx, ky) = if per_pixel { (1.0, 1.0) } else { scales.unwrap_or((scale, scale)) };
     let (method_x, method_y) = (per_axis(kx, interp), per_axis(ky, interp));
