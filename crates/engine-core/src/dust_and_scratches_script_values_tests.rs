@@ -9,7 +9,7 @@ use crate::{EngineError, Session};
 
 const ID: &str = "filter.noise.dustAndScratches";
 
-/// A layer with a few specks on a two-tone ground, so that both radius and threshold change the result.
+/// A layer with a stripe that only a large radius removes, and specks that a high threshold keeps.
 fn session(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 12, "depth": depth})).unwrap();
@@ -17,7 +17,7 @@ fn session(depth: u32) -> Session {
     s.edit("pattern", |doc, active| {
         let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         surface.fill_rect(Rect::new(0, 0, 16, 12), &[0.2, 0.6, 0.8, 1.0]);
-        surface.fill_rect(Rect::new(0, 0, 6, 12), &[0.7, 0.3, 0.1, 1.0]);
+        surface.fill_rect(Rect::new(6, 0, 10, 12), &[0.7, 0.3, 0.1, 1.0]);
         for (x, y) in [(3, 3), (10, 5), (13, 9)] {
             surface.fill_rect(Rect::new(x, y, x + 1, y + 1), &[1.0, 1.0, 1.0, 1.0]);
         }
@@ -50,7 +50,7 @@ fn a_value_out_of_range_runs_as_the_closest_allowed_one() {
         assert_eq!(given_run, used_run, "{given} runs as {used}");
     }
     // The limits themselves differ, so the runs above cannot agree by ignoring the values.
-    assert_ne!(run(json!({"radius": 1})), run(json!({"radius": 500})));
+    assert_ne!(run(json!({"radius": 1})).1, run(json!({"radius": 500})).1);
     assert_ne!(run(json!({"radius": 2, "threshold": 0})).1, run(json!({"radius": 2, "threshold": 255})).1);
 }
 
