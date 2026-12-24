@@ -270,3 +270,43 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     set_field(&mut h, id, "name", json!("Dots"));
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
+
+/// A recorded Convert to Frame step over a selected shape layer named "Badge".
+fn frame_step(params: Value) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness("layer.frame.convert", params);
+    let app = h.state_mut();
+    app.run("shape.create", json!({"kind": "rect", "rect": [1, 1, 5, 4], "fill": "#e07020"})).unwrap();
+    app.run("layer.setProps", json!({"name": "Badge"})).unwrap();
+    h
+}
+
+/// The active layer's name, and whether it is a frame.
+fn active_frame(h: &Harness<'static, Box<PhotocraftApp>>) -> (String, bool) {
+    let st = h.state().session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    (layer.name.clone(), layer.frame.is_some())
+}
+
+/// #29647: OK in a Convert to Frame step's editor converts the layer and updates the step, whether the step recorded a
+/// name, had none, or got another one typed. An empty name stays out of the step.
+#[test]
+fn record_again_convert_to_frame_takes_its_name() {
+    // (recorded, typed, name of the frame, name the step keeps)
+    for (recorded, typed, frame, kept) in [
+        (json!({"name": "Photo"}), None, "Photo", json!("Photo")),
+        (json!({}), None, "Badge", Value::Null),
+        (json!({"name": "Photo"}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({"name": "Photo"}), Some(""), "Badge", Value::Null),
+    ] {
+        let case = format!("{recorded}, typed {typed:?}");
+        let mut h = frame_step(recorded);
+        let id = open(&mut h);
+        if let Some(name) = typed {
+            assert_eq!(set_field(&mut h, id, "name", json!(name))["ok"], true, "{case}");
+        }
+        assert_eq!(confirm(&mut h, id), Ok(()), "{case}");
+        assert_eq!(active_frame(&h), (frame.to_owned(), true), "{case}");
+        assert_eq!(h.state().session.actions().list.action(0).unwrap().steps[0].params["name"], kept, "{case}");
+    }
+}
