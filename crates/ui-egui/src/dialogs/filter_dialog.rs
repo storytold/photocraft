@@ -2916,7 +2916,7 @@ fn editing_a_displace_smart_filter_keeps_its_map_until_another_is_given() {
 }
 
 /// #27272: a map too large to embed stays linked to its file, and a notice says so, for a run in
-/// the foreground, as a job and as an action's step, on applying the filter and on editing it.
+/// the foreground, as a job, repeated and as a step of an action or script, on applying the filter and on editing it.
 #[cfg(test)]
 #[test]
 fn a_displace_map_that_stays_linked_posts_a_notice() {
@@ -2946,6 +2946,9 @@ fn a_displace_map_that_stays_linked_posts_a_notice() {
         assert_eq!(run("layer.smartFilter.setParams", json!({"index": 2, "params": {"mapPath": small}})), 0, "background {background}");
         assert_eq!(run("layer.smartFilter.setParams", json!({"index": 2, "params": {"mapPath": large}})), 1, "background {background}");
         assert_eq!(run("actions.play", json!({"action": "Link"})), 1, "background {background}: a played step");
+        assert_eq!(run("filter.lastFilter", json!({})), 1, "background {background}: the filter repeated");
+        let steps = json!([["filter.distort.displace", {"mapPath": large}], "filter.lastFilter"]);
+        assert_eq!(run("file.scripts.browse", json!({"steps": steps})), 2, "background {background}: a script's steps");
     }
 }
 
