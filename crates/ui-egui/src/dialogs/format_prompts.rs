@@ -41,7 +41,7 @@ pub enum ParkedFormat {
     /// DDS Options.
     Dds,
     /// Save as PDF, a dialog of its own ([`pdf_options_ui`]).
-    Pdf,
+    Pdf(Box<pdf_options_ui::Parked>),
 }
 
 impl ParkedSave {
@@ -109,7 +109,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
         "targa" => targa_options_ui::park_dialog(app, path, false, record),
         "dds" => dds_options_ui::park_dialog(app, path, false, record),
-        "pdf" => pdf_options_ui::park(app, path, false, record),
+        "pdf" => pdf_options_ui::park(app, path, record, pdf_options_ui::Parked::default()),
         other => Err(format!("unknown format options `{other}`")),
     }
 }

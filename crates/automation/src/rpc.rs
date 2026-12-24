@@ -220,9 +220,7 @@ impl Headless {
                 // writes a PDF back.)
                 let extension = || path.as_deref().and_then(std::path::Path::extension).map(std::ffi::OsStr::to_string_lossy);
                 let pdf_target = format.map(|f| f.trim_start_matches('.').into()).or_else(extension).is_some_and(|f| f.eq_ignore_ascii_case("pdf"));
-                if let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))?
-                    && pdf_target
-                {
+                if pdf_target && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
                     opts.pdf = self.pdf_options(index, &params)?;
                 }
                 self.save(index, path.as_deref(), format, &opts)

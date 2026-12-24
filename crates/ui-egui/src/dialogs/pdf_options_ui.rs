@@ -548,17 +548,26 @@ fn candidates(app: &PhotocraftApp, doc: &Document) -> Vec<Candidate> {
     list
 }
 
-/// The dialog for the active document, on the last answer.
-fn dialog(app: &PhotocraftApp) -> Result<PdfOptionsDialog, String> {
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
+/// What a waiting PDF save keeps besides what every format's does.
+#[derive(Default)]
+pub struct Parked {
+    /// Save a Copy: the document as it was when asked, which is what the copy holds even if a job
+    /// changes the document while the dialog is open.
+    pub copy_of: Option<Arc<Document>>,
+    /// The spot plate choice the caller gave.
+    pub spot_plates: Option<bool>,
+}
+
+/// The dialog for a save of `doc`, on the last answer.
+fn dialog(app: &PhotocraftApp, doc: &Document) -> PdfOptionsDialog {
     let facts = Facts {
-        candidates: candidates(app, &doc),
-        source: app.session.color().document_profile(&doc),
+        candidates: candidates(app, doc),
+        source: app.session.color().document_profile(doc),
         mode: doc.mode,
-        embedded: embedded_profile(&doc).is_some(),
-        saves: (pdf_saves(&doc, false), pdf_saves(&doc, true)),
+        embedded: embedded_profile(doc).is_some(),
+        saves: (pdf_saves(doc, false), pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
-        page_pt: pdf_page_size(&doc),
+        page_pt: pdf_page_size(doc),
     };
     // The document's own condition when every standard takes it, else the first that fits.
     let mut work = Work { profile: facts.candidates.iter().position(|c| c.fits(PdfXStandard::X1a2001)).unwrap_or(0), ..Work::default() };
@@ -570,15 +579,19 @@ fn dialog(app: &PhotocraftApp) -> Result<PdfOptionsDialog, String> {
             work.profile = at;
         }
     }
-    Ok(PdfOptionsDialog { work, section: Section::default(), facts })
+    PdfOptionsDialog { work, section: Section::default(), facts }
 }
 
 /// Parks the active document's save to `path` behind the dialog; the id of the dialog. Refuses
 /// while another save waits.
-pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
+pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting: Parked) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
-    let dialog = dialog(app)?;
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf }, dialog)
+    let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
+    let dialog = match &waiting.copy_of {
+        Some(copy) => dialog(app, copy),
+        None => dialog(app, &app.session.active().ok_or("no document")?.doc),
+    };
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
 }
 
 /// Takes the dialog's answer for the parked save (a `dialogs::TAKERS` entry): writes it on Save
@@ -587,7 +600,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(result) = app.framework.dialogs.take::<PdfOptionsDialog>() else { return };
     let Some(save) = app.parked_save.take() else { return };
     match result {
-        DialogResult::Ok(answer) if matches!(save.format, ParkedFormat::Pdf) => finish(app, ctx, save, answer),
+        DialogResult::Ok(answer) if matches!(save.format, ParkedFormat::Pdf(_)) => finish(app, ctx, save, answer),
         _ => format_prompts::canceled(app),
     }
     crate::dialogs::save_all::note_current_save(app);
@@ -597,21 +610,51 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
     let Answer { params, remembered } = answer;
     let mut settings = save.settings(app);
+    let mut step = save.step();
+    params.record(&mut step);
+    let ParkedSave { doc: id, path, copy, record, format } = save;
+    let Parked { copy_of, spot_plates } = match format {
+        ParkedFormat::Pdf(waiting) => *waiting,
+        _ => Parked::default(),
+    };
+    // PDF/X has no spot plates to choose.
+    let spot_plates = spot_plates.filter(|_| params.standard.is_none());
+    if let Some(plates) = spot_plates {
+        settings.pdf_spot_plates = plates;
+        step["pdfSpotPlates"] = plates.into();
+    }
+    if let Some(doc) = copy_of {
+        let choices = crate::FormatChoices { pdf: Some(params), pdf_spot_plates: spot_plates, ..Default::default() };
+        let written = app.with_document(id, |app| {
+            app.record_copy_overwrite(id, &path, &mut step);
+            crate::view_cmds::write_copy(app, &doc, &path, choices)
+        });
+        match written {
+            Ok(_) => {
+                photocraft_engine::actions_cmds::note_automation_step(&mut app.session, record, &step);
+                app.session.journal.push((record.into(), step));
+            }
+            Err(error) => return failed(app, &error),
+        }
+        set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
+        return;
+    }
     // The document may have been closed meanwhile; the write below reports that.
-    if let Some(doc) = app.session.documents().iter().find(|d| d.doc.id == save.doc).map(|d| d.doc.clone()) {
+    if let Some(doc) = app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()) {
         match PdfRequest::resolve(app.session.color(), &params).and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
             Ok(Some(options)) => settings.pdf = options,
             Ok(None) => {}
-            Err(error) => {
-                app.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &error.to_string())]);
-                app.ui.status_error = true;
-                return;
-            }
+            Err(error) => return failed(app, &error.to_string()),
         }
     }
     set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
-    let mut step = save.step();
-    params.record(&mut step);
-    let ParkedSave { doc, path, copy, record, .. } = save;
-    app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
+    // Decided again: a save meanwhile can have given the document a layered file, which a flat PDF
+    // doesn't replace.
+    let copy = copy || app.with_document(id, |app| app.saves_copy(&path, None)).unwrap_or(copy);
+    app.write_answered_save(ctx, id, path, &settings, copy, (record, step));
+}
+
+fn failed(app: &mut PhotocraftApp, error: &str) {
+    app.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", error)]);
+    app.ui.status_error = true;
 }

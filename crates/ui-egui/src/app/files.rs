@@ -342,8 +342,8 @@ impl PhotocraftApp {
     /// unless `choices` name one. A path a script names is never asked about.
     pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
-            let copy = self.saves_copy(&path, None)?;
-            pdf_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None };
+            pdf_options_ui::park(self, path.clone(), "file.saveAs", waiting)?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_to(path, choices)
@@ -673,7 +673,7 @@ impl PhotocraftApp {
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
     /// Options answer: `Some(false)` discards the layers and saves a copy.
-    fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
+    pub(crate) fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
         // A flat file that can't hold the document (its layers, or the layered file it lives in)
         // is written as a copy, as in Photoshop: the document keeps its file, so Save still
         // writes the layered original and the edits stay unsaved (#2550).

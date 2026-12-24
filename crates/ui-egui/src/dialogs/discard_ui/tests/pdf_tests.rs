@@ -169,7 +169,7 @@ fn pdf_x3_is_written_recorded_scripted_and_remembered() {
     }
     assert_eq!(w[2].1, None, "a script that names no standard gets a plain PDF");
 
-    crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), false, "file.saveAs").unwrap();
+    crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), "file.saveAs", Default::default()).unwrap();
     h.run_steps(2);
     let f = fields(&h);
     assert_eq!((f["pdfStandard"].as_str(), f["pdfBleedMm"].as_f64()), (Some("x3-2002"), Some(3.0)));
@@ -266,7 +266,7 @@ fn a_mode_no_pdf_holds_is_refused_in_the_dialog() {
     let (mut h, writes) = pdf_app_with("lab.pdf", |app| {
         app.run("image.mode.lab", json!({})).unwrap();
     });
-    crate::pdf_options_ui::park(h.state_mut(), "lab.pdf".into(), true, "file.saveACopy").unwrap();
+    crate::pdf_options_ui::park(h.state_mut(), "lab.pdf".into(), "file.saveAs", Default::default()).unwrap();
     h.run_steps(2);
     for standard in ["none", "x4-2008"] {
         set(&mut h, "pdfStandard", json!(standard));
@@ -302,6 +302,55 @@ fn save_a_copy_to_a_pdf_asks_and_keeps_the_document() {
     press(&mut h, Key::Enter);
     assert_eq!(writes.borrow().as_slice(), &[("copy.pdf".to_string(), None)]);
     assert_eq!(h.state().session.active().unwrap().path, None);
+}
+
+/// The copy holds the document as it was when asked, also when it changes while the dialog is open.
+#[test]
+fn save_a_copy_to_a_pdf_writes_the_document_as_it_was_when_asked() {
+    let (mut h, _writes) = pdf_app("copy.pdf");
+    let seen: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let exported = seen.clone();
+    h.state_mut().services.export = Some(Box::new(move |doc, _, _| {
+        exported.borrow_mut().push(doc.resolution_dpi);
+        Ok((b"null".to_vec(), Vec::new()))
+    }));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveACopy", json!({})).unwrap();
+    h.run_steps(3);
+    resolution(h.state_mut(), 2.0);
+    press(&mut h, Key::Enter);
+    assert_eq!(seen.borrow().as_slice(), [1.0]);
+    assert_eq!(h.state().session.journal.last().unwrap().0, "file.saveACopy");
+}
+
+/// A spot plate choice given with Save As outlives the dialog, in the file and in the step.
+#[test]
+fn the_spot_plate_choice_waits_with_the_save() {
+    let (mut h, _writes) = pdf_app("plates.pdf");
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let exported = seen.clone();
+    h.state_mut().services.export = Some(Box::new(move |_, _, settings| {
+        exported.borrow_mut().push(settings.pdf_spot_plates);
+        Ok((b"null".to_vec(), Vec::new()))
+    }));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"pdfSpotPlates": false})).unwrap();
+    h.run_steps(3);
+    press(&mut h, Key::Enter);
+    assert_eq!(seen.borrow().as_slice(), [false]);
+    assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(false));
+}
+
+/// A document that got a layered file while the dialog was open keeps it: the PDF is a copy then.
+#[test]
+fn a_layered_file_saved_meanwhile_stays_the_documents_own() {
+    let (mut h, writes) = pdf_app("flat.pdf");
+    ask(&mut h);
+    assert_eq!(parked(&h).map(|p| p.1), Some(false));
+    h.state_mut().session.active_mut().unwrap().path = Some("own.psd".into());
+    press(&mut h, Key::Enter);
+    assert_eq!(writes.borrow().len(), 1);
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some("own.psd"));
 }
 
 /// A replayed PDF/X Save a Copy step and an automation save with PDF/X params write PDF/X. An

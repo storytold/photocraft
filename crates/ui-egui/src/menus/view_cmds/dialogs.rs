@@ -2882,7 +2882,8 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 return Ok(true);
             }
             if crate::pdf_options_ui::is_pdf_path(&path) {
-                crate::pdf_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
+                let waiting = crate::pdf_options_ui::Parked { copy_of: Some(doc.clone()), ..Default::default() };
+                crate::pdf_options_ui::park(app, path.clone(), "file.saveACopy", waiting)?;
                 return Ok(true);
             }
             Ok(false)

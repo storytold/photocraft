@@ -37,6 +37,7 @@ fn doc_save_writes_pdf_x_and_reads_no_ungranted_profile_file() {
         // Only a PDF reads the output profile, whether the name or `format` makes it one.
         let unknown = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"});
         assert!(saved(&mut headless, &work.path().join(format!("{trusted}.png")), unknown.clone()).is_ok(), "a PNG");
+        assert!(saved(&mut headless, &work.path().join(format!("{trusted}-bleed.png")), json!({"pdfBleedMm": 3})).is_ok(), "a PNG with a PDF's bleed");
         assert!(saved(&mut headless, &pdf, unknown.clone()).is_err(), "a PDF");
         let mut by_format = unknown;
         by_format["format"] = "pdf".into();
