@@ -344,6 +344,9 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
             }
             _ => {}
         }
+    } else {
+        // The preference went off under an open flyout: from here on it is one a click opened.
+        flyout.hover = HoverOpen::default();
     }
     // A right click on a flyout the pointer opened, which the press above closed, opens it to stay.
     if right || (click && !flyout.closed_by_press) {
