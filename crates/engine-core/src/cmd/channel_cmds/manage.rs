@@ -207,6 +207,10 @@ pub(super) fn multichannel_document(name: &str, like: &Document, plane: &[f32]) 
 pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.delete";
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // The channels of a Multichannel document are its image; the Quick Mask does not count as one (#28412).
+    if doc.mode == ColorMode::Multichannel && doc.channels.len() == 1 {
+        return Err(bad(cmd, "a Multichannel document keeps at least one channel"));
+    }
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {
