@@ -71,12 +71,21 @@ fn an_edge_on_the_starts_centre_ends_the_line_at_that_centre() {
     // B's left and right on x 675, above the start's centre y 460.
     assert_line([675, 300], Axis::Y, 675.0, (300.0, 460.0));
     assert_line([525, 300], Axis::Y, 675.0, (300.0, 460.0));
+    // The edge reaches past the centre.
+    assert_line([620, 460], Axis::X, 460.0, (675.0, 770.0));
+    assert_line([530, 460], Axis::X, 460.0, (530.0, 675.0));
+    assert_line([525, 420], Axis::Y, 675.0, (460.0, 540.0));
 }
 
 #[test]
 fn the_centre_on_a_start_edge_ends_the_line_at_the_layers_centre() {
     assert_line([488, 460], Axis::X, 520.0, (563.0, 750.0));
     assert_line([525, 300], Axis::Y, 600.0, (360.0, 520.0));
+    // The edge reaches past the centre.
+    assert_line([625, 460], Axis::X, 520.0, (600.0, 700.0));
+    assert_line([525, 420], Axis::Y, 600.0, (400.0, 480.0));
+    // Level along the line: the edge keeps both sides.
+    assert_line([600, 460], Axis::X, 520.0, (600.0, 750.0));
 }
 
 #[test]
