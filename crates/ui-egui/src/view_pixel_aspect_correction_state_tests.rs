@@ -60,6 +60,7 @@ fn a_shortcut_and_a_direct_request_still_switch_correction_at_factor_one() {
 
     let click = crate::canvas::testing::control(h.state_mut(), "ui.menu.invoke", json!({"command": CORRECTION}));
     assert_eq!(click["errorCode"], "command_disabled", "{click}");
+    assert!(click["reason"].as_str().is_some_and(|reason| reason.contains("square")), "the refusal says why: {click}");
     assert_eq!(state(h.state()), (false, Some(true)), "a click on the greyed row");
 
     let direct = crate::canvas::testing::control(h.state_mut(), "engine.execute", json!({"command": CORRECTION}));
