@@ -712,10 +712,17 @@ fn placing_bounds(
     each
 }
 
+/// The bounds of the pixels `layer` and its children store, clear ones with a colour included: what a translation moves,
+/// where [`crate::layer_multi_cmds::layer_bounds`] measures only the pixels that show. The tile scans are cached.
+fn stored_bounds(layer: &Layer) -> Rect {
+    let own = layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds);
+    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&stored_bounds(l)))
+}
+
 /// The bounds of what `layer`'s masks and its children's hold other than their default value: a copy moves them with the
 /// layer, linked or not.
 fn mask_bounds(layer: &Layer) -> Rect {
-    let own = layer.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    let own = layer.mask.as_ref().map_or(Rect::EMPTY, |m| photocraft_compose::bounds::content_bounds(&m.surface));
     layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l)))
 }
 
@@ -902,14 +909,6 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         point(p, "offset")?.map_or((-f64::from(ox), -f64::from(oy)), |o| (o[0], o[1]))
     };
     let (dx, dy) = (dx.round(), dy.round());
-    // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
-    // What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by) and their masks,
-    // which move with them also where they reach past the layer's pixels.
-    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&mask_bounds(l)));
-    let fits = |v: i32, d: f64| [d, f64::from(v) + d].iter().all(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
-    if (board.is_some() || (ox, oy) != (0, 0)) && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
-        return Err(bad("the copies would land outside the coordinates a layer can have there"));
-    }
     // Artboards duplicated on their own get a place beside what the destination holds (#28103); other layers copied along
     // (not measured), a drag and an explicit placement keep the one above.
     let boards: Option<Vec<Rect>> = copies.layers.iter().map(|l| l.artboard().map(|b| b.rect)).collect();
@@ -921,6 +920,18 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         _ => None,
     };
     let shifts = beside.as_ref().map(|b| b.shifts.clone());
+    // A board far out, or a far offset, can put the copies past the coordinates a layer can have: refuse before anything
+    // moves. What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by), every pixel they
+    // store, also the clear ones that keep a colour, which the measure leaves out but the move carries (and clips past the
+    // limit), and their masks, which move with them also where they reach past the layer's pixels.
+    // Artboards placed beside the others are checked as they move ([`shift_boards`]).
+    if shifts.is_none() && (dx, dy) != (0.0, 0.0) {
+        let moved = copies.layers.iter().fold(measured, |r, l| r.union(&stored_bounds(l)).union(&mask_bounds(l)));
+        let fits = |v: i32, d: f64| [d, f64::from(v) + d].iter().all(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
+        if !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
+            return Err(bad("the copies would land outside the coordinates a layer can have there"));
+        }
+    }
     let (dx, dy) = shifts.as_ref().and_then(|s| s.first().copied()).unwrap_or((dx as i32, dy as i32));
     let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).

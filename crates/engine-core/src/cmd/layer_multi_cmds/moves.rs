@@ -309,7 +309,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `layer.setPosition`: moves the layer (the named one, else the active one) so that the `anchor`
 /// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the layer's
-/// pixels as stored, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
+/// own pixels, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
 /// the canvas by its whole extent, not by its render clipped to the canvas), a group's the union
 /// of its children's, with layer effects, masks and a clipping base not applied. The delta is
 /// worked out here, from the document as it is now, and the move itself is [`translate`]'s, so
