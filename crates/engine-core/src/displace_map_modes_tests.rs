@@ -1,7 +1,8 @@
 //! Displace reads a CMYK or Lab map by its own first two channels (#29500).
 
-use photocraft_color::{BlendMode, ColorMode, SampleType};
-use photocraft_doc::{Document, Layer, LayerMask};
+use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
+use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
+use photocraft_doc::{Artboard, Document, Fill, Layer, LayerContent, LayerMask};
 use photocraft_geom::{Rect, Size};
 use serde_json::json;
 
@@ -81,7 +82,7 @@ fn layers_that_paint_nothing_leave_a_lab_map_unclipped() {
     base.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.6, 218.0 / 255.0, 38.0 / 255.0, 1.0]);
     let base_id = base.id.0;
     doc.layers = vec![base].into();
-    let read = |doc: &Document, layer: Option<u64>| crate::filters_ext::map_from_document(doc, layer).unwrap().0.data.clone();
+    let read = |doc: &Document, layer: Option<u64>| crate::filters_ext::map_from_document(doc, layer).unwrap().unwrap().0.data.clone();
     let want = read(&doc, None);
 
     let mut empty = Layer::raster("empty", fmt);
@@ -118,4 +119,58 @@ fn layers_that_paint_nothing_leave_a_lab_map_unclipped() {
         .collect::<Vec<_>>()
         .into();
     assert_eq!(read(&multiplied, Some(base_id)), want, "one Multiply layer");
+}
+
+/// A layer that still paints despite its mask, Fill or opacity is read into the map.
+#[test]
+fn layers_that_still_paint_are_read_into_a_lab_map() {
+    let mut doc = Document::new("map", Size::new(8, 8), ColorMode::Lab, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut base = Layer::raster("base", fmt);
+    base.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.6, 218.0 / 255.0, 38.0 / 255.0, 1.0]);
+    doc.layers = vec![base].into();
+    let read = |doc: &Document| crate::filters_ext::map_from_document(doc, None).unwrap().unwrap().0.data.clone();
+    let want = read(&doc);
+
+    let square = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)])]);
+    let stroke = ShapeStroke { width: 8.0, paint: Fill::Solid(Color::BLACK), ..Default::default() };
+    let mut shape = ShapeLayer { path: square.clone(), stroke: Some(stroke.clone()), ..Default::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, fmt, doc.bounds()));
+    let mut outline = Layer::new("stroked shape at zero Fill", LayerContent::Shape(shape));
+    outline.fill_opacity = 0.0;
+    let mut frame = Layer::group("masked frame", vec![]);
+    frame.vector_mask = Some(VectorMask::new(square));
+    frame.mask = Some(LayerMask::hide_all());
+    let mut board = Layer::group("artboard at zero opacity", vec![]);
+    board.opacity = 0.0;
+    if let LayerContent::Group(g) = &mut frame.content {
+        g.frame_stroke = Some(stroke);
+    }
+    if let LayerContent::Group(g) = &mut board.content {
+        g.artboard = Some(Artboard::new(doc.bounds()));
+    }
+    for extra in [outline, frame, board] {
+        let name = extra.name.clone();
+        let mut more = doc.clone();
+        more.layers.extend([extra]);
+        assert_ne!(read(&more), want, "{name}");
+    }
+}
+
+/// A map taller than one band of rows is read whole and in order.
+#[test]
+fn a_tall_lab_map_is_read_across_bands() {
+    let mut doc = Document::new("map", Size::new(2, 600), ColorMode::Lab, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut base = Layer::raster("base", fmt);
+    for y in 0..600 {
+        let lightness = (y % 251) as f32 / 255.0;
+        base.surface_mut().unwrap().fill_rect(Rect::new(0, y, 2, y + 1), &[lightness, 0.5, 0.5, 1.0]);
+    }
+    doc.layers = vec![base].into();
+    let map = crate::filters_ext::map_from_document(&doc, None).unwrap().unwrap().0;
+    assert_eq!(map.data.len(), 2 * 600 * 4);
+    for (y, row) in map.data.chunks(2 * 4).enumerate() {
+        assert!((row[0] - (y % 251) as f32 / 255.0).abs() < 1e-3, "row {y}: {}", row[0]);
+    }
 }

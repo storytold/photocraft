@@ -543,30 +543,31 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
 
 /// A flattened document (or one of its layers) as a map image, and whether it is 8-bit. Displace
 /// shifts by the map's first two channels: a CMYK or Lab document's own, red and green otherwise.
-pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
+pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
     let layer = layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l)));
     let area = layer.and_then(Layer::surface).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     let levels = doc.depth == SampleType::U8;
     if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
-        return native_map(doc, layer, area).map(|img| (img, levels));
+        return Ok(native_map(doc, layer, area)?.map(|img| (img, levels)));
     }
     let buf = match layer {
         Some(l) => crate::adjust_cmds::layer_alone(doc, l, area),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
-        return None;
+        return Ok(None);
     }
     let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
-    Some((img, levels))
+    Ok(Some((img, levels)))
 }
 
 /// [`map_from_document`] in a CMYK or Lab document's own channels: cyan and magenta (inverted, so
 /// no ink is the positive end), or lightness and a. Clear pixels read 0, as in an RGB map.
-fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Option<algo::Image> {
+fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Result<Option<algo::Image>> {
     // Past the render limit the map is empty, as an RGB one is.
-    if area.is_empty() || u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return None;
+    let pixels = u64::from(area.width()) * u64::from(area.height());
+    if area.is_empty() || pixels > photocraft_compose::MAX_RENDER_PIXELS {
+        return Ok(None);
     }
     // One layer is flattened as a document of its own, where its blend mode has nothing to blend
     // with (Dissolve still thins the alpha).
@@ -581,23 +582,30 @@ fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Option<algo:
     let mut flat = doc.clone();
     flat.layers = painting(only.as_ref().map_or(&doc.layers[..], |l| l.as_slice()), area).into();
     let fmt = PixelFormat::new(doc.mode, SampleType::F32, true);
-    let surface = photocraft_compose::composite_to_surface(&flat, area, fmt, None);
     // A neutral a is stored as level 128, which is an 8-bit map's zero; a deeper map's is half.
     let a_offset = if doc.depth == SampleType::U8 { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
     let n = fmt.channels();
-    let data = surface
-        .read_region(area)
-        .chunks_exact(n)
-        .flat_map(|p| {
+    // Composited and converted a band at a time, so only the map itself covers the whole area.
+    let mut data = crate::allocation::capacity::<f32>((pixels as usize).saturating_mul(4), "the displacement map")?;
+    let mut samples = Vec::new();
+    for band in bands(area) {
+        photocraft_compose::composite_to_surface(&flat, band, fmt, None).read_region_into(band, &mut samples);
+        data.extend(samples.chunks_exact(n).flat_map(|p| {
             let alpha = p[n - 1];
             match doc.mode {
                 _ if alpha <= 0.0 => [0.0; 4],
                 ColorMode::Cmyk => [1.0 - p[0], 1.0 - p[1], 0.0, alpha],
                 _ => [p[0], p[1] + a_offset, 0.0, alpha],
             }
-        })
-        .collect();
-    Some(algo::Image { rect: area, ch: 4, data })
+        }));
+    }
+    Ok(Some(algo::Image { rect: area, ch: 4, data }))
+}
+
+/// `area` cut into the runs of rows a CMYK or Lab map is read in.
+fn bands(area: Rect) -> impl Iterator<Item = Rect> {
+    let rows = photocraft_compose::band_rows_for(area.width(), 64);
+    (area.y0..area.y1).step_by(rows.unsigned_abs() as usize).map(move |y| Rect::new(area.x0, y, area.x1, y.saturating_add(rows).min(area.y1)))
 }
 
 /// `layers` without those that paint nothing over `area`, and the layers clipped to them. Left in,
@@ -632,23 +640,33 @@ fn paints_nothing(layer: &Layer, area: Rect, has_clipped: bool) -> bool {
     if !layer.visible {
         return true;
     }
-    // With Transparency Shapes Layer off, effects and knockout need no pixels.
-    if !layer.advanced.transparency_shapes {
+    // An artboard paints its background whatever its own settings, and with Transparency Shapes
+    // Layer off, effects and knockout need no pixels.
+    if matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_some()) || !layer.advanced.transparency_shapes {
         return false;
     }
-    // Layers clipped to a base show whatever its Fill.
-    let no_fill = layer.fill_opacity <= 0.0 && !has_clipped && layer.effects.items.is_empty() && layer.advanced.knockout == Knockout::None;
+    // Layers clipped to a base show whatever its Fill, and a shape's stroke stays.
+    let no_fill = layer.fill_opacity <= 0.0
+        && !has_clipped
+        && !photocraft_compose::split_layer_fill(layer)
+        && layer.effects.items.is_empty()
+        && layer.advanced.knockout == Knockout::None;
     let empty = match &layer.content {
         LayerContent::Raster(s) => layer.video.is_none() && layer.frame.is_none() && s.default_is_clear() && s.covered_bounds().is_empty(),
-        LayerContent::Group(g) => layer.frame.is_none() && g.artboard.is_none() && g.frame_stroke.is_none() && g.children.is_empty(),
+        LayerContent::Group(g) => layer.frame.is_none() && g.frame_stroke.is_none() && g.children.is_empty(),
         _ => false,
     };
+    // A frame's stroke lies over its masked content. Effects don't: a mask that hides them rather
+    // than shaping them still hides them where it hides the layer.
     let masked_out = || {
-        layer.mask.as_ref().filter(|m| m.enabled && m.feather <= 0.0).is_some_and(|m| {
-            let mut values = Vec::new();
-            m.values_into(area, &mut values);
-            values.iter().all(|&v| v <= 0.0)
-        })
+        photocraft_compose::shape_split::frame_shape(layer).is_none()
+            && layer.mask.as_ref().filter(|m| m.enabled && m.feather <= 0.0).is_some_and(|m| {
+                let mut values = Vec::new();
+                bands(area).all(|band| {
+                    m.values_into(band, &mut values);
+                    values.iter().all(|&v| v <= 0.0)
+                })
+            })
     };
     layer.opacity <= 0.0 || no_fill || empty || masked_out()
 }
@@ -681,7 +699,7 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
             other => other.as_u64().and_then(|k| docs.get(k as usize)),
         };
         let ds = found.ok_or_else(|| EngineError::Other("displacement map document not found".into()))?;
-        map_from_document(&ds.doc, layer)
+        map_from_document(&ds.doc, layer)?
     } else {
         return Err(EngineError::Other("Displace needs a displacement map: pass `mapPath` or `mapDocument`".into()));
     };
@@ -715,7 +733,7 @@ fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<(algo::Image, 
     let bytes =
         crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read displacement map `{path}`: {e}")))?;
     let imported = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open displacement map `{path}`: {e}")))?;
-    Ok(map_from_document(&imported, layer))
+    map_from_document(&imported, layer)
 }
 
 /// The session-free part of [`resolve`]: Displace's `mapPath`. Smart filters record params, not
