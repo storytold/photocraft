@@ -936,7 +936,8 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
             doc.selection = None;
         }
         if (nw, nh) != (doc.size.width, doc.size.height) {
-            crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Bicubic)?;
+            // Whole pixels repeat or drop out: smoothing first would leave hard edges ragged.
+            crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Nearest)?;
         }
         doc.resolution_dpi = dpi;
         let w = doc.size.width as usize;
@@ -1144,6 +1145,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
     Some(out)
 }
 
+#[cfg(test)]
+#[path = "bitmap_resample_tests.rs"]
+mod bitmap_resample_tests;
 #[cfg(test)]
 #[path = "bitmap_selection_tests.rs"]
 mod bitmap_selection_tests;

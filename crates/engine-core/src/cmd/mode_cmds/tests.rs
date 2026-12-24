@@ -773,11 +773,11 @@ fn bitmap_output_resolution_budgets_the_hidden_pixels() {
 #[test]
 fn bitmap_halftone_screen_is_laid_out_at_the_output_resolution() {
     // The same 10 lines/inch screen has twice the cell (in pixels) at twice the resolution: the
-    // output equals the 72 ppi screen of the image upsampled first.
+    // output equals the 72 ppi screen of the image enlarged pixel for pixel first.
     let mut a = ramp(64, 64, 8, 72.0);
     a.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0, "resolution": 144})).unwrap();
     let mut b = ramp(64, 64, 8, 72.0);
-    b.execute("image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})).unwrap();
+    b.execute("image.imageSize", json!({"resolution": 144, "resample": "nearest", "keepPrintSize": true})).unwrap();
     b.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0})).unwrap();
     let (da, db) = (doc(&a), doc(&b));
     assert_eq!(da.size, db.size);
