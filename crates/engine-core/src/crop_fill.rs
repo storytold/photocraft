@@ -147,6 +147,9 @@ fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Cove
         match fill_layer(doc, Ok(id), cov, Some(widened_cap))? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
+            // Without a Background the fallback is the same layer, whose transparency is all that is left
+            // to sample: a plain crop.
+            Outcome::NoDonor if doc.background().is_none() => return Ok(false),
             Outcome::NoDonor => {}
         }
     }
@@ -159,6 +162,7 @@ fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Cove
 /// distant ones.
 fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_cap: Option<usize>) -> Result<Outcome> {
     let own_pixels = widened_cap.is_some();
+    let has_background = doc.background().is_some();
     let canvas = doc.bounds();
     let (w, h) = (canvas.width(), canvas.height());
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
@@ -183,7 +187,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
         return Ok(Outcome::NothingUncovered);
     }
     if !labels.contains(&0) {
-        return if own_pixels {
+        return if own_pixels && has_background {
             Ok(Outcome::NoDonor)
         } else {
             Err(EngineError::Other("Content-Aware fill needs some of the image inside the crop to sample from".into()))
@@ -191,7 +195,6 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
     }
     // Resolve an absent target only after the no-fill/sample checks, preserving the legacy path.
     let id = id?;
-    let has_background = doc.background().is_some();
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
     let n = surf.format().channels().max(1);
     let has_alpha = surf.format().alpha;
@@ -317,9 +320,10 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     // The layers `fill_uncovered` fills: the active layer when it has pixels to sample, else the
     // Background; both when the active layer's look wasn't measured. In that unmeasured fallback the
     // active layer's own hidden pixels still don't count as another layer's, as before. Without a
-    // Background both are the active layer.
+    // Background both are the active layer, so its pixels needn't be looked through.
     let own = active_target(doc, active, delete);
-    let samples_own = own.is_some_and(|id| measured_look(doc, id))
+    let samples_own = doc.background().is_some()
+        && own.is_some_and(|id| measured_look(doc, id))
         && own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
     let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
     let sample = doc.pixel_format().sample;
