@@ -180,7 +180,7 @@ fn features_area_perimeter_circularity() {
     // Digital discs read ≈0.89 (the 8-direction contour is ~5 % long), as in ImageJ.
     assert!(f[0].circularity() > 0.85, "{}", f[0].circularity());
     assert!((f[0].perimeter / (2.0 * std::f64::consts::PI * 40.0) - 1.0).abs() < 0.08, "{}", f[0].perimeter);
-    assert!((f[0].gray_median - 0.5).abs() < 1e-4);
+    assert_eq!(f[0].gray_median, None, "a float image has no median");
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn even_gray_median_is_the_lower_middle_sample_above_the_minimum() {
     let gray = [0_u8, 16, 240, 255].map(|value| f32::from(value) / 255.0);
     let features = measure_features(&[true; 4], &gray, 4, 1, (0, 0), 255.0);
     assert_eq!(features.len(), 1);
-    assert_eq!(round4(features[0].gray_median), 16.0);
+    assert_eq!(features[0].gray_median.map(round4), Some(16.0));
 }
 
 #[test]
@@ -1176,13 +1176,11 @@ fn grayscale_hdr_histograms_keep_distinct_highlights_in_features_and_summary() {
     assert_eq!(rows[0]["values"]["histogram"], json!([summary]));
 }
 
-/// #16517: a Grayscale/32 selection reports the median of its actual samples, which sit outside
-/// 0..1 and between the steps of a 16-bit grid; the median used to be clamped to 1.0 first.
+/// #16517: a Grayscale/32 selection reports its actual samples, which sit outside 0..1 and between the steps of a 16-bit
+/// grid, and no median (#30397).
 #[test]
-fn measurement_log_median_of_float_samples_stays_between_min_and_max() {
-    for (name, first, rest, want_median) in
-        [("half", 0.5, 0.5, 0.5), ("two", 2.0, 2.0, 2.0), ("mix", 0.5, 2.0, 2.0), ("small", 0.123_456_79, 0.123_456_79, 0.1235)]
-    {
+fn measurement_log_of_float_samples_reports_them_unclamped_without_a_median() {
+    for (name, first, rest) in [("half", 0.5, 0.5), ("two", 2.0, 2.0), ("mix", 0.5, 2.0), ("small", 0.123_456_79, 0.123_456_79)] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "depth": 32, "background": "white"})).unwrap();
         s.edit("fill", |doc, _| {
@@ -1196,9 +1194,11 @@ fn measurement_log_median_of_float_samples_stays_between_min_and_max() {
         s.execute("select.all", json!({})).unwrap();
         let r = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
         let v = &r["rows"][0]["values"];
-        let (min, max, median) = (v["grayMin"].as_f64().unwrap(), v["grayMax"].as_f64().unwrap(), v["grayMedian"].as_f64().unwrap());
-        assert!(min <= median && median <= max, "{name}: median {median} outside {min}..{max}");
-        assert!((median - want_median).abs() < 1e-3, "{name}: median {median}, want {want_median}");
+        for (field, want) in [("grayMin", first), ("grayMax", rest), ("grayMean", (first + rest * 15.0) / 16.0)] {
+            let got = v[field].as_f64().unwrap();
+            assert!((got - f64::from(want)).abs() < 1e-3, "{name}: {field} {got}, want {want}");
+        }
+        assert!(v.get("grayMedian").is_none(), "{name}: {v}");
     }
 }
 

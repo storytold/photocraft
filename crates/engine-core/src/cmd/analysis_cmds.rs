@@ -451,7 +451,8 @@ pub struct Feature {
     pub gray_min: f64,
     pub gray_max: f64,
     pub gray_mean: f64,
-    pub gray_median: f64,
+    /// `None` in a 32-bit document, which has no median, as in the reference application (#30397).
+    pub gray_median: Option<f64>,
     /// One 256-level histogram per document colour channel ([`channel_levels`]), or the gray
     /// value's alone; empty when gray values were not measured.
     pub histograms: Vec<Vec<u64>>,
@@ -523,9 +524,10 @@ fn quantise_gray(raw: f64, range: f64) -> f64 {
     if range == 32768.0 { (raw.clamp(0.0, 1.0) * 32768.0).round() / 32768.0 } else { raw }
 }
 
-/// The integer scale the median of a document of this gray `range` is taken at.
-fn median_scale(range: f64) -> f64 {
-    if range == 32768.0 { 32768.0 } else { 65535.0 }
+/// The integer scale the median of a document of this gray `range` is taken at. A 32-bit document (`gray_range` 1.0) has
+/// no median.
+fn median_scale(range: f64) -> Option<f64> {
+    if range == 1.0 { None } else { Some(if range == 32768.0 { 32768.0 } else { 65535.0 }) }
 }
 
 /// Split `mask` (w×h, true = selected) into 4-connected features and measure each against the
@@ -716,8 +718,6 @@ fn measure_features_impl(
     let mut sums = vec![0.0f64; n];
     let median_scale = median_scale(range);
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
-    let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
-    let exact = has_exact_median(range);
     let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
     for y in 0..h {
         for x in 0..w {
@@ -743,10 +743,8 @@ fn measure_features_impl(
                 {
                     hist[gray_histogram_bin(raw, hdr_gray)] += 1;
                 }
-                if exact {
-                    float_values[l as usize].push(gray[y * w + x]);
-                } else {
-                    values[l as usize].push((g.clamp(0.0, 1.0) * median_scale).round() as u16);
+                if let Some(scale) = median_scale {
+                    values[l as usize].push((g.clamp(0.0, 1.0) * scale).round() as u16);
                 }
             }
             for (hist, plane) in f.histograms.iter_mut().zip(levels.unwrap_or_default()) {
@@ -761,42 +759,24 @@ fn measure_features_impl(
         f.gray_mean = sums[i] / f.area.max(1.0) * range;
         f.gray_min *= range;
         f.gray_max *= range;
-        f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i], median_scale) * range };
+        f.gray_median = median_scale.map(|scale| median(&mut values[i], scale, range));
     }
     feats
 }
 
-fn median(v: &mut [u16], scale: f64) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    // An even selection reports the lower of the two middle gray values.
-    let (_, middle, _) = v.select_nth_unstable((v.len() - 1) / 2);
-    f64::from(*middle) / scale
-}
-
-/// Whether a document of this gray `range` takes its median from the samples themselves. A float
-/// document (`gray_range` 1.0) holds values outside 0..1 and between the steps of a 16-bit grid,
-/// so a clamped, rounded copy would report a median outside the reported minimum and maximum
-/// (#16517: a Grayscale/32 selection of 2.0 read 1.0). The integer depths keep the 16-bit grid.
-fn has_exact_median(range: f64) -> bool {
-    range == 1.0
-}
-
-/// [`median`] of unquantised samples: the same middle sample (the mean of the two middle ones for
-/// an even count), with no clamp.
-fn median_f32(v: &mut [f32]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let (len, mid) = (v.len(), v.len() / 2);
-    let (lower, m, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
-    let m = f64::from(*m);
-    if len % 2 == 0 { (m + f64::from(lower.iter().copied().max_by(f32::total_cmp).unwrap_or(0.0))) / 2.0 } else { m }
+/// The median of the gray values `v`, given on the integer `scale`, in the units of `range`: the lower of the two middle
+/// values for an even count. In 8 bits an odd count takes the value below the middle one, and a single pixel gives 0:
+/// as measured, the median is the smallest gray value with at least half of the pixels, rounded down, at or below it
+/// (#30395). Odd counts in 16 bits were not measured and take the middle value.
+fn median(v: &mut [u16], scale: f64, range: f64) -> f64 {
+    let rank = if range == 255.0 { v.len() / 2 } else { v.len().div_ceil(2) };
+    let Some(index) = rank.checked_sub(1) else { return 0.0 };
+    let (_, value, _) = v.select_nth_unstable(index);
+    f64::from(*value) / scale * range
 }
 
 /// Summary over features (area-weighted mean, pooled median).
-fn summary(feats: &[Feature], all_values_median: f64) -> Feature {
+fn summary(feats: &[Feature], all_values_median: Option<f64>) -> Feature {
     let area: f64 = feats.iter().map(|f| f.area).sum();
     let mut hists = feats.first().map(|f| vec![vec![0u64; 256]; f.histograms.len()]).unwrap_or_default();
     let mut b = Rect::EMPTY;
@@ -1000,12 +980,8 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
         return if d.selection.is_some() { Ok(None) } else { Err(EngineError::Other("the selection is empty".into())) };
     }
     let selected = || gray.as_deref().into_iter().flat_map(|gray| mask.iter().zip(gray).filter(|(m, _)| **m).map(|(_, g)| *g));
-    let med = if has_exact_median(range) {
-        median_f32(&mut selected().collect::<Vec<f32>>())
-    } else {
-        let scale = median_scale(range);
-        median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale) * range
-    };
+    let med = median_scale(range)
+        .map(|scale| median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale, range));
     Ok(Some((summary(&feats, med), feats)))
 }
 
@@ -1466,7 +1442,9 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
     m.insert("grayMin".into(), json!(round4(f.gray_min)));
     m.insert("grayMax".into(), json!(round4(f.gray_max)));
     m.insert("grayMean".into(), json!(round4(f.gray_mean)));
-    m.insert("grayMedian".into(), json!(round4(f.gray_median)));
+    if let Some(median) = f.gray_median {
+        m.insert("grayMedian".into(), json!(round4(median)));
+    }
     m.insert("integratedDensity".into(), json!(round4(f.area * f.gray_mean)));
     m.insert("histogram".into(), json!(f.histograms));
 }
@@ -1990,6 +1968,10 @@ mod data_points_empty_set_tests;
 mod area_rounding_tests;
 #[cfg(test)]
 mod data_points_one_list_tests;
+#[cfg(test)]
+mod float_median_tests;
+#[cfg(test)]
+mod median_odd_count_tests;
 #[cfg(test)]
 mod record_empty_source_tests;
 #[cfg(test)]
