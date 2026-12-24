@@ -9,15 +9,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use photocraft_algo::resample::{Resample, crop_surface};
+use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size};
+use photocraft_color::{ColorMode, PixelFormat};
+use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-use crate::canvas_geom::{self, Turn};
+use crate::canvas_geom::{self, Turn, crop_shape_cache};
 use crate::commands::{CommandSpec, int_i32};
 use crate::{DocState, EngineError, Result, Session, image_cmds};
 
@@ -35,8 +35,11 @@ pub(crate) enum CanvasStep {
     Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
     /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
     Canvas { offset: (i32, i32), size: Size, cut_background: bool },
+    /// The first step of a turned crop: only the pixels in this area are kept, so the turn costs the frame's size.
+    Keep(Rect),
     /// Crop or Trim to `rect`, then a new size in pixels and resolution. `delete`: the pixels outside are gone.
-    Crop { rect: Rect, delete: bool, resample: Option<(Size, Resample)>, resolution: Option<f32> },
+    /// `cut_board`: the frame was fitted to the only artboard's canvas.
+    Crop { rect: Rect, delete: bool, cut_board: bool, resample: Option<(Size, Resample)>, resolution: Option<f32> },
     /// Perspective Crop of the quad `corners`, which `map` takes onto a canvas of `size`.
     Perspective { corners: [[f64; 2]; 4], map: Homography, size: Size, interp: Resample, resolution: Option<f32> },
 }
@@ -113,6 +116,11 @@ impl BeforeImage {
         self.held.set(None);
     }
 
+    /// Drops the last image made, which can be made again.
+    pub(crate) fn release(&self) {
+        self.held.set(None);
+    }
+
     /// The documents it keeps in memory.
     pub(crate) fn documents(&self) -> Vec<Arc<Document>> {
         std::iter::once(self.opened.clone()).chain(self.held.get().map(|p| p.doc)).collect()
@@ -141,6 +149,7 @@ impl BeforeImage {
     /// The opened document with the canvas changes that lead to `at`.
     fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
         if self.node(at).is_none() {
+            self.release();
             return Ok(self.opened.clone());
         }
         let held = self.held.get();
@@ -164,6 +173,7 @@ impl BeforeImage {
                 // View and tool state of the opened file, not its picture.
                 doc.selection = None;
                 doc.quick_mask = None;
+                keep_as_opened(&mut doc);
                 let background = open_background(&mut doc);
                 (doc, background)
             }
@@ -175,6 +185,27 @@ impl BeforeImage {
         self.held.set(Some(Placed { at, doc: doc.clone(), background }));
         Ok(doc)
     }
+}
+
+/// Ends what would not stay as it was opened: a fill has no edge of its own, so it ends at the canvas and leaves area a
+/// canvas change adds transparent; a smart object linked to a file outside the document keeps its pixels, as that file
+/// can have changed since.
+fn keep_as_opened(doc: &mut Document) {
+    let (canvas, fmt) = (doc.bounds(), doc.pixel_format());
+    let metadata = &doc.metadata;
+    image_cmds::for_each_layer(&mut doc.layers, &mut |l| match &mut l.content {
+        LayerContent::Fill(_) if l.vector_mask.as_ref().is_none_or(|m| !m.enabled) => {
+            let edge = photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height()));
+            l.vector_mask = Some(VectorMask::new(edge));
+        }
+        LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none()) => {
+            if let Some(px) = sm.cache.take() {
+                l.content = LayerContent::Raster(if px.format() == fmt { px } else { px.convert(fmt) });
+                l.psd_blocks.retain(|(k, _)| !matches!(k, b"SoLd" | b"SoLE" | b"PlLd"));
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Makes the Background a normal layer whose pixels end at the canvas: area a canvas change adds is transparent in
@@ -195,16 +226,18 @@ fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
     let default = surf.default_pixel();
     let fmt = surf.format();
     if fmt.alpha && default.last().is_none_or(|a| *a == 0.0) {
-        return crop_surface(surf, canvas);
+        return crop_shape_cache(surf, canvas);
     }
     let with_alpha = |px: &[f32]| -> Vec<f32> {
         if fmt.alpha { px.to_vec() } else { px.chunks_exact(fmt.channels().max(1)).flat_map(|p| p.iter().copied().chain([1.0])).collect() }
     };
     let mut out = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     out.fill_rect(canvas, &with_alpha(&default));
-    for (at, _) in surf.tiles() {
+    for (at, tile) in surf.tiles() {
         let r = at.rect().intersect(&canvas);
-        if !r.is_empty() {
+        if fmt.alpha && r == at.rect() {
+            out.put_tiles([(*at, tile.clone())]);
+        } else if !r.is_empty() {
             out.write_region(r, &with_alpha(&surf.read_region(r)));
         }
     }
@@ -225,7 +258,9 @@ impl CanvasStep {
                 if let Some(dpi) = resolution {
                     canvas_geom::set_resolution(doc, *dpi);
                 }
-                if let Some((size, f)) = resample {
+                if let Some((size, f)) = resample
+                    && *size != doc.size
+                {
                     let f = filter(doc, *f);
                     image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
                     image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, f, *scale_styles)?;
@@ -233,18 +268,33 @@ impl CanvasStep {
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
                 image_cmds::translate_doc(doc, CMD, *dx, *dy)?;
+                let grows = size.width > doc.size.width || size.height > doc.size.height;
                 doc.size = *size;
-                image_cmds::drop_fill_caches(&mut doc.layers);
+                if grows {
+                    image_cmds::drop_fill_caches(&mut doc.layers);
+                }
                 canvas_geom::refresh(doc, canvas_geom::Refresh::Shapes);
                 let canvas = doc.bounds();
                 if *cut_background && let Some(surf) = background.and_then(|id| doc.layer_mut(id)).and_then(Layer::surface_mut) {
-                    *surf = crop_surface(surf, canvas);
+                    *surf = crop_shape_cache(surf, canvas);
                 }
             }
-            Self::Crop { rect, delete, resample, resolution } => {
+            Self::Keep(area) => image_cmds::keep_area(doc, *area),
+            Self::Crop { rect, delete, cut_board, resample, resolution } => {
                 image_cmds::crop_doc(doc, CMD, *rect, *delete, [0.0; 4])?;
+                if *cut_board {
+                    // Cut, not fitted: area the canvas gains stays transparent.
+                    let canvas = doc.bounds();
+                    image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
+                        if let Some(board) = l.artboard_mut() {
+                            board.rect = board.rect.intersect(&canvas);
+                            board.preset.clear();
+                        }
+                    });
+                }
                 if let Some((size, f)) = resample {
-                    let f = filter(doc, *f);
+                    // The Crop tool resamples a Bitmap document with its own filter.
+                    let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
                     image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
                     image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
                 }
@@ -276,10 +326,9 @@ impl DocState {
         self.before.at(self.doc.canvas_state)
     }
 
-    /// The colour mode and bit depth the document was opened or created with, which no canvas change alters.
-    pub fn opened_format(&self) -> (ColorMode, SampleType) {
-        let opened = self.before.opened();
-        (opened.mode, opened.depth)
+    /// The document as it was opened or created, also when its History panel snapshot is gone.
+    pub fn opened_document(&self) -> &Arc<Document> {
+        self.before.opened()
     }
 }
 
@@ -317,6 +366,10 @@ fn open(s: &mut Session, _: &Value) -> Result<Value> {
     image_cmds::reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
+    if let Some(st) = s.active_mut() {
+        // Never saved: closing it must ask first, as for Image > Duplicate.
+        st.saved_revision = 0;
+    }
     Ok(json!({ "document": index, "name": name }))
 }
 
