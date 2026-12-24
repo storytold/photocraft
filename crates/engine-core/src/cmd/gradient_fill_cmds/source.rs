@@ -109,9 +109,8 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 /// would drop it; [`gradient_bake::interpolation_matches`] compares each baked colour in the stored
 /// stop's mode.
 ///
-/// A CMYK document with its own profile follows [`through_document_inks`] for every method but
-/// Classic, which blends ink by ink and is a separate matter (#28532). `before` is the layer's fill
-/// that `f` is an edit of.
+/// A CMYK document with its own profile follows [`through_document_inks`]. `before` is the layer's
+/// fill that `f` is an edit of.
 pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
     match photocraft_compose::cmyk_space(doc) {
         Some(space) => through_document_inks(f, before, &space),
@@ -122,14 +121,17 @@ pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
 /// A gradient fill in a CMYK document whose own profile is `space` (#28530). The reference
 /// application takes the stop colours to the document's inks and back, blends them there and
 /// separates each pixel with the document's profile. So the kept stops become the RGB colours the
-/// document can print, and their bake stays RGB: the compositor separates it with the profile.
+/// document can print, and their bake stays RGB: the compositor separates it with the profile. For
+/// the Classic method it separates the two stops and blends their inks instead (#28532).
 ///
 /// RGB stops read the same with and without the profile, for editors, thumbnails and files. A
 /// profile's two tables don't invert each other exactly, so a colour `before` already holds is
 /// kept: editing a fill again doesn't move its stops.
 fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpace>) -> Fill {
     if let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = &mut f
-        && !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Classic | gradient_bake::Method::Stripes))
+        && !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Stripes))
+        // Classic stops given in inks (from a file) were not measured (#28532): they stay as they are.
+        && (gradient_bake::interpolation_method(src) != Some(gradient_bake::Method::Classic) || src.stops.iter().all(|(_, c)| c.mode != ColorMode::Cmyk))
         && gradient_bake::interpolation_matches(src, stops, opacity_stops)
     {
         let held = before.map(source_view);

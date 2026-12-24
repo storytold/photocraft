@@ -133,7 +133,7 @@ fn composite_area(
     color: impl Fn(i32, i32) -> [f32; 4] + Sync,
     blend_pixel: impl Fn(BlendMode, [f32; 4], [f32; 4], f32, bool) -> [f32; 4] + Sync,
     lock_transparency: bool,
-    inks: Option<[f32; 4]>,
+    inks: Option<&(dyn Fn(i32, i32) -> [f32; 4] + Sync)>,
     rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)>,
     on_inks: bool,
 ) {
@@ -218,13 +218,14 @@ fn composite_area(
                     FillMode::Behind => behind(d, color(x, y), k),
                 };
                 from_rgba_into(&fmt, o, &mut enc);
-                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is.
-                if let Some(i) = inks
+                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is. A
+                // gradient's inks also land unchanged on an empty pixel, at any coverage.
+                if let Some(inks) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
                     && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
-                    && k >= 1.0
+                    && (k >= 1.0 || (on_inks && !lock_transparency && d[3] <= 0.0))
                 {
-                    enc[..4].copy_from_slice(&i);
+                    enc[..4].copy_from_slice(&inks(x, y));
                 }
                 px.copy_from_slice(&enc[..n]);
             }
@@ -298,6 +299,28 @@ pub fn paint_gradient(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
+    paint_gradient_inks(s, area, from, to, shape, stops, None, reverse, opacity, mode, dither, selection, lock_transparency);
+}
+
+/// [`paint_gradient`] whose ramp also has CMYK inks (#28532): in Normal mode on a CMYK surface the
+/// pixels it covers fully, or that were empty, take `ink_stops` as they are. `stops` is the same
+/// ramp in RGB, for the rest.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_gradient_inks(
+    s: &mut Surface,
+    area: Rect,
+    from: (f32, f32),
+    to: (f32, f32),
+    shape: GradientShape,
+    stops: &[(f32, [f32; 4])],
+    ink_stops: Option<&[(f32, [f32; 4])]>,
+    reverse: bool,
+    opacity: f32,
+    mode: FillMode,
+    dither: impl Into<GradientDither>,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+) {
     // 16-bit RGB and Grayscale get no dither noise: the reference's dither on and off give the
     // same smooth ramp there (#17544). Other 16-bit models (CMYK, Lab) weren't measured and keep
     // the noise, as do 8 and 32 bit.
@@ -315,10 +338,14 @@ pub fn paint_gradient(
     // the reference application's row whichever way the drag goes (#13061). The other shapes
     // were not measured for it and keep the points as given.
     let (from, to) = if shape == GradientShape::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
-    let color = |x: i32, y: i32| {
+    let position = |x: i32, y: i32| {
         // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
         let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-        let t = if reverse { 1.0 - t } else { t };
+        if reverse { 1.0 - t } else { t }
+    };
+    let inks = ink_stops.map(|stops| move |x: i32, y: i32| sample_stops(stops, position(x, y)));
+    let color = |x: i32, y: i32| {
+        let t = position(x, y);
         let mut c = sample_stops(stops, t);
         let dither_here = match dither {
             GradientDither::Off => false,
@@ -370,7 +397,7 @@ pub fn paint_gradient(
             }
         },
         lock_transparency,
-        None,
+        inks.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync)),
         None,
         fmt.mode == photocraft_color::ColorMode::Cmyk,
     );
@@ -628,6 +655,8 @@ fn fill_region(
         if hit == Some(&true) { strength(x, y) } else { 0.0 }
     };
     let rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)> = if use_rim { Some(&on_ring) } else { None };
+    let picked = inks.map(|inks| move |_: i32, _: i32| inks);
+    let inks = picked.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync));
     composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, composite_blend, lock_transparency, inks, rim, false);
 }
 
