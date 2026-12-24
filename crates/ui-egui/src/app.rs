@@ -104,6 +104,7 @@ impl PhotocraftApp {
             block_eraser_history: None,
             block_eraser_history_changed: false,
             block_eraser_alt: false,
+            block_eraser_keyboard_alt: false,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,

@@ -452,9 +452,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
-    // Alt can go down in the same pass as the press.
-    crate::eraser_ui::track_history_option(app, mods.alt);
-    app.block_eraser_history_changed = false;
+    crate::eraser_ui::track_history_press(app, mods.alt);
     let from = if mods.shift && connects {
         super::strokes::previous_stroke_end(app, tool).map(|p| {
             let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);

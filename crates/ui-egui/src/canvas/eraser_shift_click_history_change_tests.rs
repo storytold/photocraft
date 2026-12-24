@@ -234,6 +234,80 @@ fn alt_held_through_both_clicks_keeps_the_line() {
     }
 }
 
+/// Sends a control request and runs frames until the window took its input: `ui.click` answers only after that.
+fn send(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) {
+    testing::shown(app);
+    let ctx = testing::ctx(app);
+    let (request, _receiver) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &request) {
+        crate::control::Reply::Done(reply) => assert_eq!(reply["ok"], true, "{method}: {reply}"),
+        crate::control::Reply::AfterInput => {}
+        _ => panic!("{method}: unexpected reply"),
+    }
+    for _ in 0..32 {
+        testing::frame(app);
+        if craft::ui::runtime::windows::WindowHost::of(&ctx).injected_idle() {
+            break;
+        }
+    }
+    assert!(craft::ui::runtime::windows::WindowHost::of(&ctx).injected_idle(), "{method}: the input was taken");
+    testing::shown(app);
+}
+
+/// Automation lets its modifiers go after each button release: ⌥ on both clicks is still ⌥ held through both.
+#[test]
+fn automated_clicks_compare_the_alt_of_each_request() {
+    let click = |app: &mut PhotocraftApp, method: &str, at: [f64; 2], alt: bool, shift: bool| {
+        let params = if method == "ui.pointer" {
+            json!({"alt": alt, "shift": shift, "events": [{"kind": "down", "x": at[0], "y": at[1]}, {"kind": "up", "x": at[0], "y": at[1]}]})
+        } else {
+            let pos = testing::to_screen(app, at);
+            json!({"x": pos.x, "y": pos.y, "alt": alt, "shift": shift})
+        };
+        send(app, method, params);
+    };
+    for method in ["ui.pointer", "ui.click"] {
+        for option in [false, true] {
+            for (first, second) in [(true, true), (false, false), (true, false), (false, true)] {
+                let mut app = document("block", option);
+                click(&mut app, method, START, first, false);
+                click(&mut app, method, END, second, true);
+                let case = format!("{method}, checkbox {option}, Alt {first} then {second}");
+                if first == second {
+                    assert_line(&app, kind(option ^ first), &case);
+                } else {
+                    assert_marks(&app, kind(option ^ first), kind(option ^ second), &case);
+                }
+            }
+        }
+    }
+}
+
+/// An automated drag holds its modifiers while the button is down, so ⌥ let go there is a change.
+#[test]
+fn alt_released_during_an_automated_drag_starts_a_separate_block() {
+    let mut app = document("block", false);
+    let at = |kind: &str| json!({"kind": kind, "x": START[0], "y": START[1]});
+    for (alt, kind) in [(true, "down"), (false, "move"), (true, "move"), (true, "up")] {
+        send(&mut app, "ui.pointer", json!({"alt": alt, "events": [at(kind)]}));
+    }
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert_marks(&app, Restored, Erased, "Alt tapped during an automated drag");
+}
+
+/// A click without ⌥ after an automated ⌥ click starts no line from it, and its own point then stays.
+#[test]
+fn a_plain_click_after_an_automated_alt_click_keeps_its_own_point() {
+    let mut app = document("block", false);
+    let events = json!([{"kind": "down", "x": START[0], "y": START[1]}, {"kind": "up", "x": START[0], "y": START[1]}]);
+    send(&mut app, "ui.pointer", json!({"alt": true, "events": events}));
+    testing::click(&mut app, [200.75, 300.75], Modifiers::NONE);
+    testing::shown(&mut app);
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert_eq!((pixel(&app, 100), pixel(&app, 150)), (Restored, Untouched), "no line from the automated Alt click");
+    assert!((200..=300).all(|x| pixel(&app, x) == Erased), "the plain click's own line");
+}
+
 /// ⌥ latched in the Modifier Keys panel is a held ⌥: kept on it keeps the line, a change of it is a change.
 #[test]
 fn alt_latched_in_the_modifier_keys_panel_counts_as_held() {

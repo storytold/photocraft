@@ -198,8 +198,8 @@ pub(crate) fn set_erase_to_history(app: &mut PhotocraftApp, on: bool) {
 }
 
 /// Follows Erase to History as the Block Eraser has it while ⌥ is held or not (`alt`): a change forgets the last
-/// point, also when it turns back before the next click (#28494). Called at each press and, through
-/// [`track_history_input`], for every change of ⌥. While the option is unavailable ⌥ changes nothing, so the point stays.
+/// point, also when it turns back before the next click (#28494). Called at each press ([`track_history_press`]) and,
+/// through [`track_history_input`], for every change of ⌥ that counts. While the option is unavailable ⌥ changes nothing, so the point stays.
 pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
     let now = block_mode(app, app.ui.tool).then_some(app.ui.tool_options.erase_to_history != alt);
     let before = std::mem::replace(&mut app.block_eraser_history, now);
@@ -209,21 +209,40 @@ pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
     }
 }
 
-/// [`track_history_option`] over the input of a window's pass, before its canvas runs: each change of ⌥ in turn, as a
-/// tap that begins and ends inside one frame leaves the sampled ⌥ as it was, then ⌥ as it is now, with an ⌥ latched in
-/// the Modifier Keys panel held as at the press. A pass's input ends at its press (the framework's one-press rule), so
-/// a tap before a press counts before it and a tap after it counts in the next pass. Only the window that has the
-/// keyboard knows ⌥, so the others leave it as that one last had it.
+/// [`track_history_option`] over the input of a window's pass, before its canvas runs: each change of the keyboard's ⌥
+/// in turn, as a tap that begins and ends inside one frame leaves the sampled ⌥ as it was, then ⌥ as it is now, with an
+/// ⌥ latched in the Modifier Keys panel held as at the press. A pass's input ends at its press (the framework's
+/// one-press rule), so a tap before a press counts before it and a tap after it counts in the next pass. Only the window
+/// that has the keyboard knows ⌥, so the others leave it as that one last had it.
+///
+/// Automation lets a request's modifiers go on its own after a click or key, in an injected step that moves no pointer.
+/// That is no key going up between clicks: outside a held painting stroke it does not count, and ⌥ stays as the last
+/// press had it ([`track_history_press`]).
 pub(crate) fn track_history_input(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (changes, held) = ctx.input(|i| {
+    let injected = craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+    let (changes, held, moved) = ctx.input(|i| {
         let changes: Vec<bool> = i.events.iter().filter_map(|e| if let egui::Event::ModifiersChanged(m) = e { Some(m.alt) } else { None }).collect();
-        (changes, i.focused.then_some(i.modifiers.alt))
+        (changes, i.focused.then_some(i.modifiers.alt), i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))))
     });
+    let release_counts = !injected || moved || crate::canvas::paint_tool::stroking(app).is_some();
     for alt in changes.into_iter().chain(held) {
-        app.block_eraser_alt = alt;
-        track_history_option(app, alt || app.ui.shell.latched.alt);
+        if std::mem::replace(&mut app.block_eraser_keyboard_alt, alt) != alt && (alt || release_counts) {
+            app.block_eraser_alt = alt;
+            track_history_option(app, alt || app.ui.shell.latched.alt);
+        }
     }
     track_history_option(app, app.block_eraser_alt || app.ui.shell.latched.alt);
+}
+
+/// [`track_history_option`] at a press with `alt`, the latched ⌥ included: ⌥ can go down in the same pass as the press,
+/// and automation's press carries an ⌥ of its own, which is kept as the one held. A latched ⌥ hides the key's, so it
+/// leaves that as it was.
+pub(crate) fn track_history_press(app: &mut PhotocraftApp, alt: bool) {
+    if !app.ui.shell.latched.alt {
+        app.block_eraser_alt = alt;
+    }
+    track_history_option(app, alt);
+    app.block_eraser_history_changed = false;
 }
 
 /// Whether Erase to History changed between the press and the release of the Block Eraser's `stroke`, also when it is

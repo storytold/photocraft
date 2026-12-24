@@ -450,8 +450,10 @@ pub struct PhotocraftApp {
     block_eraser_history: Option<bool>,
     /// Whether that changed since the last press (`eraser_ui::history_changed_since_press`).
     block_eraser_history_changed: bool,
-    /// The keyboard's Alt as the window that has the keyboard last had it (`eraser_ui::track_history_input`).
+    /// Alt as held for that: the keyboard's last change, or the last press's (`eraser_ui::track_history_input`).
     block_eraser_alt: bool,
+    /// The keyboard's Alt as the window that has the keyboard last had it, every injected change included.
+    block_eraser_keyboard_alt: bool,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
