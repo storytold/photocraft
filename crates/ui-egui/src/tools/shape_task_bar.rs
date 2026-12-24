@@ -96,6 +96,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
         return None;
     }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
+        return None;
+    }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
     let bounds = [x0, y0, x1, y1];
     if !bounds.iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
@@ -406,3 +411,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;
