@@ -340,9 +340,16 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         let i = index_of(doc, id);
         let mut c = doc.layer_comps[i].clone();
         c.id = next_comp_id(doc);
-        c.name = format!("{} copy", c.name);
+        // Preserve the existing suffix rule when the numbered name is already taken.
+        let numbered = format!("{} 2", c.name);
+        if c.name.ends_with(" copy") && !doc.layer_comps.iter().any(|other| other.name == numbered) {
+            c.name = numbered;
+        } else {
+            c.name.push_str(" copy");
+        }
         let nid = c.id;
         doc.layer_comps.insert(i + 1, c);
+        doc.last_applied_comp = Some(nid);
         Ok(nid)
     })?;
     Ok(json!({"comp": new}))
@@ -704,6 +711,9 @@ mod layer_comps_to_files_types_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_destination_tests.rs"]
 mod layer_comps_to_files_destination_tests;
+
+#[cfg(test)]
+mod layer_comps_duplicate_tests;
 
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
