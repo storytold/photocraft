@@ -111,7 +111,11 @@ fn a_running_job_refuses_a_set_without_the_command() {
         let gate = Arc::new(AtomicBool::new(false));
         let open = gate.clone();
         let work = move |ctx: &photocraft_engine::jobs::JobCtx| {
-            while !open.load(Ordering::Relaxed) {
+            // Bounded, so a target that runs the work inline (wasm) ends the job instead of hanging the test.
+            for _ in 0..10_000 {
+                if open.load(Ordering::Relaxed) {
+                    break;
+                }
                 ctx.check()?;
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
