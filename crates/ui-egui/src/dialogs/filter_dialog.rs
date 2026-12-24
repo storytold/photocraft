@@ -2200,7 +2200,7 @@ pub(super) fn finish(
         && cmd == "image.calculations"
         && let Some(doc) = opened_on
     {
-        crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
+        crate::view_cmds::dialogs::calculations_confirmed(app, doc, captured, &result.fields);
     }
     // Apply Image keeps the Source document of the last OK on the target it ran on (#14487).
     if outcome.is_ok()

@@ -400,5 +400,57 @@ fn a_recorded_calculation_keeps_a_source_in_another_document() {
     s.execute("image.calculations", step).unwrap();
     let recorded = &last(&s).1;
     assert_eq!(recorded["source1"], json!({"document": 0, "layer": {"name": "Background"}}));
-    assert_eq!(recorded["source2"], json!({"layer": {"name": "Background"}}));
+    assert_eq!(recorded["source2"], json!({"layer": {"active": true}}), "the active layer of the step's own document");
+}
+
+#[test]
+fn a_recorded_calculation_on_the_active_layer_replays_without_a_layer_of_that_name() {
+    let mut s = session();
+    let layer = new_layer(&mut s, "Only here");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    let source = json!({"document": 0, "layer": layer, "channel": "Red"});
+    s.execute("image.calculations", json!({"source1": source, "source2": source, "blending": "normal"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    // Merged is white here: only the empty active layer gives black.
+    new_layer(&mut s, "Empty");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    let plane = doc.channels[0].surface.read_region(doc.bounds());
+    assert!(plane.iter().all(|&v| v < 0.01), "reads the layer active at replay");
+}
+
+#[test]
+fn a_recorded_calculation_mask_follows_the_document_it_replays_on() {
+    let half = |s: &mut Session, x: u32| {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 16, "height": 32})).unwrap();
+        s.execute("select.saveSelection", json!({"name": "Half"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+    };
+    for nested in [false, true] {
+        let mut s = session();
+        half(&mut s, 0);
+        s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+        let mut step = json!({"source1": {"channel": "Red", "invert": true}, "source2": {"channel": "Red"}, "blending": "normal"});
+        if nested {
+            step["mask"] = json!({"document": 0, "layer": "merged", "channel": "Half"});
+        } else {
+            step["maskDocument"] = json!(0);
+            step["maskLayer"] = json!("merged");
+            step["maskChannel"] = json!("Half");
+        }
+        s.execute("image.calculations", step).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+
+        // Same size as the recording document, with the mask on the other half.
+        s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+        half(&mut s, 16);
+        let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        let doc = &s.active().unwrap().doc;
+        let plane = doc.channels.last().unwrap().surface.read_region(doc.bounds());
+        assert!(plane[4] > plane[24], "nested {nested}: the mask is the replay document's own");
+    }
 }

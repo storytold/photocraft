@@ -3,6 +3,7 @@ use std::sync::Arc;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_engine::channel_cmds::has_native_source_pixels;
 use serde_json::{Map, Value, json};
 
 use super::{PhotocraftApp, apply_image_alpha_options, apply_image_channel_selector, calculations_channels, channels, choice};
@@ -20,6 +21,9 @@ struct SourceDocument {
 }
 
 const PREVIOUS_DOCUMENT: [&str; 2] = ["__calculationsSource1PreviousDocument", "__calculationsSource2PreviousDocument"];
+
+/// The open document each source had at the last OK: a tab index would name another one once tabs move or close.
+const KEPT_DOCUMENT: [&str; 2] = ["__calculationsSource1KeptDocument", "__calculationsSource2KeptDocument"];
 
 const SOURCE_KEYS: [[&str; 4]; 2] =
     [["source1Document", "source1Layer", "source1Channel", "source1Invert"], ["source2Document", "source2Layer", "source2Channel", "source2Invert"]];
@@ -48,6 +52,28 @@ impl Sources {
         Value::Object(fixed)
     }
 
+    /// Puts the sources [`keep`] left in `fields` back: each at the current index of its document. When that document
+    /// is closed or no longer listed, or the layer is gone, the whole source starts at its defaults.
+    pub(super) fn restore(&self, fields: &mut DialogFields) {
+        for (kept, keys) in KEPT_DOCUMENT.into_iter().zip(SOURCE_KEYS) {
+            let [document_key, layer_key, ..] = keys;
+            let instance = fields.text(kept).and_then(|id| id.parse::<u64>().ok());
+            fields.remove(kept);
+            let has_layer = |doc: &Document| match fields.text(layer_key) {
+                None | Some("merged") => true,
+                Some(id) => id.parse().is_ok_and(|id| doc.layer(LayerId(id)).is_some()),
+            };
+            let index = self.documents.iter().find(|doc| Some(doc.instance) == instance && has_layer(&doc.doc)).map(|doc| doc.index);
+            if let Some(index) = index {
+                fields.set(document_key, FieldValue::Text(index.to_string()));
+            } else {
+                for key in keys {
+                    fields.remove(key);
+                }
+            }
+        }
+    }
+
     /// The dialog's rows: a group per source, built for the document and layer `fields` names, then the rows of
     /// `params` from Blending on.
     pub(super) fn with_rows(&self, params: &[Param], fields: &mut DialogFields) -> Vec<Param> {
@@ -73,12 +99,15 @@ impl Sources {
             rows.push(choice(document_key, document_label, documents.clone(), &target).not_remembered());
 
             let all = document.doc.walk();
-            let merged = !matches!(all.as_slice(), [(_, _, layer)] if !matches!(&layer.content, LayerContent::Group(_)));
+            // The picture of a converted Multichannel document is in its inks, and its one row is empty.
+            let inks_only = document.doc.is_multichannel_inks_only();
+            // One layer stands for the merged picture only when it has colours of its own to read.
+            let merged = inks_only || !matches!(all.as_slice(), [(_, _, layer)] if has_native_source_pixels(layer));
             let mut layers: Vec<_> = all
                 .into_iter()
                 .rev()
                 .map(|(_, _, layer)| layer)
-                .filter(|layer| !matches!(&layer.content, LayerContent::Group(_)))
+                .filter(|layer| !inks_only && !matches!(&layer.content, LayerContent::Group(_)))
                 .map(|layer| (layer.id.0.to_string(), Label::from(layer.name.clone()), Some(layer)))
                 .collect();
             if merged {
@@ -113,7 +142,7 @@ impl Sources {
 }
 
 fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<LayerId>) -> (Vec<(String, Label)>, String) {
-    use photocraft_engine::channel_cmds::{color_names, composite_name, has_native_source_pixels};
+    use photocraft_engine::channel_cmds::{color_names, composite_name};
 
     let mode = doc.pixel_format().mode;
     let alphas = apply_image_alpha_options(doc);
@@ -146,21 +175,27 @@ fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<L
         let composite = composite_name(mode);
         let colors = color_names(mode);
         options.retain(|(id, _)| id != composite && !colors.contains(&id.as_str()));
-        // The layer's own plane first: in some lists the document's alpha channels stand before it.
-        if let Some((id, _)) = options.iter().find(|(id, _)| matches!(id.as_str(), "mask" | "transparency")).or_else(|| options.first()) {
+        // The layer's own mask, else its Transparency: the lists differ in the order of these and the alpha channels.
+        let own = |plane: &str| options.iter().find(|(id, _)| id == plane);
+        if let Some((id, _)) = own("mask").or_else(|| own("transparency")).or_else(|| options.first()) {
             default.clone_from(id);
         }
     }
     (options, default)
 }
 
-pub(super) fn forget_pickers(fields: &mut DialogFields) {
+/// Makes the confirmed `fields` fit to keep: the opening-time index of each source's document (see
+/// [`Sources::capture`]) becomes the open document itself, for [`Sources::restore`].
+pub(super) fn keep(captured: &Value, fields: &mut DialogFields) {
     for key in PREVIOUS_DOCUMENT {
         fields.remove(key);
     }
-    for [document, layer, _, _] in SOURCE_KEYS {
-        fields.remove(document);
-        fields.remove(layer);
+    for (kept, [document_key, ..]) in KEPT_DOCUMENT.into_iter().zip(SOURCE_KEYS) {
+        let instance = fields.text(document_key).and_then(|index| captured["calculationsSources"]["instances"][index].as_u64());
+        fields.remove(document_key);
+        if let Some(instance) = instance {
+            fields.set(kept, FieldValue::Text(instance.to_string()));
+        }
     }
 }
 

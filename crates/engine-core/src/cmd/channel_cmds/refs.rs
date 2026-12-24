@@ -137,7 +137,7 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
 
 /// `"layer"` param of a source: a layer id, a layer name (the topmost of that name, as a loaded
 /// Photoshop action refers to it), `{"name":"merged"}` for a literal name, `{"background":true}`,
-/// or `"merged"` (default).
+/// or `"merged"` (default). `{"active":true}` needs the document's state: see [`resolve_source_as`].
 /// An unknown name or a missing requested Background is an error.
 fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
     let name = match p.get("layer") {
@@ -149,7 +149,7 @@ fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>>
             .get("name")
             .filter(|_| selector.len() == 1)
             .and_then(Value::as_str)
-            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"background\":true} or {\"name\":\"layer name\"}"))?,
+            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"active\":true}, {\"background\":true} or {\"name\":\"layer name\"}"))?,
         Some(Value::String(name)) if !name.is_empty() && name != "merged" => name,
         _ => return Ok(None),
     };
@@ -364,7 +364,11 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
             .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, rgb_as_gray, &st.doc, v)))
             .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
-    let layer = source_layer(&st.doc, p, cmd)?;
+    let layer = if p.get("layer") == Some(&serde_json::json!({"active": true})) {
+        Some(st.active_layer.ok_or_else(|| bad(cmd, "the source document has no active layer"))?)
+    } else {
+        source_layer(&st.doc, p, cmd)?
+    };
     // An explicit merged transparency source reads all visible layers. An omitted layer
     // retains the existing active-layer transparency behavior.
     let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");

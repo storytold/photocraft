@@ -1661,7 +1661,9 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         // Blending is remembered across documents, while the per-document values
         // pass through the source rows again to discard unavailable channels.
         let mut fields = app.ctx().data(|data| data.get_temp(calculations_memory(d.id))).unwrap_or_default();
-        let rows = calculations_sources::Sources::new(app)?.with_rows(&rows, &mut fields);
+        let sources = calculations_sources::Sources::new(app)?;
+        sources.restore(&mut fields);
+        let rows = sources.with_rows(&rows, &mut fields);
         Some((rows, fields))
     } else {
         Some((rows, DialogFields::new()))
@@ -1687,12 +1689,13 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
 }
 
 /// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
-pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+/// `captured` is what the dialog captured when it opened: it says which document each source index means.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, captured: &Value, fields: &DialogFields) {
     let mut kept = fields.clone();
     // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
     kept.remove("blending");
     kept.remove("preview");
-    calculations_sources::forget_pickers(&mut kept);
+    calculations_sources::keep(captured, &mut kept);
     // The Mask group is not carried over: its document is an index of the documents open now (#14528).
     let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
     for key in mask_keys {

@@ -434,7 +434,7 @@ fn cmyk_adjustment_offers_only_readable_sources_and_the_default_previews_and_app
 
     let (rows, initial) = channel_form(&app, CALC).unwrap();
     assert_eq!(initial.text("source2Layer"), Some(adjustment.0.to_string().as_str()));
-    assert_eq!(initial.text("source2Channel"), Some("transparency"));
+    assert_eq!(initial.text("source2Channel"), Some("mask"));
     let merged = labels(&rows, "source1Channel");
     let adjustment_channels = labels(&rows, "source2Channel");
     for name in ["CMYK", "Cyan", "Magenta", "Yellow", "Black"] {
@@ -447,7 +447,7 @@ fn cmyk_adjustment_offers_only_readable_sources_and_the_default_previews_and_app
     set(&mut app, id, "source2Layer", json!(background.0.to_string())).unwrap();
     set(&mut app, id, "source2Channel", json!("Cyan")).unwrap();
     set(&mut app, id, "source2Layer", json!(adjustment.0.to_string())).unwrap();
-    assert_eq!(fields(&app, id)["source2Channel"], "transparency");
+    assert_eq!(fields(&app, id)["source2Channel"], "mask");
 
     let ctx = app.ctx().clone();
     crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("the readable default produces a preview");
@@ -477,4 +477,95 @@ fn a_layer_without_pixels_starts_at_its_own_plane_and_not_at_an_alpha_channel() 
         assert!(labels(&rows, "source2Channel").contains(&"Alpha 1"), "{mode}: the alpha channel stays selectable");
         assert!(matches!(initial.text("source2Channel"), Some("mask" | "transparency")), "{mode}: {:?}", initial.text("source2Channel"));
     }
+}
+
+/// OK with the untouched sources, then the same command reading Merged for the sources in `merged`.
+fn default_and_merged_results(app: &mut PhotocraftApp, merged: &[&str]) -> [Vec<f32>; 2] {
+    let id = open(app);
+    let values = fields(app, id);
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    let last = |app: &PhotocraftApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.channels.last().unwrap().surface.read_region(doc.bounds())
+    };
+    let shown = last(app);
+    // The result channel would be one more ink of a Multichannel picture.
+    run(app, "edit.undo", json!({}));
+    let source = |n: &str| {
+        let layer = values[format!("source{n}Layer")].as_str().unwrap();
+        let layer = if merged.contains(&n) { json!("merged") } else { json!(layer.parse::<u64>().unwrap()) };
+        json!({"layer": layer, "channel": values[format!("source{n}Channel")]})
+    };
+    run(app, CALC, json!({"source1": source("1"), "source2": source("2"), "blending": values["blending"]}));
+    [shown, last(app)]
+}
+
+#[test]
+fn a_converted_multichannel_document_reads_its_inks_by_default() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    run(&mut app, "file.new", json!({"width": 16, "height": 12, "background": "#c0a080"}));
+    run(&mut app, "image.mode.multichannel", json!({}));
+    app.sync_views();
+    let (rows, initial) = channel_form(&app, CALC).unwrap();
+    for source in ["source1Layer", "source2Layer"] {
+        assert_eq!(labels(&rows, source), ["Merged"], "the empty Background row is no source");
+        assert_eq!(initial.text(source), Some("merged"));
+    }
+    let [shown, merged] = default_and_merged_results(&mut app, &["1", "2"]);
+    assert_eq!(shown, merged);
+    assert!(shown.iter().any(|&v| v > 0.0), "the picture is not lost");
+}
+
+#[test]
+fn a_document_with_only_a_fill_layer_offers_its_merged_picture() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    run(&mut app, "file.new", json!({"width": 16, "height": 12, "background": "white"}));
+    let background = app.session.active().unwrap().active_layer.unwrap().0;
+    run(&mut app, "layer.newFillLayer.solidColor", json!({"color": "#c08040"}));
+    run(&mut app, "layer.delete", json!({"layer": background}));
+    app.sync_views();
+    assert_eq!(app.session.active().unwrap().doc.walk().len(), 1);
+    let (rows, initial) = channel_form(&app, CALC).unwrap();
+    for source in ["source1", "source2"] {
+        assert_eq!(labels(&rows, &format!("{source}Layer")).first(), Some(&"Merged"));
+    }
+    assert_eq!(initial.text("source1Layer"), Some("merged"));
+    let [shown, merged] = default_and_merged_results(&mut app, &["1"]);
+    assert_eq!(shown, merged);
+    assert!(shown.iter().any(|&v| v > 0.0), "the fill's colour is read");
+}
+
+#[test]
+fn ok_keeps_the_chosen_documents_and_layers_for_the_next_opening() {
+    let mut app = documents();
+    let id = open(&mut app);
+    let layer = app.session.documents()[3].doc.layers[0].id.0.to_string();
+    for (key, value) in [("source2Document", json!("3")), ("source2Layer", json!(layer)), ("source2Channel", json!("Green")), ("source2Invert", json!(true))] {
+        set(&mut app, id, key, value).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    // The kept source is the document, wherever its tab is now.
+    app.session.move_document(3, 0).unwrap();
+    let id = open(&mut app);
+    let shown = fields(&app, id);
+    assert_eq!(
+        [&shown["source2Document"], &shown["source2Layer"], &shown["source2Channel"], &shown["source2Invert"]],
+        [&json!("0"), &json!(layer), &json!("Green"), &json!(true)]
+    );
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    // Without its document the whole source starts over, instead of applying Green and Invert to another one.
+    let target = app.session.active_tracked().unwrap().source();
+    app.session.close(0).unwrap();
+    let index = app.session.documents().iter().position(|doc| doc.source() == target).unwrap();
+    app.session.set_active(index);
+    let id = open(&mut app);
+    let shown = fields(&app, id);
+    assert_eq!(shown["source2Document"], json!(index.to_string()));
+    assert_eq!((&shown["source2Channel"], &shown["source2Invert"]), (&json!("Red"), &json!(false)));
 }
