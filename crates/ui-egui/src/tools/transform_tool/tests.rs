@@ -2529,13 +2529,17 @@ fn free_transform_a_copy_of_a_targeted_mask_on_a_linked_layer_still_copies() {
 fn linked_mask_target_transforms_the_layer() {
     let mut app = masked_app(true);
     app.ui.mask_target = true;
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let controls = crate::canvas::transform_controls_frame(&app).expect("the Move tool's transform controls");
+    assert_eq!([controls.x0, controls.y0, controls.x1, controls.y1], [8.0, 8.0, 24.0, 24.0], "the controls show the box that opens");
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, None);
-    // The box frames what the mask shows, not the hidden left half of the square (#12724).
-    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // The box frames the whole square, its hidden left half too (#28490).
+    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
     // Moved 10 px right, the hidden pixels go along with the shown ones.
-    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    set_quad(&mut app, [[18.0, 8.0], [34.0, 8.0], [34.0, 24.0], [18.0, 24.0]]);
     commit(&mut app);
     let st = app.session.active().unwrap();
     let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
