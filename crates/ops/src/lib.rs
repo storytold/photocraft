@@ -142,6 +142,11 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
+    /// The state a caller asked to follow ([`History::watch`]) and whether a step back, a drop or a rollback has
+    /// left it since: a later step in non-linear history can put it back among the past rows, so the list alone
+    /// no longer tells.
+    watched: Option<u64>,
+    watched_left: bool,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -268,6 +273,8 @@ impl History {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
             step_run: None,
+            watched: None,
+            watched_left: false,
         }
     }
 
@@ -670,6 +677,7 @@ impl History {
         if let Some(capture) = &mut self.visibility_capture {
             merge_ids(Arc::make_mut(capture), &visibility);
         }
+        self.note_left(self.current_id);
         let id = std::mem::replace(&mut self.current_id, prev.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
@@ -731,6 +739,27 @@ impl History {
     /// The label of the state [`Self::hold_current`] took off the list, while it is held.
     pub fn held_label(&self) -> Option<&str> {
         self.held_undone.as_ref().map(|state| state.label.as_str())
+    }
+
+    /// Follow the state with id `id` (the current one, say) from now on, in place of any state followed before:
+    /// [`History::left_since_watch`] tells whether a step back, a drop or a rollback has left it since. Unlike the
+    /// rows, this stays true when the state is current again after a redo, and when a new step in non-linear
+    /// history has put it among the past rows.
+    pub fn watch(&mut self, id: u64) {
+        self.watched = Some(id);
+        self.watched_left = false;
+    }
+
+    /// Whether the state with id `id` is the one [`History::watch`] follows and it has been left since.
+    pub fn left_since_watch(&self, id: u64) -> bool {
+        self.watched == Some(id) && self.watched_left
+    }
+
+    /// A move of the current state back away from the state with id `from`.
+    fn note_left(&mut self, from: u64) {
+        if self.watched == Some(from) {
+            self.watched_left = true;
+        }
     }
 
     /// [`HistoryState::id`] of the current state.
@@ -975,6 +1004,7 @@ impl History {
         }
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
+        self.note_left(self.current_id);
         self.current_id = prev.id;
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
@@ -1044,6 +1074,7 @@ impl History {
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
         self.current_color_samplers = prev.color_samplers;
+        self.note_left(self.current_id);
         self.current_id = prev.id;
         Some((prev.doc, prev.layers))
     }

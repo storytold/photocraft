@@ -46,7 +46,11 @@ fn undo(app: &mut PhotocraftApp) {
 
 /// Clicks at `FIRST`, does `between`, ⇧-clicks at `SECOND`: whether a line joins the two.
 fn joins(mode: &str, between: impl FnOnce(&mut PhotocraftApp)) -> bool {
-    let mut app = document(mode);
+    joins_in(document(mode), between)
+}
+
+fn joins_in(mut app: Box<PhotocraftApp>, between: impl FnOnce(&mut PhotocraftApp)) -> bool {
+    let mode = app.ui.tool_options.eraser_mode.clone();
     testing::click(&mut app, FIRST, Modifiers::NONE);
     assert!(erased(&app, 100), "{mode}: the first click erases");
     between(&mut app);
@@ -82,6 +86,29 @@ fn a_step_through_history_ends_the_block_erasers_line() {
         }),
         "undone and replaced by other steps"
     );
+}
+
+#[test]
+fn a_step_after_the_undo_in_non_linear_history_keeps_the_line_off() {
+    let new_step = |app: &mut PhotocraftApp| {
+        undo(app);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+    };
+    let mut app = document("block");
+    app.session.active_mut().unwrap().history.non_linear = true;
+    assert!(!joins_in(app, new_step), "undone and followed by a new layer");
+
+    let mut app = document("block");
+    app.session.active_mut().unwrap().history.non_linear = true;
+    let redone_after = |app: &mut PhotocraftApp| {
+        undo(app);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("edit.redo", json!({})).unwrap();
+    };
+    assert!(!joins_in(app, redone_after), "undone, followed by a new layer that was undone and redone");
 }
 
 #[test]

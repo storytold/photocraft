@@ -837,16 +837,26 @@ pub(crate) struct StrokeHistory {
 }
 
 impl StrokeHistory {
-    fn current(app: &PhotocraftApp) -> Option<Self> {
-        let history = &app.session.active()?.history;
-        Some(Self { generation: history.generation(), state: history.current_id() })
+    /// Notes the current state, and makes the History follow it so that leaving it is noticed whenever it happens.
+    fn current(app: &mut PhotocraftApp) -> Option<Self> {
+        let history = &mut app.session.active_mut()?.history;
+        let state = history.current_id();
+        history.watch(state);
+        Some(Self { generation: history.generation(), state })
     }
 
-    /// Whether History has moved since: the stroke was undone (also when it was redone after that) or its source state
-    /// was set. A step recorded on top of the stroke is no move.
+    /// Whether History has moved since: the stroke was undone (also when it was redone after that or other steps
+    /// were recorded after that, in linear or non-linear History) or its source state was set. A step recorded on
+    /// top of the stroke is no move.
     fn moved(self, app: &PhotocraftApp) -> bool {
         let Some(st) = app.session.active() else { return true };
         let history = &st.history;
+        // Latched when the state was left: after Undo, a new step in non-linear History puts the state among the past
+        // rows again, and Redo makes it current again, but the stroke's mark is not in the document the later steps
+        // were made from.
+        if history.left_since_watch(self.state) {
+            return true;
+        }
         if history.generation() == self.generation {
             return false;
         }
