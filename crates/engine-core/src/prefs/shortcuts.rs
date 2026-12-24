@@ -278,9 +278,10 @@ pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
         || id.starts_with("channel.load.slot")
 }
 
-/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
+/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`], and a workspace key's further defaults).
 pub fn default_alternates(id: &str) -> impl Iterator<Item = &'static str> + '_ {
-    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc)
+    let taskspace = super::taskspaces::taskspace_key(id).map(|k| k.defaults.get(1..).unwrap_or_default()).unwrap_or_default();
+    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc).chain(taskspace.iter().copied())
 }
 
 /// Keys the system takes before the app sees them (switching apps, closing the window, force
@@ -347,7 +348,7 @@ pub fn tool_key_stored(sc: &str) -> Option<String> {
 /// A-Z, alone or with Shift.
 pub fn tool_binding_allowed(binding: &craft::keymap::Binding) -> bool {
     let t = &binding.trigger;
-    t.chord.key.is_letter() && !t.chord.mods.cmd && !t.chord.mods.ctrl && !t.chord.mods.alt && !t.is_hold()
+    t.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt) && !t.is_hold()
 }
 
 /// Takes out of an imported set (a `.kys` file) every key it gives a tool that is not a letter A-Z (#14308), and
@@ -474,6 +475,11 @@ pub(super) fn bindable() -> impl Iterator<Item = (&'static str, Option<&'static 
 
 pub(super) fn is_tool(id: &str) -> bool {
     crate::shell_commands::tool_default(id).is_some()
+}
+
+/// Whether `id` picks a tool: a toolbar tool, or a tool of a workspace (#25170). Their keys are letters.
+pub(super) fn is_tool_key(id: &str) -> bool {
+    is_tool(id) || super::taskspaces::taskspace_key(id).is_some_and(|k| k.is_tool())
 }
 
 /// Shortcuts bound to more than one command: (shortcut, ids). `bindings` are (id, shortcut).

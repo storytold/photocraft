@@ -42,6 +42,26 @@ fn brush(h: &Harness<'static, Box<PhotocraftApp>>) -> (f32, f32, Option<String>)
     (tools.brush.size, tools.brush.hardness, tools.current_preset.clone())
 }
 
+/// Scrolls the open picker's list up until `label` is shown: the picker opens scrolled to its current preset.
+fn scroll_to(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
+    for _ in 0..30 {
+        if h.query_by_label(label).is_some() {
+            return;
+        }
+        let over = h.query_all_by_label("Brush Preset picker").last().expect("the picker's list").rect().center();
+        h.hover_at(over);
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 200.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(2);
+    }
+    panic!("{label} never scrolled into view");
+}
+
 const OPENED: (f32, f32) = (13.0, 0.0);
 
 #[test]
@@ -61,6 +81,19 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
     assert_eq!((size, hardness), OPENED, "the brush is back");
     assert_eq!(preset.as_deref(), Some("Soft Round"), "and so is its preset");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
+}
+
+/// #25428: the pick clears the Tool Presets highlight; Escape, which puts the brush back, puts the highlight back too.
+#[test]
+fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
+    let mut h = harness();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), "Applied".into());
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"), "the pick clears the highlight");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Applied"));
 }
 
 #[test]
@@ -103,6 +136,7 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     let c = h.state().last_canvas_rect.center();
     crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
     h.run_steps(3);
+    scroll_to(&mut h, "Hard Round, 30 px");
     h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Escape);

@@ -142,7 +142,7 @@ fn preview(ui: &mut egui::Ui, rgb: Option<[u8; 3]>, width: f64, name: Option<cra
     let image = || preview_image(well, line, width as f32, scale);
     let color = name.map_or_else(|| tl!("Custom").to_string(), |label| label.as_str().to_string());
     let label = crate::i18n::fmt(tl!("Path preview: {color}, {width}"), &[("color", &color), ("width", &width_text(width))]);
-    Picture::new(label, hash.finish(), &image).id_salt(PATH_WIDTH).extent(PictureSize::DevicePixels).checker(false).show(ui);
+    Picture::new(label, hash.finish(), image).id_salt(PATH_WIDTH).extent(PictureSize::DevicePixels).checker(false).show(ui);
 }
 
 fn preview_image(well: [u8; 4], line: [u8; 4], width: f32, scale: f32) -> egui::ColorImage {

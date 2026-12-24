@@ -76,6 +76,7 @@ pub struct Compositor {
     prefix: prefix::Prefix,
     /// The stack above a repeatedly edited layer, cached as three renders of it.
     suffix: suffix::Suffix,
+    foreground_composite_caching: bool,
     /// Effect temporaries (R32F, region sized) and the frame they were last used.
     temps: Vec<(Tex, u64)>,
     patterns: HashMap<String, CachedPattern>,

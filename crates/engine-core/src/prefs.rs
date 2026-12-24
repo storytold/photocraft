@@ -54,7 +54,7 @@ choice!(
     /// Length units for rulers, the Info panel and size dialogs.
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
-choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
+choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -87,6 +87,45 @@ choice!(
     /// --socket=x11 ai.storyteller.photocraft` does it instead. Other platforms ignore it.
     LinuxDisplayServer { Auto = "auto", X11 = "x11" } default Auto
 );
+choice!(
+    /// Preferences › Performance › Cache Tile Size (#25958), as the reference application lists it. Each entry stands
+    /// for a side of the GPU canvas texture tiles ([`CacheTileSize::tile_side`]); 1028K is today's tile.
+    CacheTileSize { K128 = "128K", K132 = "132K", K1024 = "1024K", K1028 = "1028K" } default K1028
+);
+
+impl CacheTileSize {
+    /// The side of the GPU canvas texture tiles, in pixels: smaller for the two small entries than for the two large
+    /// ones.
+    pub fn tile_side(self) -> u32 {
+        match self {
+            Self::K128 | Self::K132 => 4096,
+            Self::K1024 | Self::K1028 => 8192,
+        }
+    }
+
+    /// The entry nearest a tile side in pixels, as earlier versions stored it; of two entries with the same tile
+    /// side, the later one (the reference's own picks, 132K and 1028K).
+    pub fn nearest(pixels: u64) -> Self {
+        let distance = |entry: &Self| u64::from(entry.tile_side()).abs_diff(pixels);
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).rev().min_by_key(distance).unwrap_or_default()
+    }
+}
+
+/// [`CacheTileSize`] as stored: an entry's name, or the tile side in pixels earlier versions saved.
+fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<CacheTileSize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Name(String),
+        Pixels(u64),
+        Fraction(f64),
+    }
+    match Stored::deserialize(d)? {
+        Stored::Name(name) => CacheTileSize::parse(&name).ok_or_else(|| serde::de::Error::unknown_variant(&name, CacheTileSize::NAMES)),
+        Stored::Pixels(pixels) => Ok(CacheTileSize::nearest(pixels)),
+        Stored::Fraction(pixels) => Ok(CacheTileSize::nearest(pixels.max(0.0) as u64)),
+    }
+}
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
@@ -373,6 +412,9 @@ pub struct General {
     pub export_clipboard: bool,
     pub resize_image_during_place: bool,
     pub always_create_smart_objects_when_placing: bool,
+    /// A Brush stroke on a Smart Object or type layer paints into a new pixel layer directly above
+    /// it, in the stroke's one history step, instead of asking to rasterize (#25924).
+    pub create_new_layer_when_brushing: bool,
     /// Place files without opening Free Transform on them (#8492). Only the interactive place
     /// (File ▸ Place, canvas drops) opens Free Transform; `file.placeEmbedded`/`file.placeLinked`
     /// run with a `path` (actions, scripts, automation) never do, so this doesn't affect them.
@@ -397,6 +439,7 @@ impl Default for General {
             export_clipboard: true,
             resize_image_during_place: true,
             always_create_smart_objects_when_placing: true,
+            create_new_layer_when_brushing: false,
             skip_transform_when_placing: false,
             zoom_with_scroll_wheel: false,
             animated_zoom: true,
@@ -565,7 +608,7 @@ impl Default for Interface {
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
-            canvas_custom_color: "#282828".into(),
+            canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
             full_screen_with_menus_canvas_custom_color: "#282828".into(),
             full_screen_canvas_color: CanvasColor::Black,
@@ -805,10 +848,14 @@ pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use cmds::{
+    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
+    specs,
+};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -825,12 +872,12 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, WINDOWS_ONLY, check_value, choices, gpu_adapter_matches, gridline_range, is_color,
+    is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
-use validate::{check_value, get_path, keyed, set_path};
+use validate::{get_path, keyed, set_path};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -869,6 +916,11 @@ pub struct FileHandling {
     pub recover_on_launch: bool,
     /// Open a file with no ICC profile as untagged even when its EXIF ColorSpace tag says sRGB.
     pub ignore_exif_profile_tag: bool,
+    /// Open JPEG, PNG (an animated one included) and still WebP images as stored, not turned by their EXIF
+    /// orientation. An animated WebP opened as a document, flat TIFF, JPEG XL, HEIF, AVIF and camera raws are
+    /// still turned upright; a layered TIFF keeps its stored orientation, as it always did. Placed files, smart
+    /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
+    pub ignore_rotation_metadata: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
     /// The first PDF page to import (1-based; 0 imports from the first page).
@@ -932,12 +984,13 @@ impl Default for FileHandling {
             autosave_minutes: 10,
             recover_on_launch: true,
             ignore_exif_profile_tag: false,
+            ignore_rotation_metadata: false,
             pdf_dpi: 300.0,
             pdf_first_page: 0,
             pdf_last_page: 0,
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
-            maximize_psd_compatibility: Ask::Always,
+            maximize_psd_compatibility: Ask::Ask,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -1051,8 +1104,9 @@ pub struct Performance {
     /// the web build, which counts on the UI thread, reduces documents from a quarter of the size
     /// the desktop does. Uncached Refresh always counts at level 1.
     pub cache_levels: u32,
-    /// Side of the GPU canvas texture tiles, in pixels (applies at next launch).
-    pub cache_tile_size: u32,
+    /// Cache Tile Size: the GPU canvas texture tiles' side ([`CacheTileSize::tile_side`]; applies at next launch).
+    #[serde(deserialize_with = "cache_tile_size_compat")]
+    pub cache_tile_size: CacheTileSize,
     /// Draw the canvas with the GPU (applies at next launch).
     pub use_gpu: bool,
     /// Explicit rendering policy. None preserves older useGpu/gpuBackend preferences.
@@ -1084,6 +1138,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Cache the stack above a repeatedly edited layer in the GPU compositor.
+    pub foreground_composite_caching: bool,
 }
 
 impl Performance {
@@ -1157,7 +1213,7 @@ impl Default for Performance {
             memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
-            cache_tile_size: 8192,
+            cache_tile_size: CacheTileSize::K1028,
             use_gpu: true,
             rendering_mode: None,
             gpu_backend: GpuBackend::Auto,
@@ -1168,6 +1224,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            foreground_composite_caching: true,
         }
     }
 }
@@ -1243,6 +1300,9 @@ pub struct TransparencyAndGamut {
     pub gamut_warning_opacity: u32,
 }
 
+/// Default gamut warning colour (sRGB bytes); also the canvas fallback when the stored colour does not parse.
+const GAMUT_WARNING_DEFAULT_RGB: [u8; 3] = [0x99; 3];
+
 impl Default for TransparencyAndGamut {
     fn default() -> Self {
         Self {
@@ -1250,13 +1310,20 @@ impl Default for TransparencyAndGamut {
             grid_colors: CheckerColors::Light,
             custom_light: "#ffffff".into(),
             custom_dark: "#cccccc".into(),
-            gamut_warning_color: "#808080".into(),
+            gamut_warning_color: {
+                let [r, g, b] = GAMUT_WARNING_DEFAULT_RGB;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            },
             gamut_warning_opacity: 100,
         }
     }
 }
 
 impl TransparencyAndGamut {
+    /// The gamut warning colour as sRGB bytes; the default when the stored colour does not parse.
+    pub fn gamut_color(&self) -> [u8; 3] {
+        parse_hex(&self.gamut_warning_color).unwrap_or(GAMUT_WARNING_DEFAULT_RGB)
+    }
     /// Checker square side in screen points (`None`: no checkerboard, transparency shows white).
     pub fn square(&self) -> Option<f32> {
         match self.grid_size {
@@ -1266,17 +1333,17 @@ impl TransparencyAndGamut {
             CheckerSize::Large => Some(16.0),
         }
     }
-    /// The two checkerboard colours (light, dark) as sRGB bytes.
+    /// The two checkerboard colours as sRGB bytes: the top-left cell's first, then the next cell's.
     pub fn colors(&self) -> [[u8; 3]; 2] {
         match self.grid_colors {
             CheckerColors::Light => [[255, 255, 255], [204, 204, 204]],
             CheckerColors::Medium => [[153, 153, 153], [102, 102, 102]],
-            CheckerColors::Dark => [[102, 102, 102], [51, 51, 51]],
+            CheckerColors::Dark => [[51, 51, 51], [102, 102, 102]],
             CheckerColors::Red => [[255, 255, 255], [255, 204, 204]],
-            CheckerColors::Orange => [[255, 255, 255], [255, 229, 204]],
-            CheckerColors::Green => [[255, 255, 255], [204, 255, 204]],
-            CheckerColors::Blue => [[255, 255, 255], [204, 229, 255]],
-            CheckerColors::Purple => [[255, 255, 255], [229, 204, 255]],
+            CheckerColors::Orange => [[255, 255, 255], [255, 216, 189]],
+            CheckerColors::Green => [[255, 255, 255], [204, 228, 204]],
+            CheckerColors::Blue => [[255, 255, 255], [204, 224, 248]],
+            CheckerColors::Purple => [[255, 255, 255], [220, 204, 248]],
             CheckerColors::Custom => [parse_hex(&self.custom_light).unwrap_or([255; 3]), parse_hex(&self.custom_dark).unwrap_or([204; 3])],
         }
     }
@@ -1289,16 +1356,47 @@ pub struct UnitsAndRulers {
     pub type_units: TypeUnit,
     /// Column Size › Width in points: Image Size and Canvas Size's Columns width unit
     /// (`n` columns are `n × column_width + (n − 1) × gutter`).
+    #[serde(deserialize_with = "column_width")]
     pub column_width: f64,
     /// Column Size › Gutter in points, the space between columns.
+    #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
     /// menu (⌘R), not from the Preferences dialog.
     pub show_rulers: bool,
+}
+
+impl UnitsAndRulers {
+    pub const COLUMN_WIDTH_RANGE: (f64, f64) = (0.1, 600.0);
+    pub const GUTTER_RANGE: (f64, f64) = (0.0, 600.0);
+    pub const RESOLUTION_RANGE: (f64, f64) = (0.025, 10_000.0);
+}
+
+fn clamped_f64<'de, D: serde::Deserializer<'de>>(deserializer: D, (lo, hi): (f64, f64)) -> std::result::Result<f64, D::Error> {
+    let saved = f64::deserialize(deserializer)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("expected a number"));
+    }
+    let clamped = saved.clamp(lo, hi);
+    Ok(if clamped == 0.0 { 0.0 } else { clamped })
+}
+
+fn column_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::COLUMN_WIDTH_RANGE)
+}
+
+fn gutter<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::GUTTER_RANGE)
+}
+
+fn preset_resolution<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::RESOLUTION_RANGE)
 }
 
 impl Default for UnitsAndRulers {
@@ -1443,12 +1541,13 @@ impl GuidesGridAndSlices {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlugIns {
+    /// Enable Generator Plug-Ins. First, so the page lists it before the folder rows (the page follows the field order).
+    pub generator_enabled: bool,
     /// Load the WebAssembly plug-ins (`*.wasm`) in `additional_plugins_folder` (native only).
     pub use_additional_plugins_folder: bool,
     pub additional_plugins_folder: String,
     pub show_extension_panels: bool,
     pub allow_scripts_to_connect: bool,
-    pub generator_enabled: bool,
 }
 
 impl Default for PlugIns {
@@ -1533,11 +1632,20 @@ pub struct EnhancedControls {
     pub touch_gestures: bool,
     pub zoom_with_trackpad_pinch: bool,
     pub rotate_view_with_trackpad: bool,
+    /// Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move). Windows' own
+    /// haptic signals switch and intensity still apply on top.
+    pub haptic_feedback: bool,
 }
 
 impl Default for EnhancedControls {
     fn default() -> Self {
-        Self { scrubby_slider_acceleration: true, touch_gestures: true, zoom_with_trackpad_pinch: true, rotate_view_with_trackpad: false }
+        Self {
+            scrubby_slider_acceleration: true,
+            touch_gestures: true,
+            zoom_with_trackpad_pinch: true,
+            rotate_view_with_trackpad: false,
+            haptic_feedback: true,
+        }
     }
 }
 
@@ -1942,8 +2050,8 @@ impl MenuCustomization {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
-/// `hidden` list, and the four Show flags that say which of the toolbar's further items it draws
-/// (#14622).
+/// `hidden` list, and the five Show flags that say which of the toolbar's further items it draws
+/// (#14622, #25470).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
@@ -1965,6 +2073,11 @@ pub struct ToolbarCustomization {
     pub show_quick_mask: bool,
     /// Draw the Screen Mode button in the toolbar's footer.
     pub show_screen_mode: bool,
+    /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
+    pub show_add_images: bool,
+    /// Disable Shortcuts for Hidden Toolbar Extras (#12594): the tools in Extra Tools answer no key, and Shift+letter
+    /// steps past them. Off by default, so an extra tool keeps its letter.
+    pub disable_hidden_shortcuts: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -1972,7 +2085,17 @@ impl Default for ToolbarCustomization {
     /// written before they existed loads all-on and `edit.toolbar {"reset": true}` turns them all
     /// on again (#14622).
     fn default() -> Self {
-        Self { hidden: Vec::new(), toolbar: None, extras: None, show_more: true, show_colors: true, show_quick_mask: true, show_screen_mode: true }
+        Self {
+            hidden: Vec::new(),
+            toolbar: None,
+            extras: None,
+            show_more: true,
+            show_colors: true,
+            show_quick_mask: true,
+            show_screen_mode: true,
+            show_add_images: true,
+            disable_hidden_shortcuts: false,
+        }
     }
 }
 
@@ -2690,6 +2813,14 @@ impl Session {
 mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
+#[path = "prefs/maximize_default_tests.rs"]
+mod maximize_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/gamut_warning_default_tests.rs"]
+mod gamut_warning_default_tests;
+
+#[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
 mod raw_defaults_resolution_tests;
 
@@ -2700,6 +2831,22 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_on_quit_tests.rs"]
+mod reset_on_quit_tests;
+
+#[cfg(test)]
+#[path = "prefs/transparency_preset_colors_tests.rs"]
+mod transparency_preset_colors_tests;
+
+#[cfg(test)]
+#[path = "prefs/type_units_order_tests.rs"]
+mod type_units_order_tests;
+
+#[cfg(test)]
+#[path = "prefs/units_rulers_ranges_tests.rs"]
+mod units_rulers_ranges_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

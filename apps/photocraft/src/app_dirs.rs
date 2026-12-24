@@ -97,6 +97,19 @@ pub fn resolve_recovery(data: &DataDir, env: impl Fn(&str) -> Option<OsString>) 
     data.dir.as_ref().map(|d| d.join(RECOVERY))
 }
 
+/// The theme store's folder inside an override or portable data folder.
+const THEMES: &str = "themes";
+
+/// Where the theme store lives when it isn't the one every Craft app shares: an override or
+/// portable folder keeps it inside itself, so a portable copy leaves nothing in
+/// `%LOCALAPPDATA%\ArtCraft` (#23376). `None` with the platform convention: the shared store.
+pub fn suite_themes_dir(data: &DataDir) -> Option<PathBuf> {
+    if data.mode == Mode::Platform {
+        return None;
+    }
+    data.dir.as_ref().map(|d| d.join(THEMES))
+}
+
 /// The lock file, beside the recovery folder, that keeps two PhotoCraft processes starting at
 /// once (`--new-instance`, control launches) from moving the same autosaves.
 const MIGRATION_LOCK: &str = "recovery-migration.lock";

@@ -348,22 +348,23 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             doc.selection = None;
             Ok(())
         })?;
-        let mut changed = false;
+        let mut multichannel = false;
         if let Some(st) = s.active_mut() {
-            let multichannel = st.doc.mode == ColorMode::Multichannel;
+            multichannel = st.doc.mode == ColorMode::Multichannel;
             let v = &mut st.channel_view;
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
             v.all_inks_before_quick_mask = ink && v.all_inks;
             v.all_inks = false;
-            changed = ink;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
         }
-        // Undoing the step targets the layer mask again; redoing it targets the Quick Mask, as
-        // entering does (#19872). Neither adds a history state.
-        if changed || mask {
-            super::keep_view_for_undo_and_redo(s, before);
+        // Kept for every Multichannel entry, even from the composite: an ink targeted between
+        // undo and redo is saved by the redo, so painting goes to the Quick Mask. Undoing the step
+        // targets the layer mask again; redoing it targets the Quick Mask, as entering does
+        // (#19872). Neither adds a history state.
+        if multichannel || mask {
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
@@ -389,19 +390,24 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // A mode change out of Multichannel drops the inks; the stale index would name an
         // unrelated alpha channel (#20747).
-        // The exit consumed the saved ink, so its view is kept for undo even when the ink is gone.
-        if let Some(ink) = ink
-            && let Some(st) = s.active_mut()
-        {
-            if st.channel_view.target == ChannelTarget::Composite
-                && st.doc.mode == ColorMode::Multichannel
+        let mut multichannel = false;
+        if let Some(st) = s.active_mut() {
+            multichannel = st.doc.mode == ColorMode::Multichannel;
+            if let Some(ink) = ink
+                && st.channel_view.target == ChannelTarget::Composite
+                && multichannel
                 && matches!(ink, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
             {
                 st.channel_view.target = ink;
                 st.channel_view.all_inks = every_ink;
                 super::fix_view(st);
             }
-            super::keep_view_for_undo_and_redo(s, before);
+        }
+        // Kept for every Multichannel exit, even with no saved ink: a redone entry can save an
+        // ink targeted between undo and redo, which the redone exit targets again. An exit that
+        // consumed a saved ink keeps its view for undo even when the ink is gone.
+        if multichannel || ink.is_some() {
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
         }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));

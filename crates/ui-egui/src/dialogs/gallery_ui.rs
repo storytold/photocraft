@@ -66,7 +66,8 @@ impl SharedPicture {
         if let Ok(mut state) = self.0.state.lock() {
             *state = PictureState { image, factor: factor.max(1), origin };
         }
-        self.0.revision.fetch_add(1, Ordering::AcqRel);
+        // Never a revision an earlier picture had: the display keeps its textures between sessions (#26181).
+        self.0.revision.store(crate::dialogs::shared_picture::fresh_revision(), Ordering::Release);
     }
 }
 

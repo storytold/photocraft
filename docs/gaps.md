@@ -114,11 +114,12 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   `.pcraft` keeps all figure tags; PSD EngineData only `OldStyle`/`onum` until a Photoshop-authored
   oracle lands; PhotoCraft-native PSDs keep stylistic sets and other Txt2-only flags through
   save/reopen since 2026-11-04, #10308), text free transform
-  (#2630), area type in PSD (TYPE-218-10). Done since the re-measure: manual and optical kerning with PSD round trip
+  (#2630), area type in PSD (TYPE-218-10), Dynamic Text in the Circle, Arch and Bow layouts (TYPE-218-11, #6653;
+  Block landed 2026-12-22). Done since the re-measure: manual and optical kerning with PSD round trip
   (TYPE-218-6, #206), variable-font axes (TYPE-218-4, #2985), Warp on live type without a
   rasterize prompt, as in Photoshop (TYPE-218-9, #3004), and the live Warp Text preview that opens
   with the layer's warp (TYPE-218-7, #2689).
-- **Evidence:** scorecard Type: 5 done, 5 partial, 0 missing. 2026-10-11: 2/3/4/5 clicks select
+- **Evidence:** scorecard Type: 6 done, 7 partial, 0 missing. 2026-10-11: 2/3/4/5 clicks select
   word, line, paragraph and all text, with tests (TYPE-218-8, #3493). 2026-10-15: area type, type
   inside a closed path or shape, with holes (TYPE-218-10). The Type tool froze the app for
   60 s on one macOS machine (#2518).
@@ -337,8 +338,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   its tool flyout (#2324; issue #2301 is still open), and Direct Selection's arrow keys nudge
   the selected anchor points (#4486; a selected segment is not nudged yet). The other transform
   and modifier gaps remain open.
-- **Missing:** Direct Selection arrow nudge of a selected path segment; the full
-  interpolation list; blend mode/opacity edits during a transform (#1384);
+- **Missing:** Direct Selection arrow nudge of a selected path segment;
+  blend mode/opacity edits during a transform (#1384);
   autoscroll at the edge while selecting (#2231);
   wheel and pinch behaviour (#2485, #2463, #1989).
 - **Done since the re-measure (2026-10-10 to 12):** right-click menu during Free Transform
@@ -514,7 +515,9 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
+| 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-11-08 | minor | Clarified that all gap estimates retain the historical effort calibration on current main; numerical estimates unchanged |
 | 2026-11-07 | minor | Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). Regressions cover later input and conversion placement. |

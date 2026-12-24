@@ -76,7 +76,7 @@ fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
             sm.source = SmartSource::Embedded { file_name: f.file_name, bytes: Arc::new(f.bytes) };
             sm.source_size = None;
             if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
-                super::contents::compose_fit(sm, &m, None, pixels);
+                super::contents::restate_units(sm, &m, pixels);
             }
         }
         detach_psd(l);
@@ -89,10 +89,10 @@ fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
 /// `sm`'s placement restated against the pixel `canvas` of its decoded contents (#10553).
 fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, SmartObject> {
     let pixels = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
-    match super::contents::psd_units_fit_for(sm, pixels) {
+    match super::contents::units_fit(sm, || Some(pixels)) {
         Some((m, pixels)) => {
             let mut sm = sm.clone();
-            super::contents::compose_fit(&mut sm, &m, None, pixels);
+            super::contents::restate_units(&mut sm, &m, pixels);
             std::borrow::Cow::Owned(sm)
         }
         None => std::borrow::Cow::Borrowed(sm),
@@ -119,7 +119,8 @@ pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
         return false;
     }
     let Some((name, bytes)) = super::source_bytes(&doc.metadata, &sm.source) else { return false };
-    if super::contents::placed_frame(sm).is_some() {
+    let needs_restate = super::contents::placed_frame(sm).is_some() && !(matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some());
+    if needs_restate {
         // Restate against the same decoded canvas `place` uses, not a fractional preview frame.
         let Ok(src) = decode_source(&name, &bytes) else { return false };
         transformed(&restated_for(sm, src.bounds()))
@@ -180,10 +181,13 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     }
     let h = placement(sm);
     let affine = sm.perspective.is_none().then_some(sm.transform);
-    if let SmartSource::Embedded { bytes, .. } = &sm.source
-        && photocraft_io::svg::is_svg(bytes)
-        && let Some(transform) = affine
-    {
+    let embedded_svg = match &sm.source {
+        SmartSource::Embedded { bytes, .. } => photocraft_io::svg::is_svg(bytes),
+        SmartSource::Linked { path } => {
+            photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some_and(|(_, bytes)| photocraft_io::svg::is_svg(bytes))
+        }
+    };
+    if embedded_svg && let Some(transform) = affine {
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
     for l in layers {

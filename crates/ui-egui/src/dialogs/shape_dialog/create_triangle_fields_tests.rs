@@ -1,4 +1,3 @@
-use craft::ui::dialog::StackDialog as _;
 use serde_json::{Value, json};
 
 use super::tests::{app, click, confirm_by_id, layers, live, only_dialog, set};

@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
-use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerSelection, LayerTree, SubRowGroup, SubRows};
+use craft::layers::ui::panel::LayersFooter;
+use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft::ui::contract::{Entry, PlainData, Tracked};
 use craft::ui::runtime::env::with_env;
 
@@ -67,7 +68,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .settings(&app.ui.layers_settings)
                     .filter(Bind::given(app.ui.layer_filter.clone()))
                     .filter_switch(Bind::given(!app.ui.layer_filter_off))
-                    .footer(disabled_footer)
+                    .footer(LayersFooter::Host(Box::new(disabled_footer)))
                     .show(ui);
             },
         );
@@ -123,7 +124,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel = panel.focus_filter_name();
     }
     if let Some(id) = app.layers_rename {
-        panel = panel.start_rename(id);
+        panel = panel.start_rename(LayerRowKey::Layer(id));
     }
     // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
@@ -173,6 +174,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     match out.drop_preview.as_ref().filter(|_| app.ui.layers_settings.options.preview_on_canvas_when_reordering) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
+    }
+    if out.requests_taken {
+        crate::haptics::on_layer_drop(app, out.drop_preview);
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
 }
@@ -322,7 +326,7 @@ impl LayerTree for EmptyLayers {
         match *id {}
     }
 
-    fn effects_open(&self, id: &Self::Id) -> bool {
+    fn sub_rows_open(&self, id: &Self::Id, _group: SubRowGroup) -> bool {
         match *id {}
     }
 
@@ -371,7 +375,7 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
         .filter(Bind::given(app.ui.layer_filter.clone()))
         .filter_switch(Bind::given(!app.ui.layer_filter_off))
         .filter_enabled(false)
-        .footer(disabled_footer)
+        .footer(LayersFooter::Host(Box::new(disabled_footer)))
         .document(st.doc.id)
         .show(ui);
 }
@@ -409,6 +413,10 @@ mod quick_mask_tint_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_background_lock_hint_tests.rs"]
+mod background_lock_hint_tests;
 
 #[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]

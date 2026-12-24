@@ -30,7 +30,7 @@ fn renamed(builtins: &mut Vec<photocraft_doc::Pattern>, name: &str) -> photocraf
 /// An app with a Pattern Overlay layer and a library of our own: "Basics" holds the first three patterns, "Cloth" the
 /// next two, and `Unfiled` belongs to no folder. The overlay command copies the pattern it uses into the document, so
 /// `Unfiled` is a pattern of the document and of the library at once.
-fn app_with_patterns() -> Box<PhotocraftApp> {
+pub(super) fn app_with_patterns() -> Box<PhotocraftApp> {
     let mut app = app_with_layer(16);
     let mut builtins = photocraft_engine::pattern_cmds::builtin();
     let tiles: Vec<photocraft_doc::Pattern> = TILES.into_iter().map(|name| renamed(&mut builtins, name)).collect();

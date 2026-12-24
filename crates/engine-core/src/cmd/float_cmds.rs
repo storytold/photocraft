@@ -362,6 +362,12 @@ fn int_param(p: &Value, key: &str) -> i32 {
 }
 
 fn can_float(s: &Session) -> std::result::Result<(), String> {
+    can_float_with(s, false)
+}
+
+/// [`can_float`] for `target`: a mask target floats the active layer's mask even when the layer
+/// has no raster pixels of its own (e.g. an adjustment layer).
+pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document")?;
     if floating(st).is_some() {
         return Ok(());
@@ -370,7 +376,11 @@ fn can_float(s: &Session) -> std::result::Result<(), String> {
         return Err("there is no selection".into());
     }
     let l = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("no active layer")?;
-    if !matches!(l.content, LayerContent::Raster(_)) {
+    if mask {
+        if l.mask.is_none() {
+            return Err("the layer has no mask".into());
+        }
+    } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
     }
     if locked_for_float(&st.doc, l) {
@@ -464,6 +474,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
