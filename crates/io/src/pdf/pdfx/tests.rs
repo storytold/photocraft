@@ -260,6 +260,31 @@ fn the_output_profile_must_be_a_printer_profile_of_version_2_or_4() {
     assert!(with(patched(&v2_cmyk(), 8, &[4]), PdfXStandard::X3_2002).is_err());
 }
 
+/// A profile that is only a header describes no colour, also where the numbers are kept and nothing
+/// is converted with it.
+#[test]
+fn a_profile_without_tables_is_refused() {
+    let header = |profile: &[u8]| {
+        let mut b = profile[..128].to_vec();
+        b.extend([0; 4]);
+        b[..4].copy_from_slice(&132_u32.to_be_bytes());
+        std::sync::Arc::new(b)
+    };
+    let printer = header(&v2_cmyk());
+    assert!(craft_cms::Profile::parse(&printer).is_ok(), "the parser takes it");
+    for mode in [ColorMode::Cmyk, ColorMode::Grayscale, ColorMode::Rgb] {
+        let mut o = pdfx(PdfXStandard::X3_2002, None, true, 0.0);
+        o.x.as_mut().unwrap().profile = printer.clone();
+        let e = save(&doc(mode), &o, &Interrupt::NONE).unwrap_err().to_string();
+        assert!(e.contains("no color tables"), "{mode:?}: {e}");
+    }
+    let source = header(&as_v2(craft_cms::Builtin::Srgb.profile()));
+    for convert in [false, true] {
+        let e = save(&doc(ColorMode::Rgb), &pdfx(PdfXStandard::X3_2002, Some(source.clone()), convert, 0.0), &Interrupt::NONE).unwrap_err().to_string();
+        assert!(e.contains("can't describe its colour"), "convert {convert}: {e}");
+    }
+}
+
 #[test]
 fn no_conversion_keeps_a_gray_documents_own_profile() {
     let gray = as_v2(craft_cms::Builtin::SGray.profile());

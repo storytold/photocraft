@@ -36,7 +36,7 @@ use photocraft_color::ColorMode;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::{ColorExt as _, embedded_profile};
 use photocraft_engine::file_cmds::{PdfColor, PdfParams, PdfRequest, same_profile};
-use photocraft_io::{PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_trim_box};
+use photocraft_io::{PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 use serde_json::{Value, json};
 
 use super::format_prompts::{self, ParkedFormat, ParkedSave};
@@ -164,6 +164,8 @@ struct Facts {
     /// What the document's colour is read in (its own profile, or the working space of an untagged
     /// one, as the canvas shows it), and its mode.
     source: Arc<Profile>,
+    /// Whether `source` can describe the document's colour in the file.
+    source_fits: bool,
     mode: ColorMode,
     /// The Color Settings the save converts with.
     color: PdfColor,
@@ -233,6 +235,12 @@ impl Facts {
                 tl!("{standard} needs an ICC version 2 profile. Choose the printer's profile as the destination, or save PDF/X-4.")
             };
             return Some(crate::i18n::fmt(template, &[("standard", standard.name())]));
+        }
+        if !self.keeps_numbers(work) && !self.source_fits {
+            return Some(crate::i18n::fmt(
+                tl!("The document's profile ({profile}) can't describe its colors. Choose another with Edit > Assign Profile and save again."),
+                &[("profile", &self.source.description)],
+            ));
         }
         if !Self::converts(work) && !self.keeps_numbers(work) && !standard.takes_icc_version(self.source.version.0) {
             return Some(crate::i18n::fmt(
@@ -577,7 +585,7 @@ fn candidates(app: &PhotocraftApp, doc: &Document) -> Vec<Candidate> {
     let mut list: Vec<Candidate> = Vec::new();
     let mut push = |name: String, spec: String, profile: Arc<Profile>| {
         // The writer takes a printer's profile only.
-        if profile.color_space != ColorSpace::Cmyk || profile.class != ProfileClass::Output || list.iter().any(|c| same_profile(&c.profile, &profile)) {
+        if !pdf_x_takes_output(&profile) || list.iter().any(|c| same_profile(&c.profile, &profile)) {
             return;
         }
         let label = if list.iter().any(|c| c.label == name) {
@@ -625,10 +633,12 @@ fn artboard_pages(doc: &Document) -> Vec<(f64, f64)> {
 fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> PdfOptionsDialog {
     // A Multichannel PDF is its spot plates: there is nothing to write without them.
     let plain = pdf_saves(doc, false) && !(doc.mode == ColorMode::Multichannel && spot_plates == Some(false));
+    let source = app.session.color().document_profile(doc);
     let facts = Facts {
         approved: Approved::of(doc),
         candidates: candidates(app, doc),
-        source: app.session.color().document_profile(doc),
+        source_fits: pdf_x_takes_source(&source),
+        source,
         mode: doc.mode,
         color: PdfColor::of(app.session.color(), doc),
         embedded: embedded_profile(doc).is_some(),

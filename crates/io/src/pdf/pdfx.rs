@@ -357,6 +357,22 @@ fn to8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// Whether `profile` can be a PDF/X output condition: a printer's CMYK profile with its tables both
+/// ways. A header alone isn't enough: numbers saved unchanged would have no meaning.
+pub fn describes_printer(profile: &craft_cms::Profile) -> bool {
+    profile.color_space == craft_cms::ColorSpace::Cmyk
+        && profile.class == craft_cms::ProfileClass::Output
+        && profile.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_ok()
+        && profile.can_be_destination()
+}
+
+/// Whether `profile` can describe a document's colour. ICCBased takes input, display, output and
+/// colour space profiles; a device link or an abstract profile has no colour space of its own.
+pub fn describes_colour(profile: &craft_cms::Profile) -> bool {
+    use craft_cms::ProfileClass as C;
+    matches!(profile.class, C::Input | C::Display | C::Output | C::ColorSpace) && profile.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_ok()
+}
+
 /// The page size in points: pixels ÷ resolution × 72.
 pub fn page_size(doc: &Document) -> (f64, f64) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
@@ -449,6 +465,9 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
             dst.description, dst.class
         )));
     }
+    if !describes_printer(&dst) {
+        return Err(bad(format!("the output profile \"{}\" has no color tables; choose the printer's profile", dst.description)));
+    }
     let max = x.standard.max_icc_version();
     if !x.standard.takes_icc_version(dst.version.0) {
         return Err(bad(format!(
@@ -487,12 +506,9 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
                 (p, bytes)
             }
         };
-        // ICCBased takes input, display, output and colour space profiles; a device link or an
-        // abstract profile describes no colour space of its own.
-        use craft_cms::ProfileClass as C;
-        if !matches!(src.class, C::Input | C::Display | C::Output | C::ColorSpace) {
+        if !describes_colour(&src) {
             return Err(bad(format!(
-                "the document's profile \"{}\" is a {:?} profile, which can't describe its colour; assign an RGB, gray or CMYK profile",
+                "the document's profile \"{}\" ({:?}) can't describe its colour; assign an RGB, gray or CMYK profile",
                 src.description, src.class
             )));
         }

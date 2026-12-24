@@ -501,6 +501,29 @@ fn the_summary_shows_the_artboards_pages() {
     assert_eq!((shows(&h, board), shows(&h, canvas)), (false, true));
 }
 
+/// A device link describes no colour of its own: the dialog refuses a PDF/X of a document that
+/// carries one, before Save PDF.
+#[test]
+fn a_device_link_document_is_refused_in_the_dialog() {
+    let (mut h, writes) = pdf_app_with("link.pdf", |app| {
+        let mut link = craft::cms::Builtin::Srgb.profile().to_bytes().to_vec();
+        link[12..16].copy_from_slice(b"link");
+        app.session
+            .edit("profile", |doc, _| {
+                doc.icc_profile = Some(Arc::new(link));
+                Ok(())
+            })
+            .unwrap();
+    });
+    ask(&mut h);
+    assert_eq!(fields(&h)["problem"], Value::Null, "a plain PDF");
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("Assign Profile")));
+    press(&mut h, Key::Enter);
+    assert!(open(&h) && writes.borrow().is_empty(), "still asking, nothing written");
+}
+
 /// Plates asked for by name aren't dropped for PDF/X: the dialog refuses the standard, as a save
 /// that names both does.
 #[test]
