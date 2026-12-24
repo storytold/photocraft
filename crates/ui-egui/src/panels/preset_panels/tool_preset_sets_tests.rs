@@ -95,7 +95,10 @@ fn the_set_entries_follow_the_preset_manager_and_saved_sets_come_last_by_name() 
         .map(String::from),
         "no saved sets yet: the bundled sets end the menu"
     );
-    for path in ["/sets/b set.pcpresets", "/sets/A set.pcpresets"] {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["b set.pcpresets", "A set.pcpresets"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "a saved set").unwrap();
         app.run("tool.presets.save", json!({"path": path, "listOnly": true})).unwrap();
     }
     let rows = row_labels(&app);
@@ -223,4 +226,66 @@ fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
     assert_eq!(presets(&app), mine(), "nothing changes before a file is chosen");
     choose(&mut app, &files, Picked::Contents(vec![("/sets/Defaults.pcpresets".into(), bytes)]));
     assert_eq!(presets(&app), builtin(), "the file's presets take the list's place");
+}
+
+/// #28404: the menu lists the set files in the tool presets folder, also one another program wrote, and drops a deleted
+/// one while the app runs.
+#[test]
+fn the_menu_follows_the_files_in_the_tool_presets_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    let last_rows = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
+        let rows = row_labels(h.state());
+        rows[rows.len() - 2..].to_vec()
+    };
+    assert_eq!(last_rows(&h), ["Print Size Presets", "Type Size Presets"]);
+
+    let copied = dir.path().join("Copied in.pcpresets");
+    std::fs::write(&copied, "a set another program wrote").unwrap();
+    let later = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
+        let start = h.ctx.input(|i| i.time);
+        while h.ctx.input(|i| i.time) < start + 2.0 {
+            h.step();
+        }
+    };
+    later(&mut h);
+    assert_eq!(last_rows(&h), ["-", "Copied in"]);
+
+    std::fs::remove_file(&copied).unwrap();
+    later(&mut h);
+    assert_eq!(last_rows(&h), ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
+}
+
+/// #28404: Load, Save and Replace start in the tool presets folder; a set saved there is listed at once, and the open
+/// document's own folder stays what it was.
+#[test]
+fn the_dialogs_start_in_the_tool_presets_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Tools");
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.session.presets_mut().tool_presets_folder = Some(folder.clone());
+    app.ui.recent_files = vec!["/documents/a.psd".into()];
+
+    pick(&mut app, ToolPresetsCommand::LoadPresets.into());
+    assert_eq!(files.requests().pop().unwrap().directory.as_ref(), Some(&folder), "Load");
+    choose(&mut app, &files, Picked::Cancelled);
+
+    pick(&mut app, ToolPresetsCommand::ReplacePresets.into());
+    answer::<SaveQuestion>(&mut app, "alternate");
+    assert_eq!(files.requests().pop().unwrap().directory.as_ref(), Some(&folder), "Replace");
+    choose(&mut app, &files, Picked::Cancelled);
+
+    // The menu was read just before the save, so the new row shows that Save has it read again.
+    assert!(!row_labels(&app).contains(&"Mine".to_owned()));
+    pick(&mut app, ToolPresetsCommand::SavePresets.into());
+    let asked = files.requests().pop().unwrap();
+    assert_eq!((asked.directory.as_ref(), asked.file_name.as_deref()), (Some(&folder), Some(SUGGESTED_FILE)), "Save");
+    choose(&mut app, &files, Picked::Saved { path: folder.join("Mine.pcpresets"), file_type: None });
+    assert_eq!(row_labels(&app).last().map(String::as_str), Some("Mine"), "listed at once");
+    assert!(app.save_dirs.is_empty(), "the document's next Save does not start among the tool presets");
 }

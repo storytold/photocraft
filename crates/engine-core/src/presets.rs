@@ -151,6 +151,9 @@ pub struct PresetState {
     pub tool_presets_sorted: bool,
     /// Tool Presets › Save Tool Presets…: the files saved there, oldest first; the panel menu lists them by name.
     pub tool_preset_sets: Vec<String>,
+    /// The user's tool presets folder, whose set files the panel menu lists too. The desktop app sets it at start; it
+    /// is not saved. `None` (headless, web) leaves the saved sets alone.
+    pub tool_presets_folder: Option<std::path::PathBuf>,
     /// File › New: named snapshots, separate from the name of the document being created.
     pub documents: Vec<crate::document_preset_cmds::DocumentPreset>,
     /// File › New › Recent: the settings of documents recently created there, newest first.
@@ -188,6 +191,7 @@ impl Default for PresetState {
             tool_presets: tools::builtin(),
             tool_presets_sorted: false,
             tool_preset_sets: Vec::new(),
+            tool_presets_folder: None,
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),

@@ -829,6 +829,8 @@ fn main() -> eframe::Result {
             };
             #[cfg(not(target_os = "linux"))]
             let session = Session::new();
+            let mut session = session;
+            photocraft_engine::presets::PresetsExt::presets_mut(&mut session).tool_presets_folder = services::tool_presets_dir();
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context. Its window system lists the
             // connected monitors through winit, so menus and dialogs stay on the monitor that
