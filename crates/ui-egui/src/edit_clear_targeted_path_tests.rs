@@ -5,9 +5,8 @@ use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
 
-/// A filled pixel layer over the Background, with a work path selected in the Paths panel.
-fn app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+/// A new document with a filled pixel layer over the Background and a work path.
+fn fill_new_document(app: &mut PhotocraftApp) {
     for (id, params) in [
         ("file.new", json!({"width": 40, "height": 30})),
         ("layer.new.layer", json!({})),
@@ -16,6 +15,12 @@ fn app() -> Box<PhotocraftApp> {
     ] {
         app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+}
+
+/// That document, with the work path selected in the Paths panel.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    fill_new_document(&mut app);
     app.ui.selected_path = Some("work".into());
     app
 }
@@ -82,4 +87,30 @@ fn clear_with_a_targeted_mask_clears_the_mask() {
     clear(&mut app);
     assert!(has_work_path(&app));
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Clear Mask"));
+}
+
+#[test]
+fn clear_with_a_free_transform_box_open_on_the_path_changes_nothing() {
+    let mut app = app();
+    let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+    crate::transform_tool::begin_path_target(&mut app, json!({"name": "work"}), path).unwrap();
+    let before = steps(&app);
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, "edit.clear", json!({})).is_err());
+    assert!(has_work_path(&app) && app.ui.transform.is_some());
+    assert_eq!(alpha(&app), 1.0);
+    assert_eq!(steps(&app), before);
+}
+
+/// A document switched to before the shell caught up: the other document's selected path is not this one's.
+#[test]
+fn clear_right_after_a_document_switch_keeps_the_new_documents_path() {
+    let mut app = app();
+    fill_new_document(&mut app);
+    app.session.set_active(0);
+    app.sync_views();
+    app.ui.selected_path = Some("work".into());
+    app.session.set_active(1);
+    clear(&mut app);
+    assert!(has_work_path(&app));
 }

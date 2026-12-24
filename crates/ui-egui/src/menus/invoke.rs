@@ -148,12 +148,16 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
 /// Does Edit › Clear delete the work path: it is selected in the Paths panel, nothing is selected in the document, and
 /// Clear would empty the layer's pixels. The rest was not measured and keeps Clear as it is: a saved, vector mask or
 /// shape path, selected components, a path being drawn, a targeted mask, channel or Quick Mask, and a layer Clear is
-/// greyed on.
+/// greyed on. A selection made in another document, not dropped yet by `sync_views`, doesn't count.
 fn clears_work_path(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     app.ui.selected_path.as_deref() == Some("work")
         && app.session.active().is_some_and(|st| {
-            st.doc.work_path.is_some() && st.doc.selection.is_none() && st.doc.quick_mask.is_none() && st.channel_view.target == ChannelTarget::Composite
+            app.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
+                && st.doc.work_path.is_some()
+                && st.doc.selection.is_none()
+                && st.doc.quick_mask.is_none()
+                && st.channel_view.target == ChannelTarget::Composite
         })
         && app.ui.pen.is_none()
         && crate::path_components::selected(app).is_none()
@@ -729,6 +733,10 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         })()),
         // With the work path selected in the Paths panel, Clear deletes it, not the layer's pixels (#29600).
         "edit.clear" if params.as_object().is_none_or(|o| o.is_empty()) && clears_work_path(app) => {
+            // An open Free Transform box may be on that path, and the layer isn't what the user meant either.
+            if app.ui.transform.is_some() {
+                return Some(Err(EngineError::Other(tl!("Commit or cancel the transform first").into())));
+            }
             Some(app.run_typed("path.delete", json!({"name": "work", "historyName": "Delete Selection"})))
         }
         // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
