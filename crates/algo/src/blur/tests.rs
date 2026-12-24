@@ -140,9 +140,9 @@ fn radial_blur_samples_large_arcs_beyond_64_intervals() {
 }
 
 #[test]
-fn fixed_channel_convolution_matches_scalar_tap_order() {
+fn convolution_strips_match_scalar_tap_order() {
     fn check<const N: usize>() {
-        for width in [1, 7, 256] {
+        for width in [1, 7, 31, 32, 33, 256] {
             for radius in [0.0, 0.5, 3.0, 4.0] {
                 let k = gaussian_kernel(radius);
                 let src: Vec<f32> = (0..(width + k.len() - 1) * N).map(|i| ((i * 73) % 251) as f32 / 250.0).collect();
@@ -155,7 +155,7 @@ fn fixed_channel_convolution_matches_scalar_tap_order() {
                     }
                 }
                 let mut actual = vec![0.0f32; width * N];
-                conv_row::<N>(&src, &mut actual, &k);
+                convolve_row(&src, &mut actual, &k, N);
                 assert_eq!(actual, expected, "channels={N} width={width} radius={radius}");
             }
         }
@@ -165,6 +165,51 @@ fn fixed_channel_convolution_matches_scalar_tap_order() {
     check::<3>();
     check::<4>();
     check::<5>();
+    check::<6>();
+}
+
+#[test]
+fn opaque_rows_match_explicit_alpha_arithmetic_for_ieee_samples() {
+    let area = Rect::new(0, 0, 33, 3);
+    let values = [-0.0, 0.0, f32::from_bits(1), -f32::MIN_POSITIVE, f32::MAX, -1.25];
+    let mut image = Image::new(area, 4);
+    for (i, px) in image.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *px = [values[i % values.len()], values[(i + 1) % values.len()], 0.5, 1.0];
+    }
+    for extra in [0.0, f32::INFINITY, f32::NEG_INFINITY, f32::from_bits(0x7fc0_0042), f32::from_bits(0x7f80_0042)] {
+        image.data[4] = extra;
+        assert_eq!(opaque_finite(&image.data, 4), extra.is_finite());
+        let mut explicit = image.clone();
+        premultiply(&mut explicit.data, 4, true);
+        let mut expected = conv_sep(&explicit, area, &[1.0], &[1.0], false);
+        unpremultiply(&mut expected, 4, true);
+        let got = conv_sep(&image, area, &[1.0], &[1.0], true);
+        assert!(got.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()), "extra bits {:08x}", extra.to_bits());
+    }
+}
+
+#[test]
+fn motion_strips_match_scalar_merged_taps_at_transparent_borders() {
+    let src_rect = Rect::new(-2, 3, 41, 9);
+    let src = Image { rect: src_rect, ch: 4, data: (0..src_rect.size().area() as usize * 4).map(|i| (i * 59 % 251) as f32 / 250.0).collect() };
+    let out = src_rect.inflate(2);
+    let ctx = Ctx { bounds: src_rect, mode: ColorMode::Rgb, alpha: true };
+    let kernel = MotionKernel::new(37.0, 9.5);
+    let got = kernel.apply(&src, out, &ctx);
+    for (i, px) in got.as_chunks::<4>().0.iter().enumerate() {
+        let x = out.x0 + (i % out.width() as usize) as i32;
+        let y = out.y0 + (i / out.width() as usize) as i32;
+        let mut expected = [0.0; 4];
+        for &(dx, dy, w) in &kernel.taps {
+            let a = src.get(x + dx, y + dy, 3);
+            for (c, v) in expected.iter_mut().take(3).enumerate() {
+                *v += w * (src.get(x + dx, y + dy, c) * a);
+            }
+            expected[3] += w * a;
+        }
+        unpremultiply(&mut expected, 4, true);
+        assert_eq!(px.map(f32::to_bits), expected.map(f32::to_bits));
+    }
 }
 
 #[test]

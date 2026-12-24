@@ -1552,6 +1552,7 @@ fn apply_tiled_with_impl(
         }
         _ => None,
     };
+    let motion = std::sync::OnceLock::new();
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
     let sharpen = match (params, extent) {
@@ -1646,6 +1647,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::MotionBlur { angle, distance } => Some(motion.get_or_init(|| blur::MotionKernel::new(angle, distance)).apply(src, *t, &ctx)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
