@@ -155,6 +155,10 @@ mod render_tests {
             for mode in ["rgb", "gray"] {
                 for depth in [8, 16, 32] {
                     for (event, descriptor, id, params) in &cases {
+                        // RGB documents only (#30719).
+                        if *id == "filter.render.lensFlare" && mode != "rgb" {
+                            continue;
+                        }
                         let setup = || {
                             let mut s = Session::new();
                             s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
