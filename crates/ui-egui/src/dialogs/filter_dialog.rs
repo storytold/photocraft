@@ -45,6 +45,7 @@ const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
 const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -200,6 +201,10 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.emboss",
     "filter.noise.despeckle",
     "edit.contentAwareFill",
+    // Effect distances and sizes are in document pixels, and the reduced proxy does not scale them: at k = 4 a 6 px
+    // shadow would preview 24 px away (#14674).
+    GLOBAL_LIGHT,
+    SCALE_EFFECTS,
 ];
 
 /// Whether `command` with `params` previews at full resolution: [`FULL_RESOLUTION_PREVIEW`], every
@@ -310,6 +315,8 @@ pub const PREVIEWED: &[&str] = &[
     "layer.matting.defringe",
     "layer.matting.colorDecontaminate",
     "layer.layerStyle.scaleEffects",
+    // The preview runs the command on the preview copy: effects that use Global Light follow it (#14674).
+    GLOBAL_LIGHT,
     "type.warpText",
     // The preview shows the image through the chosen profile, as Photoshop's Preview does.
     "edit.assignProfile",
@@ -1054,6 +1061,7 @@ fn builder(
     smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
+    let preview = preview && !global_light_without_document(app, command);
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1914,15 +1922,19 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
+/// Whether `command` is Global Light with no document open: that form sets the light for new documents and has no
+/// Preview box, as there is no canvas to preview on (#14674).
+pub(crate) fn global_light_without_document(app: &PhotocraftApp, command: &str) -> bool {
+    command == GLOBAL_LIGHT && app.session.active().is_none()
+}
+
 /// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let light = match app.session.active() {
         Some(st) => st.doc.global_light,
-        None => {
-            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
-            fields.remove("__preview");
-            app.session.prefs().global_light
-        }
+        // Without an open document, Photoshop shows the smaller default-setting variant without Preview
+        // (`global_light_without_document`).
+        None => app.session.prefs().global_light,
     };
     fields.insert("angle".into(), json!(light.angle));
     fields.insert("altitude".into(), json!(light.altitude));
@@ -2713,6 +2725,8 @@ mod define_brush_name_length_tests;
 mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
+#[cfg(test)]
+mod global_light_preview_tests;
 #[cfg(test)]
 mod hdr_toning_methods_tests;
 #[cfg(test)]
