@@ -6,7 +6,8 @@
 //! - **Neighbourhood brightness.** Per pixel, the mean of its brightest channel and its Rec. 601
 //!   luma. Its neighbourhood value is an edge-aware average: a Gaussian of σ = 1.14 · Radius whose
 //!   weights fall linearly with the difference from the pixel's own (lightly blurred) brightness,
-//!   so pixels across a strong edge count less and halos stay small. It is quantised to 8 bits.
+//!   so pixels across a strong edge count less and halos stay small. Beyond the image its border pixels
+//!   repeat, so a very wide Gaussian levels out at an average of the borders. It is quantised to 8 bits.
 //! - **Tonal mask.** Tone sets which neighbourhoods are treated: shadows take the complement of a
 //!   Beta distribution function of the neighbourhood brightness, from Beta(1.95, 23) at Tone 0 to
 //!   1 − L at Tone 95 and over; highlights take the same of 1 − L.
@@ -34,53 +35,145 @@ const SPATIAL: f32 = 1.1424;
 /// σ of the blur of the pixel's own brightness the edge weights compare with.
 const GUIDE: f32 = 1.3559;
 /// Brightness difference at which a neighbour's weight reaches zero.
-const RANGE: f32 = 1.0152;
+const RANGE: f32 = 1.0;
 /// Brightness levels of the piecewise-linear edge-aware average.
 const LEVELS: usize = 17;
-/// Share of the pixel's own (lightly blurred) brightness the Shadows neighbourhood keeps once its Gaussian is far wider
-/// than the image (#26557).
-const OWN_SHARE: f32 = 0.5;
-/// The Gaussian's σ, in longer image sides, where the own share sets in and where it is full. The reference was
-/// measured at σ = 5.58 sides (Radius 2500 on a 512 px wide image); narrower Gaussians keep the plain average.
-const OWN_SHARE_SIDES: (f32, f32) = (4.0, 5.5);
 
-/// The share of its own brightness a Shadows neighbourhood of `radius` keeps on a `w × h` image: none at Radius 100
-/// and below, and none until σ passes [`OWN_SHARE_SIDES`].
-fn own_share(w: usize, h: usize, radius: f32) -> f32 {
-    let (from, full) = OWN_SHARE_SIDES;
-    let sides = SPATIAL * radius / w.max(h).max(1) as f32;
-    OWN_SHARE * ((sides - from) / (full - from)).clamp(0.0, 1.0) * (radius / 100.0 - 1.0).clamp(0.0, 1.0)
+/// How one axis of the image is divided into the cells of the reduced grid.
+struct Axis {
+    /// The pixel after each cell's last one.
+    ends: Vec<usize>,
+    /// Per pixel, the two cells its value is interpolated between and the second one's share.
+    between: Vec<(usize, usize, f32)>,
 }
 
-/// Accumulate weighted brightness and total weight for one guide level on the reduced grid.
-fn reduce_level(lum: &[f32], width: usize, scale: usize, guide: f32, grid: &mut [[f32; 2]]) {
-    let height = lum.len() / width;
-    let reduced_width = width.div_ceil(scale);
+impl Axis {
+    /// `n` pixels in cells of `d`.
+    fn even(n: usize, d: usize) -> Self {
+        let cells = n.div_ceil(d);
+        let between = (0..n)
+            .map(|x| {
+                let f = ((x as f32 + 0.5) / d as f32 - 0.5).clamp(0.0, (cells - 1) as f32);
+                (f.floor() as usize, (f.floor() as usize + 1).min(cells - 1), f.fract())
+            })
+            .collect();
+        Self { ends: (1..=cells).map(|k| (k * d).min(n)).collect(), between }
+    }
+
+    /// `n` pixels for a Gaussian of `sigma` that reaches far past the image: the first and the last pixel have a cell
+    /// of their own, because they stand for everything outside.
+    fn with_borders(n: usize, sigma: f32) -> Self {
+        let d = (sigma as usize / 4).clamp(1, (n / 32).max(1));
+        let mut ends = vec![1];
+        ends.extend((1..n.saturating_sub(1)).step_by(d).map(|x| (x + d).min(n - 1)));
+        if n > 1 {
+            ends.push(n);
+        }
+        let axis = Self { ends, between: Vec::new() };
+        let centres = axis.doubled_centres();
+        let last = centres.len() - 1;
+        let mut k = 0;
+        let between = (0..n)
+            .map(|x| {
+                while k < last && centres[k + 1] <= 2 * x {
+                    k += 1;
+                }
+                let next = (k + 1).min(last);
+                let t = if next > k { (2 * x - centres[k]) as f32 / (centres[next] - centres[k]) as f32 } else { 0.0 };
+                (k, next, t)
+            })
+            .collect();
+        Self { between, ..axis }
+    }
+
+    /// Twice each cell's centre, a whole number of pixels.
+    fn doubled_centres(&self) -> Vec<usize> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts.zip(&self.ends).map(|(start, end)| start + end - 1).collect()
+    }
+
+    /// For each cell, the first cell a Gaussian of `sigma` around it reaches and the weights from there on. The border
+    /// cells also weigh for the pixels beyond them, which repeat the border.
+    fn kernel(&self, sigma: f32) -> Vec<(usize, Vec<f32>)> {
+        let centres = self.doubled_centres();
+        let last = centres.len() - 1;
+        let reach = (8.0 * sigma).ceil() as usize; // 4 σ, in half pixels
+        let gauss: Vec<f64> = (0..centres[last] + reach + 3).map(|i| (-0.125 * (i as f64 / sigma as f64).powi(2)).exp()).collect();
+        // The sum of `gauss` from an entry on, in steps of a whole pixel.
+        let mut tail = gauss.clone();
+        for i in (0..tail.len().saturating_sub(2)).rev() {
+            tail[i] += tail[i + 2];
+        }
+        let weigh = |o: usize, i: usize| {
+            let mut weight = gauss[o.abs_diff(centres[i])];
+            if i == 0 {
+                weight += tail[o + 2];
+            }
+            if i == last {
+                weight += tail[centres[last] - o + 2];
+            }
+            weight as f32
+        };
+        centres
+            .iter()
+            .map(|&o| {
+                let first = centres.partition_point(|&c| c + reach < o);
+                let end = centres.partition_point(|&c| c <= o + reach);
+                (first, (first..end).map(|i| weigh(o, i)).collect())
+            })
+            .collect()
+    }
+}
+
+/// Blurs the grid of (weighted brightness, weight) sums with the kernels of its columns and rows.
+fn blur_with_borders(grid: &mut [[f32; 2]], columns: &[(usize, Vec<f32>)], rows: &[(usize, Vec<f32>)]) {
+    let width = columns.len();
+    let mut across = vec![[0.0f32; 2]; grid.len()];
+    for (out, cells) in across.chunks_exact_mut(width).zip(grid.chunks_exact(width)) {
+        for (o, (first, weights)) in out.iter_mut().zip(columns) {
+            for (cell, weight) in cells[*first..].iter().zip(weights) {
+                *o = [o[0] + cell[0] * weight, o[1] + cell[1] * weight];
+            }
+        }
+    }
+    grid.fill([0.0; 2]);
+    for (out, (first, weights)) in grid.chunks_exact_mut(width).zip(rows) {
+        for (cells, weight) in across.chunks_exact(width).skip(*first).zip(weights) {
+            for (o, cell) in out.iter_mut().zip(cells) {
+                *o = [o[0] + cell[0] * weight, o[1] + cell[1] * weight];
+            }
+        }
+    }
+}
+
+/// Accumulate weighted brightness and total weight for one guide level on the reduced grid, whose columns and rows end
+/// before the pixels in `columns` and `rows`.
+fn reduce_level(lum: &[f32], width: usize, columns: &[usize], rows: &[usize], guide: f32, grid: &mut [[f32; 2]]) {
     let fill_row = |y: usize, cells: &mut [[f32; 2]]| {
-        let first = y * scale;
-        let end = first + scale.min(height - first);
+        let first = if y == 0 { 0 } else { rows[y - 1] };
         cells.fill([0.0; 2]);
-        for row in lum[first * width..end * width].chunks_exact(width) {
-            for ([sum, weight], pixels) in cells.iter_mut().zip(row.chunks(scale)) {
+        for row in lum[first * width..rows[y] * width].chunks_exact(width) {
+            let mut start = 0;
+            for ([sum, weight], &end) in cells.iter_mut().zip(columns) {
                 // Each cell still adds its pixels in raster order, independent of worker count.
-                for &brightness in pixels {
+                for &brightness in &row[start..end] {
                     let sample_weight = (1.0 - (brightness - guide).abs() / RANGE).max(0.0);
                     *sum += sample_weight * brightness;
                     *weight += sample_weight;
                 }
+                start = end;
             }
         }
     };
     if lum.len() < 64 * 1024 {
-        grid.chunks_exact_mut(reduced_width).enumerate().for_each(|(y, cells)| fill_row(y, cells));
+        grid.chunks_exact_mut(columns.len()).enumerate().for_each(|(y, cells)| fill_row(y, cells));
     } else {
-        par_rows(grid, reduced_width, 1, fill_row);
+        par_rows(grid, columns.len(), 1, fill_row);
     }
 }
 
-/// Edge-aware neighbourhood brightness of `lum` (`w × h`) for Photoshop's Radius. `share` is the part of the pixel's
-/// own brightness it keeps ([`own_share`] for Shadows, 0 for Highlights).
-fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32, share: f32) -> Vec<f32> {
+/// Edge-aware neighbourhood brightness of `lum` (`w × h`) for Photoshop's Radius.
+fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     let mut guide = lum.to_vec();
     gauss_blur_n(&mut guide, w, h, 1, GUIDE);
     let sigma = SPATIAL * radius;
@@ -90,29 +183,34 @@ fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32, share: f32) -> Ve
     // The average at each of a few brightness levels, interpolated at the pixel's own level
     // (Durand and Dorsey, "Fast bilateral filtering", 2002). The averages are smooth, so they are
     // taken on a grid `d` times coarser, with σ ≥ 4 cells there.
+    //
+    // Past the image the border pixels repeat. A Gaussian about as wide as the image sees mostly those, so they need
+    // cells of their own and exact weights: in ever larger cells, and with the three box passes, the borders got lost
+    // and the result went to the plain mean of the image (#26557).
     let d = ((sigma / 4.0).floor() as usize).max(1);
-    let (rw, rh) = (w.div_ceil(d), h.div_ceil(d));
+    let wide = sigma >= w.min(h) as f32 / 4.0;
+    let (columns, rows) = if wide { (Axis::with_borders(w, sigma), Axis::with_borders(h, sigma)) } else { (Axis::even(w, d), Axis::even(h, d)) };
+    let kernels = wide.then(|| (columns.kernel(sigma), rows.kernel(sigma)));
+    let (rw, rh) = (columns.ends.len(), rows.ends.len());
     let cells = rw * rh;
     let step = 1.0 / (LEVELS - 1) as f32;
     let mut avg = vec![0.0f32; LEVELS * cells];
     let mut buf = vec![0.0f32; 2 * cells];
     for (k, out) in avg.chunks_exact_mut(cells).enumerate() {
         let g = k as f32 * step;
-        reduce_level(lum, w, d, g, buf.as_chunks_mut::<2>().0);
-        gauss_blur_n(&mut buf, rw, rh, 2, sigma / d as f32);
+        reduce_level(lum, w, &columns.ends, &rows.ends, g, buf.as_chunks_mut::<2>().0);
+        match &kernels {
+            Some((across, down)) => blur_with_borders(buf.as_chunks_mut::<2>().0, across, down),
+            None => gauss_blur_n(&mut buf, rw, rh, 2, sigma / d as f32),
+        }
         for (o, b) in out.iter_mut().zip(buf.as_chunks::<2>().0) {
             *o = if b[1] > 1e-6 { b[0] / b[1] } else { g };
         }
     }
     let mut out = vec![0.0f32; lum.len()];
     par_rows(&mut out, w, 1, |y, row| {
-        let fy = ((y as f32 + 0.5) / d as f32 - 0.5).clamp(0.0, (rh - 1) as f32);
-        let (y0, ty) = (fy.floor() as usize, fy.fract());
-        let y1 = (y0 + 1).min(rh - 1);
-        for (x, o) in row.iter_mut().enumerate() {
-            let fx = ((x as f32 + 0.5) / d as f32 - 0.5).clamp(0.0, (rw - 1) as f32);
-            let (x0, tx) = (fx.floor() as usize, fx.fract());
-            let x1 = (x0 + 1).min(rw - 1);
+        let (y0, y1, ty) = rows.between[y];
+        for (x, (o, &(x0, x1, tx))) in row.iter_mut().zip(&columns.between).enumerate() {
             let at = |k: usize| {
                 let a = &avg[k * cells..(k + 1) * cells];
                 let top = a[y0 * rw + x0] + (a[y0 * rw + x1] - a[y0 * rw + x0]) * tx;
@@ -125,14 +223,6 @@ fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32, share: f32) -> Ve
             *o = at(k) * (1.0 - f) + at(k + 1) * f;
         }
     });
-    // A Gaussian far wider than the image makes the average the same everywhere. The reference application's Shadows
-    // then still keep half of the pixel's own brightness, so they level out instead of lifting less and less (#26557,
-    // measured at Radius 2500 on a 512 px wide image). Highlights were not measured there and keep the plain average.
-    if share > 0.0 {
-        for (o, g) in out.iter_mut().zip(&guide) {
-            *o += (g - *o) * share;
-        }
-    }
     out
 }
 
@@ -279,11 +369,9 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
-    let own = own_share(w, h, p.shadow_radius);
-    let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius, own));
-    // Highlights use the Shadows neighbourhood at the same Radius only while it is the plain average.
-    let share_neighbourhood = ls.is_some() && own == 0.0 && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
-    let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius, 0.0));
+    let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
+    let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
+    let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
     let lh = if ha > 0.0 && share_neighbourhood { ls.as_deref() } else { highlight.as_deref() };
     let (ms, mh) = (tonal_mask(p.shadow_tone), tonal_mask(p.highlight_tone));
     let (ss, hs) = (strength(sa), strength(ha));
@@ -400,7 +488,7 @@ mod tests {
                         expected[cell][1] += weight;
                     }
                     let mut actual = vec![[1.0_f32; 2]; cells];
-                    reduce_level(&lum, w, scale, guide, &mut actual);
+                    reduce_level(&lum, w, &Axis::even(w, scale).ends, &Axis::even(h, scale).ends, guide, &mut actual);
                     for (cell, (a, e)) in actual.iter().zip(&expected).enumerate() {
                         assert_eq!(a.map(f32::to_bits), e.map(f32::to_bits), "{w}x{h}, scale {scale}, guide {guide}, cell {cell}");
                     }
