@@ -1,6 +1,6 @@
 //! #12493: a right-click over the warp grid opens the transform menu in its Warp form, not the Move tool's layer
-//! picker: the measured entries in their order and groups, greyed as measured with no warp point picked (plus Toggle
-//! Guides, which has no command yet, and the rotations and flips, which the session takes only outside Warp), Remove
+//! picker: the measured entries in their order and groups, greyed as measured with no warp point picked (plus
+//! the rotations and flips, which the session takes only outside Warp), Remove
 //! Warp Split enabled with a point on a split line picked, and a box mode picked there leaving Warp for the box with
 //! the warp held: it moves with the box, comes back in Warp mode, survives Undo and Redo, and the commit applies both.
 
@@ -35,11 +35,10 @@ const GROUPS: &[&[&str]] = &[
     &["Flip Horizontal", "Flip Vertical"],
 ];
 
-/// Greyed with no warp point picked: the measured five, Toggle Guides (no command yet) and the rotations and flips.
-const GREYED: [&str; 11] = [
+/// Greyed with no warp point picked: the measured five and the rotations and flips.
+const GREYED: [&str; 10] = [
     "Remove Warp Split",
     "Convert Warp Anchor Point",
-    "Toggle Guides",
     "Content-Aware Scale",
     "Puppet Warp",
     "Rotate Object",

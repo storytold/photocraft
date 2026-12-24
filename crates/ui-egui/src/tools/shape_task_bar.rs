@@ -12,8 +12,8 @@
 //!
 //! Shown while exactly one layer is selected and it is a shape layer, Window › Contextual Task Bar is ticked, and no
 //! Crop tool, transform, canvas gesture or dialog is running. A custom shape is a plain path once drawn, so every path
-//! shows its bar, except the one the Pen is still drawing (#29033). A shape other than a live rectangle gives way to the
-//! selection's bar while a selection has pixels on the canvas. The reference also has buttons for a line's arrowheads
+//! shows its bar, except the one the Pen is still drawing (#29033). The bar gives way to the selection's while a selection
+//! has pixels on the canvas (#29026). The reference also has buttons for a line's arrowheads
 //! and a polygon's sides and star ratio; what they open was not measured, so the bar leaves them out.
 
 use craft::behavior::kurbo::Point;
@@ -128,11 +128,16 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
         return None;
     }
     let LayerContent::Shape(shape) = &layer.content else { return None };
-    // The other shapes were measured with no selection: with one, its own bar shows. A path the Pen is drawing would
-    // have the bar in the way of its next anchors; a refused draft waits in `ui.pen` under other tools and documents too.
+    // A path the Pen is drawing would have the bar in the way of its next anchors. A refused draft waits in `ui.pen`
+    // under other tools and documents too.
     let drawing =
         app.ui.pen_doc.is_none_or(|doc| doc == st.doc.id) && app.ui.pen.as_ref().is_some_and(|pen| pen.owns_undo(app.ui.tool) && !pen.draft.knots.is_empty());
-    if !matches!(shape.live, Some(LiveShape::Rect { .. })) && (drawing || crate::tools::selection_task_bar::selection_on_canvas(app)) {
+    if drawing && !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+        return None;
+    }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a shape, as it may
+    // scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
@@ -144,11 +149,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.all || locks.pixels })
 }
 
-/// Whether the one selected layer is a shape whose bar a selection on the canvas hides: any but a live rectangle.
-fn gives_way_to_selection(app: &PhotocraftApp) -> bool {
+/// Whether the one selected layer is a shape, whose bar a selection on the canvas hides.
+fn one_shape_selected(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [id] = st.selected_layers() else { return false };
-    st.doc.layer(*id).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if !matches!(shape.live, Some(LiveShape::Rect { .. }))))
+    st.doc.layer(*id).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
 }
 
 /// Whether the bar can show now.
@@ -204,7 +209,7 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
-    if app.ui.panels.context_task_bar && gives_way_to_selection(app) {
+    if app.ui.panels.context_task_bar && one_shape_selected(app) {
         crate::tools::selection_task_bar::cache_selection_bounds(app);
     }
     let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
@@ -449,3 +454,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;
