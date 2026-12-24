@@ -398,8 +398,26 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("brushes", &["brushes", "brushSettings"]),
 ];
 
-/// The height of the Timeline's frame below the canvas.
-const TIMELINE_HEIGHT: f32 = 220.0;
+/// The height of the Timeline's frame below the canvas, its tab strip included.
+const TIMELINE_HEIGHT: f32 = 154.0;
+
+/// The height a Paths or Channels frame starts at below the documents, its tab strip included:
+/// their least height.
+const SMALL_ROW_HEIGHT: f32 = 140.0;
+
+/// The width a column or frame starts at when a panel docks beside the documents; a panel that needs more gets its
+/// least width.
+pub(crate) const SIDE_WIDTH: f32 = 238.0;
+
+/// The height `panel`'s frame starts at when it docks below the documents. `None`: a share of the documents'
+/// height, as the layout model gives it.
+pub(crate) fn row_height(panel: &str) -> Option<f32> {
+    match panel {
+        "paths" | "channels" => Some(SMALL_ROW_HEIGHT),
+        "timeline" => Some(TIMELINE_HEIGHT),
+        _ => None,
+    }
+}
 
 /// The window width the Measurement Log's default floating position is laid out for.
 const REFERENCE_WIDTH: f32 = 1440.0;

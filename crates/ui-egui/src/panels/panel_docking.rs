@@ -153,6 +153,9 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
     if let Some(width) = named_collapse(app, &actions).or_else(|| icon_rail_expand(app, &actions)) {
         actions.push(width);
     }
+    if let Some(size) = new_dock_size(app, &actions) {
+        actions.push(size);
+    }
     let (next, closed) = planned(app, &actions)?;
     // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
     // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
@@ -224,6 +227,62 @@ fn icon_rail_expand(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<A
     }
     let width = StyleCx::with_root(app.ctx(), |cx| IconicSizes::style(cx).column.iconic_least);
     Some(Action::resize_iconic(panel.clone(), Some(width)))
+}
+
+/// The size a panel that `actions` newly dock beside or below the documents starts at, in place of the model's share of
+/// their room or a neighbouring column's width (#28298): [`registry::SIDE_WIDTH`] beside them, and below them the height
+/// of its panels ([`registry::row_height`]). `None` for every other move, for a panel that comes back to its own place,
+/// for a whole column that moves, and where `actions` set a size themselves. The dock shows nothing smaller than its
+/// panels' least size.
+fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Action<String>> {
+    if actions.iter().any(|action| matches!(action, Action::ResizeSplit { .. } | Action::ResizeColumn { .. })) {
+        return None;
+    }
+    let (panel, to) = actions.iter().rev().find_map(|action| match action {
+        Action::Move { panel, anchor, placement, .. } | Action::OpenAt { panel, anchor, placement, .. } => {
+            Some((panel, Target::at(anchor.clone(), placement.clone())))
+        }
+        Action::MovePanel { panel, to, .. } | Action::MoveGroup { panel, to, .. } | Action::MoveWindow { panel, to, .. } => Some((panel, to.clone())),
+        _ => None,
+    })?;
+    let below = match &to {
+        Target::NewDock { .. } | Target::At { placement: DockPlacement::Column { .. }, .. } => false,
+        Target::At { anchor, placement: placement @ (DockPlacement::Edge(side) | DockPlacement::Split(side)), .. } => {
+            if matches!(placement, DockPlacement::Split(_)) && anchor != CANVAS {
+                return None;
+            }
+            match side {
+                DockSide::Start | DockSide::End => false,
+                DockSide::Bottom => true,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let (next, _) = planned(app, actions).ok()?;
+    let layout = next.layout();
+    if layout.same_arrangement(app.ui.docking.layout()) {
+        return None;
+    }
+    match layout.place(panel)? {
+        // A column of steps, the toolbar's, has a width of its own.
+        place @ PanelPlace::Dock { .. } => {
+            let column = layout.column(&place).filter(|column| column.steps.is_none());
+            column.map(|_| Action::resize_column(panel.clone(), registry::SIDE_WIDTH))
+        }
+        PanelPlace::Node(path) => {
+            let (&second, split) = path.split_last()?;
+            let size = if below {
+                let heights: Option<Vec<f32>> = group_members(layout, panel).iter().map(|panel| registry::row_height(panel)).collect();
+                heights?.into_iter().reduce(f32::max)?
+            } else {
+                registry::SIDE_WIDTH
+            };
+            let size = if second { SplitSize::FixedSecond(size) } else { SplitSize::FixedFirst(size) };
+            Some(Action::resize_split(split.to_vec(), size))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a workspace gesture of the pass (a divider drag, a window move) is still running after it: its last
@@ -1710,6 +1769,10 @@ mod window_character_paragraph_group_tests;
 #[cfg(test)]
 #[path = "dock_collapsed_column_names_tests.rs"]
 mod dock_collapsed_column_names_tests;
+
+#[cfg(test)]
+#[path = "dock_new_panel_size_tests.rs"]
+mod dock_new_panel_size_tests;
 
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
