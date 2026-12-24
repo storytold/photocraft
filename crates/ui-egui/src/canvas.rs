@@ -229,7 +229,7 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    let flip = app.ui.view.flip_horizontal;
+    let flip = view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
