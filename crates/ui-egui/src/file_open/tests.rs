@@ -112,6 +112,7 @@ fn tx_texture_does_not_acquire_its_path() {
         let st = app.session.active().unwrap();
         assert!(st.source_read_only, "automation: {automation}");
         assert!(st.path.is_none(), "automation: {automation}");
+        assert!(st.source_filename.is_none(), "automation: {automation}");
         assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
     }
     // The same bytes under a TIFF name keep their path, as before.
@@ -200,6 +201,63 @@ fn the_web_hands_over_contents_rather_than_paths() {
     answer(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.name.as_str(), st.path.as_deref()), ("cat.png", None));
+}
+
+#[test]
+fn pathless_import_save_uses_source_filename_without_using_a_new_document_title() {
+    let image = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![120; 4 * 4 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let tiff = photocraft_codecs::encode(&image, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, written) = app_over(files.clone());
+    app.services.import =
+        Some(Box::new(|name, bytes, opts| photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())));
+
+    for (name, bytes) in [("photo.jpg", jpeg.as_slice()), ("scan.tiff", tiff.as_slice())] {
+        app.open_bytes(name, bytes).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None);
+        assert_eq!(st.source_filename.as_deref(), Some(name));
+        for command in ["file.save", "file.saveAs"] {
+            menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+            let request = files.requests().pop().expect("save picker request");
+            assert_eq!(request.file_name.as_deref(), Some(name), "{command} for {name}");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+        if name == "photo.jpg" {
+            app.run("layer.new.layer", json!({})).unwrap();
+            menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+            let request = files.requests().pop().expect("layered JPEG save picker request");
+            assert_eq!(request.file_name.as_deref(), Some("photo.psd"), "layered JPEG must keep the editable layered format");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+    }
+
+    let psdt = photocraft_io::export(&app.session.active().unwrap().doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psdt", &psdt).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None, "templates stay untitled for save suggestions");
+
+    let psb_doc = app.session.active().unwrap().doc.clone();
+    let psb = photocraft_io::export(&psb_doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psb", &psb).unwrap();
+    for command in ["file.save", "file.saveAs"] {
+        menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+        let request = files.requests().pop().expect("save picker request");
+        assert_eq!(request.file_name.as_deref(), Some("poster.psb"), "{command}");
+        files.answer(Picked::Cancelled).unwrap();
+        answer(&mut app);
+    }
+
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "mockup.v4"})).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None);
+    menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+    let request = files.requests().pop().expect("save picker request");
+    assert_eq!(request.file_name.as_deref(), Some("mockup.psd"));
+    files.answer(Picked::Cancelled).unwrap();
+    answer(&mut app);
+    assert!(written.borrow().is_empty(), "cancelled picker does not write");
 }
 
 #[test]
@@ -415,6 +473,22 @@ fn import_warnings_reach_status_notice_and_control_response() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inline open shows the fonts it left out, not only returns them.
+#[test]
+fn skipped_document_fonts_reach_the_notice_of_an_inline_open() {
+    let (dir, paths) = files("skipped-fonts", &["flat.png"], b"x");
+    let folder = dir.join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.ttf"), b"not a font").unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.background_jobs = false;
+    let warnings = app.open_path(&paths[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let skipped = |w: &String| w.contains(photocraft_engine::document_fonts::FOLDER);
+    assert!(warnings.iter().any(skipped), "{warnings:?}");
+    assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(skipped)), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());
@@ -478,7 +552,9 @@ fn open_paths_reports_each_failure_without_panicking() {
     assert_eq!(n, 0);
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status_error);
-    assert_eq!(open_error_messages(&app).len(), 4, "one modal alert per failure");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "one grouped alert for the batch's failures: {messages:?}");
+    assert_eq!(messages[0].lines().count(), 4, "every failure is a line of it: {}", messages[0]);
     assert!(app.ui.notices.is_empty());
     // Bad control params error instead of panicking.
     let ctx = egui::Context::default();
@@ -651,7 +727,7 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     // ↩ without changes: the place stays as it is.
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     // Next frame: the undecodable file is reported, the next one placed and transformed.
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
@@ -875,6 +951,36 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
 }
 
+/// #23908: opening more files than the background job limit queues the rest instead of failing
+/// them; they start as running opens end, and a queued file that cannot open reports once,
+/// grouped with its set's other failures.
+#[test]
+fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let before = app.session.documents().len();
+    let dir = tempfile::Builder::new().prefix("photocraft-batch-limit-").tempdir().unwrap().keep();
+    let write = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, png_bytes(800, 800)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let first: Vec<String> = (0..16).map(|i| write(&format!("img{i:02}.png"))).collect();
+    app.open_paths(&first);
+    // The second set starts while the first still runs: whatever has not finished is queued,
+    // never refused at the limit.
+    let mut second: Vec<String> = (16..20).map(|i| write(&format!("img{i:02}.png"))).collect();
+    second.push(dir.join("gone.png").to_string_lossy().into_owned());
+    app.open_paths(&second);
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), before + 20, "every queued file opened");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "only the missing file reports, in one grouped alert: {messages:?}");
+    assert!(messages[0].contains("gone.png"), "{}", messages[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {
@@ -921,8 +1027,8 @@ fn skip_transform_when_placing_places_background_drops_without_free_transform() 
     assert!(app.ui.transform.is_none() && app.drop_places.is_empty());
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
-    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded step each");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded Smart Object step each");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
 }
 
 /// #8492: inline (background jobs off, as on the web) the preference places every queued drop
@@ -1268,7 +1374,7 @@ fn switching_documents_after_a_canvas_drop_undoes_only_the_place() {
     assert!(!origin.history.can_redo());
 }
 
-/// Moving a placed file in its Free Transform and committing makes one Place Embedded step.
+/// Moving a placed file in its Free Transform and committing makes one Place Embedded Smart Object step.
 #[test]
 fn a_transformed_place_is_one_history_step() {
     let mut app = app_with_canvas();
@@ -1283,7 +1389,7 @@ fn a_transformed_place_is_one_history_step() {
     t.session.apply(craft::draw::ui::transform::TransformEdit::Box(event), 0.0);
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     app.session.undo();
     assert_eq!(layer_count(&app), layers, "one undo removes the place and the move");
 }
@@ -1529,7 +1635,8 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     app.jobs.opens.remove(1);
     let index = app.session.add_document(Document::new("f1.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     assert_eq!(index, 1);
-    jobs_ui::opened_in_order(&mut app.jobs, OpenOrder { batch, seq: 1 });
+    let id = app.session.documents()[index].doc.id;
+    jobs_ui::opened_in_order(&mut app, OpenOrder { batch, seq: 1 }, id);
     jobs_ui::end_batch(&mut app);
     assert_eq!(app.jobs.batches.len(), 1, "kept while members are opening");
     // The rest finish out of order: last, first, third.

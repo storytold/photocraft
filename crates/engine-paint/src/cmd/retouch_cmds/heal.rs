@@ -1,15 +1,21 @@
 use photocraft_paint::StrokeRenderer;
 
 use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mapping, clone_result, clone_sample};
-use photocraft_doc::ColorIndices;
-
+use super::pattern_stamp::{heal_pattern_setup, paint_region};
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
-    BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
-    apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
-    run_stroke, run_stroke_then, string,
+    BlendMode, BrushSettings, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface,
+    Value, apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke,
+    restore_coverage, run_stroke, run_stroke_then, string,
 };
+use photocraft_doc::ColorIndices;
+
+/// Where a Healing Brush pattern source sits: the Pattern Stamp's placement, at its unit scale
+/// and angle (#12104).
+fn pattern_placement(phase: (f32, f32)) -> photocraft_compose::pattern::Placement {
+    photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, phase, 1.0, 0.0)
+}
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
 fn pad_coverage(bounds: Rect, cov: &[f32], m: i32) -> (Rect, Vec<f32>) {
@@ -53,6 +59,14 @@ pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &
 /// Duotone and Multichannel weren't measured and heal as before.
 const INDEXED_REFUSAL: &str = "Could not set the clone source because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
+/// What a Healing Brush stroke takes its texture from: the sampled clone source, or - with the
+/// options bar's Source control on Pattern (#12104) - the pattern's tile and placement phase,
+/// both from the Pattern Stamp's rules.
+enum HealedSource {
+    Sampled(crate::presets::clone_source::Mapping),
+    Pattern(std::sync::Arc<photocraft_compose::pattern::Tile>, (f32, f32)),
+}
+
 pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.healingBrush";
     if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
@@ -70,15 +84,44 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, id) = parse_brush(s, p, CMD)?;
     reject_huge_stroke(CMD, &stroke)?;
     let which = sample_layers(p, CMD)?;
-    let source = super::clone_sampling::resolve(s, p, CMD)?;
+    // The options bar's Source control (#12104): "pattern" takes the texture from the pattern
+    // named by "pattern", resolved and tiled exactly like the Pattern Stamp's stroke, and needs
+    // no sampled source point. The absent key, and a null one, is today's sampled stroke -
+    // unchanged; a supplied value that is not a string is an error, as an unknown string already
+    // is, so `"sourceMode": true` cannot quietly fall back to the sampled branch.
+    let source_mode = match p.get("sourceMode") {
+        None | Some(Value::Null) => "sampled",
+        Some(v) => v.as_str().ok_or_else(|| bad(CMD, "`sourceMode` must be a string (sampled|pattern)"))?,
+    };
+    // The Clone Source slot is the sampled stroke's business: a pattern stroke samples nothing, so
+    // a closed or incompatible source document in that slot must not refuse it. What the pattern
+    // stroke takes from here is the working pixel format its tile is laid in, and the paint target
+    // gives that on its own.
+    let source = match source_mode {
+        "pattern" => super::clone_sampling::CloneFrom::for_paint_target(p),
+        _ => super::clone_sampling::resolve(s, p, CMD)?,
+    };
     let mode = blend_param(p, CMD)?;
     // The options bar's Replace row (#12101): the stroke copies the source pixels without the
     // healing solve, composited through `mode` (Normal). It is the command's word, not a blend
     // mode; `blend_param` already accepted it for this command alone.
     let replace = p.get("mode").and_then(Value::as_str) == Some("replace");
     let aligned = flag(p, "aligned", false);
-    let map = clone_mapping(s, p, &stroke, CMD)?;
-    let off = map.offset();
+    let healed_from = match source_mode {
+        "sampled" => HealedSource::Sampled(clone_mapping(s, p, &stroke, CMD)?),
+        "pattern" => {
+            // `parse_brush` refuses an empty `points`; the guard keeps the index out of the code.
+            let first = stroke.points.first().ok_or_else(|| bad(CMD, "`points` is empty"))?;
+            let (_, tile, phase) = heal_pattern_setup(s, p, CMD, first)?;
+            HealedSource::Pattern(tile, phase)
+        }
+        o => return Err(bad(CMD, format!("unknown sourceMode `{o}` (sampled|pattern)"))),
+    };
+    let off = match &healed_from {
+        HealedSource::Sampled(map) => map.offset(),
+        // A pattern stroke maps nothing: the tile repeats across the whole canvas.
+        HealedSource::Pattern(..) => (0, 0),
+    };
     let dmg = run_stroke(s, "Healing Brush", id, p, |pre, surf, sel, lock| {
         // Pattern Preview: source and destination repeat across the canvas edges, so a stroke over
         // a seam heals as one patch and goes on wherever it repeats.
@@ -86,25 +129,25 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let (g, cov) = pad_coverage(bounds, &cov, 2);
         let fmt = source.sample_format(surf);
-        let src = clone_sample(pre, id, surf, which, &source, g, &map, wrap, CMD)?;
+        // The stroke's source texture: the pattern tile laid at its placement, or the sampled
+        // clone read. Both arrive in the sampling format, with a coverage channel for pixels.
+        let src = match &healed_from {
+            HealedSource::Pattern(tile, phase) => paint_region(tile, &pattern_placement(*phase), &fmt, g),
+            HealedSource::Sampled(map) => clone_sample(pre, id, surf, which, &source, g, map, wrap, CMD)?,
+        };
         // The solver can reconstruct positive alpha from the destination boundary even where
         // no source pixel exists. Keep source availability separate from the solved channels.
         let alpha = super::alpha_index(&fmt);
         let has_source = |pixel: &[f32]| alpha.is_none_or(|a| pixel.get(a).is_some_and(|value| *value > 0.0));
         let healed = if replace {
-            // Replace (#12101): the sampled source as it stands, no solve against the
-            // destination. Pixels with no source stay transparent, as they do through the solver.
+            // Replace (#12101): the stroke's source - sampled pixels or the pattern tile - as it
+            // stands, no solve against the destination. Pixels with no source stay transparent,
+            // as they do through the solver.
             src
         } else {
-            // The destination the texture is fitted to: the layer itself, or what the user sees when
-            // sampling several layers (so healing onto an empty layer matches the composite).
-            let dst = if wrap {
-                periodic::sample(pre, id, surf, which, g, CMD)?
-            } else if which == SampleLayers::Current {
-                Region::read(surf, g)
-            } else {
-                composite_region(pre, id, which, g, surf.format())
-            };
+            // Fit the texture to the target layer or to the same composite sampling policy as the
+            // source, so healing onto an empty layer matches that composite.
+            let dst = if wrap { periodic::sample(pre, id, surf, which, g, CMD)? } else { super::sample(pre, id, surf, which, g) };
             let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
             let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
             let mut healed = heal_region(&fmt, &src, &dst, &mask);
@@ -123,7 +166,11 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(apply_clone_coverage(surf, g, &cov, stroke.brush.opacity, sel, lock, &healed, mode))
     })?;
-    crate::presets::clone_source::remember_mapping(s, p, &map);
+    // Only a sampled stroke pairs a destination with a source; a pattern stroke leaves the
+    // Clone Source slot alone (#12104).
+    if let HealedSource::Sampled(map) = &healed_from {
+        crate::presets::clone_source::remember_mapping(s, p, map);
+    }
     Ok(clone_result(dmg, off, aligned, p, &stroke))
 }
 
@@ -193,6 +240,12 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     history_source_indexed(s, id, p, cmd, None).map(|source| source.surface)
 }
 
+/// [`history_source`], and whether an Indexed source was repainted with an index past the end of the
+/// current colour table (#17840), which a Threshold restore keeps (`restore_threshold`).
+pub(super) fn history_source_past_end(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<(Surface, bool)> {
+    history_source_indexed(s, id, p, cmd, None).map(|source| (source.surface, source.past_end))
+}
+
 /// What a History Brush stroke paints from.
 struct HistorySource {
     surface: Surface,
@@ -232,57 +285,107 @@ fn record_painted_indices(
     if r.is_empty() || n < 3 || before.format() != fmt || source.format() != fmt {
         return;
     }
-    let known = pre.color_indices.as_ref().and_then(|c| c.known(id, before, r));
-    let (old, new, from) = (before.read_region(r), after.read_region(r), source.read_region(r));
-    let from_indices = source_indices.to_interleaved(r);
-    let selected = pre.selection.as_ref().map(|s| {
-        let mut row = vec![0.0f32; r.width() as usize];
-        let mut all = Vec::new();
-        for y in r.y0..r.y1 {
-            s.sample_row_strided(y, r.x0, 1, 0, &mut row);
-            all.extend_from_slice(&row);
-        }
-        all
-    });
+    let known = pre.color_indices.as_ref().filter(|map| map.holds(id, before));
+    // A map may have entries beyond the content bounds, for example after import. Do not
+    // retain them if a later stroke expands the surface into those positions again.
+    let reusable = known.filter(|map| indices_within(&map.indices, r));
+    let (work, mut indices) = match reusable {
+        Some(map) => (r.intersect(&damage), map.indices.clone()),
+        None => (r, Surface::new(PixelFormat::GRAY8)),
+    };
     let rgb8 = |q: &[f32]| {
         let c = photocraft_raster::to_rgba(&fmt, q);
         [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
     };
-    let width = r.width() as usize;
     let mut cache = std::collections::HashMap::<[u8; 3], u8>::new();
-    let indices: Vec<u8> = old
-        .chunks_exact(n)
-        .zip(new.chunks_exact(n))
-        .zip(from.chunks_exact(n))
-        .enumerate()
-        .map(|(i, ((old, new), from))| {
-            let (x, y) = (r.x0 + (i % width) as i32, r.y0 + (i / width) as i32);
-            let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
-                let inside = x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1;
-                inside
-                    && cov
-                        .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
-                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= *least)
-            });
-            let in_damage = x >= damage.x0 && x < damage.x1 && y >= damage.y0 && y < damage.y1;
-            let color = rgb8(new);
-            if in_damage
-                && (covered || old != new)
-                && color == rgb8(from)
-                && let Some(&k) = from_indices.get(i)
+    let mut after_pixels = Vec::new();
+    let mut old_pixels = Vec::new();
+    let mut source_pixels = Vec::new();
+    let mut selected = Vec::new();
+    let mut recorded = Vec::new();
+    for tile in work.tiles() {
+        let rect = tile.rect().intersect(&work);
+        let changed = rect.intersect(&damage);
+        let width = rect.width() as usize;
+        let changed_width = changed.width() as usize;
+        let known_indices = known.map(|map| map.indices.to_interleaved(rect));
+        after.read_region_into(rect, &mut after_pixels);
+        let painted_indices = if changed.is_empty() {
+            Vec::new()
+        } else {
+            before.read_region_into(changed, &mut old_pixels);
+            source.read_region_into(changed, &mut source_pixels);
+            source_indices.to_interleaved(changed)
+        };
+        selected.resize(changed_width, 1.0);
+        recorded.clear();
+        for y in rect.y0..rect.y1 {
+            if let Some(selection) = &pre.selection
+                && y >= changed.y0
+                && y < changed.y1
             {
-                return k;
+                selection.sample_row_strided(y, changed.x0, 1, 0, &mut selected);
             }
-            if old == new
-                && let Some(&k) = known.as_ref().and_then(|v| v.get(i))
-            {
-                return k;
+            for x in rect.x0..rect.x1 {
+                let i = (y - rect.y0) as usize * width + (x - rect.x0) as usize;
+                let new = &after_pixels[i * n..(i + 1) * n];
+                let existing = known_indices.as_ref().map(|map| map[i]);
+                let color = rgb8(new);
+                let index = if changed.contains(x, y) {
+                    let col = (x - changed.x0) as usize;
+                    let j = (y - changed.y0) as usize * changed_width + col;
+                    let old = &old_pixels[j * n..(j + 1) * n];
+                    let from = &source_pixels[j * n..(j + 1) * n];
+                    let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
+                        bounds.contains(x, y)
+                            && cov
+                                .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
+                                .is_some_and(|c| c * opacity * selected[col] >= *least)
+                    });
+                    if (covered || old != new) && color == rgb8(from) {
+                        Some(painted_indices[j])
+                    } else if old == new {
+                        existing
+                    } else {
+                        None
+                    }
+                } else {
+                    existing
+                };
+                recorded.push(
+                    index.unwrap_or_else(|| {
+                        *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
+                    }),
+                );
             }
-            *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
-        })
-        .collect();
-    doc.color_indices = ColorIndices::new(id, after, r, &indices);
+        }
+        if indices.try_write_interleaved(rect, &recorded).is_err() {
+            doc.color_indices = None;
+            return;
+        }
+    }
+    doc.color_indices = Some(ColorIndices { layer: id, pixels: after.clone(), indices });
 }
+
+/// Whether every non-default index lies within the layer's current content bounds. Tiles fully
+/// inside `bounds` need no pixel inspection, including allocated all-zero tiles.
+fn indices_within(indices: &Surface, bounds: Rect) -> bool {
+    let default = indices.default_bytes();
+    if default != [0] {
+        return false;
+    }
+    indices.tiles().all(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        if bounds.contains_rect(&tile_rect) {
+            return true;
+        }
+        tile.content_bounds(default).is_none_or(|(x0, y0, x1, y1)| {
+            let occupied = Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).translate(tile_rect.x0, tile_rect.y0);
+            bounds.contains_rect(&occupied)
+        })
+    })
+}
+
 fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<HistorySource> {
     use crate::channel_cmds::{Target, target_of};
     use crate::history_source::{SourceRefusal, checked_source};
@@ -502,26 +605,14 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
     // A drag of low-flow dabs was not measured and keeps today's blended restore.
     let doc_mode = s.active().map(|st| st.doc.mode);
-    let threshold = !erase
-        && super::targets_pixels(p)
-        && mode != BlendMode::Dissolve
-        && matches!(doc_mode, Some(photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
-        && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
-    // The live preview blends through the ordinary coverage, so a Threshold stroke renders itself
-    // instead of committing the previewed pixels.
+    let threshold = threshold_eligible(s, p, mode) && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    // The live preview of a Threshold stroke paints through `restore_threshold` too (#20096), but
+    // the stroke renders itself here rather than taking the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
     // The stroke a Threshold restore paints: a hard aliased disc, full Flow for a click. Its dab
     // spacing can differ from the brush's, so the source region below comes from it too.
-    let threshold_stroke = threshold.then(|| {
-        let mut ts = stroke.clone();
-        ts.brush.aliased = true;
-        ts.brush.hardness = 1.0;
-        if ts.points.len() == 1 {
-            ts.brush.flow = 1.0;
-        }
-        ts
-    });
+    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush, stroke.points.len() == 1), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
@@ -552,40 +643,10 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let paint = Region::read(&source_in_format(src_surface, surf.format(), bounds), bounds);
         if threshold {
-            let mut before = surf.clone();
+            let before = surf.clone();
             let mix =
                 photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
-            let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, &mix, &paint, mode);
-            // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the
-            // transparent entry. Lock Transparent Pixels keeps the alpha the compositor left,
-            // partial alpha included, so map the colours as opaque and put that alpha back after.
-            let composited = lock.then(|| surf.clone());
-            if composited.is_some() {
-                // Both sides, so pixels the stroke left alone still read as unchanged.
-                set_alpha(surf, dmg, None);
-                set_alpha(&mut before, dmg, None);
-            }
-            match pre.mode {
-                photocraft_color::ColorMode::Indexed => {
-                    if let Some(table) = &pre.color_table {
-                        // An index past the end of the table was repainted black: keep it.
-                        let mut table = table.clone();
-                        if past_end {
-                            table.colors.push([0, 0, 0]);
-                        }
-                        crate::brush_cmds::keep_in_color_table(&table, &before, surf, dmg);
-                    }
-                }
-                photocraft_color::ColorMode::Bitmap => {
-                    let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
-                    crate::brush_cmds::keep_in_color_table(&bw, &before, surf, dmg);
-                }
-                _ => {}
-            }
-            if let Some(kept) = &composited {
-                set_alpha(surf, dmg, Some(kept));
-            }
-            Ok(dmg)
+            Ok(restore_threshold(pre, &before, surf, &mix, &paint, mode, past_end))
         } else if behind {
             Ok(super::pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
         } else if history_brush_scatters(mode, p, pre.mode) {
@@ -611,6 +672,77 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         r["fromLive"] = json!(true);
     }
     Ok(r)
+}
+
+/// Whether a History Brush stroke with params `p` in the active document paints as Threshold
+/// (#17837) when it is a single click or at Flow 100 %: a pixel stroke, not Erase to History or
+/// Dissolve, in an Indexed Color or Bitmap document.
+pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> bool {
+    !flag(p, "eraseToHistory", false)
+        && super::targets_pixels(p)
+        && mode != BlendMode::Dissolve
+        && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+}
+
+/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip, and
+/// full Flow for a single click.
+pub(super) fn threshold_brush(brush: &BrushSettings, click: bool) -> BrushSettings {
+    let mut b = brush.clone();
+    b.aliased = true;
+    b.hardness = 1.0;
+    if click {
+        b.flow = 1.0;
+    }
+    b
+}
+
+/// Paint a Threshold History Brush stroke (#17837) onto `surf`: `before` is `surf` before the
+/// stroke. Both the commit and the live preview paint through here, so the preview shows what
+/// is committed (#20096).
+pub(super) fn restore_threshold(
+    pre: &Document,
+    before: &Surface,
+    surf: &mut Surface,
+    mix: &photocraft_paint::retouch::CoverageMix<'_>,
+    paint: &Region,
+    mode: BlendMode,
+    past_end: bool,
+) -> Rect {
+    let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, mix, paint, mode);
+    // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the transparent
+    // entry. Lock Transparent Pixels keeps the alpha the compositor left, partial alpha included,
+    // so map the colours as opaque and put that alpha back after.
+    let composited = mix.lock_transparency.then(|| surf.clone());
+    let mut opaque_before = None;
+    if composited.is_some() {
+        // Both sides, so pixels the stroke left alone still read as unchanged.
+        set_alpha(surf, dmg, None);
+        let mut b = before.clone();
+        set_alpha(&mut b, dmg, None);
+        opaque_before = Some(b);
+    }
+    let before = opaque_before.as_ref().unwrap_or(before);
+    match pre.mode {
+        photocraft_color::ColorMode::Indexed => {
+            if let Some(table) = &pre.color_table {
+                // An index past the end of the table was repainted black: keep it.
+                let mut table = table.clone();
+                if past_end {
+                    table.colors.push([0, 0, 0]);
+                }
+                crate::brush_cmds::keep_in_color_table(&table, before, surf, dmg);
+            }
+        }
+        photocraft_color::ColorMode::Bitmap => {
+            let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
+            crate::brush_cmds::keep_in_color_table(&bw, before, surf, dmg);
+        }
+        _ => {}
+    }
+    if let Some(kept) = &composited {
+        set_alpha(surf, dmg, Some(kept));
+    }
+    dmg
 }
 
 /// Set the alpha of `surf` over `r` to the alpha of `kept`, or to opaque without one, leaving the
@@ -877,6 +1009,10 @@ mod history_brush_dissolve_tests;
 #[cfg(test)]
 #[path = "history_brush_transparency_tests.rs"]
 mod history_brush_transparency_tests;
+
+#[cfg(test)]
+#[path = "heal_pattern_tests.rs"]
+mod heal_pattern_tests;
 
 #[cfg(test)]
 #[path = "heal_replace_tests.rs"]

@@ -240,6 +240,7 @@ fn a_recalled_gradient_with_more_stops_than_a_command_takes_still_applies() {
     new_document(&mut app);
     let id = open_gradient(&mut app);
     assert_eq!(page(&app, id)["opacity"], json!(60.0), "the rest of the last OK is recalled");
+    assert!(page(&app, id)["method"].as_str().and_then(photocraft_io::GradientMethod::from_name).is_some(), "the new overlay has a real method");
     ok(&mut app, id);
     assert!(!app.ui.status_error, "the new overlay applies: {}", app.ui.status);
     assert_eq!(layer_effects(&app).len(), 1, "the new overlay is on the layer");
@@ -284,6 +285,54 @@ fn load_stops(app: &mut PhotocraftApp, stops: Vec<(f32, photocraft_color::Color)
     gradient.stops = stops;
     gradient.opacity_stops = opacity;
     *interpolation = None;
+}
+
+/// #25579: confirm a baked overlay with only its opacity changed, then start a new one from the
+/// remembered values, including after a restart. The opened baked effect stays as it was.
+#[test]
+fn recalled_baked_overlay_opens_with_a_real_method_and_the_original_is_preserved() {
+    use photocraft_color::Color;
+    use photocraft_doc::Effect;
+
+    let mut app = app_with_layer(20);
+    app.run("layer.layerStyle.gradientOverlay", json!({})).unwrap();
+    let stops = vec![(0.0, Color::BLACK), (0.25, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::WHITE)];
+    let opacity = vec![(0.0, 1.0), (1.0, 0.5)];
+    load_stops(&mut app, stops.clone(), opacity.clone());
+    let id = open_gradient(&mut app);
+    assert_eq!(page(&app, id)["method"], json!("custom"));
+    let fx = first_of(&app, id, GRADIENT);
+    edit(&mut app, id, |d| d.set_param(fx, "opacity", StyleValue::Number(60.0)));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let saved = layer_effects(&app);
+    let Effect::GradientOverlay { gradient, interpolation, .. } = &saved[0] else { panic!("expected Gradient Overlay") };
+    assert_eq!((&gradient.stops, &gradient.opacity_stops), (&stops, &opacity));
+    assert!(interpolation.is_none());
+    let id = open_gradient(&mut app);
+    assert_eq!(page(&app, id)["method"], json!("custom"), "editing the imported overlay still shows its own method");
+    ok(&mut app, id);
+    assert_eq!(layer_effects(&app), saved);
+
+    let stored = saved_value::<Option<Value>>(app.ctx(), &last_committed_key(GRADIENT));
+    let mut reopened = app_with_layer(20);
+    set_saved_value(reopened.ctx(), &last_committed_key(GRADIENT), stored);
+    for app in [&mut app, &mut reopened] {
+        new_document(app);
+        let id = open_gradient(app);
+        let shown = page(app, id);
+        assert!(shown["method"].as_str().and_then(photocraft_io::GradientMethod::from_name).is_some(), "the new overlay has a real method: {shown}");
+        assert_eq!(shown["opacity"], json!(60.0));
+        ok(app, id);
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let effects = layer_effects(app);
+        let Effect::GradientOverlay { gradient, interpolation: Some(source), .. } = &effects[0] else { panic!("new overlay needs a recorded method") };
+        assert_eq!((&gradient.stops, &gradient.opacity_stops), (&stops, &opacity), "the new method preserves the recalled straight ramp");
+        assert!(photocraft_io::GradientMethod::from_name(&source.method).is_some());
+        let id = open_gradient(app);
+        assert_eq!(page(app, id)["method"], shown["method"], "the new method is retained when reopened");
+        ok(app, id);
+    }
 }
 
 /// Opacity 60 with OK on the loaded overlay, then a new overlay on a new document: it opens with
@@ -390,6 +439,7 @@ fn a_recalled_gradient_with_more_stops_than_a_command_takes_keeps_them() {
         load_stops(&mut app, stops.clone(), opacity.clone());
 
         let shown = ok_then_new_overlay_applies(&mut app);
+        assert!(shown["method"].as_str().and_then(photocraft_io::GradientMethod::from_name).is_some(), "the recalled snapshot has a real method");
         assert_eq!(shown["stops"].as_array().map(Vec::len), Some(colours), "the new overlay opens with every colour stop");
         assert_eq!(shown["opacityStops"].as_array().map(Vec::len), Some(opacities), "and every transparency stop");
         let effects = layer_effects(&app);

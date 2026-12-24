@@ -170,6 +170,7 @@ pub(super) fn remember_selection(app: &mut PhotocraftApp, selection: TextSelecti
     if range.is_empty() {
         return;
     }
+    app.ui.styled_text_clipboard = None;
     remember_range(app, range.start, range.end);
 }
 
@@ -207,9 +208,10 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
-fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+fn matching_styled_runs(app: &mut PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
     let clip = app.ui.styled_text_clipboard.as_ref()?;
-    if normalised_plain(text) != clip.text {
+    if normalised_plain(text) != clip.text || app.services.type_clipboard.as_mut().is_some_and(|clipboard| !clipboard.owns_paste()) {
+        app.ui.styled_text_clipboard = None;
         return None;
     }
     let mut at = start;

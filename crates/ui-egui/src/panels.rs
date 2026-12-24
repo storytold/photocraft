@@ -80,6 +80,8 @@ mod layers_pixels_after_mask_tests;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
+#[cfg(test)]
+mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
@@ -167,6 +169,10 @@ mod unsupported_marker_tests;
 
 #[cfg(test)]
 mod adjustment_row_glyph_tests;
+#[cfg(test)]
+mod layers_footer_new_layer_tests;
+#[cfg(test)]
+mod layers_footer_refused_tests;
 
 #[cfg(test)]
 mod swatch_type_tests {
@@ -221,6 +227,11 @@ mod mask_properties_tests;
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
 
+#[cfg(test)]
+mod color_lookup_layer_order_captions_tests;
+
+#[cfg(test)]
+mod properties_transform_field_focus_in_box_tests;
 #[cfg(test)]
 mod properties_transform_session_edit_tests;
 

@@ -33,6 +33,8 @@ use crate::state::Tool;
 mod box_tests;
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+mod polygon_one_widget_tests;
 
 /// The scale a drag can reach, as `path.transform`'s.
 const MIN_SCALE: f64 = 0.01;
@@ -219,7 +221,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     // the diagonal and an edge one way (`ScaleRule::Shape`). The outside is the tool's, so the rotate zone is
     // the band that a refused rotation leaves undeclared.
     let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(ScaleRule::Shape);
-    // The Ellipse tool marks the box's centre; a live line shows its ends and midpoint instead of the frame.
+    // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and midpoint instead of the frame.
     let mut transform_box = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
@@ -227,7 +229,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         .inside_moves(false)
         // The arrows stay the tool's: Path Selection nudges the selected components with them (#10920).
         .session_arrows(false)
-        .centre_mark(app.ui.tool == Tool::EllipseShape)
+        .centre_mark(centre_mark(app.ui.tool))
         .id_salt((BOX_LABEL, salt));
     if let Some(line) = line {
         transform_box = transform_box.line(line);
@@ -246,6 +248,11 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         let paths = layers_paths(app, &layers, |path| path.transform(&map));
         SelectionOutline::solid(BOX_OUTLINE_LABEL, &paths).show_at(ui, rect);
     }
+}
+
+/// Does the box mark its centre with `tool`? The Ellipse and the Polygon tool's do (#13314).
+fn centre_mark(tool: Tool) -> bool {
+    matches!(tool, Tool::EllipseShape | Tool::Polygon)
 }
 
 /// `edit.transform` for the box dragged from `bounds` to `after`: one step for every selected layer. A drag
@@ -320,7 +327,7 @@ fn normal_rect([x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
 }
 
 /// A shape layer's live shape as a widget target, if it has corners: a rectangle's four, each with its own
-/// radius; a polygon's or star's outer points, or a triangle's three, sharing one.
+/// radius; a polygon's top vertex, a star's outer points, or a triangle's three, sharing one.
 fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
     let at = |p: [f64; 2]| Point::new(p[0], p[1]);
     match *live {
@@ -342,9 +349,13 @@ fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
             let sharp = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
             let vertices: Vec<[f64; 2]> = sharp.subpaths.first()?.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
             let n = vertices.len();
-            // A star's inner points stay sharp, so they have no widget.
+            // A plain polygon (every vertex rounds, so vertex 1 does) has one widget, at its first vertex: the
+            // top one, or for an even side count the first one of the flat top edge (#13314). A star keeps one
+            // at each outer point; its inner points stay sharp, so they have no widget.
+            let star = !shapes::polygon_rounds_vertex(star_ratio, 1);
             let corners = (0..n)
                 .filter(|&i| shapes::polygon_rounds_vertex(star_ratio, i))
+                .take(if star { n } else { 1 })
                 .map(|i| CornerPoint::new(at(vertices[i]), at(vertices[(i + n - 1) % n]), at(vertices[(i + 1) % n]), corner_radius.max(0.0), CornerKind::Round))
                 .collect();
             Some(CornerTarget::new(layer, corners, false))
@@ -388,6 +399,66 @@ pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
     out
 }
 
+/// The radius `radius` a polygon's drag may reach: at most the smallest maximum over all the vertices that round,
+/// not only the one with a widget, so every corner rounds to the same radius. Other shapes keep `radius`.
+fn shared_radius(live: &LiveShape, radius: f64) -> f64 {
+    let LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } = *live else { return radius };
+    let Some([x, y, w, h]) = normal_rect(rect) else { return radius };
+    let Some(sub) = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box).subpaths.into_iter().next() else { return radius };
+    let v: Vec<[f64; 2]> = sub.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
+    let n = v.len();
+    let tightest = (0..n)
+        .filter(|&i| shapes::polygon_rounds_vertex(star_ratio, i))
+        .filter_map(|i| shapes::fillet(v[(i + n - 1) % n], v[i], v[(i + 1) % n], 1e12).map(|f| f.radius))
+        .filter(|m| *m > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    radius.min(tightest)
+}
+
+/// The sharp outline of a live shape that has corner widgets: the vertices its widgets round.
+fn sharp_outline(live: &LiveShape) -> Option<Vec<[f64; 2]>> {
+    let (path, rect) = match *live {
+        LiveShape::Rect { rect, .. } => (None, rect),
+        LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } => {
+            let [x, y, w, h] = normal_rect(rect)?;
+            (Some(shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box)), rect)
+        }
+        LiveShape::Triangle { rect, .. } => {
+            let [x, y, w, h] = normal_rect(rect)?;
+            (Some(shapes::triangle(x, y, w, h)), rect)
+        }
+        LiveShape::Ellipse { .. } | LiveShape::Line { .. } | LiveShape::ArrowLine { .. } => return None,
+    };
+    match path {
+        Some(path) => Some(path.subpaths.first()?.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect()),
+        None => {
+            let [x, y, w, h] = normal_rect(rect)?;
+            Some(vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+        }
+    }
+}
+
+/// Is document point `p` inside the sharp outline (even-odd) of a selected live shape that shows corner widgets?
+/// Its widgets sit inside that outline, however many a shape has.
+pub(crate) fn inside_widget_shape(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    if !corners_show(app) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(|l| {
+        let LayerContent::Shape(sh) = &l.content else { return false };
+        let Some(v) = sh.live.as_ref().and_then(sharp_outline) else { return false };
+        let mut inside = false;
+        for (i, a) in v.iter().enumerate() {
+            let b = v[(i + 1) % v.len()];
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
+            }
+        }
+        inside
+    })
+}
+
 /// The live shape `live` with the radii `radii` (one per widget corner), as a document path.
 fn rounded_path(live: &LiveShape, radii: &[f64]) -> Option<Path> {
     match *live {
@@ -397,7 +468,7 @@ fn rounded_path(live: &LiveShape, radii: &[f64]) -> Option<Path> {
             Some(shapes::rounded_rect(x, y, w, h, [at(0), at(1), at(2), at(3)]))
         }
         LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } => {
-            let corner_radius = radii.first().copied().unwrap_or(0.0);
+            let corner_radius = shared_radius(live, radii.first().copied().unwrap_or(0.0));
             Some(shapes::live_path(&LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box }))
         }
         LiveShape::Triangle { rect, .. } => Some(shapes::live_path(&LiveShape::Triangle { rect, corner_radius: radii.first().copied().unwrap_or(0.0) })),
@@ -453,7 +524,22 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
         let mut params = if target.individual {
             json!({"layer": edit.key, "radii": radii, "coalesce": key})
         } else {
-            json!({"layer": edit.key, "cornerRadius": radii.first().copied().unwrap_or(0.0), "coalesce": key})
+            // A polygon's one widget stands for every corner, so the radius is capped at the tightest one's.
+            let live = app.session.active().and_then(|st| st.doc.layer(LayerId(edit.key))).and_then(|layer| match &layer.content {
+                LayerContent::Shape(sh) => sh.live.clone(),
+                _ => None,
+            });
+            let radius = radii.first().copied().unwrap_or(0.0);
+            let radius = live.as_ref().map_or(radius, |live| shared_radius(live, radius));
+            // Capped back to the radius the layer already has: nothing changed, so no History step.
+            let current = match live {
+                Some(LiveShape::Polygon { corner_radius, .. } | LiveShape::Triangle { corner_radius, .. }) => Some(corner_radius),
+                _ => None,
+            };
+            if current == Some(radius) {
+                continue;
+            }
+            json!({"layer": edit.key, "cornerRadius": radius, "coalesce": key})
         };
         // #13300 measures Properties, not this widget: declare the unchanged canvas label explicitly.
         let polygon = app.session.active().and_then(|st| st.doc.layer(LayerId(edit.key))).is_some_and(|layer| match &layer.content {

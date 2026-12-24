@@ -71,7 +71,7 @@ fn keys(method: Resample, s: f64) -> Kernel {
     Kernel::Keys { a, stretch: stretch / s }
 }
 
-fn keys_weight(x: f64, a: f64) -> f64 {
+pub(crate) fn keys_weight(x: f64, a: f64) -> f64 {
     let x = x.abs();
     if x < 1.0 {
         (a + 2.0) * x * x * x - (a + 3.0) * x * x + 1.0
@@ -400,6 +400,12 @@ pub fn resize_surface(s: &Surface, sx: f64, sy: f64, filter: Resample) -> Surfac
 /// whether its transparent pixels are stored white or black. Inside the canvas nothing changes.
 pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
     resize(s, sx, sy, filter, Some(canvas))
+}
+
+/// [`resize_surface_in_canvas`] (or, with no canvas, [`resize_surface`]) that stops between groups
+/// of bands once `ctl` is cancelled; its result is then not the resized image.
+pub(crate) fn resize_until(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, (sx, sy), filter, canvas, READ_BUDGET, ctl, false)
 }
 
 /// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic

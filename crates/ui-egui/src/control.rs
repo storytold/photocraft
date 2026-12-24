@@ -125,19 +125,28 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
     if let Some(gate) = app.services.automation_authorize {
         app.session.authorize = Some(gate);
     }
+    let before = crate::automation_preview::snapshot(app);
     let outcome = dispatch(app, ctx, req);
+    crate::automation_preview::note_changes(app, &before);
     app.session.authorize = saved;
     outcome
 }
 
 #[cfg(test)]
+mod control_port_fixes_tests;
+#[cfg(test)]
 mod crop_overlay_orientation_tests;
 #[cfg(test)]
+mod engine_refusals_tests;
+#[cfg(test)]
 mod pointer_color_picker_sample_tests;
+#[cfg(test)]
+mod prefs_dialog_tests;
 #[cfg(test)]
 mod tests;
 
 pub(super) const METHODS: &[&str] = &[
+    "agents.settings",
     "app.open",
     "app.quit",
     "app.save",

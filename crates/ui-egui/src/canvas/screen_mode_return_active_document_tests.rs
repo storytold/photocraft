@@ -143,6 +143,10 @@ fn floating_pair() -> (App, Rc<RefCell<Desktop>>) {
         PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        // Notice behavior is covered by full_screen_notice_tests; this fixture exercises native focus.
+        app.session.edit_prefs(|p| {
+            p.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip": true}));
+        });
         app.background_jobs = false;
         app.run("file.new", json!({"width": 1200, "height": 800, "name": "big"})).unwrap();
         app.run("file.new", json!({"width": 400, "height": 300, "name": "small"})).unwrap();
@@ -292,7 +296,7 @@ fn a_minimized_window_keeps_the_unmeasured_focus_path_while_hidden() {
 }
 
 fn pending_return(document: DocId) -> ScreenModeReturn {
-    ScreenModeReturn { view: ViewKey::first(document), eligible: true, opening_frame: None, requested_frame: None }
+    ScreenModeReturn { view: ViewKey::first(document), eligible: true, layout: (2, 2), opening_frame: None, requested_frame: None }
 }
 
 #[test]
@@ -457,7 +461,7 @@ fn a_release_after_a_second_view_closed_activates_what_the_focused_window_shows_
     h.state_mut().session.set_active(0);
     let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&ViewKey::first(small))).unwrap().0.id;
     steps(&mut h, &desktop, 2);
-    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, opening_frame: Some(0), requested_frame: Some(0) };
+    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, layout: (2, 2), opening_frame: Some(0), requested_frame: Some(0) };
     let facts = ReturnWindowFacts { windows_ready: true, focused_view: Some(closed), focused_window: Some(window), ..Default::default() };
     let ctx = h.ctx.clone();
     finish_screen_mode_return(h.state_mut(), &ctx, Some(returning), egui::Id::unique("screen mode floating document return"), facts);

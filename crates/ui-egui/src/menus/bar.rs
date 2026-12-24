@@ -38,15 +38,56 @@ fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
 /// Draws the in-window menu bar over the one menu model. Picks are fired commands from
 /// `FireSource::Menu`, run by the frame's command drain; the bar's keys wait while a dialog or the
 /// shortcut recorder has the keyboard.
+///
+/// A menu shown whole for one open (Show All Menu Items, a ⌘-click on its title, #14333) opens again in the pass after
+/// Show All Menu Items closed it (as the overflow menu when its title is folded into "…"), and shows as set in
+/// Edit › Menus again once the bar's menus close or another menu opens in its place.
 pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (gate, _) = menu_gate(app);
     let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let reopen = app.menu_show_all.reopen.filter(|until| pass <= *until).is_some();
+    let full = app.menu_show_all.full.clone();
+    // The macOS bar keeps its whole menu until another command runs.
+    let native = app.services.native_menu.is_some();
     let model = items::model(app, &ctx);
-    MenuBarUi::new(&model.bar)
+    let english = |menu: &craft::menu::Menu| menu.english.clone().unwrap_or_else(|| menu.title.clone());
+    let mut bar = MenuBarUi::new(&model.bar)
         .mnemonics(mnemonic_letters(crate::i18n::current().code()))
         .help_search(true)
-        .keyboard(!(gate.modal || gate.recording_shortcut))
-        .show(ui);
+        .keyboard(!(gate.modal || gate.recording_shortcut));
+    if reopen && let Some(at) = full.as_deref().and_then(|title| model.bar.menus.iter().position(|menu| english(menu) == title)) {
+        bar = bar.open_menu(at);
+    }
+    let shown = bar.show(ui);
+    let command_opened = shown.command_opened.and_then(|at| model.bar.menus.get(at)).map(english);
+    let open_title = shown.open_title.and_then(|at| model.bar.menus.get(at)).map(english);
+    let show_all = &mut app.menu_show_all;
+    // The request holds until the menu shows: a pass egui discards drops the open.
+    if shown.open || !reopen {
+        show_all.reopen = None;
+    }
+    if let Some(title) = command_opened {
+        show_all.full = Some(title);
+        show_all.shown_as_title = true;
+        ctx.request_repaint();
+    } else if show_all.reopen.is_none() && !native {
+        // Closed in this run of the bar and the pass before (the bar can run more than once in a pass), or another
+        // menu took its place: another title's, or the overflow menu's once the menu showed under its own title.
+        // Moving back to it is a new open, which hides the items again.
+        let closed = !shown.open && !craft::ui::menu::bar::is_open(&ctx);
+        let moved = match &open_title {
+            Some(title) => show_all.full.as_ref() != Some(title),
+            None => shown.open && show_all.shown_as_title,
+        };
+        if closed || moved {
+            show_all.full = None;
+            show_all.shown_as_title = false;
+        } else if open_title.is_some() {
+            show_all.shown_as_title = true;
+        }
+    }
+    crate::dialogs::full_screen_notice::after_menu(app, ui);
 }
 
 /// The commands of the menu model's bar as the command palette lists them, with each path and the English names the model carries. The model's

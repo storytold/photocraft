@@ -424,3 +424,75 @@ fn editor_set_keeps_hidden_opaque_opacity_stops_and_midpoints() {
     assert_eq!(edited.opacity, imported.opacity);
     assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
 }
+
+#[test]
+fn qualified_rows_select_edit_and_export_only_the_named_subgroup() {
+    let mut session = crate::session();
+    let mut first = Group::new("First", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Legacy", vec![plain("Shared", &[])])];
+    let mut second = Group::new("Second", Vec::new());
+    second.subgroups = vec![Group::new("Legacy", vec![plain("Shared", &[])])];
+    session.presets_mut().gradients = vec![first, second];
+    let path = json!(["Second", "Legacy", "Shared"]);
+    let params = json!({"preset": "Shared", "presetPath": path, "applyToLayer": false});
+    session.execute("gradient.presets.select", params).unwrap();
+    let exported = decode(&session.execute(EXPORT_GRD, json!({"presets": [path]})).unwrap());
+    assert_eq!(names(&exported), ["Shared"]);
+    assert_eq!(exported.folders, [vec!["Second", "Legacy"]]);
+    session.execute("gradient.presets.edit", json!({"action": "rename", "preset": "Shared", "presetPath": path, "name": "Renamed"})).unwrap();
+    session.execute("gradient.presets.edit", json!({"action": "delete", "preset": "Renamed", "presetPath": ["Second", "Legacy", "Renamed"]})).unwrap();
+    let groups = &session.presets().gradients;
+    assert_eq!(groups[0].items[0].name, "Shared");
+    assert_eq!(groups[0].subgroups[0].items[0].name, "Shared");
+    assert!(groups[1].subgroups[0].items.is_empty());
+    assert!(session.execute("gradient.presets.select", json!({"preset": "Shared", "presetPath": path})).is_err());
+}
+
+#[test]
+fn repeated_paths_and_mixed_names_consume_each_selector_once() {
+    let mut session = crate::session();
+    let mut first = Group::new("Legacy Gradients", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Spectrums", vec![plain("Shared", &[])])];
+    let second = first.clone();
+    session.presets_mut().gradients = vec![first, second];
+
+    let path = json!(["Legacy Gradients", "Spectrums", "Shared"]);
+    for selectors in [json!([path, path]), json!(["Shared", path])] {
+        let result = session.execute(EXPORT_GRD, json!({"presets": selectors})).unwrap();
+        assert_eq!(result["count"], 1);
+        assert_eq!(decode(&result).folders, [vec!["Legacy Gradients", "Spectrums"]]);
+    }
+    // A distinct top-level selector still includes its item alongside the legacy first match.
+    let result = session.execute(EXPORT_GRD, json!({"presets": ["Shared", ["Shared"]]})).unwrap();
+    assert_eq!(result["count"], 2);
+    assert_eq!(decode(&result).folders, [vec!["Legacy Gradients", "Spectrums"], vec!["Legacy Gradients"]]);
+}
+
+#[test]
+fn a_bare_top_level_path_exports_only_the_first_top_level_match() {
+    let mut session = crate::session();
+    let mut first = Group::new("First", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Nested", vec![plain("Shared", &[])])];
+    session.presets_mut().gradients = vec![first, Group::new("Second", vec![plain("Shared", &[])])];
+    let result = session.execute(EXPORT_GRD, json!({"presets": [["Shared"]]})).unwrap();
+    assert_eq!(result["count"], 1);
+    assert_eq!(decode(&result).folders, [vec!["First"]]);
+}
+
+#[test]
+fn moving_a_legacy_gradient_cannot_create_an_ambiguous_top_level_row() {
+    let mut session = crate::session();
+    let mut legacy = Group::new("Legacy", Vec::new());
+    legacy.subgroups = vec![Group::new("Metals", vec![plain("Shared", &[]), plain("Unique", &[])])];
+    session.presets_mut().gradients = vec![Group::new("First", vec![plain("Shared", &[])]), Group::new("Second", vec![]), legacy];
+    let before = session.presets().gradients.clone();
+    let result = session.execute("gradient.presets.edit", json!({"action": "move", "preset": "Shared", "group": "Metals", "to": "Second"}));
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("a top-level gradient named \"Shared\" already exists"), "{error}");
+    assert_eq!(session.presets().gradients, before);
+    let exported = session.execute(EXPORT_GRD, json!({"presets": [["Shared"]]})).unwrap();
+    assert_eq!(exported["count"], 1);
+    assert_eq!(decode(&exported).folders, [vec!["First"]]);
+    session.execute("gradient.presets.edit", json!({"action": "move", "preset": "Unique", "group": "Metals", "to": "Fresh"})).unwrap();
+    assert!(session.presets().gradients.iter().any(|group| group.name == "Fresh" && group.items.first().is_some_and(|item| item.name == "Unique")));
+}

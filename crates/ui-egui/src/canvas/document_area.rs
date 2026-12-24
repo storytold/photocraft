@@ -61,6 +61,8 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// column runs none of its own code, so none of this lives in them. A Batch preview in place of the documents
 /// ([`crate::jobs_ui::batch_preview`]) holds all of it back.
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
+    super::open_fit::each_pass(ctx);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
@@ -161,7 +163,7 @@ pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec
 fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
-        let tabs = if app.session.prefs().workspace.large_tabs { size.title } else { size.tab };
+        let tabs = if crate::prefs_ui::large_tabs(app) { size.title } else { size.tab };
         (tabs, size.status)
     })
 }
@@ -246,8 +248,9 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let has_tabs = !panes_show && (opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()));
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
+        let large_tabs = crate::prefs_ui::large_tabs(app);
         let shared = RefCell::new(&mut *app);
-        let mut panel = CanvasPanel::new().opening(opening);
+        let mut panel = CanvasPanel::new().opening(opening).large_tabs(large_tabs);
         if has_tabs {
             panel = panel.tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx));
         }
@@ -266,6 +269,26 @@ pub(crate) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
         return app.session.active_index();
     }
     main_canvas_document(app)
+}
+
+/// Whether the canvas of `doc` in floating window `window` (`None`: the main document area) is on screen now.
+pub(crate) fn canvas_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, window: Option<u64>) -> bool {
+    let Some(idx) = document_index(app, doc) else { return false };
+    match window {
+        None => match arranged_panes(app, app.last_canvas_rect) {
+            Some(cells) => cells.iter().any(|(shown, _)| *shown == idx),
+            None => single_canvas_document(app) == Some(idx),
+        },
+        Some(id) => {
+            !super::document_windows::full_screen_shows_active(app)
+                && app
+                    .ui
+                    .document_windows
+                    .floating
+                    .iter()
+                    .any(|(group, _)| group.id == id && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|key| key.doc == doc))
+        }
+    }
 }
 
 /// The view the single canvas of the main window shows, of [`single_canvas_document`]: the active document's front
@@ -438,6 +461,10 @@ mod status_bar_in_document_area_tests;
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
+
+#[cfg(test)]
+#[path = "close_command_one_view_tests.rs"]
+mod close_command_one_view_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_inactive_right_click_tests.rs"]

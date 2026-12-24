@@ -307,11 +307,32 @@ pub struct WarpGuideOptions {
     pub density: f32,
     /// Auto / Always / Never Show Guides.
     pub show: WarpGuideShow,
+    /// The last mode used other than Always: Toggle Guides swaps between it and Always (#28970).
+    pub other: WarpGuideShow,
+}
+
+impl WarpGuideOptions {
+    /// Picks a Show Guides mode, remembering the one it leaves for [`Self::toggle`].
+    pub fn set_show(&mut self, show: WarpGuideShow) {
+        if self.show != WarpGuideShow::Always {
+            self.other = self.show;
+        }
+        self.show = show;
+    }
+
+    /// Toggle Guides: Always becomes the last other mode, any other mode becomes Always.
+    pub fn toggle(&mut self) {
+        self.set_show(match (self.show, self.other) {
+            (WarpGuideShow::Always, WarpGuideShow::Never) => WarpGuideShow::Never,
+            (WarpGuideShow::Always, _) => WarpGuideShow::Auto,
+            _ => WarpGuideShow::Always,
+        });
+    }
 }
 
 impl Default for WarpGuideOptions {
     fn default() -> Self {
-        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always, other: WarpGuideShow::Auto }
     }
 }
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
@@ -488,9 +509,19 @@ pub struct ToolOptions {
     pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
+    /// Healing Brush: sample the composite with adjustment layers hidden.
+    pub healing_ignore_adjustments: bool,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
     /// painting tools' Clear flags it is tool-only: the stroke params carry it, not the brush.
     pub healing_replace: bool,
+    /// Healing Brush › Source: "sampled" (the Alt-clicked clone source) or "pattern" (the pattern
+    /// named by `healing_pattern`) (#12104). Tool-only like the Replace flag: the stroke params
+    /// carry it, and the Clone Stamp's bar never shows it.
+    pub healing_source: String,
+    /// Healing Brush › Source › Pattern: the picker's pattern, by id; empty is the library's
+    /// current one, as the Pattern Stamp's picker holds no own selection (#12104). Reset Tool
+    /// keeps it, the reference application's measured row.
+    pub healing_pattern: String,
     /// Spot Healing: contentAware | createTexture | proximityMatch
     pub spot_type: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
@@ -529,6 +560,8 @@ pub struct ToolOptions {
     pub blur_mode: photocraft_color::BlendMode,
     /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
+    /// Sharpen › Mode (#12943): the same seven Painting Modes, the Sharpen tool's own value.
+    pub sharpen_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
     /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
@@ -1066,7 +1099,10 @@ impl Default for ToolOptions {
             pattern_stamp_angle: 0.0,
             pattern_stamp_pattern: None,
             clone_sample: "current".into(),
+            healing_ignore_adjustments: false,
             healing_replace: false,
+            healing_source: "sampled".into(),
+            healing_pattern: String::new(),
             spot_type: "contentAware".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
@@ -1089,6 +1125,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
+            sharpen_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,

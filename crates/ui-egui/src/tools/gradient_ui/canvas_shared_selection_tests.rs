@@ -291,7 +291,7 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
         frames[0],
     );
     assert_eq!(
-        frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
+        frames[1].0.as_ref().map(|(_, _, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(3)),
         "Properties retains the copied-stop preview on the next frame; first frame: {:?}; editor trace: {event_trace:#?}",
         frames[0],
@@ -326,7 +326,7 @@ fn tearing_off_a_properties_stop_clears_the_preview_selection() {
         frames[0],
     );
     assert_eq!(
-        frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
+        frames[1].0.as_ref().map(|(_, _, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(2)),
         "Properties retains the tear-off preview on the next frame; first frame: {:?}; editor trace: {event_trace:#?}",
         frames[0],
@@ -349,7 +349,7 @@ fn the_canvas_resolves_the_selection_against_the_properties_preview() {
         "transparency": [[0.0, 100.0], [1.0, 100.0]],
         "midpoints": [0.5, 0.5],
     });
-    app.gradient.panel = Some((layer, preview.clone()));
+    app.gradient.panel = Some((document, layer, preview.clone()));
     // Resolve the same panel parameters through the production command path. Building a color-only
     // GradientStops fixture here omits the preview's opacity row, so held_selection correctly
     // treats it as a different structure and clears the selection before the canvas can read it.

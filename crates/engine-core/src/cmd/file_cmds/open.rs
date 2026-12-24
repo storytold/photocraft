@@ -52,7 +52,13 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
+    // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
+    // opens the file as the first open did. The other import settings keep today's defaults here.
+    let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
+    let r = import_result_with(name, bytes, &opts)?;
+    let mut doc = r.document;
+    raw_resolution(raw_open_resolution(s), &r.warnings, &mut doc);
+    Ok(doc)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -385,10 +391,22 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let raw_layout = raw_layout_param(p)?;
     let bytes = read_file(&path)?;
-    let result = match raw_layout {
+    let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
+    let mut result = match raw_layout {
         Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
         None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
     };
+    if let Some(r) = result.as_object_mut() {
+        r.insert("documentFonts".into(), json!(document_fonts.families));
+        if !document_fonts.warnings.is_empty() {
+            match r.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(warnings) => warnings.extend(document_fonts.warnings.iter().map(|w| json!(w))),
+                None => {
+                    r.insert("warnings".into(), json!(document_fonts.warnings));
+                }
+            }
+        }
+    }
     remember_batch_open(s);
     Ok(result)
 }
@@ -454,8 +472,27 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- place ----------
 
-/// History label of an embedded place.
-pub const PLACE_EMBEDDED: &str = "Place Embedded";
+/// History label of an embedded place that makes a smart object (File › Place Embedded).
+pub const PLACE_EMBEDDED: &str = "Place Embedded Smart Object";
+
+/// History label of a place that makes a plain pixel layer (Preferences ▸ General ▸ Always Create
+/// Smart Objects When Placing off, or `"smartObject": false`).
+pub const PLACE_IMAGE: &str = "Place Image";
+
+/// History label of a linked place (File › Place Linked), always a smart object.
+pub const PLACE_LINKED: &str = "Place Linked Smart Object";
+
+/// The history name of a place, after what it made: a `linked` smart object, an embedded `smart`
+/// object, or else a pixel layer.
+pub fn place_label(linked: bool, smart: bool) -> &'static str {
+    if linked {
+        PLACE_LINKED
+    } else if smart {
+        PLACE_EMBEDDED
+    } else {
+        PLACE_IMAGE
+    }
+}
 
 /// Place a file's bytes as a smart object layer, centred, and (with Preferences ▸ General ▸
 /// Resize Image During Place, on by default) scaled down to fit when larger than the canvas.
@@ -500,6 +537,7 @@ pub(crate) struct PlaceInput {
     /// The document's resolution (ppi): a placed file keeps its physical size in it.
     pub(super) ppi: f64,
     pub(super) fmt: PixelFormat,
+    pub(super) profile: Arc<craft_cms::Profile>,
     pub(super) opts: photocraft_io::ImportOptions,
     /// Preferences ▸ General ▸ Resize Image During Place, unless the params say otherwise.
     pub(super) fit: bool,
@@ -585,12 +623,16 @@ impl PlaceInput {
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
+        // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
+        // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
+        opts.ignore_rotation = false;
         Ok(Self {
             name: name.to_string(),
             canvas,
             on_selection,
             ppi: f64::from(d.doc.resolution_dpi),
             fmt: d.doc.pixel_format(),
+            profile: crate::smart_cmds::raster_profile(&d.doc),
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),
@@ -702,7 +744,7 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
         let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
-        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+        if filled { "Replace Frame Content" } else { PLACE_EMBEDDED }
     } else {
         label
     };

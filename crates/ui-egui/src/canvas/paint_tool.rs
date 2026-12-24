@@ -22,8 +22,8 @@ use super::document_display::CanvasHost;
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, snap_aliased_tip, stroke_params, stroke_wants_time,
-    strokes_live, tap_at_peak_pressure,
+    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, stroke_params,
+    stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -208,6 +208,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.session.clear_live_stroke();
     app.trail = None;
     crate::selection_brush_preview::clear(app);
+    crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
@@ -507,6 +508,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     if from.is_some() {
         app.stylus.record_point();
     }
+    crate::panels::region_versions::stroke_begins(app);
     app.live_stroke = if strokes_live(tool) { begin_live_stroke(app, &stroke) } else { None };
     if tool == Tool::MixerBrush && app.live_stroke.is_none() {
         use photocraft_engine::brush_cmds::mixer_live::LiveMixer;
@@ -551,6 +553,7 @@ impl CanvasTool for PaintTool<'_> {
             if stroke.tool == Tool::SelectionBrush {
                 crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             }
+            rebase_live_stroke(app, stroke);
             if stroke.tool != Tool::HistoryBrush {
                 repeat_held_point(app, stroke, now_ms);
             }
@@ -685,7 +688,7 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
             }
-            super::strokes::finish(app, stroke);
+            crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
             crate::selection_brush_preview::clear(app);
         });
@@ -720,7 +723,7 @@ impl CanvasTool for PaintTool<'_> {
                             app.stylus.record_point();
                         }
                     }
-                    super::strokes::finish(app, stroke);
+                    crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
                 }
                 stroke => {
@@ -778,10 +781,11 @@ impl CanvasTool for PaintTool<'_> {
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         self.scope.with_app(|app| {
-            if app.brush_resize.active() {
-                return Cursor::Painted(PaintedCursor::Hidden);
-            }
             let tool = app.ui.tool;
+            if app.brush_resize.active() {
+                // The Brush shows the plain system arrow beside the size preview (#25363); the other tools keep it hidden.
+                return if tool == Tool::Brush { Cursor::System(CursorIcon::Default) } else { Cursor::Painted(PaintedCursor::Hidden) };
+            }
             // ⌥ on the Mixer Brush loads paint: its sample target, or the crosshair for precise cursors.
             if alt_loads_mixer(tool, cx.mods) && !cx.mods.cmd {
                 return if cx.precise() { Cursor::Painted(PaintedCursor::Crosshair) } else { sample_target() };
@@ -800,8 +804,25 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
+            let mut stroke = self.state.stroke.as_ref().map(|stroke| stroke.modifiers);
+            // Quick Selection over the selection it would drag shows the marquees' move-selection cursor
+            // (#28278), kept while a drag that began there stays inside. Outside, its release adds, as with ⇧.
+            if tool == Tool::QuickSelection
+                && let Some(at) = cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos))
+            {
+                let latched = app.ui.shell.latched;
+                let held = Mods { alt: cx.mods.alt || latched.alt, shift: cx.mods.shift || latched.shift, ..cx.mods };
+                let (start, mods) = self.state.stroke.as_ref().map_or((at, held), |stroke| (stroke.start, stroke.modifiers));
+                let moves = |at| crate::retouch_ui::quick_selection_moves_outline(app, at, mods);
+                if moves(start) {
+                    if moves(at) {
+                        return super::tools::selection::move_selection_cursor(CursorIcon::Move.into());
+                    }
+                    stroke = Some(Mods { shift: true, ..mods });
+                }
+            }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, self.state.stroke.is_some())
+            crate::brush_cursor::cursor(app, cx, stroke)
         })
     }
 
@@ -813,6 +834,10 @@ impl CanvasTool for PaintTool<'_> {
             let tool = app.ui.tool;
             match button {
                 PointerButton::Primary => {
+                    // Remove keeps Alt to subtract from the brushed area even with Command held.
+                    if tool == Tool::Remove && mods.alt {
+                        return true;
+                    }
                     if crate::brush_resize::PaintResize::chord(tool, button, mods) || (alt_loads_mixer(tool, mods) && !mods.cmd) {
                         return true;
                     }
@@ -869,7 +894,14 @@ mod selection_brush_keys_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
+#[cfg(test)]
+#[path = "brush_new_layer_pref_tests.rs"]
+mod brush_new_layer_pref_tests;
 
 #[cfg(test)]
 #[path = "pencil_auto_erase_chain_end_tests.rs"]
 mod pencil_auto_erase_chain_end_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_drag_cursor_tests.rs"]
+mod brush_resize_drag_cursor_tests;
