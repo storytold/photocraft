@@ -557,8 +557,9 @@ fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
                 if failure.is_some() {
                     return;
                 }
-                // Fill caches and video frames retain their existing policy; only this
-                // layer's generated content cache will be replaced by Refresh::All.
+                // Masks keep Bilinear without smoothing, and this layer's generated content cache is
+                // skipped because Refresh::All replaces it. Fill caches, video frames and variations are
+                // smoothed, as `image_size_noise_peak` forecasts.
                 let noise = if is_mask || (!content_noise && content == Some(std::ptr::from_ref(surf))) { None } else { noise };
                 match resize_image_surface(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas, noise) {
                     Ok(resized) => *surf = resized,
