@@ -210,7 +210,8 @@ pub(crate) fn linked_displace_map(app: &mut PhotocraftApp, command: &str, result
     const DISPLACE: &str = "filter.distort.displace";
     match command {
         DISPLACE | "layer.smartFilter.setParams" => io_result_warnings(app, result, tl!("Displace")),
-        "filter.lastFilter" if photocraft_engine::filters::last_filter(&app.session).is_some_and(|(id, _)| id == DISPLACE) => {
+        // The reply names the filter that ran: a script may have run others since.
+        "filter.lastFilter" if result["filter"]["filter"] == "displace" => {
             io_result_warnings(app, result, tl!("Displace"));
         }
         "file.scripts.browse" => {

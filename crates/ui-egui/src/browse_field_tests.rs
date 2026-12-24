@@ -100,3 +100,64 @@ fn browse_replaces_the_map_of_a_displace_smart_filter() {
     assert_ne!(displace_embedded_map(params).expect("the picked map is embedded"), old);
     assert_eq!(files.requests().len(), 1, "OK didn't ask again");
 }
+
+/// A Displace smart filter linked to its map's file, as older documents have it: OK keeps the link, also after a cancelled
+/// dialog in which the file was picked, and picking that file with Browse…, or when OK asks for one, embeds it (#27272).
+#[test]
+fn browse_embeds_the_file_a_displace_smart_filter_is_linked_to() {
+    use crate::filter_dialog::displace_map_file;
+    use crate::smart_filter_dialog::tests as smart_dialog;
+    use photocraft_io::smart_map::displace_embedded_map;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = displace_map_file(&dir.path().join("map.png"), 16, "white");
+    for asked_by_ok in [false, true] {
+        let files = Arc::new(ScriptedFiles::answering(vec![Picked::Paths(vec![file.clone().into()]); 2]));
+        let mut h = harness(files.clone());
+        let (mut made, layer) = smart_dialog::app(8, "rgb");
+        h.state_mut().session = std::mem::replace(&mut made.session, photocraft_engine::Session::new());
+        h.state_mut().background_jobs = false;
+        h.state_mut().sync_views();
+        h.state_mut().run("filter.distort.displace", json!({"horizontal": 7, "vertical": -3, "mapPath": file})).unwrap();
+        let index = smart_dialog::smart(h.state(), layer).smart_filters.len() - 1;
+        h.state_mut()
+            .session
+            .edit("Linked map", |doc, _| {
+                let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(layer).map(|l| &mut l.content) else { panic!("a smart object") };
+                sm.smart_filters[index].params = json!({"horizontal": 7, "vertical": -3, "mapPath": file});
+                Ok(())
+            })
+            .unwrap();
+        let ctx = h.ctx.clone();
+        let open = |h: &mut Harness<'_, Box<PhotocraftApp>>| {
+            let sm = smart_dialog::smart(h.state(), layer).clone();
+            crate::smart_ui::open_editor(h.state_mut(), &ctx, layer.0, &sm, index);
+            h.run_steps(4);
+            smart_dialog::newest(h.state())
+        };
+        let embedded =
+            |h: &Harness<'_, Box<PhotocraftApp>>| displace_embedded_map(&smart_dialog::smart(h.state(), layer).smart_filters[index].params).is_some();
+
+        let dialog = open(&mut h);
+        h.get_by_label("Browse…").click();
+        h.run_steps(4);
+        assert_eq!(files.requests().len(), 1);
+        crate::dialogs::cancel(h.state_mut(), &ctx, dialog).unwrap();
+        h.run_steps(4);
+        let dialog = open(&mut h);
+        smart_dialog::confirm(h.state_mut(), dialog);
+        assert!(!embedded(&h), "no file was picked in this dialog");
+
+        let dialog = open(&mut h);
+        if asked_by_ok {
+            smart_dialog::set(h.state_mut(), dialog, "mapPath", json!(""));
+        } else {
+            h.get_by_label("Browse…").click();
+            h.run_steps(4);
+        }
+        smart_dialog::confirm(h.state_mut(), dialog);
+        h.state_mut().poll_file_dialog();
+        assert_eq!(files.requests().len(), 2);
+        assert!(embedded(&h), "asked by OK {asked_by_ok}");
+    }
+}
