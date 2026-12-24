@@ -8,8 +8,9 @@ use photocraft_geom::Size;
 /// Every sample's bits equal (NaN included).
 fn same_bits(got: &Buffer, want: &Buffer, what: &str) {
     assert_eq!(got.rect, want.rect, "{what}: rect");
-    let bits = |b: &Buffer| b.px.iter().flat_map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
-    assert!(bits(got) == bits(want), "{what}: pixels differ");
+    let got_bits = got.px.iter().map(|pixel| pixel.map(f32::to_bits));
+    let want_bits = want.px.iter().map(|pixel| pixel.map(f32::to_bits));
+    assert!(got_bits.eq(want_bits), "{what}: pixels differ");
 }
 
 fn levels(gamma: f32) -> Adjustment {

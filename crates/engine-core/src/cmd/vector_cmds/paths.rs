@@ -1,8 +1,8 @@
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
-    bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session,
+    Subpath, Value, bad, json, parse_blend, sel, vector,
 };
 
 // ---------------------------------------------------------------------------
@@ -114,13 +114,25 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 }
 
 /// The tools that override these shared commands' normal History labels with their own name:
-/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), and Polygon (#13300).
-const TOOL_HISTORY_NAMES: [&str; 5] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool"];
+/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
+/// (#13461).
+const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
-pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
+/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
+pub const PEN_STEP_NAMES: [&str; 9] = [
+    "New Work Path",
+    "New Anchor Point",
+    "Close Path",
+    "New Path Component",
+    "Pick-up Path",
+    "Drag Anchor Point",
+    "Drag Direction Point",
+    "Delete Anchor Point",
+    "Add Anchor Point",
+];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
 /// reference application names it. Only `path.set` and `shape.edit` accept it.
@@ -133,8 +145,9 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\" or a Pen step name: \
-                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
         }),
     }
@@ -559,7 +572,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
             let symmetry = follows.then(|| {
                 crate::symmetry_cmds::deactivate(doc);
-                photocraft_doc::PathSymmetry { preset: None, active: true }
+                photocraft_doc::PathSymmetry { active: true, ..Default::default() }
             });
             doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
@@ -805,6 +818,12 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
 
+/// Whether `sub` is open and every segment is straight (both handles retracted): the only paths whose Pencil edge was
+/// measured (#27179).
+fn is_open_straight(sub: &Subpath) -> bool {
+    !sub.closed && sub.segments().iter().all(|[a, c1, c2, b]| c1 == a && c2 == b)
+}
+
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
@@ -832,8 +851,15 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     // The path is the exact geometry: stroke smoothing (a hand-drawing aid) would cut its corners.
     brush.smoothing.enabled = false;
     brush.smoothing.amount = 0.0;
+    let mut hard_tip = false;
     match tool {
-        "pencil" => brush.hardness = 1.0,
+        "pencil" => {
+            brush.hardness = 1.0;
+            // The Pencil tool's tip (no partly covered pixel, at full flow, #27179) is made per subpath below, only
+            // for the open straight ones that were measured; simulated pressure, curved and closed subpaths keep
+            // their earlier edge.
+            hard_tip = !simulate;
+        }
         "brush" | "eraser" => {}
         o => {
             let tools: Vec<&str> = ["brush", "pencil", "eraser"].into_iter().chain(STROKE_PATH_TOOLS.iter().map(|(t, _)| *t)).collect();
@@ -862,12 +888,19 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
             brush.color = bg;
         }
         let mut dmg = Rect::EMPTY;
-        for pl in &lines {
+        // `lines` hold the flattened subpaths of `path`, one each and in its order.
+        for (i, pl) in lines.iter().enumerate() {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
                 continue;
             }
-            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush: brush.clone(), points: pts }, sel.as_ref(), lock);
+            let mut brush = brush.clone();
+            if hard_tip && path.subpaths.get(i).is_some_and(is_open_straight) {
+                brush.aliased = true;
+                brush.flow = 1.0;
+                brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
+            }
+            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush, points: pts }, sel.as_ref(), lock);
             dmg = if dmg.is_empty() { r } else { dmg.union(&r) };
         }
         Ok(dmg)

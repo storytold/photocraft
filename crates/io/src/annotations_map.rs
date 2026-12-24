@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use craft_psd::ImageResource;
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
+use craft_psd::resources::{decode_resource_name, encode_resource_name};
 use photocraft_doc::{Color, CountGroup, Document, MeasurementScale, Note};
 
 pub const MEASUREMENT_SCALE: u16 = 1074;
@@ -321,7 +322,7 @@ pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageRe
     doc.metadata.psd_resources.retain(|(id, _, _)| *id != MEASUREMENT_SCALE);
     // Image-resource names are legacy Pascal bytes, separate from the descriptor's UTF-16 logical units.
     // MacRoman is reversible for every byte; lossy UTF-8 would collapse distinct names to the replacement character.
-    let name = encoding_rs::MACINTOSH.decode_without_bom_handling(&resource.name).0.into_owned();
+    let name = decode_resource_name(&resource.name);
     doc.metadata.psd_resources.push((MEASUREMENT_SCALE, name, Arc::new(resource.data)));
 }
 
@@ -331,10 +332,7 @@ pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> R
     let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
         doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
             let mut resource = ImageResource::new(*id, data.to_vec());
-            let (encoded, _, unmappable) = encoding_rs::MACINTOSH.encode(name);
-            // Imported MacRoman names always encode exactly. Keep the existing fallback for a caller-supplied name
-            // outside that legacy alphabet rather than emitting the encoder's HTML character references.
-            resource.name = if unmappable { crate::psd_export::legacy_name(name) } else { encoded.into_owned() };
+            resource.name = encode_resource_name(name);
             resource
         })
     });
@@ -552,6 +550,26 @@ mod tests {
         }
         let hostile = [0, 2, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, b's', b'n', b'd', b'A'];
         assert!(parse_anno(&hostile).is_none());
+    }
+
+    #[test]
+    fn a_text_length_past_the_entry_end_is_unreadable() {
+        // One txtA entry whose declared length ends before its text: the text would be read
+        // from the bytes after it (another entry's), as many times as there are such entries.
+        let mut entry = b"txtA".to_vec();
+        entry.extend_from_slice(&[1, 0x1C, 0, 1]);
+        entry.extend_from_slice(&[0; 32]); // icon + popup
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // space + colour
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // author, name, modified (empty, padded)
+        entry.extend_from_slice(&[0, 0, 0, 0]);
+        entry.extend_from_slice(b"txtC");
+        entry.extend_from_slice(&64u32.to_be_bytes()); // 64 bytes of text, none in the entry
+        let len = (entry.len() + 4) as u32;
+        let mut b = vec![0, 2, 0, 1, 0, 0, 0, 1];
+        b.extend_from_slice(&len.to_be_bytes());
+        b.extend_from_slice(&entry);
+        b.extend_from_slice(&[b'A'; 64]);
+        assert!(parse_entries(&b).is_none());
     }
 
     #[test]

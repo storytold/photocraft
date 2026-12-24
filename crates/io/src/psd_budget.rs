@@ -193,6 +193,26 @@ impl ImportBudget {
     }
 }
 
+/// A generative layer's variations (`pcGn`, #17243), each kept as a surface of its own beside the
+/// layer's pixels, whichever one the layer shows. Each is inflated whole into a buffer of its
+/// samples before it is copied into its tiles. A block the importer won't decode (a later
+/// version, a damaged header, variations in another format than the layer's `format`) costs
+/// nothing.
+fn generative_variations(budget: &mut ImportBudget, data: &[u8], format: photocraft_color::PixelFormat) -> Result<(), IoError> {
+    let Ok(layout) = crate::generative_map::layout(data) else { return Ok(()) };
+    if !crate::generative_map::fits_format(&layout, format) {
+        return Ok(());
+    }
+    let sample = layout.bytes_per_pixel as u64;
+    for v in &layout.variations {
+        let b = v.bounds;
+        budget.surface(Rect { top: b.y0, left: b.x0, bottom: b.y1, right: b.x1 }, 1, sample)?;
+        let samples = v.inflated_bytes(layout.bytes_per_pixel);
+        budget.scratch(samples.checked_add(inflate_scratch(samples, 1)?).ok_or_else(overflow)?);
+    }
+    Ok(())
+}
+
 /// Computes the conservative preflight pixel memory and workspace estimate for `file`.
 ///
 /// No decoding here: even a compact ZIP stream must be refused before inflation. Layers and masks
@@ -210,6 +230,12 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
         mode => u64::from(mode.color_channels().unwrap_or(3)),
     };
     if super::psd_import::can_recover_layers(file) {
+        // The format the importer gives a pixel layer, which a generative layer's variations must
+        // share to be read.
+        let layer_format = {
+            let (mode, _, _, depth) = super::psd_import::import_format(file);
+            photocraft_doc::Document::pixel_format_for(mode, depth)
+        };
         for rec in file.layers() {
             if !rec.rect.is_empty() && rec.channels.iter().any(|c| c.id >= 0 || c.id == -1) {
                 let (w, hh) = rec.rect.size()?;
@@ -259,6 +285,9 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                     };
                     budget.scratch(band.checked_add(whole_plane_bytes(rec.channel(id), plane)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?);
                 }
+            }
+            if let Some(block) = rec.block(&crate::generative_map::PSD_KEY) {
+                generative_variations(&mut budget, &block.data, layer_format)?;
             }
         }
     }

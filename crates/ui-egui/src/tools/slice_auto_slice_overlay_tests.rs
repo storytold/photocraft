@@ -92,9 +92,19 @@ fn show_slices_draws_the_whole_canvas_auto_slice_when_no_slices_exist() {
 #[test]
 fn show_slices_draws_each_documents_own_slices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    // Show › Slices is kept per document and starts off in a new one (#18534, later): turn it on in each.
+    let show_slices = |app: &mut PhotocraftApp| {
+        app.sync_views();
+        if !crate::view_cmds::checked(app, "view.show.slices").unwrap_or(false) {
+            crate::menus::invoke(app, &ctx, "view.show.slices", json!({})).unwrap();
+        }
+    };
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white", "name": "sliced"})).unwrap();
     app.run("slice.new", json!({"rect": [80, 80, 120, 80]})).unwrap();
+    show_slices(&mut app);
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white", "name": "plain"})).unwrap();
+    show_slices(&mut app);
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.slice_color = "#ff00ff".into());
     app.ui.tool = Tool::Move;
     app.ui.extras.rulers = false;

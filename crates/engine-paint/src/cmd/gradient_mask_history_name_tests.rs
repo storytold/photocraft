@@ -1,10 +1,10 @@
-//! #17519: a Gradient mode drag with a layer mask targeted records the History state
-//! "Draw gradient on mask"; the same drag on a layer's pixels, on an alpha channel or on the
-//! Quick Mask keeps the command's own name, as does the recorded command's label.
+//! #17519, #12014: a classic gradient drag records "Draw classic gradient" on a layer's pixels and
+//! "Draw classic gradient on mask" on a layer mask; on an alpha channel or the Quick Mask (not
+//! measured) it keeps the command's own name, as does the recorded command's label.
 
 use serde_json::{Value, json};
 
-use super::paint_cmds::{GRADIENT_MASK_STEP, GRADIENT_STEP};
+use super::paint_cmds::{GRADIENT_MASK_STEP, GRADIENT_PIXELS_STEP, GRADIENT_STEP};
 use crate::Session;
 
 fn session() -> Session {
@@ -33,10 +33,10 @@ fn drawn(extra: Value) -> (Session, String) {
 }
 
 #[test]
-fn a_drag_into_a_layer_mask_is_draw_gradient_on_mask() {
+fn a_drag_into_a_layer_mask_is_draw_classic_gradient_on_mask() {
     let (s, step) = drawn(json!({"target": "mask"}));
     assert_eq!(step, GRADIENT_MASK_STEP);
-    assert_eq!(GRADIENT_MASK_STEP, "Draw gradient on mask");
+    assert_eq!(GRADIENT_MASK_STEP, "Draw classic gradient on mask");
     let st = s.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     // The mask took the paint; the layer's own pixels did not.
@@ -48,10 +48,10 @@ fn a_drag_into_a_layer_mask_is_draw_gradient_on_mask() {
 }
 
 #[test]
-fn a_drag_into_the_pixels_keeps_the_gradient_name() {
+fn a_drag_into_the_pixels_is_draw_classic_gradient() {
     let (_s, step) = drawn(json!({}));
-    assert_eq!(step, GRADIENT_STEP);
-    assert_eq!(GRADIENT_STEP, "Gradient");
+    assert_eq!(step, GRADIENT_PIXELS_STEP);
+    assert_eq!(GRADIENT_PIXELS_STEP, "Draw classic gradient");
 }
 
 #[test]

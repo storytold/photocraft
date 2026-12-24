@@ -298,6 +298,23 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Resample, clip: Rect, canvas: 
     Ok(out)
 }
 
+/// A pixel surface through `h` into `clip`. With `bg` (the Background's colour) the result stays
+/// opaque: the mapped pixels over the background colour.
+fn warp_pixels(surf: &Surface, h: &Homography, interp: Resample, clip: Rect, canvas: Rect, bg: Option<&[f32]>) -> Result<Surface> {
+    let bounds = surf.content_bounds();
+    let warped = warp_for_crop(surf, bounds, h, interp, clip, canvas)?;
+    Ok(match bg {
+        Some(bg) => {
+            let mut base = Surface::new(surf.format());
+            base.fill_rect(clip, bg);
+            crate::transform_cmds::composite_over(&mut base, &warped);
+            base.prune();
+            base
+        }
+        None => warped,
+    })
+}
+
 /// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer or mask that lies
 /// inside (or flush with) the document's old `canvas` is warped with it, so a reduction up to a
 /// canvas edge repeats that edge instead of losing colour, opacity or mask value there (#18072,
@@ -309,22 +326,16 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rec
         let background = background_id == Some(l.id);
         match &mut l.content {
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
-            LayerContent::Raster(surf) => {
-                let bounds = surf.content_bounds();
-                let warped = warp_for_crop(surf, bounds, h, interp, clip, canvas)?;
-                *surf = if background {
-                    // The Background stays opaque: the mapped pixels over the background colour.
-                    let mut base = Surface::new(surf.format());
-                    base.fill_rect(clip, bg);
-                    crate::transform_cmds::composite_over(&mut base, &warped);
-                    base.prune();
-                    base
-                } else {
-                    warped
-                };
-            }
+            LayerContent::Raster(surf) => *surf = warp_pixels(surf, h, interp, clip, canvas, background.then_some(bg))?,
             // Adjustment layers have no pixels; the rest was rasterized before.
             _ => {}
+        }
+        // A generative layer's variations (#17243) take the same warp as the pixels it shows, so
+        // picking another one after the crop shows it cropped too.
+        if let Some(g) = l.generative.as_mut() {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                *v = warp_pixels(v, h, interp, clip, canvas, background.then_some(bg))?;
+            }
         }
         if let Some(m) = l.mask.as_mut() {
             m.surface = warp_gray(&m.surface, h, interp, clip, canvas)?;
@@ -343,6 +354,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     // The document's canvas BEFORE the crop, the one a layer's edge pixels repeat up to.
     let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
     warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
+    super::image_cmds::clear_psd_rects(&mut doc.layers);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip, canvas)?;
     }
@@ -443,7 +455,8 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let kept = map_samplers(&samplers, &map, (w, h));
     s.samplers_removed = removed + (samplers.len() - kept.len());
     if let Some(d) = s.active_mut() {
-        d.color_samplers = kept;
+        let live = std::mem::replace(&mut d.color_samplers, kept);
+        d.note_moved_samplers(&live);
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
     Ok(json!({"width": w, "height": h, "resolution": dpi, "corners": q}))

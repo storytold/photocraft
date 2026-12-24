@@ -117,7 +117,9 @@ fn stamp_down(s: &mut Session, p: &Value) -> Result<Value> {
         let mut tmp = doc.clone();
         let mut base = lower.clone();
         base.visible = true;
+        let (lower_id, upper_id) = (base.id, upper.id);
         tmp.layers = vec![base, upper].into();
+        tmp.mark_from_artboard(doc, [lower_id, upper_id]);
         let fmt = doc.pixel_format();
         let fmt = if lower.locks.transparency { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         crate::allocation::check_layer(tmp.bounds(), fmt.bytes_per_pixel() as u64, "Stamp Down")?;
@@ -147,6 +149,8 @@ fn stamp_selected(s: &mut Session, sel: &[LayerId]) -> Result<Value> {
         if solo.layers.is_empty() {
             return Err(EngineError::Other("the selected layers are all hidden".into()));
         }
+        let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
+        solo.mark_from_artboard(doc, kept);
         let name = format!("{} (merged)", doc.layer(top).map_or("Layer", |l| l.name.as_str()));
         let layer = stamp_layer(&solo, name, "Stamp Down")?;
         let id = crate::layer_place::insert_new(doc, Some(top), layer, crate::layer_place::Place::Above);
@@ -357,6 +361,53 @@ mod tests {
         assert_eq!(s.active().unwrap().active_layer, Some(blue));
         s.undo();
         assert!(close(rgba(&s, hidden, 30, 30), [0.0, 1.0, 0.0, 1.0]));
+    }
+
+    /// A group inside an artboard lays its gradient stroke out in its own frame, not over the
+    /// canvas: the stamped copy must show the colours the canvas shows.
+    #[test]
+    fn stamp_down_of_a_group_in_an_artboard_keeps_the_stroke_colours_the_canvas_shows() {
+        use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, StrokeFx, StrokePosition};
+        use photocraft_geom::Rect;
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 200})).unwrap();
+        let mut base_id = LayerId(0);
+        s.edit("setup", |doc, active| {
+            let mut rect = Layer::raster("rect", doc.pixel_format());
+            rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+            let gradient = Gradient {
+                stops: vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+                angle: 90.0,
+                align: true,
+                ..Gradient::default()
+            };
+            let mut group = Layer::group("group", vec![rect]);
+            group.effects.items = vec![Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 1.0),
+                size: 5.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Gradient(gradient),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            *active = Some(group.id);
+            let base = Layer::raster("base", doc.pixel_format());
+            base_id = base.id;
+            let mut board = Layer::group("board", vec![base, group]);
+            if let LayerContent::Group(g) = &mut board.content {
+                g.artboard = Some(Artboard::new(Rect::new(0, 0, 40, 200)));
+            }
+            doc.layers.clear();
+            doc.layers.push(board);
+            Ok(())
+        })
+        .unwrap();
+        let shown = photocraft_compose::render(&s.active().unwrap().doc, Rect::from_xywh(20, 170, 1, 1)).px[0];
+        s.execute("layer.stampDown", json!({})).unwrap();
+        let stamped = rgba(&s, base_id, 20, 170);
+        for c in 0..3 {
+            assert!((stamped[c] - shown[c]).abs() <= 2.0 / 255.0, "channel {c}: stamped {stamped:?} vs shown {shown:?}");
+        }
     }
 
     #[test]

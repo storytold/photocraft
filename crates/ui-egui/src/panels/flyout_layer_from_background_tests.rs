@@ -43,7 +43,11 @@ fn row_ids(app: &PhotocraftApp) -> Vec<Option<String>> {
 #[test]
 fn with_the_background_active_the_menu_starts_with_layer_from_background_and_a_separator() {
     let mut app = doc_app();
-    let others = row_ids(&app);
+    let mut others = row_ids(&app);
+    // AI Blend into Scene and its separator are not offered for the Background (#19634, measured, later).
+    if let Some(at) = others.iter().position(|id| id.as_deref() == Some(photocraft_engine::layer_menu_cmds::blend_into_scene::ID)) {
+        others.drain(at..(at + 2).min(others.len()));
+    }
     select_background(&mut app);
     let ids = row_ids(&app);
     assert_eq!(ids.first().cloned().flatten().as_deref(), Some(FROM_BACKGROUND), "{ids:?}");

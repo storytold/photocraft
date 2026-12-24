@@ -22,6 +22,7 @@ mod bitmap_glyphs;
 pub mod cjk;
 mod color_glyphs;
 pub mod craft_fonts;
+mod cut_text;
 mod digits;
 #[cfg(test)]
 mod digits_tests;
@@ -35,12 +36,17 @@ pub mod layout;
 pub mod match_font;
 #[cfg(test)]
 mod match_font_recognition_tests;
+pub mod opentype_features;
+#[cfg(test)]
+mod opentype_features_per_language_tests;
+mod opentype_language_tags;
 pub mod optical;
 pub mod psd;
 mod psd_path;
 pub mod psd_styles;
 pub mod raster;
 pub mod render;
+mod script_ranges;
 pub mod scripts;
 pub mod served;
 pub mod spell;
@@ -50,11 +56,12 @@ use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
 
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+pub use cut_text::CutText;
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
 pub use fonts::{FaceInfo, FontDb, ResolvedFont};
 pub use layout::{
-    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, text_point_on_line,
-    word_boundary,
+    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside,
+    text_point_on_line, word_boundary,
 };
 pub use render::Rendered;
 
@@ -84,6 +91,19 @@ impl TextEngine {
     /// Lays out a text layer (text space: pixels, before `layer.transform`).
     pub fn layout(&mut self, layer: &TextLayer, dpi: f32) -> TextLayout {
         self.layouter.layout(&mut self.fonts, layer, dpi)
+    }
+
+    /// Whether `layer` is drawn in the Dynamic Text Block layout. Without a text box, on a path, or
+    /// with very long text a Block layer is drawn as ordinary type.
+    pub fn fits_block(layer: &TextLayer) -> bool {
+        layout::block::fits_block(layer)
+    }
+
+    /// How tall (vertical type: wide) a Dynamic Text Block layer's text is, in text-space pixels,
+    /// when it keeps its line breaks, spans its box and has the spacing `dynamic`. `None` for a
+    /// layer that is laid out as ordinary type.
+    pub fn block_extent(&mut self, layer: &TextLayer, dynamic: photocraft_doc::text::DynamicText, dpi: f32) -> Option<f32> {
+        self.layouter.block_extent(&mut self.fonts, layer, dynamic, dpi)
     }
 
     /// Kerning (1/1000 em) between the character starting at byte `at` and the next one, as
@@ -239,6 +259,13 @@ pub fn shared() -> &'static std::sync::Mutex<TextEngine> {
     SHARED.get_or_init(new_shared)
 }
 
+/// A new engine with the fonts [`shared`] starts with (bundled, plus the installed fonts where it
+/// reads them), for work on a thread of its own that must not hold the shared engine's lock (Match
+/// Font's search, [`match_font::MatchFontJob`]).
+pub fn engine_like_shared() -> TextEngine {
+    if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() }
+}
+
 /// [`shared`] without blocking: `None` while the system font scan is still running on its
 /// background thread (started here if [`warm_shared`] has not started it yet). Without system
 /// fonts (web, tests) the engine is cheap and this always returns it.
@@ -386,8 +413,14 @@ mod warm {
 #[cfg(test)]
 mod baseline_shift_caret_tests;
 #[cfg(test)]
+mod block_tests;
+#[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod list_marker_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_box_tests;
 #[cfg(test)]
 mod vertical_tests;

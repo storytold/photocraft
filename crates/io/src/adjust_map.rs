@@ -97,10 +97,15 @@ fn parse_curves(d: &[u8]) -> Option<Adjustment> {
 }
 
 fn desc_num(d: &Descriptor, key: &str) -> Option<f32> {
+    desc_num64(d, key).map(|v| v as f32)
+}
+
+/// A number of the descriptor at full precision, for a caller that bounds it before it narrows to `f32`.
+fn desc_num64(d: &Descriptor, key: &str) -> Option<f64> {
     match d.get(key)? {
-        Value::Integer(v) => Some(*v as f32),
-        Value::Double(v) => Some(*v as f32),
-        Value::UnitFloat { value, .. } => Some(*value as f32),
+        Value::Integer(v) => Some(f64::from(*v)),
+        Value::Double(v) => Some(*v),
+        Value::UnitFloat { value, .. } => Some(*value),
         _ => None,
     }
 }
@@ -535,15 +540,38 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
         ));
     }
     let name = desc_text(&desc, "LUT3DFileName").or_else(|| desc_text(&desc, "NM  ")).unwrap_or_default();
+    // Photoshop's defaults are data RGB and table BGR. BGR data swaps the output red and blue, RGB
+    // table order the input axes (Photoshop 27.11, #9126); baked in, so saves write the defaults.
+    let swap_out = desc_enum(&desc, "dataOrder") == Some(b"bgrOrder");
+    let swap_in = desc_enum(&desc, "tableOrder") == Some(b"rgbOrder");
+    let data = if swap_in || swap_out { reorder_lookup(&lut.data, lut.size, swap_in, swap_out) } else { lut.data };
     Ok(Adjustment::ColorLookup {
         name,
         size: lut.size as u32,
-        lut: Some(std::sync::Arc::new(lut.data)),
+        lut: Some(std::sync::Arc::new(data)),
         tetrahedral: false,
         dither: desc_bool(&desc, "Dthr").unwrap_or(false),
         // Kept so a save embeds the file as loaded (Photoshop never converts it).
         source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()), data_order_bgr: false, table_order_rgb: false }),
     })
+}
+
+/// A red-fastest `n`³ table with red and blue swapped on its input axes and/or in its outputs.
+fn reorder_lookup(data: &[f32], n: usize, swap_in: bool, swap_out: bool) -> Vec<f32> {
+    let mut out = Vec::with_capacity(data.len());
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let at = if swap_in { (r * n + g) * n + b } else { (b * n + g) * n + r } * 3;
+                let mut c: [f32; 3] = data.get(at..at + 3).and_then(|s| s.try_into().ok()).unwrap_or_default();
+                if swap_out {
+                    c.reverse();
+                }
+                out.extend(c);
+            }
+        }
+    }
+    out
 }
 
 /// A LUT file's table, read the way a PSD read does (an XML file tagged `.cube` is sniffed as `.look`).
@@ -620,6 +648,10 @@ fn parse_color_balance(d: &[u8]) -> Option<Adjustment> {
 /// Photoshop's default Black & White mix (reds, yellows, greens, cyans, blues, magentas) and tint.
 const BW_DEFAULT: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
 const BW_KEYS: [&str; 6] = ["Rd  ", "Yllw", "Grn ", "Cyn ", "Bl  ", "Mgnt"];
+/// The bound on a Black & White weight, the same one the engine keeps (`BW_WEIGHT_LIMIT` in
+/// engine-core): the reader caps to it and the writer stores a weight beyond the 16-bit range as a
+/// double, so a weight survives a save and open unchanged.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
 const BW_TINT: [f32; 3] = [225.0 / 255.0, 211.0 / 255.0, 179.0 / 255.0];
 
 /// An `RGBC` colour (0..255 doubles) read in f64 so `write`'s encoding comes back bit-exact;
@@ -649,8 +681,11 @@ fn parse_black_white(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let mut weights = BW_DEFAULT;
     for (w, k) in weights.iter_mut().zip(BW_KEYS) {
-        if let Some(v) = desc_num(&desc, k) {
-            *w = v.clamp(-200.0, 300.0);
+        // Kept as stored, outside the panel's -200..300 too (#25567).
+        // Bounded as a double first: 1e300 is finite and must read as the limit, not overflow `f32` to infinity.
+        if let Some(v) = desc_num64(&desc, k).filter(|v| v.is_finite()) {
+            let limit = f64::from(BW_WEIGHT_LIMIT);
+            *w = v.clamp(-limit, limit) as f32;
         }
     }
     let tint = desc_bool(&desc, "useTint").unwrap_or(false).then(|| crate::blocks::get_desc(&desc, "tintColor").and_then(desc_rgb).unwrap_or(BW_TINT));
@@ -816,8 +851,10 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 }
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
-/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
-/// encoding; the result is empty only for an [`Adjustment::Unsupported`] with a malformed key.
+/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind but RAW Develop
+/// (#1755), Clarity and Dehaze (#22746) and Grain (#1748) has an encoding: no measured PSD layout of
+/// those yet, so the export warns that the layer's settings are not written. The result is also empty
+/// for an [`Adjustment::Unsupported`] with a malformed key.
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
     match adj {
@@ -861,14 +898,22 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             return block(b"mixr", encode::channel_mixer(matrix, *monochrome));
         }
+        // No measured PSD layout yet: the PSD writer warns that it is not written.
+        Adjustment::RawDevelop { .. } => {}
         Adjustment::Unsupported { psd_key, raw } => {
             let k = psd_key.as_bytes();
             if k.len() == 4 {
                 return vec![([k[0], k[1], k[2], k[3]], raw.to_vec())];
             }
         }
+        // No reference file shows this layer's block yet (#22746): writing a guessed layout could
+        // make the reference application refuse the file.
+        Adjustment::ClarityDehaze { .. } => {}
+        // No PSD layout for Grain is confirmed by a corpus sample yet (#1748).
+        Adjustment::Grain { .. } => {}
     }
-    // Only an `Unsupported` block whose key is not four bytes has no encoding.
+    // Only RAW Develop, Clarity and Dehaze, Grain, and an `Unsupported` block whose key is not four
+    // bytes have no encoding.
     Vec::new()
 }
 

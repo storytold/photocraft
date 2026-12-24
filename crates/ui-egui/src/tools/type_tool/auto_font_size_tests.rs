@@ -160,6 +160,23 @@ fn the_canvas_click_uses_the_size_shown_before_it() {
 }
 
 #[test]
+fn a_view_command_zoom_refreshes_the_bar_and_character_panel_before_any_click() {
+    let mut h = window(app(1.0, 72.0), 1.0);
+    assert_eq!(shown(&h), 50.0);
+    let character = crate::panels::region_versions::panel(h.state(), "character");
+    let commands = h.state().commands_run;
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.zoomIn", json!({})).unwrap();
+    h.run_steps(32);
+    assert_eq!(h.state().commands_run, commands, "the zoom is not what refreshes the regions as a counted command");
+    let expected = super::automatic_size(h.state().current_zoom(), 72.0);
+    assert!(expected < 50.0, "the view zoomed in");
+    assert_eq!(shown(&h), f64::from(expected), "the bar shows the size a click would create");
+    assert_ne!(crate::panels::region_versions::panel(h.state(), "character"), character, "the Character panel runs again");
+    assert!(h.state().ui.text_edit.is_none(), "nothing was clicked");
+}
+
+#[test]
 fn typing_and_picking_sizes_override_only_their_document_until_close() {
     for preset in [false, true] {
         let mut h = window(app(1.0, 72.0), 1.0);
@@ -316,7 +333,7 @@ fn the_type_preference_checkbox_has_its_tooltip_and_only_applies_on_ok() {
     h.hover_at(at);
     h.run_steps(90);
     assert!(h.query_all_by_role(Role::Tooltip).any(|node| {
-        node.accesskit_node().label().is_some_and(|text| text.contains("Calculate and set the default font size based on document resolution and zoom factor"))
+        node.accesskit_node().label().is_some_and(|text| text.contains("New type starts at a size that suits the document's resolution and the zoom."))
     }));
     h.get_by_role_and_label(Role::CheckBox, "Set default font size automatically").click();
     h.run_steps(4);

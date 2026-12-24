@@ -12,7 +12,45 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        self.run_typed_with_target(id, params, None)
+    }
+
+    /// Save for Web's picker can finish while a different document is being edited. Scope only
+    /// the engine command to the source; the app must reconcile views with the actual focused tab.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_web_export_for(&mut self, source: DocId, params: Value) -> Result<Value, String> {
+        self.run_typed_with_target(crate::transform_tool::SAVE_FOR_WEB, params, Some(source)).map_err(|error| error.to_string())
+    }
+
+    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A command waits for the open live-shape question, which applies only to the document
+        // as it was asked.
+        if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Other(why));
+        }
+        let mut params = match id {
+            "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
+            crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
+            _ => params,
+        };
+        // Type Mask deliberately keeps the original layer active. Its default text query
+        // still describes the live editor, without selecting the hidden working layer.
+        // Explicit layer selectors, stale edits and another document retain engine targeting.
+        if id == "type.info"
+            && (params.is_null() || params.is_object())
+            && params.get("layer").is_none_or(Value::is_null)
+            && let Some(edit) = crate::type_tool::active_edit(self).filter(|edit| edit.mask)
+        {
+            let layer = edit.layer;
+            if params.is_null() {
+                params = json!({});
+            }
+            if let Some(fields) = params.as_object_mut() {
+                fields.insert("layer".into(), json!(layer));
+            }
+        }
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();
@@ -29,6 +67,9 @@ impl PhotocraftApp {
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
+        if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
@@ -49,7 +90,8 @@ impl PhotocraftApp {
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
-        let result = self.run_command_typed(id, params);
+        let adjustment_notice = self.adjustment_warning_label(id, &params);
+        let result = self.run_command_typed_with_target(id, params, target);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -88,16 +130,38 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
-        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
-        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+        // Isolate Layers is the Layers panel filter's Selected type, however it runs (#10882).
+        if id == crate::layer_filter_ui::selected::ISOLATE
             && let Ok(reply) = &result
         {
-            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
+            crate::layer_filter_ui::selected::follow(self, reply);
+        }
+        // A Gradient Map whose method isn't known draws Classic, and a RAW Develop layer leaves some controls out;
+        // the reply says so and so does the window.
+        if let Some(label) = adjustment_notice
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, label);
+        }
+        if id == "file.export.colorLookupTables"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
+        }
+        if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        if id == "layer.smartObjects.saveContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
@@ -105,6 +169,24 @@ impl PhotocraftApp {
             crate::dialogs::batch_result(self, reply);
         }
         result
+    }
+
+    /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
+    /// `layer.setAdjustment` edits. `None` for commands whose reply carries no adjustment warnings.
+    fn adjustment_warning_label(&self, id: &str, params: &Value) -> Option<&'static str> {
+        match id {
+            "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
+            "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
+            "layer.setAdjustment" => {
+                let layer = photocraft_engine::commands::layer_param(&self.session, params).ok()?;
+                match &self.session.active()?.doc.layer(layer)?.content {
+                    photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::GradientMap { .. }) => Some(tl!("Gradient Map")),
+                    photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::RawDevelop { .. }) => Some(tl!("RAW Develop")),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// An explicit color command that ends the Pencil's Auto Erase chain when it succeeds.
@@ -121,28 +203,132 @@ impl PhotocraftApp {
     }
 
     /// Whether a script's reply holds a successful step that ends the chain: a script runs its
-    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
-    /// `tools.setColors` step counts only through the colors the endpoint captures.
-    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters; an
+    /// explicit `tools.setColors` step is found in the journal instead.
+    fn script_reply_resets_pencil_chain(reply: &Value) -> bool {
         reply["results"].as_array().is_some_and(|steps| {
             steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
                 let id = step["command"].as_str().unwrap_or_default();
-                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_reply_resets_pencil_chain(&step["result"]))
             })
         })
+    }
+
+    /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
+    /// with their parameters from `journal_start` on, so setting the color it already had counts
+    /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
+    pub(crate) fn script_resets_pencil_chain(&self, reply: &Value, journal_start: usize) -> bool {
+        Self::script_reply_resets_pencil_chain(reply)
+            || self.session.journal.iter().skip(journal_start).any(|(id, params)| Self::color_command_resets_pencil_chain(id, params))
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
+    /// Commands that can make another brush tip or preset current: a pick, a step through the presets, an import, a
+    /// brush defined from the image. Others that touch the current preset, such as a rename, pick no tip.
+    fn command_can_pick_brush_tip(id: &str) -> bool {
+        matches!(
+            id,
+            "tools.setBrush"
+                | "tools.previousBrush"
+                | "tools.nextBrush"
+                | "tools.firstBrush"
+                | "tools.lastBrush"
+                | "brush.presets.setCurrent"
+                | "brush.presets.importAbr"
+                | "brush.presets.importImage"
+                | "brush.defineFromSelection"
+                | "edit.defineBrushPreset"
+        )
+    }
+
+    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    fn clear_tool_preset_highlight(&mut self) {
+        self.ui.presets_ui.selected.remove("toolPresets");
+        craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+    }
+
+    /// A background brush import applied its brushes after its command returned. The names it stores are new, so a
+    /// current preset with the first one's name means the import picked it.
+    pub(crate) fn brush_import_landed(&mut self, result: &Value) {
+        let first = result.get("imported").and_then(|names| names.get(0)).and_then(Value::as_str);
+        let picked = first.is_some() && first == self.session.tools.current_preset.as_deref();
+        if picked && self.ui.presets_ui.selected.contains_key("toolPresets") && crate::paint_mouse::has_brush_picker(self.ui.tool) {
+            self.clear_tool_preset_highlight();
+        }
+    }
+
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        self.run_command_typed_with_target(id, params, None)
+    }
+
+    fn run_command_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        if id == "file.scripts.browse" {
+            let ctx = self.ctx().clone();
+            crate::tool_memory::persist_accepted_profiles(self, &ctx);
+        }
+        // View › Snap To belongs to the document active now, also between commands of one batch
+        // with no frame in between, so a document this command creates starts with its targets (#19610).
+        // `run` reaches here past `run_command`, so the sync sits on the path both take.
+        crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        // The tip grid names the brush separately from its settings. The picker sends both
+        // together. A brush option edit alone keeps the shared Tool Presets highlight.
+        let previous_tip = (Self::command_can_pick_brush_tip(id)
+            && self.ui.presets_ui.selected.contains_key("toolPresets")
+            && crate::paint_mouse::has_brush_picker(self.ui.tool))
+        .then(|| {
+            let tools = &self.session.tools;
+            (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
+        });
+        let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
+        // Package names its folder in the interface language (#13098). The name is made for the
+        // language now, so a Batch run's worker thread writes it too.
+        if self.run_depth == 0 {
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
+        }
+        let language = self.session.prefs().interface.language.clone();
+        // All Layers takes the layers the Layers panel lists, however it runs (#27747).
+        let all_layers = id == "select.allLayers";
+        if all_layers {
+            // An action step before this one may have made another document active without a sync in between.
+            crate::layer_filter_ui::per_document::follow_document(self);
+            self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
+        }
         self.run_depth += 1;
-        let r = self.run_command_at_depth(id, params);
+        let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
-        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+        if all_layers {
+            // A refused command did not take them; the next one is not limited by them.
+            self.session.listed_layers = None;
+        }
+        if r.is_ok()
+            && let Some((tip, name, occurrence)) = previous_tip
+        {
+            let tools = &self.session.tools;
+            let picked_another = tools
+                .current_preset
+                .as_ref()
+                .is_some_and(|picked| occurrence != tools.current_preset_occurrence || !name.as_ref().is_some_and(|old| old.eq_ignore_ascii_case(picked)));
+            if picked_another || tools.brush.tip.revision() != tip {
+                self.clear_tool_preset_highlight();
+            }
+        }
+        if id == "tools.swapColors" && r.is_ok() {
+            crate::tool_memory::colors_swapped(self);
+        }
+        // A command that switched the interface language (Window › Language, `prefs.set`, the
+        // Preferences dialog) applies it now rather than on the next frame, and the package folder
+        // name follows it: an Open Document script that runs before the next command packages in
+        // the new language (#13098).
+        if self.session.prefs().interface.language != language {
+            crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.session.prefs().interface.language));
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
+        }
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
@@ -158,11 +344,33 @@ impl PhotocraftApp {
         if selected && !crate::tool_feedback::has_selection(self) {
             crate::retouch_ui::settle_selection_brush_mode(self);
         }
+        if r.is_ok() {
+            crate::type_tool::remember_history_step(self);
+        }
         r
     }
 
-    fn run_command_at_depth(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+    /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
+    fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        if crate::paint_mouse::is_mixer_toggle(id) {
+            return crate::paint_mouse::run_mixer_toggle(self, id, params);
+        }
+        let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
+        let mut typed = None;
+        let refocused = self.with_document(target, |app| {
+            typed = Some(jobs_ui::run_typed(app, id, params));
+            Ok(())
+        });
+        match (refocused, typed) {
+            (Ok(()), Some(result)) => result,
+            (Err(error), _) => Err(EngineError::Other(error)),
+            (Ok(()), None) => Err(EngineError::Other("no document".into())),
+        }
+    }
+
+    fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
+        self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
@@ -178,6 +386,10 @@ impl PhotocraftApp {
         // An empty Type Mask ends before another command records its step, so its hidden working
         // layer doesn't stay behind (#12089).
         crate::type_tool::end_empty_mask_before(self, id, &params);
+        // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
+        if id == "layer.duplicate" {
+            crate::type_tool::commit_before_reading(self);
+        }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
@@ -185,7 +397,14 @@ impl PhotocraftApp {
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
+            let asked = crate::dialogs::live_shape_prompt::open_question(self);
             transform_tool::commit(self);
+            // The commit asked the live-shape question (Free Transform Points on a live shape): the
+            // command waits for the answer, which applies the transform only to the document as
+            // it was asked.
+            if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(self).is_some() {
+                return Err(EngineError::Other(tl!("Answer the open question first.").into()));
+            }
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
                 // committing document, one at a time: a script, a control request or an action step
@@ -325,13 +544,17 @@ impl PhotocraftApp {
         } else {
             None
         };
+        let before_paste = self.active_layer_before_paste(id);
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
+        } else if id == "tool.presets.select" {
+            crate::preset_panels::tool_presets::run_selection(self, params)
         } else {
-            jobs_ui::run_typed(self, id, params)
+            self.run_job(target, id, params)
         };
+        self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
         }
@@ -343,19 +566,13 @@ impl PhotocraftApp {
             self.perf.stage.command(id, self.perf.command_ms);
         }
         match &r {
-            Ok(_) => {
+            Ok(reply) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                let removed = self.session.take_samplers_removed();
-                if removed > 0 && !self.ui.status_error {
-                    // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
-                    // Sampler points that fell outside the new canvas (#1046).
-                    self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
-                    self.ui.status_error = false;
-                }
+                self.tell_side_results(id, reply);
             }
             Err(error) => {
                 let e = error.to_string();
@@ -364,7 +581,7 @@ impl PhotocraftApp {
                 }
                 let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
                 }
                 self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;
@@ -388,9 +605,10 @@ impl PhotocraftApp {
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
-    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable.
+    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable:
+    /// type on a path's, and area type's (#12313), in front of the path it was made from.
     fn select_attached_type_path(&mut self, command: &str, result: &EngineResult<Value>) {
-        if command != "type.attachToPath" {
+        if !matches!(command, "type.attachToPath" | "type.fillPath") {
             return;
         }
         let attached = result.as_ref().ok().and_then(|value| value.get("layer")).and_then(Value::as_u64);
@@ -399,8 +617,24 @@ impl PhotocraftApp {
             // New path text becomes the editable target; its source work path stays intact.
             let _ = self.session.execute("channel.target.composite", json!({}));
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells in the status bar what a successful command did that the canvas does not show.
+    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+        let removed = self.session.take_samplers_removed();
+        if removed > 0 && !self.ui.status_error {
+            // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
+            // Sampler points that fell outside the new canvas (#1046).
+            self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
+            self.ui.status_error = false;
+        }
+        if id == "type.loadDefaultTypeStyles" {
+            self.ui.status = loaded_type_styles_status(reply);
+            self.ui.status_error = false;
         }
     }
 
@@ -480,14 +714,16 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
             // was made from is no longer selected, so the next fill layer isn't masked by it too.
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
         }
         if result.is_ok() && creates_active_mask {
             // Adding a mask selects its thumbnail: the next brush or footer Delete targets it.
@@ -502,6 +738,7 @@ impl PhotocraftApp {
             self.ui.mask_target = false;
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
+                self.ui.selected_path_saved = false;
             }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
@@ -555,11 +792,85 @@ impl PhotocraftApp {
         }
     }
 
-    /// Reconciles canvas view state with open documents in the session.
+    /// Reconciles per-document View › Show flags and initialises newly attached documents (#18534).
+    pub(crate) fn sync_document_show(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        if self.ui.document_show.active == active && self.ui.document_show.generation == generation {
+            return;
+        }
+        if let Some(previous) = self.ui.document_show.active {
+            let live = crate::view_cmds::PerDocShow::from_ui(&self.ui);
+            self.ui.document_show.values.insert(previous, live);
+        }
+        let docs = self.session.documents();
+        self.ui.document_show.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        let defaults = self.ui.document_show.defaults;
+        for st in docs {
+            self.ui.document_show.values.entry(st.doc.id).or_insert_with(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        }
+        let next = active.and_then(|id| self.ui.document_show.values.get(&id).copied()).unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        next.apply_to_ui(&mut self.ui);
+        self.ui.document_show.active = active;
+        self.ui.document_show.generation = generation;
+    }
+
+    pub(crate) fn document_show(&self, document: Option<DocId>) -> crate::view_cmds::PerDocShow {
+        let ds = &self.ui.document_show;
+        match document {
+            Some(id) if ds.active == Some(id) => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            Some(id) => ds.values.get(&id).copied().unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(ds.defaults)),
+            None if ds.active.is_none() => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            None => crate::view_cmds::PerDocShow::for_new(ds.defaults),
+        }
+    }
+
+    pub(crate) fn active_show(&self) -> crate::view_cmds::PerDocShow {
+        self.document_show(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_show_grid(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.extras.grid = on;
+        self.ui.document_show.defaults.grid = on;
+        let over_extras = on && !self.ui.view.extras;
+        self.ui.document_show.grid_over_extras = over_extras;
+        self.ui.document_show.defaults.grid_over_extras = over_extras;
+    }
+
+    /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
+    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.grid && (self.ui.view.extras || show.grid_over_extras)
+    }
+
+    pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = canvas;
+        self.ui.view.show.artboard_guides = artboard;
+        self.ui.extras.guides = canvas || artboard;
+        self.ui.document_show.defaults.canvas_guides = canvas;
+        self.ui.document_show.defaults.artboard_guides = artboard;
+    }
+
+    pub(crate) fn set_show_canvas_guides(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = on;
+        self.ui.extras.guides = self.ui.view.show.canvas_guides || self.ui.view.show.artboard_guides;
+        self.ui.document_show.defaults.canvas_guides = on;
+    }
+
+    /// Bring the shell's per-document state back in line with the engine's open documents, after
+    /// a command may have opened, closed or reordered them: tool work in progress that belongs to
+    /// another document or tool is cancelled, each view and window follows its document to its new
+    /// index (an untracked view keeps its own), and, with Open Documents as Tabs off, a document
+    /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
@@ -588,6 +899,7 @@ impl PhotocraftApp {
         };
         if !same_document {
             self.ui.selected_path = None;
+            self.ui.selected_path_saved = false;
             self.ui.canvas_tool_menu = None;
         }
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
@@ -607,8 +919,21 @@ impl PhotocraftApp {
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
+        // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).
+        if self.type_layout.as_ref().is_some_and(|((doc, ..), _)| !ids.iter().any(|id| id.0 == *doc)) {
+            self.type_layout = None;
+        }
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
+        // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
+        self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
         crate::menus::retain_transform_modes(self);
+        // The Navigator's texture for the layers over a Free Transform box lasts as long as the box (#17186).
+        let boxed = self.transform_preview.as_ref().map(|pv| pv.doc.id);
+        let ctx = self.ctx().clone();
+        for id in ids.iter().filter(|id| Some(**id) != boxed) {
+            crate::transform_tool::forget_navigator_above(&ctx, *id);
+        }
+        crate::menus::remember_type_convert(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),
@@ -629,12 +954,16 @@ impl PhotocraftApp {
             canvas::document_windows::join_active_window(self, previous, &new_docs);
         }
         if !self.session.prefs().workspace.open_documents_as_tabs {
+            // Each new document floats in a window of its own, as Photoshop opens them with
+            // Open Documents as Tabs off: floating, so it isn't a tab as well (#9728). The
+            // preference decides where a document opens; the ones already open stay where they
+            // are, and Window › Arrange › Consolidate All to Tabs docks them.
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
             for id in new_docs {
                 // A document already in a floating window keeps it.
                 if !crate::view_cmds::document_is_floating(self, id) {
-                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0}));
+                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0, "opening": true}));
                 }
             }
         }
@@ -658,6 +987,9 @@ impl PhotocraftApp {
         let closed: Vec<DocId> = self.view_docs.iter().filter(|d| !ids.contains(d)).cloned().collect();
         if !closed.is_empty() {
             let ctx = self.ctx().clone();
+            for doc in &closed {
+                crate::transform_tool::forget_navigator_above(&ctx, *doc);
+            }
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;
@@ -680,6 +1012,26 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
+/// The status line of Load Default Type Styles (#27923), which changes nothing on the canvas: what it added, or
+/// why it added nothing.
+fn loaded_type_styles_status(reply: &Value) -> String {
+    match reply["reason"].as_str() {
+        Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
+        Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
+        None => {}
+    }
+    let lang = crate::i18n::current();
+    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
+    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    if kept > 0 {
+        status.push_str(". ");
+        status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
+    }
+    status
+}
+
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
 /// leaves out the engine's wrapper), and any other error as the engine gave it.
 pub(crate) fn refusal_status(error: &str) -> String {
@@ -699,19 +1051,31 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
-/// open for editing,
+/// open for editing, and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
-/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
-/// locked layer's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
+/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
+/// error keeps the English text for automation. Global Light's, the locked layer's, and Exposure's reasons
+/// are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
-    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
+    if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
+        let mode = match mode {
+            "CMYK Color" => tl!("CMYK Color"),
+            "Lab Color" => tl!("Lab Color"),
+            "Indexed Color" => tl!("Indexed Color"),
+            "Multichannel" => tl!("Multichannel"),
+            other => other,
+        };
+        let sentence = crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]);
+        return Some(format!("{}{sentence}", without_wrapper(before)));
+    }
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,

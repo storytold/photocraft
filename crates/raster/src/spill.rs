@@ -301,6 +301,12 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn query_wait() -> Duration {
+    let ms = QUERY_WAIT_OVERRIDE_MS.load(Ordering::Relaxed);
+    if ms == 0 { QUERY_WAIT } else { Duration::from_millis(ms) }
+}
 /// Most folder queries in flight at once. A system call on a dead hard mount can't be cancelled,
 /// so each stuck one keeps its thread, and every other folder tried on that mount adds one.
 const MAX_QUERIES: usize = 16;
@@ -487,7 +493,7 @@ impl Manager {
 
     /// Measure the volume's free space, waiting up to [`QUERY_WAIT`]. The caller holds no lock.
     fn measure(&self, dir: &Path) {
-        let done = ask(dir, false, QUERY_WAIT);
+        let done = ask(dir, false, query_wait());
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -525,7 +531,7 @@ impl Manager {
             p.retry_at = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
         }
         drop(c);
-        self.prepare(&dir, QUERY_WAIT);
+        self.prepare(&dir, query_wait());
     }
 
     /// The scratch file, if spilling is on and the volume still has room.
@@ -549,7 +555,7 @@ impl Manager {
         if used < self.space_limit.load(Ordering::Relaxed) {
             // Ask in the background: this can be any thread, the UI's too. The answer moves the limit.
             drop(c);
-            let query = start_query(&dir, false, QUERY_WAIT);
+            let query = start_query(&dir, false, query_wait());
             let c = self.config();
             // A rejected request must remain due. Don't overwrite a new folder's state or an
             // answer that arrived before this lock was reacquired.
@@ -952,7 +958,7 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
-    configure_with_wait(dir, budget_bytes, QUERY_WAIT)
+    configure_with_wait(dir, budget_bytes, query_wait())
 }
 
 fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
@@ -1182,10 +1188,25 @@ pub fn set_query_hook_for_tests(hook: Option<fn(&Path)>) {
     *QUERY_HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
+/// Overrides [`QUERY_WAIT`] in isolated tests so stalled-folder waits finish in milliseconds.
+#[doc(hidden)]
+pub fn set_query_wait_for_tests(wait: Option<Duration>) {
+    let ms = wait.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1));
+    QUERY_WAIT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Query threads still alive, so a test can wait until a stalled query has fully settled.
 #[doc(hidden)]
 pub fn query_threads_for_tests() -> usize {
     QUERY_THREADS.load(Ordering::Acquire)
+}
+
+/// Drive a bounded sweep to zero resident bytes for a small scratch fixture. The active budget
+/// is not changed, so the session's background memory refresh cannot cancel the sweep.
+#[cfg(feature = "testgen")]
+#[doc(hidden)]
+pub fn evict_all_for_tests() {
+    M.sweep(0, 1 << 16);
 }
 
 /// Evict down to the budget now, on this thread (tests, and before a measurement).
@@ -1207,7 +1228,7 @@ fn log_error(msg: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1425,8 +1446,9 @@ mod tests {
     }
 
     /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
-    /// must not see another such test's tile.
-    static READ_FAILURES: Mutex<()> = Mutex::new(());
+    /// must not see another such test's tile. Tests elsewhere in the crate that need
+    /// [`any_failed`] to stay false (the solid-selection proof) take it too (#24481).
+    pub(crate) static READ_FAILURES: Mutex<()> = Mutex::new(());
 
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
@@ -1469,6 +1491,65 @@ mod tests {
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22295: a moved copy of a surface records which pixels it holds, moved, so the GPU
+    // compositor reuses effect maps without reading them. A source tile that read as placeholder
+    // zeros makes the copy something else, so it must claim nothing.
+    #[test]
+    fn a_shift_that_read_an_unreadable_tile_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-unreadable-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let content = s.content_bounds();
+        let tile = s.tiles.values().next().unwrap().clone();
+        assert!(tile.cell.evict(&file).unwrap() > 0);
+        let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+
+        let moved = s.shifted(3, 2, |_| content);
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a copy of placeholder pixels is not the original moved");
+        assert_ne!(moved.shifted_from().0, start);
+
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+        assert!(tile.try_bytes().is_ok(), "the scratch copy reads again");
+        let healthy = s.shifted(3, 2, |_| content);
+        assert_eq!(healthy.shifted_from(), (start, 3, 2), "readable again, the copy is the original moved");
+        drop((moved, healthy, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #22295: the content scan runs before the copy, and reads the tiles too. A tile that failed
+    // and recovered while it ran may have cropped the scan, so the copy must claim nothing,
+    // although the copy itself read healthy pixels.
+    #[test]
+    fn a_shift_whose_content_scan_saw_a_failure_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-scan-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let tile = s.tiles.values().next().unwrap().clone();
+        // The scan: the tile's scratch copy fails to read, then reads again.
+        let scan = |s: &crate::Surface| {
+            assert!(tile.cell.evict(&file).unwrap() > 0);
+            let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+            assert!(tile.try_bytes().is_err());
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+            assert!(tile.try_bytes().is_ok());
+            s.content_bounds()
+        };
+        let moved = s.shifted(3, 2, scan);
+        assert!(check_integrity().is_ok(), "the copy read healthy pixels");
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a scan that crossed a read failure proves nothing");
+        assert_eq!(s.shifted(3, 2, crate::Surface::content_bounds).shifted_from(), (start, 3, 2), "a healthy scan does");
+        drop((moved, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an

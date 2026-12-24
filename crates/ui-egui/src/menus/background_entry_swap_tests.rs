@@ -80,3 +80,53 @@ fn the_keyboard_shortcuts_rows_keep_both_entries() {
         }
     }
 }
+
+// The native menu reads each submenu's own enabled state, so a nested Type › OpenType submenu whose rows are all greyed
+// must be greyed itself (#18314).
+/// The enabled flag of the submenu `english` (a child of Type › OpenType, or Type › OpenType itself for "OpenType").
+fn enabled(bar: &MenuBar, english: &str) -> Option<bool> {
+    fn find(nodes: &[Node], english: &str) -> Option<bool> {
+        nodes.iter().find_map(|node| match node {
+            Node::Submenu { label, english: e, enabled, children, .. } => {
+                if e.as_deref().unwrap_or(label) == english {
+                    Some(*enabled)
+                } else {
+                    find(children, english)
+                }
+            }
+            _ => None,
+        })
+    }
+    find(&bar.menus.iter().find(|menu| menu.title == "Type")?.children, english)
+}
+
+/// The Type menu's bar with the OpenType rows `available` marks enabled, and the other ones greyed.
+fn bar_with(available: impl Fn(&str) -> bool) -> MenuBar {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut rows = menu_rows(&app);
+    for row in rows.iter_mut().filter(|row| row.command.id.starts_with("type.openType.")) {
+        row.enabled = available(&row.command.id);
+    }
+    let mut bar = from_items(&TOP_MENUS, &rows);
+    opentype_submenu_availability(&mut bar);
+    bar
+}
+
+#[test]
+fn a_nested_submenu_with_every_row_greyed_is_greyed() {
+    // Fractions and Numerals are available, no Stylistic Set: the font offers none for the language.
+    let bar = bar_with(|id| !id.starts_with("type.openType.stylisticSets."));
+    assert_eq!(enabled(&bar, "OpenType"), Some(true));
+    assert_eq!(enabled(&bar, "Stylistic Sets"), Some(false), "no row of Stylistic Sets is available");
+    assert_eq!(enabled(&bar, "Numerals"), Some(true), "Numerals keeps its rows");
+    // One set available again: Stylistic Sets opens.
+    let bar = bar_with(|id| id == "type.openType.stylisticSets.set1");
+    assert_eq!(enabled(&bar, "OpenType"), Some(true));
+    assert_eq!(enabled(&bar, "Stylistic Sets"), Some(true));
+    assert_eq!(enabled(&bar, "Numerals"), Some(false), "no row of Numerals is available");
+    // Nothing available: the whole submenu and every one inside it are greyed.
+    let bar = bar_with(|_| false);
+    for submenu in ["OpenType", "Stylistic Sets", "Numerals"] {
+        assert_eq!(enabled(&bar, submenu), Some(false), "{submenu}");
+    }
+}

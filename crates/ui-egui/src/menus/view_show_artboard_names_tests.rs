@@ -117,7 +117,11 @@ fn artboard_names_automation_and_extras_redraw_only_the_canvas_labels() {
     invoke(h.state_mut(), &ctx, EXTRAS, json!({"on": false})).unwrap();
     h.run_steps(3);
     assert!(!name_drawn(&h) && !name_accessible(&h), "Extras hides the name without unchecking it");
-    assert_menu_state(h.state(), true, true);
+    // #18536: the item stays on and shows the dash in place of its check while Extras hides it.
+    let rows = menu_rows(h.state());
+    let item = row(&rows, NAMES).expect("View › Show has an Artboard Names item");
+    assert!(item.enabled);
+    assert_eq!(item.kind, ItemKind::Mixed, "on but hidden by Extras: the dash");
     assert_eq!(add_right_rect(&h), add);
     invoke(h.state_mut(), &ctx, EXTRAS, json!({"on": true})).unwrap();
     h.run_steps(3);

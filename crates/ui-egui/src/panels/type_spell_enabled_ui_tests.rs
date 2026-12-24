@@ -50,16 +50,16 @@ fn check_spelling_is_greyed_without_a_document() {
     assert!(!enabled(&app(false)));
 }
 
-/// Lock All on the only type layer is not measured: the menu keeps today's dialog, which opens
-/// with nothing listed (the hidden and locked layer prompts are #14175).
+/// Lock All on the only type layer: the locked layer prompt (#14175) comes before the dialog, and Skip ends with
+/// nothing listed: only "Spell check complete." (#14178).
 #[test]
-fn check_spelling_with_only_a_lock_all_type_layer_opens_an_empty_dialog() {
+fn check_spelling_with_only_a_lock_all_type_layer_asks_about_it_first() {
     let mut app = app(true);
     let id = app.run("type.create", json!({"x": 10, "y": 60, "text": "Teh end"})).unwrap()["layer"].clone();
     app.run("layer.setProps", json!({"layer": id, "locked": true})).unwrap();
     assert!(enabled(&app), "Check Spelling... is enabled");
     choose(&mut app).unwrap();
-    assert!(app.ui.type_panels.spell.is_some(), "the Check Spelling dialog opens");
-    let dialog = app.framework.dialogs.get::<CheckSpellingDialog>().expect("the hosted dialog");
-    assert!(dialog.items().is_empty(), "with nothing listed: {:?}", dialog.items());
+    assert!(app.ui.type_panels.spell.is_some(), "Check Spelling runs");
+    assert!(!app.framework.dialogs.is_open::<CheckSpellingDialog>(), "the prompt comes first");
+    assert!(crate::dialogs::alerts::prompt_tagged::<super::spelling::SpellAsk>(&app).is_some(), "the locked layer prompt");
 }

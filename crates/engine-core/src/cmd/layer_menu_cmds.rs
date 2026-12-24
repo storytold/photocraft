@@ -92,7 +92,12 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 fn has_content_options(s: &Session) -> Enabled {
     let l = active_layer(s)?;
     match l.content {
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Text(_) | LayerContent::Smart(_) | LayerContent::Shape(_) => Ok(()),
+        LayerContent::Adjustment(_)
+        | LayerContent::Fill(_)
+        | LayerContent::Text(_)
+        | LayerContent::Smart(_)
+        | LayerContent::Shape(_)
+        | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
@@ -441,6 +446,7 @@ fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) ->
 
 /// The Stack Mode entries need the smart object to be the only selected layer (#18294).
 fn stack_mode_enabled(s: &Session) -> Enabled {
+    crate::smart_cmds::unmixed(s)?;
     has_smart(s)?;
     if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("more than one layer is selected".into()) } else { Ok(()) }
 }
@@ -713,7 +719,7 @@ fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntr
                 Some(r) => blend_range(r).map(Some).ok_or_else(|| {
                     bad(
                         CMD,
-                        format!("blendIf.{key}: expected [black, white] or [blackLow, blackHigh, whiteLow, whiteHigh], 0..255, in increasing order (got {r})"),
+                        format!("blendIf.{key}: expected [black, white] or [blackLow, blackHigh, whiteLow, whiteHigh], 0..255, each low value no greater than its high value (got {r})"),
                     )
                 }),
             }
@@ -744,8 +750,8 @@ fn blend_if_channel(v: &Value, mode: ColorMode) -> Option<usize> {
     names.iter().position(|c| *c == name).map(|i| i + 1)
 }
 
-/// `[black, white]` (unsplit) or `[blackLow, blackHigh, whiteLow, whiteHigh]`, each 0..=255 and
-/// in increasing order (the dialog's sliders can't cross).
+/// `[black, white]` (unsplit) or `[blackLow, blackHigh, whiteLow, whiteHigh]`, each 0..=255, with
+/// each point's low half no greater than its high half. The black and white points may cross.
 fn blend_range(v: &Value) -> Option<BlendRange> {
     let a = v.as_array()?;
     let n: Vec<u8> = a.iter().map(|x| x.as_f64().filter(|f| (0.0..=255.0).contains(f)).map(|f| f.round() as u8)).collect::<Option<_>>()?;
@@ -754,7 +760,7 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
         [a, b, c, d] => [*a, *b, *c, *d],
         _ => return None,
     };
-    q.windows(2).all(|w| w[0] <= w[1]).then(|| BlendRange::from_bytes(q))
+    (q[0] <= q[1] && q[2] <= q[3]).then(|| BlendRange::from_bytes(q))
 }
 
 /// Why Global Light is greyed in a document whose only layer is the Background. Scripts and automation keep this text;
@@ -858,13 +864,14 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
+        // The legacy block kept beside the modern style no longer describes the layer, whatever moved.
+        dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
-                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
-                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
-                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                // A new stroke or drop shadow stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                if let Some(why) = crate::layer_style::instance_limit(&dst.effects.items, &e) {
+                    return Err(bad(CMD, why));
                 }
                 let same = if crate::layer_style::allows_several(&e) {
                     None
@@ -888,9 +895,14 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(i) if i < src.effects.items.len() => {
                     src.effects.items.remove(i);
                     src.effects.psd_raw = None;
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }
                 Some(_) => {}
-                None => src.effects = Effects::default(),
+                None => {
+                    src.effects = Effects::default();
+                    // The legacy block kept beside the modern style would bring the moved style back on export.
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
+                }
             }
         }
         Ok(())
@@ -936,6 +948,11 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(other("the layer has no layer effects"));
         }
         let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas)).inflate(256);
+        // Each effect is rendered over the whole area (an RGBA f32 buffer) and turned into the
+        // document's samples at once: refused before anything is rendered when that is past the
+        // dense budget (#25484), as the other render callers are.
+        let bytes_per_px = 16 + 4 * fmt.channels() as u64;
+        crate::allocation::check_dense(area, bytes_per_px, "Layer Style › Create Layer")?;
         let light = doc.global_light;
         let mut below = Vec::new();
         let mut above = Vec::new();
@@ -964,10 +981,14 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             tmp.global_light = light;
             tmp.patterns = doc.patterns.clone();
             tmp.layers = vec![alone].into();
+            tmp.mark_from_artboard(doc, [id]);
             let buf = photocraft_compose::render(&tmp, area);
             let mut surf = Surface::new(fmt);
             let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-            surf.write_region(area, &data);
+            // The buffer's own rect: the renderer gives an empty one past its cap.
+            if !buf.rect.is_empty() {
+                surf.write_region(buf.rect, &data);
+            }
             surf.prune();
             let mut nl = Layer::new(format!("{}'s {}", l.name, e.label()), LayerContent::Raster(surf));
             nl.blend = blend;
@@ -1014,6 +1035,8 @@ fn content_options(s: &mut Session, _: &Value) -> Result<Value> {
         LayerContent::Text(_) => "text".into(),
         LayerContent::Smart(_) => "smartObject".into(),
         LayerContent::Shape(_) => "shape".into(),
+        // The filter's dialog on the layer's parameters (`layer.setFilterLayer`).
+        LayerContent::Filter(f) => format!("filter:{}", f.command),
         other => {
             return Err(EngineError::Other(format!("{} layers have no content options", other.kind_name())));
         }
@@ -1035,16 +1058,96 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
     matches!(e, EngineError::Other(msg) if msg == EMPTY_LAYER)
 }
 
+/// Whether `l` draws nothing at all: no opacity, or, without effects, no fill opacity or a fill of a colour with none.
+/// Fill opacity counts only where it fades everything the layer draws: a shape's vector stroke and a frame's stroke stay
+/// at zero Fill, and a group's Fill doesn't fade its layers. Opacity does not fade an artboard's background.
+fn draws_nothing(l: &Layer) -> bool {
+    let no_effects = !l.effects.enabled || l.effects.items.is_empty();
+    let fill_is_all = l.frame.is_none()
+        && match &l.content {
+            LayerContent::Raster(_) | LayerContent::Fill(_) | LayerContent::Smart(_) => true,
+            LayerContent::Shape(s) => s.stroke.is_none(),
+            _ => false,
+        };
+    // An artboard's background is painted at full strength whatever the group's opacity.
+    let board_paints = l.artboard().is_some_and(|a| a.background.rgba().is_some());
+    (l.opacity <= 0.0 && !board_paints)
+        || (no_effects
+            && ((fill_is_all && l.fill_opacity <= 0.0) || matches!(&l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(c)) if c.alpha <= 0.0)))
+}
+
+/// Where `l` can draw within `canvas`: [`photocraft_compose::composite_bounds`], which counts a fill layer as the whole
+/// canvas, cut down by what limits a fill there. A layer without effects whose enabled mask hides everywhere but its own
+/// pixels draws only inside them, and a plain group draws only where its children do, of which a layer clipped to a base
+/// below it draws only inside that base. Anything else keeps `composite_bounds`, a Frame (its stroke isn't masked) too.
+fn export_bounds(l: &Layer, canvas: Rect) -> Option<Rect> {
+    let mut b = photocraft_compose::composite_bounds(l, canvas)?;
+    // A Frame's stroke is drawn over the masked content without the mask, so its bounds stay.
+    let frame_stroke = l.frame.is_some() || matches!(&l.content, LayerContent::Group(g) if g.frame_stroke.is_some());
+    if b.is_empty() || frame_stroke || photocraft_compose::effects::has_effects(l) {
+        return Some(b);
+    }
+    if let Some(m) = l.mask.as_ref().filter(|m| m.enabled)
+        && !photocraft_compose::masks::has_feather(l)
+        && m.density >= 1.0
+        && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0)
+    {
+        b = b.intersect(&photocraft_compose::bounds::content_bounds(&m.surface));
+    }
+    if let LayerContent::Group(g) = &l.content
+        && g.artboard.is_none()
+        && g.frame_stroke.is_none()
+        && l.frame.is_none()
+        && !photocraft_compose::advanced::shapeless(l)
+    {
+        let mut drawn = Rect::EMPTY;
+        for (i, c) in g.children.iter().enumerate().filter(|(_, c)| c.visible) {
+            // A layer clipped to a base is drawn inside it, unless the base is an adjustment (they are drawn atop its
+            // result, everywhere).
+            let base = if c.clipped { g.children[..i].iter().rev().find(|s| !s.clipped) } else { None };
+            if base.is_some_and(|s| !matches!(s.content, LayerContent::Adjustment(_))) {
+                continue;
+            }
+            let Some(cb) = export_bounds(c, canvas) else { return Some(b) };
+            if !cb.is_empty() {
+                drawn = if drawn.is_empty() { cb } else { drawn.union(&cb) };
+            }
+        }
+        b = b.intersect(&drawn);
+    }
+    Some(b)
+}
+
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let mut tmp = doc.clone();
     // A layer drawn alone is the one the group whitening below reads; a clipping stack paints
     // other layers too, so it keeps its colours.
     let clip = clipping_stack(doc, id);
     let alone = clip.is_none().then(|| export_base(l));
-    tmp.layers = clip.unwrap_or_else(|| alone.iter().cloned().collect()).into();
+    let layers = clip.unwrap_or_else(|| alone.iter().cloned().collect());
+    let canvas = doc.bounds();
+    // Only where the layer can draw (a clipping group: where its base draws). The whole canvas of a
+    // storyboard over 2^30 px is more than one render holds: it came back empty, and the layer was
+    // reported empty.
+    // A Multichannel document's picture is its channels, printed as the backdrop under every layer
+    // across the canvas (its Background row is left transparent): all of it is there.
+    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
+    // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
+    // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
+    // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
+    // is empty only when none of its layers draws.
+    // A Multichannel document's channels are printed whatever its layers draw.
+    if area.is_empty() || (doc.mode != ColorMode::Multichannel && layers.iter().all(draws_nothing)) {
+        return Err(other(EMPTY_LAYER));
+    }
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return Err(other(format!("the layer covers {} × {} px, more than one image can hold", area.width(), area.height())));
+    }
+    let mut tmp = doc.clone();
+    tmp.layers = layers.into();
+    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
+    tmp.mark_from_artboard(doc, stack);
     tmp.selection = None;
-    let area = doc.bounds();
     let mut buf = photocraft_compose::render(&tmp, area);
     let w = area.width() as usize;
     let mut b = Rect::EMPTY;
@@ -1283,7 +1386,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reveal in Finder",
             ["Layer", "Smart Objects"],
             r##"{"dryRun":bool=false}"##,
-            |s| native(s).and_then(|_| has_linked_smart(s)),
+            |s| crate::smart_cmds::unmixed(s).and_then(|_| native(s)).and_then(|_| has_linked_smart(s)),
             reveal_in_finder
         ),
         spec!(
@@ -1320,6 +1423,16 @@ pub fn specs() -> Vec<CommandSpec> {
             transfer_effects
         ),
         CommandSpec {
+            id: blend_into_scene::ID,
+            label: "AI Blend into Scene",
+            menu: &["Layer"],
+            shortcut: None,
+            params: "{} (blends the active layer into the layers below it through the shared AI layer's image.harmonize capability; fails, leaving the document unchanged, while no AI service is set up for it)",
+            enabled: blend_into_scene::enabled,
+            run: blend_into_scene::run,
+            journal: true,
+        },
+        CommandSpec {
             id: "layer.layerContentOptions",
             label: "Layer Content Options…",
             menu: &["Layer"],
@@ -1347,6 +1460,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+pub mod blend_into_scene;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]

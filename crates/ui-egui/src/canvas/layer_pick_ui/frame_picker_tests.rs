@@ -1,7 +1,7 @@
 //! #13885: with the Frame tool a right-click on the canvas opens the layer picker: the layers under
 //! the pointer, topmost first, a frame's image indented under its frame, then a separator and
-//! Isolate Layers. Off the image it keeps the pasteboard colour menu. The Move tool's picker and
-//! the ⌘/Ctrl+right-click picker stay as they are.
+//! Isolate Layers. Off the image it keeps the pasteboard colour menu. For this flat document, with
+//! no artboard or group, the Move tool's picker and the ⌘/Ctrl+right-click picker stay as they are.
 use egui::Modifiers;
 use serde_json::json;
 

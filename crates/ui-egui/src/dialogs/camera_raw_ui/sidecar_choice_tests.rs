@@ -165,6 +165,75 @@ fn a_synced_edit_keeps_the_sidecar_crop_of_an_unshown_raw() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Save Images develops the raws the way Open does: with Ignore XMP Sidecars turned on while the dialog is open, the
+/// sidecar's exposure and saturation do not reach the files, for the shown raw and for one not shown yet or shown since.
+#[test]
+fn save_images_under_ignore_leaves_out_the_sidecars_edits() {
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
+    settings.saturation = 30.0;
+    let sidecar = photocraft_io::camera_raw_xmp::save(&settings);
+    let (mut app, dng, dir, first_path, _written) = raw_with_sidecar("ignore-save-images", Some(&sidecar));
+    let ctx = app.ctx().clone();
+    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second_path, &dng).unwrap();
+    std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_file(&second_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+
+    let before = super::super::save_images::inputs(&app, &[0, 1]);
+    assert_eq!(before.iter().map(|input| input.settings.exposure).collect::<Vec<_>>(), [1.0, 1.0], "with sidecars on, the sidecar's settings are saved");
+
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    for shown_second in [false, true] {
+        if shown_second {
+            filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        }
+        let inputs = super::super::save_images::inputs(&app, &[0, 1]);
+        assert_eq!(inputs.len(), 2);
+        for input in &inputs {
+            assert_eq!((input.settings.exposure, input.settings.saturation), (0.0, 0.0), "{} is saved without its sidecar's edits", input.name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An edit synced onto a never-shown raw after Ignore is turned on starts from the sidecar settings its tile was
+/// loaded with, so Open carries only the edit onto the defaults.
+#[test]
+fn a_synced_edit_under_ignore_rebases_an_unshown_raw_loaded_from_its_sidecar() {
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
+    settings.saturation = 30.0;
+    let sidecar = photocraft_io::camera_raw_xmp::save(&settings);
+    let (mut app, dng, dir, first_path, _written) = raw_with_sidecar("ignore-synced-unshown", Some(&sidecar));
+    let ctx = app.ctx().clone();
+    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second_path, &dng).unwrap();
+    std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_file(&second_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"select": [1]}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 10}}})).unwrap().unwrap();
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    let held = &app.raw_shelf[1];
+    assert!(held.raw.original_from_sidecar, "the raw started from its sidecar");
+    let (kept, original) = held.kept.clone().expect("the raw keeps the edit");
+    assert_eq!(original.exposure, 1.0, "its start is the sidecar's settings");
+    let mut raw = held.raw.clone();
+    let (resumed, baseline) = filmstrip::resume_settings(&app, &mut raw, (kept, original)).unwrap();
+    assert_eq!((resumed.exposure, resumed.saturation, resumed.contrast), (0.0, 0.0, 10.0), "only the edit reaches the defaults");
+    assert_eq!(baseline.exposure, 0.0);
+    assert!(!raw.original_from_sidecar);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
     for (tag, auto_tone) in [("ignored-done-defaults", false), ("ignored-done-auto", true)] {

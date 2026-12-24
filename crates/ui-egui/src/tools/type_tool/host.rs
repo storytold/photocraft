@@ -11,20 +11,39 @@ use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
-use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
+use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
 pub(crate) struct LayerHost<'a> {
     app: &'a mut PhotocraftApp,
     layer: LayerId,
+    copied: bool,
 }
 
 impl<'a> LayerHost<'a> {
     /// The host of `layer` in the active document.
     pub(crate) fn new(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
-        Self { app, layer }
+        Self { app, layer, copied: false }
+    }
+
+    /// The shared editor queues plain text for egui after calling copy_html. Publish that
+    /// copy once, with ownership tracking, or leave egui's plain copy intact on failure.
+    pub(super) fn finish_copy(&mut self, ctx: &egui::Context) {
+        if !self.copied {
+            return;
+        }
+        let Some(clip) = &self.app.ui.styled_text_clipboard else { return };
+        let Some(clipboard) = self.app.services.type_clipboard.as_mut() else { return };
+        let queued = ctx.output(|out| matches!(out.commands.last(), Some(egui::OutputCommand::CopyText(text)) if text == &clip.text));
+        if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
+            ctx.output_mut(|out| out.commands.pop());
+            // The shell no longer sees CopyText, so invalidate the Paste menu here.
+            crate::menus::clipboard_text_may_be_newer(self.app);
+        } else {
+            self.app.ui.styled_text_clipboard = None;
+        }
     }
 
     /// PhotoCraft's measured horizontal selection shortcuts take 1/5 pt, rather than the shared editor's 2/10.
@@ -35,9 +54,44 @@ impl<'a> LayerHost<'a> {
         if range.is_empty() || is_vertical(self.app, self.layer) || !uniform(text, range) { by } else { by * 0.5 }
     }
 
+    /// The underline segments of each of `ranges` (character ranges in text order, not overlapping), from one layout
+    /// and one pass over its clusters: the same segments `underline_segments` gives for each range alone.
+    pub(super) fn underline_segments_of(&mut self, ranges: &[Range<usize>]) -> Vec<Vec<[Point; 2]>> {
+        let mut out = vec![Vec::new(); ranges.len()];
+        let Some(g) = self.laid_out() else { return out };
+        let bytes = byte_ranges(&g.text, ranges);
+        // The extent of the clusters each range covers on each line, keyed by range and line.
+        let mut extents: std::collections::BTreeMap<(usize, usize), (f32, f32)> = std::collections::BTreeMap::new();
+        for c in &g.l.clusters {
+            let at = bytes.partition_point(|&(a, _)| a <= c.range.start);
+            let Some(index) = at.checked_sub(1).filter(|&i| c.range.end <= bytes[i].1) else { continue };
+            let e = extents.entry((index, c.line)).or_insert((f32::MAX, f32::MIN));
+            *e = (e.0.min(c.x), e.1.max(c.x + c.advance));
+        }
+        for ((index, li), (x0, x1)) in extents {
+            let (a, b) = bytes[index];
+            let Some(ln) = g.l.lines.get(li) else { continue };
+            if x0 >= x1 {
+                continue;
+            }
+            let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
+            // On a path or warped the run is cut into short pieces so the line bends with it; glyphs past the path's end are not
+            // drawn, so neither is the underline under them.
+            let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
+            for i in 0..n {
+                let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
+                if g.warp.as_ref().is_some_and(|w| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) == Placement::Hidden) {
+                    continue;
+                }
+                out[index].push([g.at_on_line(p, y, ln.baseline), g.at_on_line(q, y, ln.baseline)]);
+            }
+        }
+        out
+    }
+
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
-        let warp = path_warp(self.app, self.layer, &l);
+        let warp = deform(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
 }
@@ -88,6 +142,29 @@ fn uniform_baseline_shift(text: &TextLayer, range: Range<usize>) -> bool {
 }
 
 /// The layer's layout with what maps its line space to the document.
+/// Character ranges of `text` in text order as byte ranges, from one pass over the text.
+fn byte_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<(usize, usize)> {
+    let mut offsets = text.char_indices().map(|(b, _)| b).chain(std::iter::once(text.len()));
+    let (mut char_at, mut byte_at) = (0usize, offsets.next().unwrap_or(text.len()));
+    let mut to_byte = |c: usize| {
+        if c < char_at {
+            return byte_of(text, c);
+        }
+        while char_at < c {
+            let Some(b) = offsets.next() else { return text.len() };
+            (char_at, byte_at) = (char_at + 1, b);
+        }
+        byte_at
+    };
+    ranges
+        .iter()
+        .map(|r| {
+            let a = to_byte(r.start);
+            (a, to_byte(r.end))
+        })
+        .collect()
+}
+
 struct Laid {
     l: Arc<TextLayout>,
     aff: Affine,
@@ -99,6 +176,12 @@ impl Laid {
     /// A line-space point in document units.
     fn at(&self, x: f32, y: f32) -> Point {
         let p = doc_point(&self.l, &self.aff, self.warp.as_ref(), x, y);
+        Point::new(p.x, p.y)
+    }
+
+    /// [`Laid::at`] for a point of the line whose baseline is at `baseline` (line space).
+    fn at_on_line(&self, x: f32, y: f32, baseline: f32) -> Point {
+        let p = doc_point_on_line(&self.l, &self.aff, self.warp.as_ref(), x, y, baseline);
         Point::new(p.x, p.y)
     }
 }
@@ -168,6 +251,7 @@ impl TextEditorHost for LayerHost<'_> {
 
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         // Side channel for #18251: keep the selection's character runs beside the plain clipboard text.
+        self.copied = true;
         insertion_style::remember_selection(self.app, selection);
         None
     }
@@ -177,7 +261,18 @@ impl TextEditorHost for LayerHost<'_> {
         crate::type_transform::finish(self.app);
         // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
         let end = range.start + insertion_style::stored_chars(text);
-        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
+        if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
+            return None;
+        }
+        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away, also when it
+        // ends text that arrived in one event (an input-method commit).
+        if kind == EditKind::Typed
+            && text.ends_with(' ')
+            && let Some(at) = start_list(self.app, end)
+        {
+            return Some(TextReplacement::new(at..at, TextSelection::caret_at(at)));
+        }
+        Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -190,19 +285,22 @@ impl TextEditorHost for LayerHost<'_> {
         let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let pending_shift = insertion_style::pending(self.app)
             .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
-            .map(|p| g.l.typing_shift(byte, p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
+            .map(|p| g.l.typing_shift(byte, upstream.is_some(), p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
         let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
-        let (x, top, bot) = if g.l.lines.is_empty() {
+        let (x, top, bot, line) = if g.l.lines.is_empty() {
             let shift = pending_shift.unwrap_or(0.0);
-            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift)
+            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift, None)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            let baseline = ln.baseline - shift();
-            (ln.x1, baseline - ln.ascent, baseline + ln.descent)
+            let baseline = ln.baseline - pending_shift.unwrap_or_else(|| g.l.range_shift(byte.saturating_sub(1)..byte));
+            (ln.x1, baseline - ln.ascent, baseline + ln.descent, upstream)
         } else {
-            g.l.caret_with_shift(byte, shift())
+            let (x, top, bot) = g.l.caret_with_shift(byte, shift());
+            (x, top, bot, g.l.caret_line(byte))
         };
-        Some(CaretLine::new(g.at(x, top), g.at(x, bot)))
+        // The caret's ends go on the half of a path its line is on, as the line's glyphs do.
+        let baseline = line.and_then(|i| g.l.lines.get(i)).map_or(top, |ln| ln.baseline);
+        Some(CaretLine::new(g.at_on_line(x, top, baseline), g.at_on_line(x, bot, baseline)))
     }
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
@@ -217,16 +315,25 @@ impl TextEditorHost for LayerHost<'_> {
                 g.l.clusters.iter().filter(|c| c.line == li && c.range.start >= a && c.range.end <= b).map(|c| (c.x, c.x + c.advance)).collect();
             let (mut x0, mut x1) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, q)| (lo.min(*p), hi.max(*q)));
             // A selected line break shows as a small sliver past the line end.
+            let mut sliver = None;
             if b > ln.range.end && a <= ln.range.end {
-                x1 = x1.max(ln.x1 + (ln.ascent + ln.descent) * 0.25);
+                let end = ln.x1 + (ln.ascent + ln.descent) * 0.25;
+                x1 = x1.max(end);
                 x0 = x0.min(ln.x1);
+                sliver = Some((ln.x1, end));
             }
             let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
             let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
-            let quad = |p: f32, q: f32| [g.at(p, top), g.at(q, top), g.at(q, bot), g.at(p, bot)];
+            let quad = |p: f32, q: f32| {
+                [g.at_on_line(p, top, ln.baseline), g.at_on_line(q, top, ln.baseline), g.at_on_line(q, bot, ln.baseline), g.at_on_line(p, bot, ln.baseline)]
+            };
             if let Some(w) = &g.warp {
-                // On a path each glyph turns on its own; glyphs past the path's end are not drawn, so neither is their highlight.
-                for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                // On a path or warped each glyph bends on its own; glyphs past the path's end are not drawn, so neither is their highlight.
+                for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) != Placement::Hidden) {
+                    out.push(quad(p, q));
+                }
+                // The break has no glyph of its own: its sliver bends with the line, so a selected break or empty line shows.
+                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
             } else if x0 < x1 {
@@ -237,27 +344,7 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn underline_segments(&mut self, range: Range<usize>) -> Vec<[Point; 2]> {
-        let Some(g) = self.laid_out() else { return Vec::new() };
-        let (a, b) = (byte_of(&g.text, range.start), byte_of(&g.text, range.end));
-        let mut out = Vec::new();
-        for (li, ln) in g.l.lines.iter().enumerate() {
-            let (x0, x1) =
-                g.l.clusters
-                    .iter()
-                    .filter(|c| c.line == li && c.range.start >= a && c.range.end <= b)
-                    .fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.x), hi.max(c.x + c.advance)));
-            if x0 >= x1 {
-                continue;
-            }
-            let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
-            // On a path the run is cut into short pieces so the line bends with it.
-            let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
-            for i in 0..n {
-                let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
-                out.push([g.at(p, y), g.at(q, y)]);
-            }
-        }
-        out
+        self.underline_segments_of(&[range]).into_iter().flatten().collect()
     }
 
     fn lines(&mut self) -> Vec<HostLine> {
@@ -266,7 +353,12 @@ impl TextEditorHost for LayerHost<'_> {
         for (li, ln) in g.l.lines.iter().enumerate() {
             let (line_text, chars) = line_chars(&g.text, &ln.range);
             let (top, bot) = (ln.baseline - ln.ascent, ln.baseline + ln.descent);
-            let corners = [g.at(ln.x0, top), g.at(ln.x1, top), g.at(ln.x1, bot), g.at(ln.x0, bot)];
+            let corners = [
+                g.at_on_line(ln.x0, top, ln.baseline),
+                g.at_on_line(ln.x1, top, ln.baseline),
+                g.at_on_line(ln.x1, bot, ln.baseline),
+                g.at_on_line(ln.x0, bot, ln.baseline),
+            ];
             // `HostLine::rect` is an `egui::Rect` in document units.
             let rect = egui::Rect::from_min_max(
                 egui::pos2(corners.iter().map(|p| p.x).fold(f64::MAX, f64::min) as f32, corners.iter().map(|p| p.y).fold(f64::MAX, f64::min) as f32),

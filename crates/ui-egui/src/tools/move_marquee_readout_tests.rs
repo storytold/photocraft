@@ -7,11 +7,14 @@ use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
-/// A white document whose only layer is the locked Background, with the Move tool and Auto-Select on: a press
-/// anywhere on the canvas starts the layer marquee.
+/// A white document whose locked Background is selected under an empty layer, with the Move tool and Auto-Select on:
+/// a press anywhere on the canvas starts the layer marquee. (A Background alone offers its conversion instead, #24802.)
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = true;

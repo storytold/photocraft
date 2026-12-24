@@ -1,4 +1,5 @@
 //! #17757: Transfer's Flow and Opacity menus omit Rotation while loaded Rotation controls keep painting.
+//! Opacity and Flow are checked on the Brush tool: the Mixer Brush greys Opacity Jitter (#17756).
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -18,7 +19,7 @@ struct State {
     brush: BrushSettings,
 }
 
-fn harness(section: usize, brush: BrushSettings) -> Harness<'static, State> {
+fn harness(section: usize, brush: BrushSettings, tool: Tool) -> Harness<'static, State> {
     let mut ready = false;
     let state = State { app: PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()), brush };
     let mut h = Harness::builder().with_context(state.app.ctx().clone()).with_size(egui::vec2(340.0, 1400.0)).build_ui_state(
@@ -28,7 +29,7 @@ fn harness(section: usize, brush: BrushSettings) -> Harness<'static, State> {
                 ready = true;
                 return;
             }
-            crate::panels::brush_sections::section_body(&mut state.app, ui, &mut state.brush, section, Tool::MixerBrush);
+            crate::panels::brush_sections::section_body(&mut state.app, ui, &mut state.brush, section, tool);
         },
         state,
     );
@@ -55,7 +56,7 @@ fn opacity_and_flow_offer_only_the_five_measured_controls() {
         let mut brush = BrushSettings::default();
         brush.transfer.opacity.control = control;
         brush.transfer.flow.control = control;
-        let mut h = harness(6, brush);
+        let mut h = harness(6, brush, Tool::Brush);
         assert_eq!(entries(&mut h, 0), FIVE);
         assert_eq!(entries(&mut h, 1), FIVE);
         assert_eq!(h.state().brush.transfer.opacity.control, control, "opening the menu leaves the saved setting alone");
@@ -67,15 +68,15 @@ fn opacity_and_flow_offer_only_the_five_measured_controls() {
 fn wetness_mix_angle_and_unmeasured_controls_keep_their_entries() {
     let mut six = FIVE.to_vec();
     six.push("Rotation");
-    let mut transfer = harness(6, BrushSettings::default());
+    let mut transfer = harness(6, BrushSettings::default(), Tool::MixerBrush);
     assert_eq!(entries(&mut transfer, 2), six);
     assert_eq!(entries(&mut transfer, 3), six);
-    let mut shape = harness(1, BrushSettings::default());
+    let mut shape = harness(1, BrushSettings::default(), Tool::MixerBrush);
     assert_eq!(entries(&mut shape, 0), six, "Size Jitter keeps its entries");
     let mut angle = six.clone();
     angle.extend(["Initial Direction", "Direction"]);
     assert_eq!(entries(&mut shape, 1), angle);
-    let mut color = harness(5, BrushSettings::default());
+    let mut color = harness(5, BrushSettings::default(), Tool::MixerBrush);
     assert_eq!(entries(&mut color, 0), six, "Foreground/Background Jitter keeps its entries");
 }
 
@@ -95,7 +96,7 @@ fn rotation_loaded_by_command_or_preset_keeps_the_same_dabs_after_the_menu_opens
             app.run("tools.setBrush", json!({"brush": brush})).unwrap();
         }
         let loaded = (*app.session.tools.brush).clone();
-        let mut h = harness(6, loaded.clone());
+        let mut h = harness(6, loaded.clone(), Tool::Brush);
         assert_eq!(entries(&mut h, 0), FIVE);
         assert_eq!(entries(&mut h, 1), FIVE);
         assert_eq!(h.state().brush, loaded);
@@ -120,7 +121,7 @@ fn a_loaded_rotation_keeps_an_already_open_curve_without_reintroducing_it_in_the
         brush.transfer.flow.control = Control::Rotation;
         brush.transfer.opacity.curve = paint::ResponseCurve::new(&[[0.0, 0.0], [0.3, 0.6], [1.0, 1.0]]);
         brush.transfer.flow.curve = paint::ResponseCurve::new(&[[0.0, 0.0], [0.6, 0.3], [1.0, 1.0]]);
-        let mut h = harness(6, brush.clone());
+        let mut h = harness(6, brush.clone(), Tool::Brush);
         h.state_mut().app.ui.brush_curves_open.insert(id);
         h.run_steps(3);
         assert!(
@@ -140,7 +141,7 @@ fn loaded_rotation_curve_can_open_edit_and_close_while_its_control_is_not_select
         brush.transfer.enabled = true;
         brush.transfer.opacity.control = Control::Rotation;
         brush.transfer.flow.control = Control::Rotation;
-        let mut h = harness(6, brush);
+        let mut h = harness(6, brush, Tool::Brush);
         let id = if index == 0 { "brush-opacity-ctl" } else { "brush-flow-ctl" };
         h.query_all_by_role(Role::Button)
             .filter(|node| node.accesskit_node().label().as_deref() == Some("Response curve"))

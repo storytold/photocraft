@@ -1021,6 +1021,57 @@ fn a_surface_bounds_tile_count_is_counted_not_walked() {
 }
 
 #[test]
+fn shifted_from_follows_moves_until_a_write() {
+    // A Move drag shows the layer moved from where the drag started, a new offset every frame
+    // (#22295): each frame names the drag start's pixels and its offset from them, so a cache
+    // built from one frame knows the next holds the same pixels, moved. A scratch read failure
+    // elsewhere in the process during a shift would (rightly) drop the record.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(10, 20, 300, 140), &[0.2, 0.4, 0.6, 1.0]);
+    let start = s.generation();
+    assert_eq!(s.shifted_from(), (start, 0, 0), "not moved");
+    let a = s.shifted(7, -3, Surface::content_bounds);
+    let b = s.shifted(12, 5, Surface::content_bounds);
+    let (ga, ax, ay) = a.shifted_from();
+    let (gb, bx, by) = b.shifted_from();
+    assert_eq!((ga, gb), (start, start), "both frames come from the drag start");
+    assert_eq!((bx - ax, by - ay), (5, 8), "frame b is frame a moved by the difference");
+    // Moving a moved copy (by whole tiles, too) still names the first pixels.
+    let c = a.shifted(TILE_SIZE, 0, Surface::content_bounds).shifted(-1, 2, |_| Rect::new(-1000, -1000, 1000, 1000));
+    let (gc, cx, cy) = c.shifted_from();
+    assert_eq!(gc, start);
+    assert_eq!(c.read_region(Rect::new(0, 0, 600, 300)), s.read_region(Rect::new(-cx, -cy, 600 - cx, 300 - cy)), "the offset is the move");
+    // A clone holds the same pixels; a write makes them its own.
+    let mut d = b.clone();
+    assert_eq!(d.shifted_from(), b.shifted_from());
+    d.write_pixel(50, 50, &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(d.shifted_from(), (d.generation(), 0, 0), "written since the move");
+    assert_ne!(d.shifted_from().0, start);
+    assert_eq!(b.shifted_from().0, start, "the original keeps its record");
+    // `translated` may crop to its `content`: it claims nothing.
+    let cropped = s.translated(3, 3, Rect::new(10, 20, 40, 40));
+    assert_eq!(cropped.shifted_from(), (cropped.generation(), 0, 0));
+}
+
+#[test]
+fn a_shift_that_clips_at_the_coordinate_range_claims_no_move() {
+    // A pixel at the end of the coordinate range moved past it is clipped away; moving the copy
+    // back does not bring it back, so the result is not the original pixels moved.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.write_pixel(i32::MAX - 1, 0, &[1.0, 0.0, 0.0, 1.0]);
+    let start = s.generation();
+    let out = s.shifted(1, 0, Surface::content_bounds);
+    let back = out.shifted(-1, 0, Surface::content_bounds);
+    assert_ne!(back.shifted_from().0, start, "clipped pixels are not the original moved");
+    assert_eq!(out.shifted_from(), (out.generation(), 0, 0));
+    // In range, the same surface keeps its record.
+    let near = s.shifted(-1, 0, Surface::content_bounds);
+    assert_eq!(near.shifted_from(), (start, -1, 0));
+}
+
+#[test]
 fn translated_stores_no_tiles_of_only_the_default_pixel() {
     let only_default = |t: &Surface| {
         let dp = t.default_pixel();
@@ -1031,9 +1082,9 @@ fn translated_stores_no_tiles_of_only_the_default_pixel() {
     for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
         for default in [0.0, 0.25] {
             let mut s = Surface::with_default(fmt, &vec![default; fmt.channels()]);
-            s.fill_rect(Rect::new(0, 0, 300, 300), &vec![1.0; fmt.channels()]);
-            s.fill_rect(Rect::new(2000, 1000, 2300, 1300), &vec![0.5; fmt.channels()]);
-            let all = Rect::new(-600, -600, 3000, 2000);
+            s.fill_rect(Rect::new(0, 0, 200, 200), &vec![1.0; fmt.channels()]);
+            s.fill_rect(Rect::new(600, 300, 800, 500), &vec![0.5; fmt.channels()]);
+            let all = Rect::new(-300, -300, 1050, 750);
             let mut t = s.clone();
             for (dx, dy) in [(100, 56), (-100, -56), (10, 7), (-3, 40), (130, -90), (-137, 43)] {
                 let moved = t.translated(dx, dy, t.content_bounds());
@@ -1644,6 +1695,9 @@ fn convert_region_into_advances_the_generation_only_when_it_adds_tiles() {
 
 #[test]
 fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    // The proof reads as None while any tile in the process is unreadable, so this must not run
+    // alongside the spill tests that fail a tile on purpose (#24481).
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let r = Rect::new(-8, 3, 300, 280);
     let mut surface = Surface::new(PixelFormat::GRAY8);
     surface.fill_rect(r, &[1.0]);

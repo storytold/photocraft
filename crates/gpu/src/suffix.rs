@@ -39,7 +39,8 @@ const NOT_AFFINE: u32 = plan::F_ATOP
     | plan::F_HDR
     | plan::F_ADD_DIFF
     | plan::F_FIRST
-    | plan::F_REPLACE;
+    | plan::F_REPLACE
+    | plan::F_PREMERGE;
 
 /// Whether `p`'s output is an affine function of the backdrop slots it reads. Layer pixels,
 /// masks, coverage and effect maps never depend on the backdrop; only the blend onto it does,

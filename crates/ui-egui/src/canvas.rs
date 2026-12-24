@@ -40,9 +40,13 @@ mod gpu_picture;
 pub mod guide_select;
 #[cfg(test)]
 mod guide_snap_distance_tests;
+#[cfg(test)]
+mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
+mod open_fit;
 pub mod outline;
 pub mod paint_mouse;
 mod paint_thread;
@@ -57,10 +61,18 @@ pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 #[cfg(test)]
+mod rulers_corner_menu_tests;
+#[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
+#[cfg(test)]
+mod rulers_label_step_tests;
 pub mod sampling;
+#[cfg(test)]
+mod sampling_multichannel_alpha_tests;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
 pub mod snap_ui;
@@ -75,7 +87,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::PlacedBoxMemo;
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;
@@ -105,7 +117,6 @@ use filter_preview::filter_preview_display_doc;
 pub(crate) use filter_preview::filter_preview_factor;
 pub(crate) use navigator::NavigatorCache;
 pub use navigator::{NAVIGATOR_SIDE, navigator_gpu_view, navigator_texture, navigator_waits_for_gpu};
-#[cfg(test)]
 pub(crate) use raster_source::CompositePrep;
 pub(crate) use raster_source::SourceLogs;
 pub(crate) use sampling::composite_color;
@@ -113,10 +124,10 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
-pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
+pub(crate) use strokes::{paint_target_for_document, paint_target_with_mask_target};
 #[cfg(test)]
 use tabs::{main_canvas_document, move_target_after_filter};
 #[cfg(test)]
@@ -251,6 +262,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_cycle_order_tests;
+
+#[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
 #[cfg(test)]
@@ -262,6 +276,12 @@ mod canvas_settle_trials;
 
 #[cfg(test)]
 mod doc_window_dialog_tests;
+
+#[cfg(test)]
+mod lasso_floating_window_tests;
+
+#[cfg(test)]
+mod document_window_input_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
@@ -290,6 +310,13 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
+
+#[cfg(test)]
+#[path = "canvas/transformation_values_position_tests.rs"]
+mod transformation_values_position_tests;
 
 #[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
@@ -308,6 +335,12 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod live_stroke_control_edit_tests;
+
+#[cfg(test)]
+mod warp_context_menu_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {
@@ -855,6 +888,9 @@ mod multi_channel_ui_tests {
 }
 
 #[cfg(test)]
+#[path = "direct_selection_cursor_tests.rs"]
+mod direct_selection_cursor_tests;
+#[cfg(test)]
 #[path = "pen_gesture_owner_tests.rs"]
 mod pen_gesture_owner_tests;
 
@@ -864,3 +900,7 @@ mod path_selection_cursor_tests;
 
 #[cfg(test)]
 mod define_brush_preset_eraser_block_tests;
+
+#[cfg(test)]
+#[path = "canvas/delete_anchor_cursor_tests.rs"]
+mod delete_anchor_cursor_tests;

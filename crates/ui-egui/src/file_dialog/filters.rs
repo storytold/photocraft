@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
-/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, EPS, and
-/// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), swatches (.aco, .act, .ase) and keyboard shortcut sets
-/// (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, PDFs, flat images,
+/// EPS, and Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
+/// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
+    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -38,21 +39,25 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("GIMP", &["xcf", "xcfgz", "gz"]),
     ("HEIF", &["heic", "heif", "hif"]),
     ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
+    ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("JPEG 2000", &["jp2", "j2k", "j2c", "jpf", "jpx"]),
+    ("JPEG-LS", &["jls"]),
     ("Krita", &["kra", "krz"]),
     ("OpenEXR", &["exr"]),
     ("OpenRaster", &["ora"]),
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
+    // Dropped PDFs always opened; the picker hid them (#15532).
+    ("PDF", &["pdf"]),
     // Any file read as pixel bytes after Raw Options says how (#14051).
     ("Photoshop Raw", &["raw"]),
-    ("PNG", &["png"]),
+    ("PNG", &["png", "apng"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
     ("Radiance HDR", &["hdr"]),
-    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf"]),
+    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "pef", "orf", "rw2", "raf", "3fr", "fff"]),
     ("SVG", SVG_EXTS),
-    ("Targa", &["tga"]),
+    ("Targa", &["tga", "icb", "vda", "vst"]),
     ("TIFF", &["tif", "tiff"]),
     // maketx render textures (tiled, MIP-mapped TIFF); they open read-only.
     ("TX Texture", &["tx"]),
@@ -61,6 +66,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Brushes", &["abr"]),
     ("Gradients", &["grd"]),
     ("Styles", &["asl"]),
+    ("Patterns", &["pat"]),
     ("Swatches", &["aco", "act", "ase"]),
     ("Keyboard Shortcuts", &["kys"]),
 ];
@@ -112,13 +118,20 @@ impl SaveCopyFormats {
     }
 }
 
-/// Non-document files the shell saves (Swatches panel exports, toolbar presets): offered alone, so the dialog
-/// never swaps their extension for a document format's.
+/// Non-document files the shell saves (Swatches panel exports, toolbar presets, a menu set's `.mnu` file):
+/// offered alone, so the dialog never swaps their extension for a document format's. The menu-set type is the
+/// one the reference application's Save dialog shows for a menu set (#14450).
 const OTHER_SAVE_FILTERS: &[(&str, &[&str])] =
-    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"])];
+    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"]), ("Menu Customization", &["mnu"])];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
+
+/// The name File › Open gives the format of a file with extension `ext` ("TIFF" for `tif`), in any case; `None` for an
+/// extension it does not read.
+pub(crate) fn format_name(ext: &str) -> Option<&'static str> {
+    OPEN_FILTERS.iter().find(|(_, exts)| exts.iter().any(|known| ext.eq_ignore_ascii_case(known))).map(|(name, _)| *name)
+}
 
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does

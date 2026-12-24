@@ -1,11 +1,9 @@
 //! The Properties panel's editor of an adjustment layer: the layer's value over the kind's editor
 //! closure, its live preview, its history steps and Reset.
 
-use std::hash::{Hash as _, Hasher as _};
-
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::ColorPickerDialog;
-use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, AdjustSession, ColorBalanceTone, LevelsClip, TonePicker};
+use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, ColorBalanceTone, LevelsClip, TonePicker};
 use craft::theme::Srgba;
 use craft::ui::dialog::DialogId;
 use photocraft_doc::{Adjustment, ColorMode, LayerId};
@@ -14,7 +12,8 @@ use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
 use super::{
-    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, curve_field_levels, editor, gradient_presets, is_gray,
+    preset_pick_label, swatches,
 };
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -25,8 +24,6 @@ use crate::tone::{self, HistSource};
 pub(crate) struct PropertiesAdjust {
     /// The layer the record belongs to.
     pub layer: LayerId,
-    /// The settings the panel found, for Color Balance's Photoshop-style Reset.
-    pub session: AdjustSession<AdjustValue>,
     /// The shown entry of the Channel select (an index into `values::tone_channels`).
     pub channel: usize,
     /// The Levels clipping display.
@@ -56,13 +53,8 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None, proposed: None }
+        Self { layer, channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
-}
-
-/// Color Balance's first Reset returns to the settings the panel found, before resetting to defaults.
-fn uses_session_reset(kind: &str) -> bool {
-    kind == "colorBalance"
 }
 
 /// Kinds whose Properties Reset is a history step of its own, "Reset <kind>", apart from the
@@ -78,7 +70,7 @@ fn has_histogram(kind: &str) -> bool {
 
 /// Consecutive field edits and Reset share one step. Color Balance keeps its existing per-layer
 /// history; for other adjustments, showing a different target or leaving Properties ends the group.
-fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
+pub(crate) fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
     let key = format!("properties-adjustment:layer-{}", id.0);
     if kind == "colorBalance" { key } else { format!("{key}:{}:{}", app.session.active_layer_changes(), app.properties_hidden) }
 }
@@ -87,61 +79,43 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
     ValueCx::new(mode, committed.clone())
 }
 
-/// The identity a session tracks: the document and the layer.
-fn session_target(doc: u64, id: LayerId) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (doc, id.0).hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The Color Balance value with every tone back to 0 (Preserve Luminosity kept).
-fn zeroed(mut value: AdjustValue) -> AdjustValue {
-    if let AdjustValue::ColorBalance { value, .. } = &mut value {
-        value.reset();
-    }
-    value
-}
-
-/// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params. A kind
-/// with a session Reset ([`uses_session_reset`]) goes back to the settings the panel
-/// found if it edited them since (or since the last Reset), else to the defaults (Tone choice kept
-/// in the first case, Midtones shown in the second); either way it is part of the layer's edit
-/// step. Other kinds go to the defaults for the document's mode.
+/// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
+/// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
+/// Other kinds go to the defaults for the document's mode.
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
-    let committed = adjust_params::to_params(adj);
-    let mut params = if uses_session_reset(kind) {
-        let vcx = value_cx(mode, &committed);
-        match values::from_params(kind, &committed, &vcx) {
-            Ok(found) => {
-                let record = app.adjust_session.as_mut().filter(|r| r.layer == id);
-                let value = match record {
-                    Some(record) => {
-                        let was_edited = record.session.is_edited();
-                        let value = record.session.reset(|| zeroed(found));
-                        if !was_edited {
-                            record.tone = Some(ColorBalanceTone::Midtones);
-                        }
-                        value
-                    }
-                    None => zeroed(found),
-                };
-                values::to_params(&value, &vcx, true)
-            }
-            Err(_) => committed,
-        }
+    let mut params = if kind == "gradientMap"
+        && mode == ColorMode::Rgb
+        && app.session.active().is_some_and(|s| s.doc.depth == photocraft_doc::SampleType::U8)
+        && !app.session.tools.mask_targeted
+    {
+        json!({"source": adjust_params::gradient_map_default_source(adjust_params::gradient_map_swatches(&app.session.tools)),
+            "reverse": false, "dither": false})
     } else if matches!(adj, Adjustment::ColorLookup { .. }) {
         // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
         // kind's params hold no LUT, so its defaults alone would keep the one loaded.
         json!({"lut": "none", "interpolation": "tetrahedral", "dither": true})
+    } else if matches!(adj, Adjustment::Grain { .. }) {
+        // Let the command reset only the editable settings, keeping the stored seed.
+        json!({})
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    if let Adjustment::ColorBalance { preserve_luminosity, .. } = adj {
+        params["preserveLuminosity"] = json!(preserve_luminosity);
+        if let Some(record) = app.adjust_session.as_mut().filter(|r| r.layer == id) {
+            record.tone = Some(ColorBalanceTone::Midtones);
+        }
+    }
     // Hue/Saturation's defaults name only the master set, and the command keeps a hidden Colorize set it isn't given
     // (#14747): Reset forgets that one too (`null`), so Colorize afterwards starts as on a new layer.
     if matches!(adj, Adjustment::HueSaturation { .. }) {
         params["colorizeValues"] = Value::Null;
+    }
+    // Photo Filter's Reset leaves Preserve Luminosity as the layer has it, as the reference application does (#25850).
+    if let Adjustment::PhotoFilter { preserve_luminosity, .. } = adj {
+        params["preserveLuminosity"] = json!(*preserve_luminosity);
     }
     // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
     // layer has to go back to point curves too, as in `commit`.
@@ -151,8 +125,7 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params["layer"] = json!(id.0);
     if reset_is_own_step(kind) {
         params["historyName"] = json!("Reset");
-    // These kinds have no settings handled by this editor.
-    } else if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
+    } else if !matches!(adj, Adjustment::Invert | Adjustment::Unsupported { .. }) {
         params["coalesce"] = json!(layer_key(app, id, kind));
     }
     params
@@ -204,8 +177,21 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let t = Tokens::get(ui.ctx());
     match adj {
         Adjustment::ColorLookup { .. } => return crate::adjust_ui::color_lookup_editor(app, ui, id, adj),
+        // Invert has no controls. Keep one centered note in its Properties body while the panel
+        // retains its adjustment header and shared bottom action row.
         Adjustment::Invert => {
-            ui.label(egui::RichText::new(tl!("Invert has no settings.")).color(t.text_faint));
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(tl!("No options for Invert")).italics().color(t.text_faint));
+            });
+            return;
+        }
+        Adjustment::RawDevelop { .. } => {
+            ui.label(
+                egui::RichText::new(tl!(
+                    "This RAW Develop layer can't be edited in the RAW Develop window yet. Its settings can be changed through automation (layer.setAdjustment)."
+                ))
+                .color(t.text_dim),
+            );
             return;
         }
         Adjustment::Unsupported { psd_key, .. } => {
@@ -216,7 +202,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         _ => {}
     }
     let kind = photocraft_engine::commands::adjustment_kind(adj);
-    let Some((doc, mode)) = app.session.active().map(|s| (s.doc.id.0, s.doc.mode)) else { return };
+    let Some((mode, depth)) = app.session.active().map(|s| (s.doc.mode, s.doc.depth)) else { return };
     let committed_params = adjust_params::to_params(adj);
     let vcx = value_cx(mode, &committed_params);
     let committed = match values::from_params(kind, &committed_params, &vcx) {
@@ -244,13 +230,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             PropertiesAdjust::new(id)
         }
     };
-    if uses_session_reset(kind) {
-        // The panel's body is a memoized view, so a frame that replays it runs no pass of it: the session follows the
-        // count of passes the panel showed something else or nothing (`PhotocraftApp::properties_hidden`), which stays
-        // put while it shows this layer, replays included.
-        record.session.track(session_target(doc, id), app.properties_hidden, &committed);
-    }
-    follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
+    follow_color_pick(app, ui, id, kind, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
         Some((layer, params)) if *layer == id => match &record.proposed {
             // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
@@ -276,6 +256,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         tone: record.tone,
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
+        curve_field_levels: curve_field_levels(depth),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -300,13 +281,14 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 app.live_adjust = Some((id, params));
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named preset (any kind's, labelled by `preset_pick_label`), or an editor's
-                // Auto button (the Levels panel sends it as a `Set` labelled "Auto"), is a separate
-                // History action, just like accepting a colour picker.
+                // A named preset or Auto can start a separate History action. Black & White and
+                // Photo Filter preset picks join the layer's edits, as does Auto for Levels and
+                // Black & White.
                 let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
-                commit(app, id, &mut record, &committed, after, &vcx, key);
+                let separate = (preset && !matches!(kind, "photoFilter" | "blackWhite")) || (auto && !matches!(kind, "levels" | "blackWhite"));
+                let key = (!separate).then(|| layer_key(app, id, kind));
+                commit(app, id, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
             _ => {}
@@ -324,7 +306,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                         if auto != committed {
                             black_white_presets::mark_custom(ui, &auto);
                         }
-                        commit(app, id, &mut record, &committed, &auto, &vcx, None);
+                        let coalesce = (kind == "blackWhite").then(|| layer_key(app, id, kind));
+                        commit(app, id, &committed, &auto, &vcx, coalesce);
                     }
                     Err(err) => app.ui.status = err,
                 }
@@ -347,15 +330,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
 /// Runs one `layer.setAdjustment` for `value` unless it is the layer's committed value, and ends
 /// the preview. `coalesce` joins the edit to the step before it.
-fn commit(
-    app: &mut PhotocraftApp,
-    id: LayerId,
-    record: &mut PropertiesAdjust,
-    committed: &AdjustValue,
-    value: &AdjustValue,
-    vcx: &ValueCx,
-    coalesce: Option<String>,
-) {
+fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>) {
     if value != committed
         && let Some(mut params) = commit_params(committed, value, vcx)
     {
@@ -364,7 +339,6 @@ fn commit(
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);
         }
-        record.session.edited();
         if let Err(err) = app.run("layer.setAdjustment", params) {
             app.ui.status = err;
         }
@@ -375,7 +349,7 @@ fn commit(
 
 /// A colour well's Color Picker while it is open: its colour previews on the layer. Once it
 /// closed, OK's colour is one edit and Cancel (or OK without a colour) leaves the layer as it was.
-fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record: &mut PropertiesAdjust, committed: &AdjustValue, vcx: &ValueCx) {
+fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: &str, record: &mut PropertiesAdjust, committed: &AdjustValue, vcx: &ValueCx) {
     let Some(pick) = record.pick.take() else { return };
     match app.framework.dialogs.get_by_id::<ColorPickerDialog>(pick.dialog).map(ColorPickerDialog::current) {
         Some(current) => {
@@ -394,7 +368,9 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record
                     if answered != *committed {
                         black_white_presets::mark_custom(ui, &answered);
                     }
-                    commit(app, id, record, committed, &answered, vcx, None);
+                    // Photo Filter colours and Black & White tints join the layer's other edits.
+                    let coalesce = matches!(kind, "photoFilter" | "blackWhite").then(|| layer_key(app, id, kind));
+                    commit(app, id, committed, &answered, vcx, coalesce);
                 } else {
                     app.live_adjust = None;
                 }
@@ -403,3 +379,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record
         },
     }
 }
+
+#[cfg(test)]
+#[path = "photo_filter_layer_reset_tests.rs"]
+mod photo_filter_layer_reset_tests;

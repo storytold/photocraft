@@ -1,6 +1,43 @@
 use super::*;
 use photocraft_doc::{Knot, NamedPath, Path, Subpath};
 
+/// The threads of this process that waited for the spooler lock, once per wait.
+static SPOOLER_WAITS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+/// The holder `hold_spooler` started, released by the first wait for the lock.
+static ON_SPOOLER_WAIT: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
+
+/// Called by `with_spooler` before it waits for the lock held by another thread. It records the
+/// waiting thread and releases the holder `hold_spooler` started, so a call that waits returns and
+/// the test fails on the record.
+pub(super) fn spooler_waited() {
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(std::thread::current().id());
+    if let Some(release) = ON_SPOOLER_WAIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let _ = release.send(());
+    }
+}
+
+/// How many times this thread has waited for the spooler lock.
+fn spooler_waits() -> usize {
+    let me = std::thread::current().id();
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|&&t| t == me).count()
+}
+
+/// Holds the spooler lock on another thread until the returned sender is used, or until a thread
+/// waits for the lock. Returns once the lock is held.
+fn hold_spooler() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    *ON_SPOOLER_WAIT.lock().unwrap() = Some(release.clone());
+    let holder = std::thread::spawn(move || {
+        with_spooler(|| {
+            held_tx.send(()).unwrap();
+            let _ = released.recv();
+        });
+    });
+    held.recv().unwrap();
+    (release, holder)
+}
+
 /// Compares signed-offset layout with actual PDF image operators and whole-page mirroring
 /// across scale/fit/orientation cases, while checking the source document stays unchanged.
 #[test]
@@ -298,6 +335,7 @@ fn page_of(channels: usize, data: Vec<u8>, emulsion_down: bool) -> PrintPage {
         description: None,
         label: None,
         emulsion_down,
+        style: PageStyle::default(),
     }
 }
 
@@ -419,6 +457,57 @@ fn only_the_same_paper_the_other_way_round_is_turned() {
     assert!(!turned_paper((612.0, 612.0), (612.0, 612.0)), "square");
 }
 
+/// Driver settings with the paper set as a driver writes it: `dmPaperSize` (`code`) and, when
+/// `tenths` is given, `dmPaperWidth` and `dmPaperLength` in tenths of a millimetre, each flagged.
+fn paper_devmode(code: i16, tenths: Option<(i16, i16)>) -> craft_print::rgb::DevMode {
+    let mut b = devmode(220, 16);
+    let mut fields = 0x2u32;
+    b[78..80].copy_from_slice(&code.to_le_bytes());
+    if let Some((width, length)) = tenths {
+        fields |= 0x4 | 0x8;
+        b[80..82].copy_from_slice(&length.to_le_bytes());
+        b[82..84].copy_from_slice(&width.to_le_bytes());
+    }
+    b[72..76].copy_from_slice(&fields.to_le_bytes());
+    craft_print::rgb::DevMode::from_bytes(b).unwrap()
+}
+
+/// #23929: the paper the driver settings print on, read from the public DEVMODE fields: the exact
+/// width and length when set, else a standard `DMPAPER_` code; nothing for a driver's own code
+/// alone or a size that is no paper.
+#[test]
+fn settings_paper_reads_the_driver_paper() {
+    let near = |got: Option<(f64, f64)>, want: (f64, f64)| got.is_some_and(|g| (g.0 - want.0).abs() < 0.01 && (g.1 - want.1).abs() < 0.01);
+    let ten_by_fifteen = settings_paper(&paper_devmode(300, Some((1000, 1500))));
+    assert!(near(ten_by_fifteen, (283.46, 425.20)), "10 x 15 cm, got {ten_by_fifteen:?}");
+    assert!(near(settings_paper(&paper_devmode(9, Some((1000, 1500)))), (283.46, 425.20)), "width and length override the code");
+    assert!(near(settings_paper(&paper_devmode(9, None)), (595.28, 841.89)), "DMPAPER_A4");
+    assert!(near(settings_paper(&paper_devmode(1, None)), (612.0, 792.0)), "DMPAPER_LETTER");
+    assert_eq!(settings_paper(&paper_devmode(300, None)), None, "a driver's own form by its code alone");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((0, 1500)))), None, "a zero width");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((-1000, -1500)))), None, "a negative size");
+    assert!(near(settings_paper(&paper_devmode(9, Some((10, 10)))), (595.28, 841.89)), "a size too small for a paper falls back to the code");
+    // Flags off: the fields hold whatever the driver left there.
+    let mut b = paper_devmode(9, Some((1000, 1500))).as_bytes().to_vec();
+    b[72..76].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(settings_paper(&craft_print::rgb::DevMode::from_bytes(b).unwrap()), None, "no paper field flagged");
+    assert!(!settings_landscape(&paper_devmode(9, None)), "no orientation flagged");
+    assert!(settings_landscape(&turned_settings(&paper_devmode(9, None), true).unwrap()));
+    assert!(!settings_landscape(&turned_settings(&paper_devmode(9, None), false).unwrap()));
+}
+
+/// #23929: a layout on the driver's exact 10 x 15 cm paper passes the 2 pt check `print_windows`
+/// makes; the nearest named paper (4x6, 4.5-6.8 pt off) and the A4 the dialog kept do not.
+#[test]
+fn a_layout_on_the_driver_paper_matches_it() {
+    let driver = settings_paper(&paper_devmode(300, Some((1000, 1500)))).unwrap();
+    let layout = |paper: Value| super::paper(&json!({"paper": paper}), "file.print").unwrap();
+    assert!(driver_paper_matches(driver, layout(json!([driver.0, driver.1]))));
+    assert!(driver_paper_matches(driver, layout(json!([283.46, 425.2]))), "the size rounded as the dialog shows it");
+    assert!(!driver_paper_matches(driver, layout(json!("4x6"))));
+    assert!(!driver_paper_matches(driver, layout(json!("a4"))));
+}
+
 /// `file.print.page` takes an orientation and refuses any other value before asking a printer, so
 /// the error is the same with or without one.
 #[test]
@@ -511,6 +600,159 @@ fn a_vanished_remembered_printer_falls_back_to_the_default() {
 }
 
 #[test]
+fn print_one_copy_keeps_saved_settings_while_the_spooler_is_busy() {
+    // In a child, so no other test's print waits for the lock and adds to the count.
+    if !in_child("cmd::print_cmds::tests::print_one_copy_keeps_saved_settings_while_the_spooler_is_busy", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    for cached in [false, true] {
+        let mut s = session("rgb", 8);
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Saved printer", "printerSettings": "0011", "paper": "a5"}));
+        if cached {
+            s.execute("file.printers", json!({})).unwrap();
+        }
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let result = s.start("file.printOneCopy", json!({"dryRun": true}));
+        let waits = spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        result.unwrap();
+        let remembered = last_print(&s).unwrap();
+        assert_eq!(remembered["printer"], "Saved printer");
+        assert_eq!(remembered["printerSettings"], "0011");
+        assert_eq!(remembered["copies"], 1);
+    }
+}
+
+/// While another print holds the spooler lock, Print One Copy of settings that name no printer
+/// sends without waiting for the lock on any thread.
+#[test]
+fn print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    r.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// While another print holds the spooler lock, Print One Copy does not wait to list the printers;
+/// the job lists them before it sends, a remembered printer they no longer list gives way to the
+/// default, and the settings kept for the next print no longer name it. Its driver settings are
+/// dropped too; a printer or driver settings the caller passes are kept.
+#[test]
+fn print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    for (extra, printer, settings) in
+        [(json!({}), None, None), (json!({"printer": "Named"}), Some("Named"), None), (json!({"printerSettings": "00ee"}), None, Some("00ee"))]
+    {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut s = session("rgb", 8);
+        *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let all_before = SPOOLER_WAITS.lock().unwrap().len();
+        let started = s.start("file.printOneCopy", extra);
+        let waits = spooler_waits() - before;
+        let r = match started {
+            Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+            other => other.map(|done| match done {
+                crate::jobs::Started::Done(v) => v,
+                crate::jobs::Started::Job(_) => Value::Null,
+            }),
+        };
+        let job_waits = SPOOLER_WAITS.lock().unwrap().len() - all_before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(job_waits, 1, "the print job listed the printers under the spooler lock");
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        r.unwrap();
+        let jobs = seen.lock().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].printer.as_deref(), printer, "the printer the job went to");
+        let kept = last_print(&s).unwrap();
+        assert_eq!(kept.get("printer").and_then(Value::as_str), printer, "{kept}");
+        assert_eq!(kept.get("printerSettings").and_then(Value::as_str), settings, "{kept}");
+    }
+}
+
+#[test]
+fn print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = spooler_waits();
+    let started = s.start("file.printOneCopy", json!({"printServer": ""}));
+    let waits = spooler_waits() - before;
+    let r = match started {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+    r.unwrap();
+    let jobs = seen.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].printer, None);
+    let kept = last_print(&s).unwrap();
+    assert!(kept.get("printer").is_none(), "{kept}");
+    assert!(kept.get("printerSettings").is_none(), "{kept}");
+}
+
+#[test]
+fn disabled_print_one_copy_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::disabled_print_one_copy_does_not_wait_for_the_spooler", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("printing is disabled"), "{e}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
 fn print_one_copy_repeats_the_last_settings() {
     let mut s = session("rgb", 8);
     let first = s.execute("file.print", json!({"dryRun": true, "copies": 3, "paper": "a5", "scale": 50})).unwrap();
@@ -537,7 +779,7 @@ fn package_copies_links_and_relinks() {
     let mut s = session("rgb", 8);
     s.execute("file.placeLinked", json!({"path": link})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let copied = format!("{dir}/pkg/Print Me/Links/art.png");
+    let copied = format!("{dir}/pkg/Print Me Folder/Links/art.png");
     assert_eq!(r["links"], json!([copied]));
     assert!(std::path::Path::new(&copied).is_file());
     // Reported paths are `/`-spelt on every platform, not the native separator up to `dir` and
@@ -546,7 +788,7 @@ fn package_copies_links_and_relinks() {
     for p in [r["folder"].as_str().unwrap(), docp, r["links"][0].as_str().unwrap()] {
         assert!(!p.contains('\\'), "{p}");
     }
-    assert!(docp.ends_with("Print Me/Print Me.pcraft"));
+    assert!(docp.ends_with("Print Me Folder/Print Me.pcraft"));
     let back = photocraft_io::import("Print Me.pcraft", &std::fs::read(docp).unwrap()).unwrap().document;
     let linked: Vec<String> = back
         .walk()
@@ -1305,6 +1547,27 @@ mod cups {
         );
     }
 
+    /// A printer remembered on a named server that no longer lists it gives way to the server's
+    /// default even while another print holds the local spooler lock.
+    #[test]
+    fn print_one_copy_checks_a_named_server_while_the_spooler_is_busy() {
+        if !in_child("cmd::print_cmds::tests::cups::print_one_copy_checks_a_named_server_while_the_spooler_is_busy", &[]) {
+            return;
+        }
+        let (server, _rx) = fake_cups(&["Office"], &[], Some("Office"));
+        let mut s = session("rgb", 8);
+        s.file_menu.last_print = Some(json!({"printServer": server, "printer": "Gone"}));
+        let (release, holder) = super::hold_spooler();
+        let before = super::spooler_waits();
+        let r = s.execute("file.printOneCopy", json!({}));
+        let waits = super::spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        let r = r.unwrap();
+        assert_eq!((r["backend"].as_str(), r["spooler"].as_str()), (Some("ipp"), Some("job 42 on Office")));
+    }
+
     #[test]
     fn without_a_printer_the_app_spooler_takes_over() {
         if !in_child("cmd::print_cmds::tests::cups::without_a_printer_the_app_spooler_takes_over", &[]) {
@@ -1533,9 +1796,10 @@ fn package_of_a_document_named_after_a_windows_device_is_written() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "name": "nul.psd"})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul_"));
+    // The folder is "nul Folder" (#13098), no device name; the document in it still is renamed.
+    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul Folder"));
     let document = r["document"].as_str().unwrap();
-    assert!(document.ends_with("pkg/nul_/nul_.pcraft"), "{document}");
+    assert!(document.ends_with("pkg/nul Folder/nul_.pcraft"), "{document}");
     assert!(std::path::Path::new(document).is_file());
 }
 
@@ -1635,6 +1899,72 @@ fn printed_pdf_uses_winansi_for_labels_and_descriptions() {
     assert!(content.contains(r"(Caf\351 \226 r\351sum\351.psd) Tj"), "{content}");
     assert!(content.contains(r"(Price: \20020 \(proof\)) Tj"), "{content}");
     assert!(content.is_ascii(), "encoded bytes are escaped, never UTF-8 text operands");
+}
+
+/// The linked path is document data: a file the session's gate refuses is packaged as missing,
+/// never copied into the package (#sec).
+#[test]
+fn package_skips_links_the_session_refuses() {
+    fn deny_png_paths(_: &str, p: &Value) -> Result<()> {
+        match p.get("path").and_then(Value::as_str) {
+            Some(path) if path.ends_with(".png") => Err(other(format!("source path refused: {path}"))),
+            _ => Ok(()),
+        }
+    }
+    let dir = tmp("package_refused");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(deny_png_paths);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["links"], json!([]));
+    assert_eq!(r["missing"], json!([link]));
+    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me Folder/Links/art.png")).exists());
+}
+
+/// A gate that allows `file.package` but refuses the command the renderer reads linked files with
+/// still keeps the file out of the package.
+#[test]
+fn package_applies_the_source_read_gate() {
+    fn deny_source_reads(id: &str, _: &Value) -> Result<()> {
+        if id == "layer.smartObjects.updateModifiedContent" { Err(other("source reads are refused")) } else { Ok(()) }
+    }
+    let dir = tmp("package_read_gate");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(deny_source_reads);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["missing"], json!([link]));
+    s.authorize = None;
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg2")})).unwrap();
+    assert_eq!(r["links"].as_array().map(Vec::len), Some(1), "an ungated package still copies the link");
+}
+
+/// A gate that approves `file.package` by its `dir` still sees that `dir` when the link is checked:
+/// the link's `path` is added to the package params, not put in their place.
+#[test]
+fn package_source_check_keeps_the_package_params() {
+    fn allow_package_with_dir(id: &str, p: &Value) -> Result<()> {
+        if id == "file.package" && p.get("dir").is_none() { Err(other("file.package needs an approved dir")) } else { Ok(()) }
+    }
+    let dir = tmp("package_keeps_params");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(allow_package_with_dir);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["missing"], json!([]));
+    assert_eq!(r["links"].as_array().map(Vec::len), Some(1));
 }
 
 #[test]

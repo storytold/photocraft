@@ -11,12 +11,12 @@
 use craft::cms::convert::CmykConverter;
 use craft::color_ui::CmykModel;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
-use craft::theme::{ModelValues, Srgba};
+use craft::theme::{FloatRgbModel, ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, Document, LayerId, SampleType};
 use photocraft_engine::RoleModel;
 use photocraft_engine::color_cmds::ColorExt;
 use serde_json::{Value, json};
@@ -26,6 +26,65 @@ use crate::PhotocraftApp;
 use crate::dialogs::{channel_options_ui, params};
 use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
+/// RGB precision of the target captured when a picker opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerDomain {
+    Legacy,
+    Float32,
+    BoundedFloat32,
+}
+
+impl PickerDomain {
+    pub(crate) fn for_document(doc: &Document) -> Self {
+        if doc.depth == SampleType::F32 { Self::Float32 } else { Self::Legacy }
+    }
+
+    pub(crate) fn configure(self, dialog: ColorPickerDialog) -> ColorPickerDialog {
+        match self {
+            Self::Legacy => dialog,
+            Self::Float32 => dialog.working_rgb(FloatRgbModel::raw()),
+            Self::BoundedFloat32 => dialog.working_rgb(FloatRgbModel::bounded()),
+        }
+    }
+
+    pub(crate) fn same_rgb(self, a: Srgba, b: Srgba) -> bool {
+        match self {
+            Self::Legacy => a.same_rgb8(b),
+            Self::Float32 => a.to_rgb_array() == b.to_rgb_array(),
+            Self::BoundedFloat32 => bounded_rgb(a) == bounded_rgb(b),
+        }
+    }
+
+    pub(crate) fn color_value(self, color: Srgba) -> Value {
+        match self {
+            Self::Legacy => json!(rgb_hex(color)),
+            Self::Float32 => json!(color.to_rgb_array()),
+            Self::BoundedFloat32 => json!(bounded_rgb(color)),
+        }
+    }
+
+    pub(crate) fn for_form(held: &Value) -> Self {
+        if held["exactRgb"].as_bool() == Some(true) { Self::Float32 } else { Self::Legacy }
+    }
+
+    fn for_command(self, command: &str) -> Self {
+        if self == Self::Legacy {
+            return Self::Legacy;
+        }
+        match command {
+            photocraft_engine::gradient_fill_cmds::STOP => Self::BoundedFloat32,
+            "type.setStyle" | "layer.fill.solidColor.set" | "layer.newFillLayer.solidColor" | "shape.edit" | "layer.artboard.set" | "count.setGroup" => {
+                Self::Float32
+            }
+            _ => Self::Legacy,
+        }
+    }
+}
+
+fn bounded_rgb(color: Srgba) -> [f32; 3] {
+    color.to_rgb_array().map(|channel| channel.clamp(0.0, 1.0))
+}
+
 /// What a picker's OK sets.
 #[derive(Clone, Debug)]
 pub(crate) enum PickTarget {
@@ -34,17 +93,38 @@ pub(crate) enum PickTarget {
     /// The background colour.
     Background,
     /// Runs `command` with `params` plus `"color"`; `document` is the document the picker opened on.
-    Command { command: String, params: Value, document: Option<DocId> },
+    Command {
+        command: String,
+        params: Value,
+        document: Option<DocId>,
+        domain: PickerDomain,
+    },
     /// A shape layer's fill or stroke, or the next shape's colours.
     Shape(ShapeTarget),
     /// A single colour stop in a shape layer's gradient fill or stroke.
     ShapeGradientStop(GradientStopTarget),
     /// The colour of a Solid Color fill layer.
-    SolidFill { document: DocId, layer: LayerId },
+    SolidFill {
+        document: DocId,
+        layer: LayerId,
+        domain: PickerDomain,
+    },
     /// A Solid Color fill layer created on OK.
-    NewSolidFill { document: DocId },
+    NewSolidFill {
+        document: DocId,
+        domain: PickerDomain,
+    },
+    FillBehind {
+        document: DocId,
+        layer: LayerId,
+        domain: PickerDomain,
+    },
     /// A colour row `key` of the hosted dialog `parent`; the answer waits in [`answer_for`].
-    Request { parent: DialogId, key: String },
+    Request {
+        parent: DialogId,
+        key: String,
+        domain: PickerDomain,
+    },
     /// The Crop shield's custom colour.
     CropShield,
     /// The Artboard tool's custom background.
@@ -52,15 +132,25 @@ pub(crate) enum PickTarget {
     /// The Frame tool's stroke color for new frames.
     FrameToolStroke,
     /// The stroke colour of frame `layer` in `document` (Properties).
-    FrameStroke { document: DocId, layer: LayerId },
+    FrameStroke {
+        document: DocId,
+        layer: LayerId,
+    },
     /// The Note tool's colour for new notes.
     NoteColor,
     /// The pasteboard's custom colour.
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
+    /// The Pen's Path Options popover colour (#25230).
+    PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
-    Window { window: PickWindow, key: String },
+    Window {
+        window: PickWindow,
+        key: String,
+    },
+    /// A colour that applies to nothing, as a Type Mask edit's text colour: OK closes the picker and changes nothing (#12081).
+    Inapplicable,
 }
 
 /// The windows the app holds itself (no parent dialog) that open a Color Picker for a colour of theirs. Each one's
@@ -91,6 +181,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
+            PickTarget::FillBehind { .. } => "fillBehind".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
             PickTarget::CropShield => "cropShield".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
@@ -99,6 +190,8 @@ impl PickTarget {
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
+            PickTarget::PathOptionsColor => "pathOptionsColor".into(),
+            PickTarget::Inapplicable => "inapplicable".into(),
         }
     }
 }
@@ -115,6 +208,7 @@ enum Identity<'a> {
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
+    FillBehind(u64, u64),
     FrameStroke(u64, u64),
 }
 
@@ -129,13 +223,16 @@ impl PickTarget {
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
-            PickTarget::Request { parent, key } => Identity::Request(*parent, key),
+            PickTarget::PathOptionsColor => Identity::Plain("pathOptionsColor"),
+            PickTarget::Inapplicable => Identity::Plain("inapplicable"),
+            PickTarget::Request { parent, key, .. } => Identity::Request(*parent, key),
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
             PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
             PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
-            PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
-            PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
+            PickTarget::SolidFill { document, layer, .. } => Identity::SolidFill(document.0, layer.0),
+            PickTarget::NewSolidFill { document, .. } => Identity::NewSolidFill(document.0),
+            PickTarget::FillBehind { document, layer, .. } => Identity::FillBehind(document.0, layer.0),
             PickTarget::FrameStroke { document, layer } => Identity::FrameStroke(document.0, layer.0),
         }
     }
@@ -145,6 +242,12 @@ impl PickTarget {
 pub fn hex(c: [f32; 3]) -> String {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", q(c[0]), q(c[1]), q(c[2]))
+}
+
+/// Encode a tool swatch for a text command in its destination document.
+pub(crate) fn document_color(doc: Option<&Document>, rgba: [f32; 4]) -> Value {
+    let domain = doc.map_or(PickerDomain::Legacy, PickerDomain::for_document);
+    domain.color_value(Srgba::rgb(rgba[0], rgba[1], rgba[2]))
 }
 
 /// The channels of `"#rrggbb"`.
@@ -195,10 +298,10 @@ pub(crate) fn document_converter(app: &PhotocraftApp) -> Option<CmykConverter> {
 
 /// Tool colours use the active CMYK document's profile so the picker's fields and the sampled RGB
 /// stand-in describe the same inks. Other targets and modes use the session's working CMYK.
-fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
+pub(crate) fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
     use craft::theme::ColorModel as _;
 
-    let working = || CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
+    let working = || app.session.color().working_cmyk_converter();
     let (role, [r, g, b, _]) = match target {
         PickTarget::Foreground => (0, app.session.tools.foreground),
         PickTarget::Background => (1, app.session.tools.background),
@@ -221,6 +324,59 @@ fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
     document.unwrap_or_else(working)
 }
 
+/// The profile new CMYK values convert through: the active CMYK document's, otherwise the working CMYK.
+fn active_converter(app: &PhotocraftApp) -> CmykConverter {
+    document_converter(app)
+        .unwrap_or_else(|| CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone()))
+}
+
+/// A tool colour's picker opens through the profile its inks were entered in, which serves only to show those inks
+/// (#24846). Once the colour is edited, the picker converts through the active profile, and the edited inks are
+/// converted again through it; back on the opening colour it returns to the opening profile.
+fn follow_active_profile(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(target) = app.color_targets.get(&id).filter(|t| matches!(t, PickTarget::Foreground | PickTarget::Background)).cloned() else { return };
+    let Some(picker) = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id) else { return };
+    // A library swatch keeps its own colour and values.
+    if picker.picked_swatch().is_some() {
+        return;
+    }
+    let (Some(current), opening) = (picker.current(), picker.opening()) else { return };
+    let unedited = opening == Some(current);
+    let wanted = if unedited { converter(app, &target) } else { active_converter(app) };
+    if app.tool_picker_converters.get(&id).is_some_and(|used| used.profile().same_bytes(wanted.profile())) {
+        return;
+    }
+    let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return };
+    // The dialog exposes its converter as a builder. Keep the opening colour, requests and live state.
+    let dialog = std::mem::replace(picker, ColorPickerDialog::foreground(current.color));
+    *picker = dialog.cmyk(&wanted);
+    if !unedited && let Some(values) = current.model.filter(|m| m.model == "cmyk") {
+        use craft::theme::ColorModel as _;
+        let color = CmykModel::new(wanted.clone()).to_srgb(&values.values).with_alpha(current.color.a);
+        picker.set_color(PickedColor::in_model(color, values));
+    }
+    app.tool_picker_converters.insert(id, wanted);
+}
+
+/// The colour OK stores for tool colour `background` (or the foreground) and the profile its inks stay tied to. The
+/// swatch's own inks keep the profile they were entered in; new inks convert through the active profile (#24846),
+/// also when they reach the picker without an edit pass, as automation's do.
+fn settle_inks(app: &PhotocraftApp, background: bool, picked: &PickedColor, profile: Option<CmykConverter>) -> (PickedColor, Option<CmykConverter>) {
+    use craft::theme::ColorModel as _;
+
+    let Some(inks) = inks_of(picked) else { return (*picked, profile) };
+    let c = if background { app.session.tools.background } else { app.session.tools.foreground };
+    let kept = app.session.tools.picked_role_cmyk(usize::from(background)).is_some_and(|held| same_inks(held, inks))
+        && picked.color.same_rgb8(Srgba::rgb(c[0], c[1], c[2]));
+    let active = active_converter(app);
+    if kept || profile.as_ref().is_some_and(|used| used.profile().same_bytes(active.profile())) {
+        return (*picked, profile);
+    }
+    let values = inks_model(inks);
+    let color = CmykModel::new(active.clone()).to_srgb(&values.values).with_alpha(picked.color.a);
+    (PickedColor::in_model(color, values), Some(active))
+}
+
 /// Remembers that the inks of tool colour `target` were entered through the converter its picker used.
 fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converter: CmykConverter) {
     let color = match target {
@@ -229,10 +385,24 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     };
     let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(matches!(target, PickTarget::Background))) else { return };
     let rgb = [color[0], color[1], color[2]];
+    let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
+    // Quick Mask's swatches are transient and must not authorize a persistent role profile.
+    if !app.session.tools.quick_mask_on {
+        let pair = usize::from(app.session.tools.mask_swatches_active());
+        let role = usize::from(matches!(target, PickTarget::Background));
+        app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
+    }
 }
 
 pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [f32; 4], converter: CmykConverter) {
+    let profile_changed = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(c, k, _)| *c == rgb && same_inks(*k, inks))
+        .is_none_or(|(_, _, current)| !current.profile().same_bytes(converter.profile()));
     // A swatch (including the pair put aside by Quick Mask) can outlive the recent picks.
     let tools = &app.session.tools;
     let outer = tools.outer_pair().1;
@@ -241,6 +411,9 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
             && tools.cmyk_roles.iter().flatten().chain(outer.iter()).flatten().chain(tools.cmyk_picks.iter()).any(|(r, i)| r == c && same_inks(*i, *k))
     });
     app.tool_ink_converters.push((rgb, inks, converter));
+    if profile_changed {
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
+    }
 }
 
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
@@ -252,6 +425,16 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     if lab_document(app) {
         dialog = dialog.focus_lab_lightness().lab_values_as_shown();
     }
+    let domain = match &target {
+        PickTarget::Command { domain, .. }
+        | PickTarget::SolidFill { domain, .. }
+        | PickTarget::FillBehind { domain, .. }
+        | PickTarget::NewSolidFill { domain, .. }
+        | PickTarget::Request { domain, .. } => *domain,
+        PickTarget::Shape(target) => target.domain,
+        _ => PickerDomain::Legacy,
+    };
+    dialog = domain.configure(dialog);
     if let Some(idx) = app.session.active_index() {
         dialog = dialog.canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     }
@@ -265,10 +448,11 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     id
 }
 
-/// Whether the active document is 8-bit Lab, where the picker works in Lab as the reference application's does. Lab
-/// 16-bit is not measured and keeps the RGB picker.
+/// Whether the active document is 8-bit or 16-bit Lab, where the picker works in Lab as the reference application's
+/// does (#25355). 32-bit Lab is not measured and keeps the RGB picker.
 pub(crate) fn lab_document(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Lab && st.doc.depth == photocraft_doc::SampleType::U8)
+    use photocraft_doc::{ColorMode, SampleType};
+    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Lab && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
 }
 
 /// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
@@ -295,7 +479,8 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
         };
         dialog = dialog.kept(ModelValues::new(id, &values));
     }
-    launch(app, dialog, None, if background { PickTarget::Background } else { PickTarget::Foreground })
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    launch(app, domain.configure(dialog), None, if background { PickTarget::Background } else { PickTarget::Foreground })
 }
 
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
@@ -308,11 +493,13 @@ pub(crate) fn open_for(app: &mut PhotocraftApp, label: &str, color: Srgba, kept:
 }
 
 /// Opens the picker on `rgb` for something other than the tool colours: OK runs `command` with
-/// `params` plus `"color": "#rrggbb"` (e.g. a gradient stop's colour).
+/// `params` plus the selected colour in the target command's format.
 pub(crate) fn open_for_command(app: &mut PhotocraftApp, label: &str, rgb: [f32; 3], command: &str, params: Value) -> DialogId {
     // The document the picker was opened on: its live canvas preview never shows on another (`color_picker_preview`).
-    let document = app.session.active().map(|st| st.doc.id);
-    let target = PickTarget::Command { command: command.into(), params, document };
+    let active = app.session.active();
+    let document = active.map(|st| st.doc.id);
+    let domain = active.map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc)).for_command(command);
+    let target = PickTarget::Command { command: command.into(), params, document, domain };
     open_for(app, label, Srgba::from_rgb_array(rgb), None, target)
 }
 
@@ -326,6 +513,7 @@ pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str
         "noteColor" => PickTarget::NoteColor,
         "pasteboard" => PickTarget::Pasteboard,
         "removeOverlayColor" => PickTarget::RemoveOverlayColor,
+        "pathOptionsColor" => PickTarget::PathOptionsColor,
         other => return Err(format!("unknown colour target: {other}")),
     };
     Ok(open_for(app, label, Srgba::from_rgb_array(rgb), None, which))
@@ -355,8 +543,12 @@ pub(crate) fn request_inks(fields: &DialogFields, key: &str, color: Srgba) -> Op
 
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
 pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
-    let target = PickTarget::Request { parent, key: request.key.clone() };
     let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
+    let domain = match parent_dialog.and_then(StackDialog::key) {
+        Some(command @ ("edit.fill" | "edit.stroke")) if request.key == "color" => PickerDomain::for_form(&params::captured(app, command)),
+        _ => PickerDomain::Legacy,
+    };
+    let target = PickTarget::Request { parent, key: request.key.clone(), domain };
     let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
     let is_layer_mask_color = request.key == "color"
         && parent_dialog.and_then(StackDialog::key) == Some(channel_options_ui::COMMAND)
@@ -482,6 +674,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     // A picker armed during a canvas gesture makes the Eyedropper current once the gesture ends.
     crate::dialogs::canvas_input::dropper_tool(app);
+    for &id in &ids {
+        follow_active_profile(app, id);
+    }
     live_preview::sync(app);
     for id in ids {
         match app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) {
@@ -505,6 +700,15 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     let profile = app.tool_picker_converters.remove(&id);
     let Some(target) = app.color_targets.remove(&id) else { return };
     let Some(picked) = picked else { return };
+    // A colour that applies to nothing is not a colour used, so it stays out of the Recently Used Colors too.
+    if matches!(target, PickTarget::Inapplicable) {
+        return;
+    }
+    // Edited inks of a tool colour settle through the working profile first, so the swatch and the history agree.
+    let (picked, profile) = match target {
+        PickTarget::Foreground | PickTarget::Background => settle_inks(app, matches!(target, PickTarget::Background), &picked, profile),
+        _ => (picked, profile),
+    };
     match commit(app, profile, target, &picked) {
         // A colour picked in the Color Picker joins the Recently Used Colors, as in Photoshop.
         Ok(_) => crate::paint_picker::remember(app, picked.color.to_rgb_array()),
@@ -517,6 +721,9 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
     let mut params = json!({ which: picked.color.to_rgb_array() });
+    if app.session.active().is_some_and(|state| PickerDomain::for_document(&state.doc) == PickerDomain::Float32) {
+        params["exactRgb"] = Value::Bool(true);
+    }
     // The CMYK values the person entered stay the colour's inks: a CMYK document is filled with them (#4196).
     if let Some(inks) = inks_of(picked) {
         params[format!("{which}Cmyk")] = json!(inks);
@@ -547,10 +754,13 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
     match &target {
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
-        PickTarget::Command { command, params, .. } => {
+        PickTarget::Command { command, params, document, domain } => {
+            if *domain != PickerDomain::Legacy && *document != app.session.active().map(|st| st.doc.id) {
+                return Err(tl!("The Color Picker's document is no longer active.").to_string());
+            }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };
-            p["color"] = json!(color);
+            p["color"] = domain.color_value(picked.color);
             let r = app.run(command, p)?;
             // The canvas already shows this edit (the live preview): refresh only what it changed.
             if let Some((doc, key)) = shown {
@@ -560,9 +770,10 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
         PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
-        PickTarget::SolidFill { document, layer } => crate::solid_fill_ui::confirm(app, *document, *layer, picked),
-        PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
-        PickTarget::Request { parent, key } => {
+        PickTarget::SolidFill { document, layer, domain } => crate::solid_fill_ui::confirm(app, *document, *layer, *domain, picked),
+        PickTarget::NewSolidFill { document, domain } => crate::solid_fill_ui::confirm_new(app, *document, *domain, picked),
+        PickTarget::FillBehind { document, layer, domain } => crate::solid_fill_ui::confirm_fill_behind(app, *document, *layer, *domain, picked),
+        PickTarget::Request { parent, key, domain } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
                 // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
                 // request, before a dialog pass has taken the answer) fills with it; a row with opacity keeps its own.
@@ -575,7 +786,7 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
                 dialog.set_field(ink_field(key), ink_value(picked.color, inks_of(picked)));
             }
             app.color_answers.push((*parent, key.clone(), picked.color));
-            Ok(json!({ "color": color }))
+            Ok(json!({ "color": domain.color_value(picked.color) }))
         }
         PickTarget::Window { window, key } => {
             app.color_answers.push((window.answers(), key.clone(), picked.color));
@@ -622,6 +833,12 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
+        // The Pen's Path Options popover: the colour of the path's lines and anchors (#25230).
+        PickTarget::PathOptionsColor => {
+            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v * 255.0).round() as u8));
+            Ok(json!({ "color": color }))
+        }
+        PickTarget::Inapplicable => Ok(json!({})),
     }
 }
 
@@ -678,3 +895,7 @@ mod lab_focus_tests;
 #[cfg(test)]
 #[path = "color_picker_lab_model_tests.rs"]
 mod lab_model_tests;
+
+#[cfg(test)]
+#[path = "color_picker_lab16_tests.rs"]
+mod lab16_tests;

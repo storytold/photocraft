@@ -53,6 +53,10 @@ mod count_readout_tests;
 mod note_show_on_new_tests;
 
 #[cfg(test)]
+#[path = "../notes_panel_layout_tests.rs"]
+mod notes_panel_layout_tests;
+
+#[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
 mod count_options_bar_tests;
 
@@ -129,6 +133,15 @@ pub struct AnalysisUi {
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+}
+
+impl AnalysisUi {
+    fn restore_note_defaults(&mut self) {
+        self.note_author.clone_from(&self.note_default_author);
+        self.note_color = self.note_default_color;
+        self.note_shown = None;
+        self.note_loaded = None;
+    }
 }
 
 impl Default for AnalysisUi {
@@ -345,6 +358,10 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
+    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
+        app.ui.analysis.restore_note_defaults();
+    }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;

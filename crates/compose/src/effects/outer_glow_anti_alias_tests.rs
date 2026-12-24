@@ -229,8 +229,8 @@ fn without_anti_alias_the_profiles_stay_as_today() {
     }
 }
 
-/// Not measured: Anti-aliased with a contour other than Gaussian, with the Precise technique, and
-/// for the Inner Glow (#14927). Those keep today's map bit-for-bit: the flag on and off agree.
+/// Non-Gaussian and Precise Outer Glow maps still ignore Anti-aliased bit-for-bit.
+/// Inner Glow is covered independently by inner_glow_anti_alias_tests (#14927).
 #[test]
 fn unmeasured_cases_keep_todays_map() {
     for (contour, name) in [(Contour::Linear, "Linear"), (cone(), "Cone")] {
@@ -245,8 +245,6 @@ fn unmeasured_cases_keep_todays_map() {
         bit_hash(&map(10.0, 0.0, gaussian(), false, GlowTechnique::Precise)),
         "the Precise technique stopped ignoring Anti-aliased (#14951 leaves it unmeasured)"
     );
-    let inner = |aa: bool| bit_hash(&glow_map(&document_shape(), &glow(10.0, 0.0, gaussian(), aa, GlowTechnique::Softer), true, (0, 0)));
-    assert_eq!(inner(true), inner(false), "the Inner Glow stopped ignoring Anti-aliased (#14927 is its own item)");
 }
 
 /// The flag off never takes the anti-aliased source: at every Size and Spread the map stays its

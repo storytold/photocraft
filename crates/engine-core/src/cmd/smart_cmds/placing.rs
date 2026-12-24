@@ -1,5 +1,5 @@
-use super::rendering::{refresh_or_fail, unapplied_filters};
-use super::source::{SourceImage, buffer_to_surface, cache_put, source_bytes, source_cache_key};
+use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
+use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
@@ -26,12 +26,22 @@ pub fn placement(sm: &SmartObject) -> Homography {
 /// type, frames), for a warped object (its box is the warp's), when the source can't be read, or
 /// when the placement is degenerate or not finite.
 pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2]; 4])> {
+    placed_box_with_placement(doc, layer).map(|(s, quad, _)| (s, quad))
+}
+
+/// [`placed_box`] with the [`pixel_placement`] its corners come from, all made from one measurement
+/// of the source: a linked file that changes between two reads can't give the box and the map two
+/// sizes.
+pub fn placed_box_with_placement(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2]; 4], Homography)> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     if layer.frame.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return None;
     }
     let s = source_box(doc, sm)?;
-    let h = placement(sm);
+    let h = match super::contents::psd_units_fit_measured(doc, sm, s) {
+        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+        None => placement(sm),
+    };
     let corners = [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])];
     let quad = corners.map(|(x, y)| {
         let (px, py) = h.apply(x, y);
@@ -40,7 +50,36 @@ pub fn placed_box(doc: &Document, layer: &Layer) -> Option<([f64; 4], [[f64; 2];
     let finite = s.iter().chain(quad.iter().flatten()).all(|v| v.is_finite());
     // Twice the signed area: a collapsed box (a zero scale) has none.
     let area: f64 = (0..4).map(|i| quad[i][0] * quad[(i + 1) % 4][1] - quad[(i + 1) % 4][0] * quad[i][1]).sum();
-    (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad))
+    (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad, h))
+}
+
+/// Where the pixels of the smart object's contents land in the document: its [`placement`], restated
+/// for a layer a PSD places by another stored size than its contents' pixel size (#27064).
+pub fn pixel_placement(doc: &Document, sm: &SmartObject) -> Homography {
+    match super::contents::psd_units_fit(doc, sm) {
+        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+        None => placement(sm),
+    }
+}
+
+/// The [`pixel_placement`] of an object without Distort or Perspective, as the affine it is, with
+/// the box of its source, both from one measurement of the source (a linked file read twice may
+/// have changed between the reads). `None` when the source can't be read.
+pub(crate) fn pixel_transform_and_box(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
+    let b = source_box(doc, sm)?;
+    let pose = super::contents::psd_units_fit_measured(doc, sm, b).map_or(sm.transform, |(m, _)| sm.transform.mul(&m));
+    Some((pose, b))
+}
+
+/// The box of the smart object's contents in the units its [`placement`] and warp are in: the
+/// contents' pixels, or the stored size of a PSD record that still differs from them (#27064).
+pub(crate) fn placement_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    // Measured once: the fit is made from this very box, as a linked file read twice may have changed.
+    let b = source_box(doc, sm)?;
+    let Some((m, _)) = super::contents::psd_units_fit_measured(doc, sm, b) else { return Some(b) };
+    let h = affine_homography(&m);
+    let ((x0, y0), (x1, y1)) = (h.apply(b[0], b[1]), h.apply(b[2], b[3]));
+    Some([x0, y0, x1, y1])
 }
 
 pub(crate) fn affine_homography(a: &Affine) -> Homography {
@@ -107,6 +146,12 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = stuck.first() {
         return Err(other(format!("the {name} smart filter is not supported, so the smart object's transform can't be reset")));
     }
+    // In the contents' pixels, as the re-render below places it.
+    let mut in_pixels = sm.clone();
+    // Measured once: a linked file read twice may have changed between the reads.
+    let measured = preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm));
+    super::contents::restate_keeping_record(&mut in_pixels, |_| measured);
+    let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
     // is no transform: the reset keeps the object where it sits): the reference application leaves
     // the item enabled and changes nothing, adding no History state (#18286), so the document's
@@ -120,7 +165,9 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"layer": id.0, "transform": sm.transform.m}));
     }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
-    let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    // A native vector's preview frame carries its exact (possibly fractional) size, matching
+    // `psd_units_fit` so rebasing `Sz  ` does not diverge from `preview_frame_box`.
+    let [x0, y0, x1, y1] = measured.ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let old = placement(sm);
     // The object stays where it is: the average of the placement's four corners, which is its
@@ -142,6 +189,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The History state is plural, the entry is not (#18285).
     s.edit("Reset Transforms", |doc, _| {
+        let old_raw = super::smart(doc, id)?.psd_raw.clone();
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -154,11 +202,33 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the
         // contents a second time.
-        refresh_or_fail(doc, id)?;
+        if matches!(super::smart(doc, id)?.source, SmartSource::Linked { .. }) {
+            refresh_link_or_fail(doc, id, false)?;
+            // Drawn from a linked file that was replaced by one of another size since it was measured:
+            // the placement and the record would describe the old one. (A preview's exact frame may
+            // differ from its whole-pixel canvas by less than one.)
+            if let Some(drawn) = super::smart(doc, id)?.source_size
+                && ((f64::from(drawn.width) - (x1 - x0)).abs() >= 1.0 || (f64::from(drawn.height) - (y1 - y0)).abs() >= 1.0)
+            {
+                return Err(other("the linked file changed while its transform was being reset; try again"));
+            }
+        } else {
+            refresh_or_fail(doc, id)?;
+        }
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
-        // Distort placement behind as a nearly affine one: store the exact map.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            set_placement(sm, new);
+        // Distort placement behind as a nearly affine one: store the exact map. Resetting also
+        // establishes source-pixel coordinates (`preview_frame_box` or `source_box`), so rebase
+        // `Sz  ` on every retained PSD placed block (`psd_raw` and `SoLd`/`SoLE` in `psd_blocks`)
+        // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
+        let size = (x1 - x0, y1 - y0);
+        if let Some(layer) = doc.layer_mut(id) {
+            let mut new_raw = None;
+            if let LayerContent::Smart(sm) = &mut layer.content {
+                set_placement(sm, new);
+                super::contents::rebase_record(sm, [x0, y0, x1, y1]);
+                new_raw = sm.psd_raw.clone();
+            }
+            super::contents::rebase_placed_blocks(&mut layer.psd_blocks, old_raw.as_ref(), new_raw.as_ref(), size);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })
@@ -207,14 +277,15 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
         }
         LayerContent::Smart(sm) => shift_smart(sm, dx, dy),
         LayerContent::Group(g) => g.children.iter_mut().for_each(|c| shift_layer(c, dx, dy)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
 fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => canvas,
+        // A filter layer filters the whole canvas beneath it, as an adjustment does.
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
     }
 }
@@ -228,13 +299,21 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+    single_layer_to_smart(doc, l, false, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+}
+
+/// Convert to Smart Object's build (#18463): the layer's own opacity and blend mode move into the
+/// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
+/// composite, so the document looks the same before and after.
+fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, true, |inner| layers_to_smart(doc, &l.name, vec![inner]))
 }
 
 /// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
-/// and a transparent cache, but split layer properties the same way as ordinary conversion.
+/// and a transparent cache, but keep the presentation on the smart layer as ordinary frame
+/// conversion does.
 pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| {
+    single_layer_to_smart(doc, l, false, |inner| {
         let mut source = Document::new(format!("{}.pcraft", l.name), doc.size, doc.mode, doc.depth);
         source.resolution_dpi = doc.resolution_dpi;
         source.icc_profile = doc.icc_profile.clone();
@@ -249,16 +328,19 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
 }
 
 /// The layer `l` as the contents of the smart object it converts to: what stays on the smart
-/// layer (visibility, opacity, clipping, locks, blend) is reset inside.
-fn smart_contents_layer(l: &Layer, background: bool) -> Layer {
+/// layer (visibility, clipping, locks, and unless `fold_presentation` keeps them inside, opacity
+/// and blend) is reset inside.
+fn smart_contents_layer(l: &Layer, background: bool, fold_presentation: bool) -> Layer {
     let mut inner = l.clone();
     inner.visible = true;
-    inner.opacity = 1.0;
+    if !fold_presentation {
+        inner.opacity = 1.0;
+        if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
+            inner.blend = BlendMode::Normal;
+        }
+    }
     inner.clipped = false;
     inner.locks = Default::default();
-    if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
-        inner.blend = BlendMode::Normal;
-    }
     if background {
         inner.name = "Layer 0".into();
     }
@@ -269,7 +351,7 @@ fn smart_contents_layer(l: &Layer, background: bool) -> Layer {
 /// fill opacity as [`layer_to_smart`]. Layer opacity, visibility and clipping stay outside
 /// the embedded contents and do not make a convertible layer empty.
 pub fn layer_has_smart_content(doc: &Document, l: &Layer) -> Result<bool> {
-    let (_, region, buf) = render_smart_contents(doc, &l.name, vec![smart_contents_layer(l, doc.is_background(l.id))]);
+    let (_, region, buf) = render_smart_contents(doc, &l.name, vec![smart_contents_layer(l, doc.is_background(l.id), false)]);
     // The compositor refuses an oversized render with an empty-rect buffer. Keep the
     // conversion's error in that case rather than treating an unrendered layer as empty.
     if buf.rect != region {
@@ -278,14 +360,14 @@ pub fn layer_has_smart_content(doc: &Document, l: &Layer) -> Result<bool> {
     Ok(buf.px.iter().any(|p| p[3] > 0.0))
 }
 
-fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
+fn single_layer_to_smart(doc: &Document, l: &Layer, fold_presentation: bool, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
-    let mut out = build(smart_contents_layer(l, background))?;
+    let mut out = build(smart_contents_layer(l, background, fold_presentation))?;
     if background {
         out.name = "Layer 0".into();
     }
     out.visible = l.visible;
-    out.opacity = l.opacity;
+    out.opacity = if fold_presentation { 1.0 } else { l.opacity };
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
     out.clipped = l.clipped;
     out.label = l.label;
@@ -310,7 +392,9 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
     }
     let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
     let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     sub.layers = layers.into();
+    sub.mark_from_artboard(doc, ids);
 
     let buf = photocraft_compose::render(&sub, region);
     (sub, region, buf)
@@ -322,16 +406,22 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
 /// same as the layers inside a pass-through group). The smart layer is visible, opaque and Normal.
 pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
     let (mut sub, region, buf) = render_smart_contents(doc, name, layers);
-    let w = region.width() as usize;
-    let mut b = Rect::EMPTY;
-    for (i, p) in buf.px.iter().enumerate() {
-        if p[3] > 0.0 {
-            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
-            b = b.union(&Rect::new(x, y, x + 1, y + 1));
-        }
+    let mut b = alpha_bounds(&buf, region);
+    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
+        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
+        // inside the contents): find the bounds as if it were opaque.
+        let mut probe = sub.clone();
+        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
+        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
     }
     if b.is_empty() {
         return Err(other("the layer is empty, so there is nothing to convert"));
+    }
+    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
+    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
+    // render what the cache holds.
+    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
+        b = region;
     }
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
@@ -341,27 +431,64 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
+    let mut contents = translate_surface(&cache, -b.x0, -b.y0);
+    // A CMYK or Lab document composites its contents natively when the source renders again (a cold cache),
+    // so the seed does the same: through the RGBA buffer the inks would change on the first translation (#23742).
+    if matches!(doc.mode, photocraft_doc::ColorMode::Cmyk | photocraft_doc::ColorMode::Lab)
+        && let Ok(native) = super::source::flattened_source(&sub, fmt, None)
+        && native.format() == fmt
+    {
+        cache = translate_surface(&native, b.x0, b.y0);
+        contents = native;
+    }
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(
-        source_cache_key(&sub.name, &bytes, fmt, Some(false)),
-        SourceImage { surface: Arc::new(translate_surface(&cache, -b.x0, -b.y0)), bounds: sub.bounds() },
+        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false)), &raster_profile(doc)),
+        SourceImage { surface: Arc::new(contents), bounds: sub.bounds() },
     );
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
 }
 
-pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = match crate::commands::explicit_layer(s, p)? {
+/// The bounds of the pixels in `buf` (covering `region`) with any coverage.
+fn alpha_bounds(buf: &photocraft_compose::Buffer, region: Rect) -> Rect {
+    let w = region.width() as usize;
+    let mut b = Rect::EMPTY;
+    for (i, p) in buf.px.iter().enumerate() {
+        if p[3] > 0.0 {
+            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
+            b = b.union(&Rect::new(x, y, x + 1, y + 1));
+        }
+    }
+    b
+}
+
+/// The layers Convert to Smart Object wraps: the layer `p` names, else the selection.
+pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    Ok(match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
         None => crate::layer_multi_cmds::selected(s),
-    };
+    })
+}
+
+pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p)?;
+    super::lock_all(s, &ids)?;
     refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
-        let so = if ids.len() == 1 {
+        // A comp that saved a higher opacity than the layer has now could not be restored once
+        // the opacity lives inside the contents, so such a layer keeps it on the smart object.
+        // Dissolve was not measured and its coverage is not the same twice over (inside the
+        // contents and again on the smart object): it keeps the presentation on the smart object.
+        let fold = ids.len() == 1 && l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, top, l.opacity);
+        let source_opacity = if fold { l.opacity } else { 1.0 };
+        let so = if fold {
+            layer_to_smart_folding_presentation(doc, l)?
+        } else if ids.len() == 1 {
             layer_to_smart(doc, l)?
         } else {
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
@@ -375,7 +502,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
         if let [only] = ids[..] {
-            retarget_layer_refs(doc, only, new_id);
+            retarget_layer_refs(doc, only, new_id, source_opacity);
         }
         *active = Some(new_id);
         Ok(new_id)
@@ -387,7 +514,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
 /// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
 /// and no longer be found, so the edits could only be lost.
-fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
+pub(super) fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
         matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
     }
@@ -400,12 +527,26 @@ fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|l| holds(l, &open)) { Err(other(super::SMART_CONTENTS_OPEN)) } else { Ok(()) }
 }
 
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+/// Whether a layer comp (or the last document state) records `layer` with an opacity above
+/// `opacity`. That includes every nonzero saved opacity of a layer at 0 %.
+fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bool {
+    doc.layer_comps
+        .iter()
+        .chain(doc.last_document_state.as_ref())
+        .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
+}
+
+/// Points comps, variables and slices at the smart object that replaced layer `from`. The
+/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
+/// object allows) instead of multiplying it in twice.
+pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {
             state.layer = to;
             if let Some(appearance) = &mut state.appearance {
+                appearance.opacity = if source_opacity > 0.0 { (appearance.opacity / source_opacity).min(1.0) } else { 1.0 };
                 appearance.fill_opacity = fill_opacity;
                 appearance.effects = effects.clone();
             }
@@ -417,6 +558,7 @@ fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
     for slice in doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)) {
         slice.layer = Some(to);
     }
+    super::mockup::retarget_inputs(doc, from, to);
 }
 
 // ---------- contents ----------
@@ -428,10 +570,19 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
         if let LayerContent::Smart(sm) = &mut copy.content {
+            // Read once: the placement is restated for the very contents the copy embeds.
+            let contents = source_bytes(&doc.metadata, &sm.source);
+            // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
+            if let Some((name, bytes)) = &contents
+                && let Some((m, pixels)) = super::contents::units_fit(sm, || super::rendering::read_contents_box(doc, sm, name, bytes))
+            {
+                super::contents::restate_units(sm, &m, pixels);
+            }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();
-            if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
+            if let Some((file_name, bytes)) = contents {
                 sm.source = SmartSource::Embedded { file_name, bytes };
+                sm.source_size = None;
             }
         } else {
             return Err(other("the layer is not a smart object"));

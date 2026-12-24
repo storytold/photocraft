@@ -80,6 +80,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     if !ITEMS.iter().flatten().any(|&id| id == command.id) {
         return false;
     }
+    // New Document is the footer button's action: both choose the state in the picker (outside a recording).
+    if command.id == "history.newDocument" {
+        crate::panels::history::apply(app, craft::ui::patterns::panels::HistoryEvent::NewDocument);
+        return true;
+    }
     let snapshot = crate::panels::selected_snapshot(app);
     let (cmd, params) = resolve(&command.id, snapshot);
     let result = crate::history_options_ui::menu(app, cmd, &params)

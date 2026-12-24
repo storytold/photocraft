@@ -1,5 +1,6 @@
-# Test times of the CI gate's shards, which the build job balances its per-shard archives by
-# (xtask/src/shards.rs). Written by scripts/ci-test-times.py; refresh it after large test changes.
+# Test times of the CI gate's shards, which the Linux gate's build job balances its per-shard archives
+# by (xtask/src/shards.rs). The `windows` rows feed no job: windows-xwin-gate.yml splits its six shards
+# by test-name hash. Written by scripts/ci-test-times.py; refresh it after large test changes.
 # A missing or stale row only costs balance: the build's own test listing decides which tests run.
 # `linux` rows are from GitHub's hosted runners (pull requests), `linux-cluster` rows from main's
 # self-hosted cluster runners.

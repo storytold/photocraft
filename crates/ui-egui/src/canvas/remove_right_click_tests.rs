@@ -1,7 +1,7 @@
 //! #12551: with Remove strokes waiting (Remove after each stroke off), a right-click on the canvas
 //! opens nothing, neither the Brush Preset picker nor a menu, and the strokes, their tint and the
-//! document stay as they were. With nothing waiting, and with the other painting tools, it still
-//! opens the picker.
+//! document stay as they were. With the other painting tools it still opens the picker. The Remove
+//! tool's bar has no preset picker (#12547), so its right-click opens none either.
 
 use egui::{PointerButton, Pos2};
 use egui_kittest::Harness;
@@ -67,6 +67,19 @@ fn a_mouse_right_click_with_strokes_waiting_opens_nothing_and_keeps_them() {
     mouse_right_click(&mut h);
     assert!(nothing_open(h.state()), "no picker, no menu");
     assert_eq!(snapshot(h.state()), before, "the strokes, their tint and the document stay");
+}
+
+#[test]
+fn a_right_click_with_nothing_waiting_opens_no_picker_for_remove_but_does_for_the_brush() {
+    let mut h = remove_harness();
+    mouse_right_click(&mut h);
+    assert!(crate::brush_picker::opened_at(h.state()).is_none(), "Remove has no preset picker to open");
+
+    let mut h = harness(None);
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    mouse_right_click(&mut h);
+    assert!(crate::brush_picker::opened_at(h.state()).is_some(), "the Brush still opens it");
 }
 
 #[test]

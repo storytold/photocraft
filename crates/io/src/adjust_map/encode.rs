@@ -3,7 +3,7 @@ use photocraft_doc::adjust::{
     CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs,
 };
 
-use super::{BW_KEYS, BW_TINT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
+use super::{BW_KEYS, BW_TINT, BW_WEIGHT_LIMIT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
 
 /// The values as big-endian 16-bit words.
 pub(super) fn words(xs: &[u16]) -> Vec<u8> {
@@ -95,16 +95,31 @@ pub(super) fn curves(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3], 
     put16(&mut v, 1);
     let ink = space == ToneSpace::Cmyk && black.len() >= 2;
     v.extend_from_slice(&(if ink { 0b11111u32 } else { 0b1111 }).to_be_bytes());
-    for c in std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black)) {
-        if pencil {
+    let curves = || std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black));
+    if pencil {
+        for c in curves() {
             v.extend(curve_map_outputs(c).iter().map(|&o| u8::try_from(q255(o)).unwrap_or(u8::MAX)));
-            continue;
         }
-        put16(&mut v, c.len().min(19) as u16);
+        return v;
+    }
+    let points = |v: &mut Vec<u8>, c: &[CurvePoint]| {
+        put16(v, c.len().min(19) as u16);
         for p in c.iter().take(19) {
-            put16(&mut v, q255(p.output));
-            put16(&mut v, q255(p.input));
+            put16(v, q255(p.output));
+            put16(v, q255(p.input));
         }
+    };
+    for c in curves() {
+        points(&mut v, c);
+    }
+    // Photoshop follows the legacy lists with a `Crv ` section (version 4) that repeats each
+    // curve after its channel index, the bitmap bit; readers that require it reject the block.
+    v.extend_from_slice(b"Crv ");
+    put16(&mut v, 4);
+    v.extend_from_slice(&(curves().count() as u32).to_be_bytes());
+    for (channel, c) in curves().enumerate() {
+        put16(&mut v, channel as u16);
+        points(&mut v, c);
     }
     v
 }
@@ -210,7 +225,15 @@ pub(super) fn color_balance(tones: [&[f32; 3]; 3], preserve_luminosity: bool) ->
 pub(super) fn black_white(weights: &[f32; 6], tint: Option<[f32; 3]>) -> Vec<u8> {
     let mut d = Descriptor::new("null");
     for (w, k) in weights.iter().zip(BW_KEYS) {
-        d = d.with(k, percent(*w, -200.0, 300.0));
+        // Written as the layer holds it, outside -200..300 too (#25567): an integer, and a double
+        // beyond the 16-bit range so the weight reads back the same.
+        let r = w.round();
+        let v = if r.is_finite() && !(-32768.0..=32767.0).contains(&r) {
+            Value::Double(f64::from(r.clamp(-BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)))
+        } else {
+            Value::Integer(i32::from(clamp_i16(*w)))
+        };
+        d = d.with(k, v);
     }
     let d = d
         .with("useTint", Value::Boolean(tint.is_some()))

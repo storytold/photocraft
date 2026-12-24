@@ -215,6 +215,7 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         return shown;
     }
     crate::transform_tool::follow_edits(app);
+    crate::transform_tool::sharpen_type(app);
     let st = &app.session.documents()[idx];
     if let Some(l) = live_stroke(app, idx) {
         return (l.doc().clone(), l.display_key());
@@ -225,7 +226,7 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         && pv.doc.id == st.doc.id
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {
-        return (pv.doc.clone(), crate::transform_tool::preview_key(pv.session));
+        return (pv.doc.clone(), pv.key());
     }
     // Layer Style dialog: show its effects live (Cancel just drops the preview). Before the steps below, which build
     // from the committed document and would hide it.
@@ -233,16 +234,17 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         return shown;
     }
     let st = &app.session.documents()[idx];
-    let revision = st.revision;
+    let (revision, opening) = (st.revision, st.opening);
     let snapshot = st.doc.clone();
-    if let Some((layer, params)) = app.live_adjust.clone()
+    // A slow drag shows what it drew last until the pointer rests (#6978).
+    if let Some((layer, params)) = crate::adjust_preview::live_shown(app, &snapshot, revision)
         && let Some(l) = snapshot.layer(layer)
         && let LayerContent::Adjustment(a) = &l.content
     {
         let key = crate::adjust_preview::live_key(app, &snapshot, revision, layer, &params);
         let shown = memo_display(app, &snapshot, key, || {
             let kind = photocraft_engine::commands::adjustment_kind(a);
-            let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), snapshot.mode).unwrap_or_else(|_| a.clone());
+            let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, snapshot.mode, (opening, layer)).unwrap_or_else(|_| a.clone());
             let mut doc = (*snapshot).clone();
             if let Some(lm) = doc.layer_mut(layer) {
                 lm.content = LayerContent::Adjustment(preview);
