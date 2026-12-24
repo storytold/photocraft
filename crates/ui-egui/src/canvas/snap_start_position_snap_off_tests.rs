@@ -1,0 +1,128 @@
+//! #28343: with View > Snap off and Smart Guides on, a single layer dragged with the Move tool still draws the smart guides
+//! of an exact match with the box it started from, and nothing pulls it there.
+
+use craft::behavior::Axis;
+use craft::behavior::geometry::SnapLine;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
+use crate::state::Tool;
+
+/// The box B starts from: left, top, right, bottom.
+const START: [i32; 4] = [600, 400, 750, 520];
+/// The box of the opposite-edge case.
+const LOW: [i32; 4] = [600, 500, 750, 580];
+
+/// A 1000 x 800 document at 100 % with the active layer B at `rect`, the Move tool without Auto-Select, Smart Guides on.
+fn document(rect: [i32; 4], snap: bool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+    app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    app.ui.views[0].center = [500.0, 500.0];
+    app.ui.views[0].clear_pending();
+    let [x0, y0, x1, y1] = rect;
+    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
+    app.run("select.rect", json!({"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = snap;
+    app.ui.view.show.smart_guides = true;
+    app
+}
+
+/// Drags the active layer from `x`, `y` over the distance `by`: the last move's lines.
+fn drag_by(app: &mut PhotocraftApp, [x, y]: [f64; 2], by: [f64; 2]) -> Vec<SnapLine> {
+    let none = egui::Modifiers::NONE;
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Move { x: x + by[0] / 2.0, y: y + by[1] / 2.0 + 30.0, pressure: 1.0 }, none);
+    let last = tool_event_response(app, ToolEvent::Move { x: x + by[0], y: y + by[1], pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Up { x: x + by[0], y: y + by[1] }, none);
+    last.snapped
+}
+
+/// Drags B from `rect` so that its top left corner is at `to`: the last move's lines. B must end exactly there.
+fn drag(app: &mut PhotocraftApp, rect: [i32; 4], to: [i32; 2]) -> Vec<SnapLine> {
+    let from = [f64::from(rect[0]) + 50.0, f64::from(rect[1]) + 40.0];
+    let lines = drag_by(app, from, [f64::from(to[0] - rect[0]), f64::from(to[1] - rect[1])]);
+    let st = app.session.active().unwrap();
+    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!([b.x0, b.y0], to, "B stays where it is dropped");
+    lines
+}
+
+/// The span of the line along `along` at `at`.
+fn span(lines: &[SnapLine], along: Axis, at: i32) -> Option<(f64, f64)> {
+    lines.iter().find(|l| l.along == along && (l.position - f64::from(at)).abs() < 1e-6).and_then(|l| l.span)
+}
+
+#[test]
+fn a_sideways_drag_draws_the_start_centre_and_bottom() {
+    let lines = drag(&mut document(START, false), START, [667, 400]);
+    for y in [460, 520] {
+        assert_eq!(span(&lines, Axis::X, y), Some((600.0, 817.0)), "y={y}: {lines:?}");
+    }
+}
+
+#[test]
+fn edges_line_up_crosswise_with_the_start() {
+    let lines = drag(&mut document(START, false), START, [560, 520]);
+    assert_eq!(span(&lines, Axis::X, 520), Some((560.0, 750.0)), "top on the start's bottom: {lines:?}");
+    let lines = drag(&mut document(START, false), START, [560, 460]);
+    assert!(span(&lines, Axis::X, 460).is_some(), "top on the start's centre: {lines:?}");
+    let lines = drag(&mut document(START, false), START, [750, 437]);
+    assert!(span(&lines, Axis::Y, 750).is_some(), "left on the start's right: {lines:?}");
+}
+
+/// With Snap on this one pairing draws no line (#25408).
+#[test]
+fn the_bottom_on_the_starts_top_draws_a_line_only_with_snap_off() {
+    let lines = drag(&mut document(LOW, false), LOW, [150, 420]);
+    assert_eq!(span(&lines, Axis::X, 500), Some((150.0, 750.0)), "{lines:?}");
+    let lines = drag(&mut document(LOW, true), LOW, [150, 420]);
+    assert_eq!(span(&lines, Axis::X, 500), None, "{lines:?}");
+}
+
+#[test]
+fn one_pixel_off_draws_no_line() {
+    for to in [[667, 401], [667, 399], [560, 521], [751, 437], [749, 437]] {
+        let lines = drag(&mut document(START, false), START, to);
+        for y in [460, 520] {
+            assert_eq!(span(&lines, Axis::X, y), None, "B at {to:?}: {lines:?}");
+        }
+        assert_eq!(span(&lines, Axis::Y, 750), None, "B at {to:?}: {lines:?}");
+    }
+}
+
+/// Not measured with Snap off, so these draw no start position line.
+#[test]
+fn a_mask_or_another_zoom_draws_none() {
+    let mut masked = document(START, false);
+    masked.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let mut zoomed = document(START, false);
+    zoomed.ui.views[0].zoom = 0.5;
+    zoomed.ui.views[0].clear_pending();
+    for (case, mut app) in [("mask", masked), ("zoom", zoomed)] {
+        let lines = drag(&mut app, START, [667, 400]);
+        assert_eq!(span(&lines, Axis::X, 520), None, "{case}: {lines:?}");
+    }
+}
+
+/// Type is not measured with Snap off either. With Snap on the same drag draws its start position lines.
+#[test]
+fn paragraph_and_vertical_type_draw_none_with_snap_off() {
+    for params in [
+        json!({"box": [400, 560, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
+        json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
+    ] {
+        for snap in [true, false] {
+            let mut app = document(START, snap);
+            app.run("type.create", params.clone()).unwrap();
+            let lines = drag_by(&mut app, [410.0, 570.0], [67.0, 0.0]);
+            assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
+        }
+    }
+}
