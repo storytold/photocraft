@@ -18,10 +18,12 @@ use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, Pres
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::style::{StyleCx, TypeRole};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
+use super::brush_panel::SECTIONS;
 use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
@@ -149,6 +151,73 @@ impl Shown {
 const AMOUNT: Shown = Shown::percent(0.0, 100.0);
 /// Tilt is stored in degrees (±90, W3C Pointer Events); Photoshop shows it as ±100 %.
 const TILT: Shown = Shown { factor: 100.0 / 90.0, min: -100.0, max: 100.0, unit: Some(UnitKind::Percent) };
+
+/// The captions of the pages' number rows, each on one line with its field.
+const ROW_CAPTIONS: [&str; 39] = [
+    "Size",
+    "Angle:",
+    "Roundness:",
+    "Hardness",
+    "Size Jitter",
+    "Minimum Diameter",
+    "Tilt Scale",
+    "Angle Jitter",
+    "Roundness Jitter",
+    "Minimum Roundness",
+    "Scatter",
+    "Count",
+    "Count Jitter",
+    "Pattern Size",
+    "Scale",
+    "Brightness",
+    "Contrast",
+    "Depth",
+    "Minimum Depth",
+    "Depth Jitter",
+    "Spacing",
+    "Foreground/Background Jitter",
+    "Hue Jitter",
+    "Saturation Jitter",
+    "Brightness Jitter",
+    "Purity",
+    "Opacity Jitter",
+    "Minimum",
+    "Flow Jitter",
+    "Wetness Jitter",
+    "Mix Jitter",
+    "Wet",
+    "Load",
+    "Mix",
+    "Flow",
+    "Tilt X",
+    "Tilt Y",
+    "Rotation",
+    "Pressure",
+];
+
+/// The widths of the Brush Settings panel's body in the interface language, density and font size of `cx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PanelWidths {
+    /// The least width: a number field and a short slider beside the section list, so no field is pushed out (#27443).
+    pub least: f32,
+    /// The width the panel opens with: the longest caption and its number field on one line beside the section list.
+    pub opening: f32,
+}
+
+impl PanelWidths {
+    /// The widths under `cx`.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let (space, control) = (&cx.tokens.space, cx.control());
+        let widest = |names: &mut dyn Iterator<Item = &'static str>| names.map(|name| cx.text_width(TypeRole::Label, tl!(name))).fold(0.0_f32, f32::max);
+        // A section row is its name between an enable box and a lock.
+        let list = widest(&mut SECTIONS.iter().map(|(name, _)| *name)) + 3.0 * control.height;
+        // The body's padding, and the line between the list and the page with a gap on each side.
+        let around = 2.0 * space.pad.regular + 2.0 * space.gap.inline + cx.tokens.stroke.thin;
+        let beside = list + around + control.number;
+        let caption = widest(&mut ROW_CAPTIONS.iter().copied());
+        Self { least: (beside + space.gap.inline + control.icon).ceil(), opening: (beside + space.gap.item + caption).ceil() }
+    }
+}
 
 /// The tip a preset contributes to a tip grid: (shape, size, hardness, angle, roundness, spacing).
 pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
@@ -380,23 +449,22 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
+    /// The Spacing switch over its slider and percent field (1 to 1000 %), enabled with the switch. The field has the
+    /// line to itself: beside the switch it was pushed out of a narrow panel (#27443).
     fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
-        Row::new().show(ui, |ui, _| {
-            self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
-            let s = Shown::percent(1.0, 1000.0);
-            let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
-            let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
-            let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
-                .layout(SliderFieldLayout::Inline)
-                .step(1.0)
-                .unit_kind(UnitKind::Percent)
-                .enabled(b.spacing_enabled);
-            let edit = self.tip_field(field).show(ui);
-            if self.out.note(&edit) {
-                b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
-            }
-        });
+        self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
+        let s = Shown::percent(1.0, 1000.0);
+        let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
+        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
+            .layout(SliderFieldLayout::Inline)
+            .step(1.0)
+            .unit_kind(UnitKind::Percent)
+            .enabled(b.spacing_enabled);
+        let edit = self.tip_field(field).show(ui);
+        if self.out.note(&edit) {
+            b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
+        }
     }
 
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
@@ -413,7 +481,7 @@ impl Pane<'_> {
             return;
         }
         self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
         });
@@ -447,7 +515,7 @@ impl Pane<'_> {
             &mut sd.roundness,
             &dd.roundness,
         );
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X Jitter"), &mut sd.flip_x_jitter);
             self.check(ui, tl!("Flip Y Jitter"), &mut sd.flip_y_jitter);
         });
