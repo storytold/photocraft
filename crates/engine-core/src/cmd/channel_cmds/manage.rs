@@ -1,3 +1,4 @@
+use super::limit::admit_channel;
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
@@ -184,6 +185,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             let prev = s.active_index();
             s.set_active(di);
             let r = s.edit("Duplicate Channel", |doc, _| {
+                admit_channel(doc)?;
                 let fmt = channel_format(doc);
                 if ch.surface.format() != fmt {
                     ch.surface = ch.surface.convert(fmt);

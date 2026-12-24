@@ -468,7 +468,8 @@ fn append_extra_channels<'a>(
     sample: SampleType,
 ) -> (Vec<&'a photocraft_doc::AlphaChannel>, Option<u16>) {
     let cc = ex.cc;
-    let max_extra = 56 - cc - usize::from(has_alpha);
+    // The merged transparency is stored beside a document's channels and takes none of their room (#29077).
+    let max_extra = photocraft_doc::MAX_CHANNELS.saturating_sub(cc);
     if doc.channels.len() > max_extra {
         ex.warnings.push(format!("only {max_extra} alpha channels fit in PSD; the rest were dropped"));
     }

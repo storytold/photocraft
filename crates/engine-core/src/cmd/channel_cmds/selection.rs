@@ -40,6 +40,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         match (existing, op.as_str()) {
             (None, _) | (_, "new") => {
+                super::limit::admit_channel(doc)?;
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let mut ch = AlphaChannel::new(name, Surface::new(fmt));
                 if let Some(v) = indicates {
@@ -392,6 +393,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             view.target = ChannelTarget::LayerMask;
         }
         s.edit("Enter Quick Mask", |doc, _| {
+            super::limit::admit_channel(doc)?;
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
             doc.selection = None;
