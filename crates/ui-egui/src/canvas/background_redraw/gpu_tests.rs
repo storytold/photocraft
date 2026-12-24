@@ -386,11 +386,15 @@ fn the_gpu_drawing_one_document_keeps_the_cached_composites_of_another() {
     g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
     settle(&mut g);
     let prefix = g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix();
-    assert!(prefix.holds(doc), "the CPU redraw filled the cache");
+    assert_eq!(prefix.owner(), Some(doc), "the CPU redraw filled the cache");
     g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
     g.harness.run_steps(3);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
-    assert!(prefix.holds(doc), "another document's composites were dropped");
+    assert_eq!(prefix.owner(), Some(doc), "another document's composites were dropped");
+    // Less than the hidden document's memory_bytes: nothing is left for its composites.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    g.harness.run_steps(2);
+    assert_eq!(prefix.bytes(), 0, "a hidden document's composites stayed over Memory Usage");
 }
 
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers

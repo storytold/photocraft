@@ -405,9 +405,9 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     // none of this document's are held.
     let prefix = gpu.cpu_prefix();
     let prefix_budget = || crate::background_redraw::prefix_budget(app, id);
-    let held = prefix.holds(id);
+    let held = prefix.owner() == Some(id);
     if held {
-        prefix.set_budget(prefix_budget());
+        prefix.set_budget(id, prefix_budget());
     }
     let ask = if held { None } else { Some(&prefix_budget as &dyn Fn() -> u64) };
     let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer, ask);
@@ -467,6 +467,11 @@ fn gpu_budget(app: &mut PhotocraftApp, gpu: &crate::gpu_canvas::GpuCanvas, idx: 
     let changed = app.perf.gpu_budget_allowance != allowance;
     if partial && !changed && gpu.memory_budget().is_some() {
         return;
+    }
+    // Composites cached for a document, this one or another, keep to the new Memory Usage too.
+    let prefix = gpu.cpu_prefix();
+    if changed && let Some(owner) = prefix.owner() {
+        prefix.set_budget(owner, crate::background_redraw::prefix_budget(app, owner));
     }
     let Some(st) = app.session.documents().get(idx) else { return };
     let vram = gpu.video_memory();

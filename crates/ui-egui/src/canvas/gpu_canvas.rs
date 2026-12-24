@@ -1019,7 +1019,7 @@ impl GpuCanvas {
             }
         }
         if let Some(budget) = prefix_budget {
-            self.cpu_prefix.set_budget(budget());
+            self.cpu_prefix.set_budget(doc.id, budget());
         }
         let t0 = now_ms();
         let px = region.width() as u64 * region.height() as u64;
