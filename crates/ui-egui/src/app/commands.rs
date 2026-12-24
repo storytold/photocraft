@@ -905,6 +905,11 @@ impl PhotocraftApp {
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
         if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
             crate::tools::gradient_ui::reset_greyed_mode(self);
+            // The Eraser's last point ends with a visit to another document, so the next ⇧-click there is a lone mark
+            // (#28525). Lines of the other painting tools were not measured.
+            if self.ui.tool == state::Tool::Eraser {
+                self.last_stroke_end = None;
+            }
         }
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
