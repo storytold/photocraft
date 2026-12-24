@@ -252,15 +252,15 @@ impl<'a> PcEyedropper<'a> {
         self.samplers.as_ref().is_some_and(|s| s.hit(cx, pos).is_some())
     }
 
-    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
-    /// the image area the pasteboard's colour (armed here for the sample function), outside it (the scroll bars, the
-    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
-    /// pick and the painting tools' Alt stand-in outside the image are not measured, so they keep picking nothing there.
+    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself (#11755): inside the image area
+    /// the pasteboard's colour (armed here for the sample function), outside it (the scroll bars, the rulers, another
+    /// panel) the window as drawn, which the caller samples: returns whether it may. With Alt the window's colour goes
+    /// to the background (#28261). Alt over the pasteboard and the painting tools' Alt stand-in outside the image are
+    /// not measured, so they keep picking nothing there.
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
-        let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        self.on_pasteboard.set(eyedropper && inside);
-        eyedropper && !inside
+        self.on_pasteboard.set(!self.stand_in && inside && !pointer.mods.alt);
+        !self.stand_in && !inside
     }
 
     /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755), through
@@ -550,7 +550,7 @@ impl CanvasTool for PcEyedropper<'_> {
             self.inner.release(pointer, cx);
             self.apply();
             if window && let Some(c) = self.sample_window(pointer, cx) {
-                self.set_color(c, false, None);
+                self.set_color(c, pointer.mods.alt, None);
             }
         }
         self.keep_ring();
@@ -627,6 +627,10 @@ mod brush_shift_alt_sampler_tests;
 #[cfg(test)]
 #[path = "../eyedropper_outside_document_tests.rs"]
 mod eyedropper_outside_document_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_alt_outside_tests.rs"]
+mod eyedropper_alt_outside_tests;
 
 #[cfg(test)]
 #[path = "../brush_shift_alt_delete_sampler_tests.rs"]
