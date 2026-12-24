@@ -231,6 +231,34 @@ impl PhotocraftApp {
         }
     }
 
+    /// The mask shown now, when command `id` with `params` can end the view by handing the edits to the colour channels:
+    /// `layer.delete` with `targetColors`, or a redo or History jump over it.
+    pub(crate) fn mask_viewed_before(&self, id: &str, params: &Value) -> Option<photocraft_engine::mask_view_cmds::LayerMaskView> {
+        let handoff = id == "layer.delete" && params.get("targetColors").and_then(Value::as_bool) == Some(true);
+        if !handoff && !matches!(id, "edit.redo" | "history.stepForward" | "history.selectState") {
+            return None;
+        }
+        self.session.active().and_then(photocraft_engine::mask_view_cmds::current)
+    }
+
+    /// A command ran with the mask `viewed` shown (the colour handoff of `layer.delete`, a redo or a History jump over it,
+    /// #28363). When it ended that view with the colour channels active and the Quick Mask row inactive, the panel's own
+    /// target on that mask ends too: [`Self::sync_mask_targets`] set it from the view, and nothing else would clear it, so
+    /// fills would keep editing the mask. A mask the panel targets with no view shown is left alone.
+    pub(crate) fn end_mask_target_with_view(&mut self, viewed: Option<photocraft_engine::mask_view_cmds::LayerMaskView>, ran: bool) {
+        let Some(viewed) = viewed.filter(|_| ran) else { return };
+        let ended = self.session.active().is_some_and(|st| st.channel_view.quick_mask_inactive && photocraft_engine::mask_view_cmds::current(st).is_none());
+        if !ended {
+            return;
+        }
+        if viewed.filter {
+            self.ui.filter_mask_target = None;
+        } else {
+            self.ui.mask_target = false;
+        }
+        self.sync_mask_targets();
+    }
+
     /// Viewing a layer mask (#196) targets it; a vector-mask target needs a vector mask on the
     /// active layer (a shape layer's path is its content, not a mask). Targeting a mask or the
     /// pixels brings back that target's foreground/background pair, as in Photoshop (#2166).

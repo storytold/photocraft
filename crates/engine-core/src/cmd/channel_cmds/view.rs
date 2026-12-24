@@ -402,19 +402,14 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
     let v = &mut st.channel_view;
     match redo {
-        Some(RedoView::ActivateColors) if undoing => {
-            v.target = before.target;
-            v.layer_mask = before.layer_mask;
-            v.selected_colors.clone_from(&before.selected_colors);
-            v.color_hidden.clone_from(&before.color_hidden);
-            v.quick_mask_inactive = before.quick_mask_inactive;
-            v.quick_mask_hidden = before.quick_mask_hidden;
-        }
+        // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
+        Some(RedoView::ActivateColors) if undoing => v.clone_from(before),
         Some(RedoView::ActivateColors) => v.activate_colors_in_quick_mask(),
+        // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
+        Some(RedoView::Whole(view)) if !undoing && before.quick_mask_inactive => v.clone_from(view),
         Some(RedoView::ExitQuickMask | RedoView::Whole(_)) if before.quick_mask_inactive => {
             if undoing {
-                v.quick_mask_inactive = true;
-                v.quick_mask_hidden = before.quick_mask_hidden;
+                v.clone_from(before);
             } else {
                 v.activate_quick_mask();
             }

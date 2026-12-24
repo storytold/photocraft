@@ -312,3 +312,48 @@ fn the_colour_handoff_ends_a_mask_view_of_the_surviving_layer() {
     h.state_mut().run("history.selectState", json!({"state": last})).unwrap();
     assert!(!viewed(&h));
 }
+
+/// With no active layer the key has no layer to delete: it clears the mask, as before.
+#[test]
+fn without_an_active_layer_the_key_still_clears_the_mask() {
+    let mut h = in_quick_mask();
+    h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+    assert!(h.state().session.active().unwrap().active_layer.is_none());
+    assert_ne!(mask(&h), [1.0, 1.0]);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(mask(&h), [1.0, 1.0]);
+    assert_eq!(layers(&h).len(), 2);
+    assert_eq!(history(&h).last().map(String::as_str), Some("Clear"));
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+}
+
+/// The Layers panel's own target on a mask the handoff stopped showing ends with the view, and comes back with it.
+#[test]
+fn the_colour_handoff_ends_the_panels_mask_target_with_the_view() {
+    let mut h = in_quick_mask();
+    let first = doc(&h).layers.iter().find(|l| l.name == "Layer 1").unwrap().id.0;
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    h.state_mut().sync_mask_targets();
+    assert!(h.state().ui.mask_target);
+    h.state_mut().run("layer.delete", json!({"layer": first, "targetColors": true})).unwrap();
+    assert!(!h.state().ui.mask_target && !h.state().layer_mask_targeted(), "fills edit the layer's pixels");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().sync_mask_targets();
+    assert!(h.state().ui.mask_target);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert!(!h.state().ui.mask_target && !h.state().layer_mask_targeted());
+}
+
+/// A History jump back over the end of an inactive Quick Mask brings back the view Undo does, with its colour target.
+#[test]
+fn a_history_jump_back_over_the_exit_restores_the_saved_view() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    let deleted = history(&h).len() - 1;
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
+    h.state_mut().run("history.selectState", json!({"state": deleted})).unwrap();
+    assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite).0, row(&h, Row::Color(0)).0), ((false, false), true, true));
+}

@@ -738,7 +738,7 @@ fn held_by_action(taken: &[Chord], key: &str) -> bool {
 /// Delete's key (Delete / Backspace) with nothing selected deletes the selected layers, of any
 /// kind, as in Photoshop (#1077): Edit › Clear only clears pixel layers, so on an adjustment, fill,
 /// type or shape layer the key did nothing. A selection or a single channel keeps Clear, also in Quick Mask;
-/// with nothing selected there and its row active, the layer is deleted too (#28363).
+/// with nothing selected there, its row active and a layer active, the layer is deleted too (#28363).
 /// With the active layer's mask targeted the key edits the mask, never the layer's pixels: a
 /// selection is filled with the background colour in the mask (Photoshop's Delete on a mask), and
 /// with no selection the mask itself is deleted, as Layer › Layer Mask › Delete, unless several
@@ -781,9 +781,13 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         return crate::fill_ui::COMMAND.into();
     }
     // A smart filter's selected row leaves the key with Clear in Quick Mask, so neither the filter nor its layer goes.
-    // So does Multichannel, whose picture is its inks.
-    let quick_mask =
-        st.channel_view.quick_mask_targeted(&st.doc) && st.doc.mode != photocraft_doc::ColorMode::Multichannel && crate::panels::listed_filter(app).is_none();
+    // So does Multichannel, whose picture is its inks, and a document with no active layer (Select › Deselect Layers),
+    // where `layer.delete` is not available and Clear still wipes the mask.
+    let active_layer = st.active_layer.is_some_and(|layer| st.doc.layer(layer).is_some());
+    let quick_mask = st.channel_view.quick_mask_targeted(&st.doc)
+        && active_layer
+        && st.doc.mode != photocraft_doc::ColorMode::Multichannel
+        && crate::panels::listed_filter(app).is_none();
     if st.doc.selection.is_some() || !(composite || quick_mask) {
         return id;
     }
