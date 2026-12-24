@@ -312,6 +312,14 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Clipping Mask".into();
     }
+    // Layer › Layer Style › Create Layer reads Create Layers when it would make two or more layers: the active layer
+    // has two or more effects (switched-off ones count) or several layers are selected. The command id is the same.
+    if let Some(st) = app.session.active()
+        && (st.selected_layers().len() > 1 || st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.effects.items.len() >= 2))
+        && let Some(item) = find(&mut rows, "layer.layerStyle.createLayer")
+    {
+        item.label = "Create Layers".into();
+    }
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
@@ -801,6 +809,10 @@ mod quick_mask_shortcut_text_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "show_all_menu_items_tests.rs"]
 mod show_all_menu_items_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "create_layers_label_tests.rs"]
+mod create_layers_label_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop
