@@ -260,6 +260,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 /// The icon of a History step, from its name.
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
+        // A smart-filter edit carries the filter's own name ("Selective Color", "Fill Light"…), which must not pick the icon.
+        s if s.starts_with("Edit Filter Effect") => "adjustments",
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
         // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
         "Patch Selection" | "Content-Aware Move Selection" => "adjustments",

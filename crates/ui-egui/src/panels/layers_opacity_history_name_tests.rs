@@ -26,6 +26,14 @@ fn assert_history(app: &PhotocraftApp, before: usize, name: &str) {
     assert_eq!(super::step_icon(name), IconId::new("layers"));
 }
 
+/// A smart-filter edit is named after its filter; a filter name with "Select" in it keeps the adjustments icon.
+#[test]
+fn a_smart_filter_edit_keeps_the_adjustments_icon_whatever_the_filter_is_called() {
+    for name in ["Edit Filter Effect ( Selective Color )", "Edit Filter Effect ( Pinch )", "Edit Filter Effect ( Brush Strokes )"] {
+        assert_eq!(super::step_icon(name), IconId::new("adjustments"), "{name}");
+    }
+}
+
 #[test]
 fn panel_opacity_and_fill_use_their_history_names() {
     for (key, name) in [("opacity", "Master Opacity Change"), ("fill", "Fill Opacity Change")] {
