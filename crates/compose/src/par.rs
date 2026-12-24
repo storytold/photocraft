@@ -68,3 +68,14 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Se
     }
     items.iter().map(f).collect()
 }
+
+/// [`for_each_chunk`] whose `f` can fail: the first error is returned and the chunks not yet
+/// started are skipped (those already running finish).
+pub(crate) fn try_for_each_chunk<T: Send, E: Send>(v: &mut [T], len: usize, f: impl Fn(usize, &mut [T]) -> Result<(), E> + Sync + Send) -> Result<(), E> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if multithreaded() {
+        use rayon::prelude::*;
+        return v.par_chunks_mut(len).enumerate().try_for_each(|(i, chunk)| f(i, chunk));
+    }
+    v.chunks_mut(len).enumerate().try_for_each(|(i, chunk)| f(i, chunk))
+}

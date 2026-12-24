@@ -141,10 +141,22 @@ pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, seen: u64, 
     (seen != now && ours(seen) && ours(now) && (is_preview_key(seen) || is_preview_key(now))).then_some(p.area)?
 }
 
+/// Whether [`clip_damage`] cuts a change to preview `key` to the view. Records nothing.
+pub(crate) fn clips(app: &PhotocraftApp, doc: DocId, revision: u64, key: u64) -> bool {
+    app.blend_preview.as_ref().is_some_and(|p| p.doc == doc && p.revision == revision && p.shows(key))
+}
+
+impl BlendPreview {
+    /// Whether the document shown for the hovered mode has preview key `key`.
+    fn shows(&self, key: u64) -> bool {
+        self.shown.as_ref().is_some_and(|(shown, _)| *shown == key)
+    }
+}
+
 /// Limit an active preview to the view. Returning to the document restores the whole region.
 pub(crate) fn clip_damage(app: &mut PhotocraftApp, doc: DocId, revision: u64, key: u64, region: Rect, visible: Rect) -> Rect {
     let Some(p) = app.blend_preview.as_mut().filter(|p| p.doc == doc && p.revision == revision) else { return region };
-    if p.shown.as_ref().is_none_or(|(shown, _)| *shown != key) {
+    if !p.shows(key) {
         p.covered = None;
         return region;
     }
