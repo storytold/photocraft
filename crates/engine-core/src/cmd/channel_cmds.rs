@@ -36,6 +36,8 @@ mod rename_history_name_tests;
 mod tests;
 
 #[cfg(test)]
+mod bitmap_name_tests;
+#[cfg(test)]
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;

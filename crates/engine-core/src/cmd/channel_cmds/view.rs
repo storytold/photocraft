@@ -272,9 +272,10 @@ pub(super) fn touch(st: &mut DocState) {
 // Channel names and formats
 
 /// The mode used to label channel rows. Indexed documents expose one palette index
-/// channel even though their editable pixel surfaces are stored as RGB.
+/// channel even though their editable pixel surfaces are stored as RGB, and Bitmap
+/// documents one channel of their own even though they are stored as gray.
 pub fn display_mode(doc: &Document) -> ColorMode {
-    if doc.mode == ColorMode::Indexed { ColorMode::Indexed } else { doc.pixel_format().mode }
+    if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) { doc.mode } else { doc.pixel_format().mode }
 }
 
 /// Colour channel names of a document mode (the rows under the composite).
@@ -284,6 +285,7 @@ pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
         ColorMode::Lab => &["Lightness", "a", "b"],
         ColorMode::Grayscale => &["Gray"],
         ColorMode::Indexed => &["Index"],
+        ColorMode::Bitmap => &["Bitmap"],
         _ => &["Red", "Green", "Blue"],
     }
 }
@@ -295,6 +297,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
         ColorMode::Lab => "Lab",
         ColorMode::Grayscale => "Gray",
         ColorMode::Indexed => "Index",
+        ColorMode::Bitmap => "Bitmap",
         _ => "RGB",
     }
 }
