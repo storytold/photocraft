@@ -201,7 +201,7 @@ pub(crate) struct PcRawSource {
     float: bool,
     /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
     /// this curve, and the preview undoes it to show the same.
-    raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
+    raw_curve: Mutex<Option<Arc<photocraft_io::raw::RawStage>>>,
     display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     /// Names [`Self::proxy`] for the GPU pass's upload cache.
@@ -306,7 +306,7 @@ impl PcRawSource {
     }
 
     /// Gives the open-time dialog's camera tone curve to the proxy develop and the refinement.
-    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
+    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<photocraft_io::raw::RawStage>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
         // The same settings develop differently now.

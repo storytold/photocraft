@@ -1161,7 +1161,7 @@ impl GammaLut {
     }
 }
 
-/// The input above which `curve` shows one value: 1, or its last point's where that lies above 1.
+/// The input above which `curve` shows one value: 1, or its last point's where that lies above 1, up to 64 (six stops).
 pub(crate) fn curve_top(curve: &[[f32; 2]]) -> f32 {
     curve.last().map_or(1.0, |last| last[0]).clamp(1.0, 64.0)
 }

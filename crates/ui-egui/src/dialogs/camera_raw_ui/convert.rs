@@ -127,10 +127,10 @@ pub(super) struct RawStart {
     pub(super) auto_tone: bool,
 }
 
-/// The camera tone curve a raw was developed with: Shadows / Highlights act on the raw data in linear light before it, and
-/// the full-size preview retones the whole frame with it, as Open will.
-fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
-    raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
+/// The camera tone curve a raw was developed with: Exposure, white balance and Shadows / Highlights act on the raw data in
+/// linear light before it, and the preview retones the picture with it, as Open will.
+fn tone_curve(raw: &RawOpen) -> Option<Arc<photocraft_io::raw::RawStage>> {
+    raw.decoded.as_ref().map(|d| Arc::new(d.raw_stage()))
 }
 
 /// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort

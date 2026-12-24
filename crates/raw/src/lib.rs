@@ -70,7 +70,7 @@ pub use crate::error::RawError;
 pub use crate::look::{CameraLook, LookRejected, PROXY_EDGE, Reference, ToneCurve, fit_look};
 pub use crate::opcodes::{GainMap, MapPolynomial, WarpRectilinear};
 pub use crate::sensor::{BlackLevels, Cfa, Rect, Sensor};
-pub use crate::tone::{Tone, retone};
+pub use crate::tone::{Tone, retone, retone_with_gains};
 pub use craft_raw::{
     DecodedPreview, PreviewColorSpace, embedded_jpeg_preview, embedded_jpeg_preview_covering, embedded_preview, embedded_preview_color_space,
     embedded_preview_covering,

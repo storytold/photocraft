@@ -16,6 +16,7 @@ use egui::{Color32, ColorImage, Context};
 use photocraft_algo::camera_raw::{DevelopInputs, PreparedRegion};
 use photocraft_engine::lens_cmds::RegionDevelop;
 use photocraft_geom::Rect as PixelRect;
+use photocraft_io::raw::{RawStage, RawStageSettings};
 use photocraft_raster::Surface;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{
@@ -40,29 +41,17 @@ const MAX_TILES: usize = 8;
 /// The largest area one refinement develops: the engine's pipeline needs several float copies of it.
 const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
 
-/// The raw-stage sliders the open-time dialog applies by re-toning (see [`retone`]).
-fn raw_tone(params: &CameraRaw) -> photocraft_io::raw::Tone {
-    photocraft_io::raw::Tone { shadows: params.shadows, highlights: params.highlights, clarity: params.clarity, texture: params.texture, dehaze: params.dehaze }
-}
-
-/// `params` without the raw-stage sliders, which the re-tone applied.
-fn without_raw_tone(params: &CameraRaw) -> CameraRaw {
-    let mut rest = params.clone();
-    (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    rest
-}
-
 /// One refined part: `rect` (document pixels) of `surface` holds the develop.
 struct Tile {
     rect: PixelRect,
     surface: Surface,
 }
 
-/// The source re-toned for one raw-stage setting under one camera tone curve, kept for the next develop.
-type Retoned = Option<(photocraft_io::raw::Tone, Arc<Vec<[f32; 2]>>, Surface)>;
+/// The source re-toned in one part for one raw-stage setting under one camera tone curve, kept for the next develop.
+type Retoned = Option<(RawStageSettings, Arc<RawStage>, PixelRect, Surface)>;
 
 /// What the frame's measurements are taken for: a develop's own settings, its inputs and the camera tone curve.
-type PreparedKey = (CameraRaw, DevelopInputs, Option<Arc<Vec<[f32; 2]>>>);
+type PreparedKey = (CameraRaw, DevelopInputs, Option<Arc<RawStage>>);
 
 /// The frame's measurements for one [`PreparedKey`], kept for the next parts of the same develop.
 type Prepared = Option<(PreparedKey, Arc<PreparedRegion>)>;
@@ -80,7 +69,7 @@ pub(crate) struct DetailPreview {
     source: Surface,
     /// The open-time dialog's camera tone curve: Shadows, Highlights, Clarity, Texture and Dehaze
     /// then act on the raw data, in linear light before it (see [`retone`]).
-    pub(crate) raw_curve: Option<Arc<Vec<[f32; 2]>>>,
+    pub(crate) raw_curve: Option<Arc<RawStage>>,
     area: PixelRect,
     coverage: Coverage,
     /// The refined parts of the develop `tiles_order`, oldest first.
@@ -301,8 +290,8 @@ impl DetailPreview {
         // measurements read the whole area whatever part is developed. A refusal is this part's: a
         // smaller part of the same settings may still start.
         let pixels = |r: PixelRect| u64::from(r.width()) * u64::from(r.height());
-        let retones = self.raw_curve.is_some() && !raw_tone(params).is_neutral();
-        let rest = if self.raw_curve.is_some() { without_raw_tone(params) } else { params.clone() };
+        let retones = self.raw_curve.as_ref().is_some_and(|curve| !curve.settings(params).tone.is_neutral());
+        let rest = self.raw_curve.as_ref().map_or_else(|| params.clone(), |curve| curve.rest(params));
         let whole = retones || photocraft_algo::camera_raw::region_needs_frame(&rest);
         let read = develop_read(self.area, rect, &rest, &DevelopInputs { pixel_scale: 1.0, ..*inputs });
         if pixels(read) > MAX_DEVELOP_PIXELS || (whole && pixels(self.area) > MAX_DEVELOP_PIXELS) {
@@ -314,6 +303,8 @@ impl DetailPreview {
         let retoned = self.retoned.clone();
         let prepared = self.prepared.clone();
         let area = self.area;
+        // Exposure and white balance alone are re-toned only where the develop reads.
+        let retoned_part = if whole { area } else { read };
         let coverage = self.coverage.clone();
         let params = params.clone();
         let inputs = DevelopInputs { pixel_scale: 1.0, ..*inputs };
@@ -329,9 +320,9 @@ impl DetailPreview {
                 return;
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let Ok(base) = retone(&source, raw_curve.as_ref(), area, &params, &retoned, &stale) else { return None };
+                let Ok(base) = retone(&source, raw_curve.as_ref(), retoned_part, &params, &retoned, &stale) else { return None };
                 let base = base.as_ref().unwrap_or(&source);
-                let rest = if raw_curve.is_some() { without_raw_tone(&params) } else { params.clone() };
+                let rest = raw_curve.as_ref().map_or_else(|| params.clone(), |curve| curve.rest(&params));
                 let key = (params.clone(), inputs, raw_curve.clone());
                 let Ok(frame) = self::prepared(base, area, key, &rest, &prepared, &stale) else { return None };
                 let (rect, surface) = develop_part(base, area, rect, &rest, &inputs, frame.as_deref(), &stale)?;
@@ -548,8 +539,9 @@ impl DetailPreview {
     }
 }
 
-/// The source with a raw file's tone `curve` and the raw-stage sliders of `params` applied to the
-/// whole area, from the whole frame's maps as Open computes them ([`photocraft_io::raw::retone`]);
+/// The source with a raw file's tone `curve` and the raw-stage sliders of `params` applied to `area`:
+/// the whole one, from the whole frame's maps as Open computes them ([`photocraft_io::raw::retone`]),
+/// or for Exposure and white balance alone, which need no map, the part a develop reads;
 /// `None` without a curve or with neutral sliders. Kept in `kept` for the next develop with the same
 /// sliders, so a change of another setting develops only the part on screen. It retones the developed
 /// pixels, which already carry the black point, so it differs from Open only in the deepest shadows,
@@ -557,17 +549,19 @@ impl DetailPreview {
 /// [`Stopped`] when it ended early, and nothing is kept.
 fn retone(
     source: &Surface,
-    curve: Option<&Arc<Vec<[f32; 2]>>>,
+    curve: Option<&Arc<RawStage>>,
     area: PixelRect,
     params: &CameraRaw,
     kept: &Mutex<Retoned>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Surface>, Stopped> {
-    let tone = raw_tone(params);
-    let Some(curve) = curve.filter(|_| !tone.is_neutral()) else { return Ok(None) };
+    let Some((curve, settings)) = curve.map(|curve| (curve, curve.settings(params))).filter(|(_, settings)| !settings.is_neutral()) else {
+        return Ok(None);
+    };
     let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((t, c, surface)) = kept.as_ref()
-        && *t == tone
+    if let Some((s, c, part, surface)) = kept.as_ref()
+        && *s == settings
+        && *part == area
         && Arc::ptr_eq(c, curve)
     {
         return Ok(Some(surface.clone()));
@@ -578,7 +572,7 @@ fn retone(
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = vec![[0.0f32; 4]; w * h];
     source.read_rgba_into(area, &mut px);
-    photocraft_io::raw::retone(&mut px, w, h, curve, tone);
+    curve.apply(&mut px, w, h, settings);
     let fmt = source.format();
     let n = fmt.channels();
     // Written back in bands of rows, so only one band-sized buffer lives next to `px`
@@ -606,7 +600,7 @@ fn retone(
     if stop() {
         return Err(Stopped);
     }
-    *kept = Some((tone, curve.clone(), out.clone()));
+    *kept = Some((settings, curve.clone(), area, out.clone()));
     Ok(Some(out))
 }
 
@@ -840,6 +834,10 @@ mod tests {
         params
     }
 
+    fn raw_stage(curve: &[[f32; 2]]) -> Arc<RawStage> {
+        Arc::new(RawStage { curve: curve.to_vec(), white_balance: None })
+    }
+
     /// The refinement's inputs: full resolution, so pixel scale 1.
     fn inputs() -> DevelopInputs {
         DevelopInputs { pixel_scale: 1.0, ..Default::default() }
@@ -876,21 +874,22 @@ mod tests {
             p.copy_from_slice(&[v, v * 0.9, v * 0.8, 1.0]);
         }
         source.write_region(area, &values);
-        let curve = [[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]];
+        let curve = raw_stage(&[[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
         let mut params = CameraRaw::default();
-        (params.shadows, params.exposure) = (80.0, 0.25);
-        let base =
-            retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None), &|| false).expect("a re-tone never told to stop finishes");
-        let refined = develop(&source, base.as_ref(), area, &without_raw_tone(&params), &inputs(), &Coverage::None, &|| false)
-            .expect("a develop never told to stop finishes");
+        (params.shadows, params.exposure, params.contrast) = (80.0, 0.25, 20.0);
+        let base = retone(&source, Some(&curve), area, &params, &Mutex::new(None), &|| false).expect("a re-tone never told to stop finishes");
+        let refined =
+            develop(&source, base.as_ref(), area, &curve.rest(&params), &inputs(), &Coverage::None, &|| false).expect("a develop never told to stop finishes");
         let mut px = vec![[0.0f32; 4]; 96 * 64];
         source.read_rgba_into(area, &mut px);
         let tone = photocraft_io::raw::Tone { shadows: 80.0, ..Default::default() };
-        photocraft_io::raw::retone(&mut px, 96, 64, &curve, tone);
+        photocraft_io::raw::retone_with_gains(&mut px, 96, 64, &curve.curve, [0.25f32.exp2(); 3], tone);
+        let mut rest = CameraRaw::default();
+        rest.contrast = 20.0;
         let mut retoned = source.clone();
         let flat: Vec<f32> = px.iter().flatten().copied().collect();
         retoned.write_region(area, &flat);
-        let expected = photocraft_engine::lens_cmds::camera_raw_surface(&retoned, area, &exposure_only(0.25), &inputs());
+        let expected = photocraft_engine::lens_cmds::camera_raw_surface(&retoned, area, &rest, &inputs());
         let (a, b) = (refined.rgba(10, 30), expected.rgba(10, 30));
         assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 2e-4), "{a:?} vs {b:?}");
         assert!(
@@ -905,12 +904,31 @@ mod tests {
         assert_eq!(filter, photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs()));
     }
 
+    /// Exposure alone needs no map of the frame: a part re-toned on its own holds the whole re-tone's pixels.
+    #[test]
+    fn exposure_retones_a_part_as_the_whole() {
+        let area = PixelRect::new(0, 0, 64, 48);
+        let mut source = Surface::new(PixelFormat::RGBA16);
+        let values: Vec<f32> = (0..64 * 48).flat_map(|i| [(i % 64) as f32 / 64.0, (i / 64) as f32 / 48.0, 0.4, 1.0]).collect();
+        source.write_region(area, &values);
+        let curve = raw_stage(&[[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
+        let kept = Mutex::new(None);
+        let retoned = |part| retone(&source, Some(&curve), part, &exposure_only(1.0), &kept, &|| false).unwrap().unwrap();
+        let part = PixelRect::new(8, 8, 40, 30);
+        let (in_part, whole) = (retoned(part), retoned(area));
+        for (x, y) in [(8, 8), (20, 15), (39, 29)] {
+            assert_eq!(in_part.rgba(x, y), whole.rgba(x, y));
+        }
+        assert_eq!(in_part.rgba(50, 40), source.rgba(50, 40), "only the part is re-toned");
+        assert_ne!(whole.rgba(50, 40), source.rgba(50, 40), "another part re-tones again");
+    }
+
     /// A re-tone whose develop is replaced stops before it ends and keeps nothing for the next develop.
     #[test]
     fn a_stopped_retone_ends_early_and_keeps_nothing() {
         let area = PixelRect::new(0, 0, 64, 2048);
         let source = Surface::with_default(PixelFormat::RGBA16, &[0.2, 0.3, 0.4, 1.0]);
-        let curve = Arc::new(vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
+        let curve = raw_stage(&[[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
         let mut params = CameraRaw::default();
         params.shadows = 60.0;
         let kept = Mutex::new(None);
@@ -1102,7 +1120,7 @@ mod tests {
     #[test]
     fn an_oversized_whole_area_retone_keeps_the_proxy() {
         let mut preview = DetailPreview::new(Surface::new(PixelFormat::RGBA8), PixelRect::new(0, 0, 8001, 8000), Coverage::None);
-        preview.raw_curve = Some(Arc::new(vec![[0.0, 0.0], [1.0, 1.0]]));
+        preview.raw_curve = Some(raw_stage(&[[0.0, 0.0], [1.0, 1.0]]));
         let part = PixelRect::new(0, 0, 500, 400);
         let mut shadows = CameraRaw::default();
         shadows.shadows = 40.0;

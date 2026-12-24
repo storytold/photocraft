@@ -688,8 +688,15 @@ fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f
 /// carry the black point, so the change's map is computed from the luminance after it rather
 /// than before; that only differs in the deepest shadows.
 pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone: Tone) {
+    retone_with_gains(px, w, h, curve, [1.0; 3], tone);
+}
+
+/// [`retone`] with a factor for each channel before the sliders, in linear light: Exposure and white balance, which a
+/// develop applies before the curve too. The factors alone need no map of the picture, so they give a part of it the
+/// same pixels as the whole.
+pub fn retone_with_gains(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], gains: [f32; 3], tone: Tone) {
     // Checked: a wrapped `w * h` would pass a tiny buffer with a huge `h`.
-    if tone.is_neutral() || w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| px.len() < n) {
+    if (tone.is_neutral() && gains == [1.0; 3]) || w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| px.len() < n) {
         return;
     }
     let top = crate::develop::curve_top(curve);
@@ -703,7 +710,18 @@ pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone:
         let f = if b > a { ((e - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
         (((i - 1) as f32 + f) / N as f32).powi(2) * top
     };
-    let linear = |p: &[f32; 4]| [inverse(p[0]), inverse(p[1]), inverse(p[2])];
+    let linear = |p: &[f32; 4]| [inverse(p[0]) * gains[0], inverse(p[1]) * gains[1], inverse(p[2]) * gains[2]];
+    if tone.is_neutral() {
+        crate::par::chunks_mut(&mut px[..w * h], crate::par::band_rows(w) * w, |_, chunk| {
+            for p in chunk {
+                let l = linear(p);
+                for k in 0..3 {
+                    p[k] = forward(l[k]);
+                }
+            }
+        });
+        return;
+    }
     // Full-size images (the detail preview develops 16–45 MP): rows in parallel, and the linear
     // colours recomputed where needed instead of kept as a second copy of the image.
     let haze = Haze::new(w, h, |i| linear(&px[i]), tone.dehaze);
@@ -724,7 +742,7 @@ pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone:
     crate::par::chunks_mut(&mut px[..w * h], rows * w, |band, chunk| {
         for (j, p) in chunk.iter_mut().enumerate() {
             let i = band * rows * w + j;
-            let mut l = [inverse(p[0]), inverse(p[1]), inverse(p[2])];
+            let mut l = linear(p);
             if let Some(hz) = haze {
                 l = hz.apply(i % w, i / w, l);
             }

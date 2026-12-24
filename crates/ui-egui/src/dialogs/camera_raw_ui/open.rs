@@ -217,11 +217,6 @@ pub struct Redevelop {
     remember: bool,
 }
 
-/// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
-pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
-    photocraft_io::raw::Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze }
-}
-
 /// Open: re-develop for raw-stage settings, apply the rest, keep the document unmodified.
 ///
 /// Re-developing reads and decodes the whole raw again, so in the desktop app (background jobs

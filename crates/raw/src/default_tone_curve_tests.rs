@@ -121,6 +121,23 @@ fn a_curve_in_the_file_is_used_instead() {
     assert_close(&got, &plain, 1.0);
 }
 
+/// The dialog's preview of Exposure on the developed picture is what Open develops: before the curve, whether it raises
+/// or lowers, up to the highlights the curve keeps apart.
+#[test]
+fn the_previews_exposure_agrees_with_the_develop() {
+    let sensor = decode(&dng(&[0.02, 0.05, 0.18, 0.5, 1.0], 0.0).build(), &Limits::default()).unwrap();
+    let plain = develop_sensor(&sensor, &DevelopOptions::default()).unwrap();
+    for exposure in [-2.0, -0.5, 1.0, 2.0] {
+        let developed = develop_sensor(&sensor, &DevelopOptions { exposure, ..Default::default() }).unwrap();
+        let mut px: Vec<[f32; 4]> =
+            plain.rgb.as_chunks::<3>().0.iter().map(|p| [f32::from(p[0]) / 65535.0, f32::from(p[1]) / 65535.0, f32::from(p[2]) / 65535.0, 1.0]).collect();
+        let gains = [exposure.exp2() as f32; 3];
+        crate::retone_with_gains(&mut px, plain.width as usize, plain.height as usize, &sensor.tone_curve, gains, Tone::NEUTRAL);
+        let preview = Developed { rgb: px.iter().flat_map(|p| [0, 1, 2].map(|k| (p[k] * 65535.0).round() as u16)).collect(), ..developed.clone() };
+        assert_close(&shown(&preview), &shown(&developed), 1.0);
+    }
+}
+
 /// The dialog's preview takes the curve off the developed picture and puts it back on, highlights included.
 #[test]
 fn the_previews_retone_agrees_with_the_develop() {

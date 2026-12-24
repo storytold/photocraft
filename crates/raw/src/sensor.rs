@@ -172,7 +172,7 @@ pub struct Sensor {
     /// The camera profile's default tone curve (like DNG ProfileToneCurve): increasing `[input,
     /// output]` pairs in linear ProPhoto, applied per channel after the colour conversion and
     /// exposure. Below the first point the curve is a line through 0; empty: no curve. A last point
-    /// above 1 keeps highlights apart up to it. A DNG that states no curve gets a default one.
+    /// above 1 keeps highlights apart up to it, 64 at most. A DNG that states no curve gets a default one.
     pub tone_curve: Vec<[f32; 2]>,
     /// Camera Raw's adaptive black point, for profiles that copy its default rendering: this
     /// factor times the 0.1th percentile of the image's linear luminance is subtracted before the

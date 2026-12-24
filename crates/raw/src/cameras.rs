@@ -234,8 +234,8 @@ const IMAGE_AREAS: &[ImageArea] = &[
 ];
 
 /// What a DNG without a tone curve of its own shows for a neutral grey (#28599): `[in, out]`, as measured in the
-/// reference application on a linear ramp. `in` is linear light with 1 for diffuse white, `out` the 8-bit value shown.
-/// Every point is a grey step whose own 8-bit value (sRGB curve) is given, except the ones above diffuse white.
+/// reference application on a linear ramp. `in` is the grey's own 8-bit value (sRGB curve, 255 for diffuse white), `out`
+/// the 8-bit value shown.
 const DEFAULT_TONE_STEPS: &[(f64, f64)] = &[
     (23.0, 14.0),
     (46.0, 46.0),
@@ -249,7 +249,7 @@ const DEFAULT_TONE_STEPS: &[(f64, f64)] = &[
     (232.0, 242.0),
     (255.0, 246.0),
 ];
-/// The same above diffuse white: how many times diffuse white, and the value shown.
+/// The same above diffuse white, where `in` is linear light: how many times diffuse white.
 const DEFAULT_TONE_HIGHLIGHTS: &[(f64, f64)] = &[(2.0, 252.8), (4.0, 254.6), (8.0, 255.0)];
 
 /// The tone curve of a DNG that states none, as [`Sensor::tone_curve`]: a smooth monotone curve through the measured
