@@ -3,8 +3,9 @@
 //! selection.
 
 use craft::behavior::kurbo::Point;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -134,6 +135,21 @@ fn controls_come_in_order_and_modify_selection_lists_its_entries() {
     assert!(h.state().dialog_open(), "Feather Selection opens its dialog");
 }
 
+/// #23454: the reference's order, which every bar shares.
+#[test]
+fn the_more_menu_lists_hide_reset_pin() {
+    let mut h = harness();
+    click(&mut h, "More options");
+    let mut rows: Vec<(f32, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
+    assert_eq!(labels, ["Hide bar", "Reset bar position", "Pin bar position"]);
+}
+
 #[test]
 fn new_adjustment_layer_lists_the_layer_menus_entries() {
     let mut h = harness();
@@ -163,12 +179,66 @@ fn each_button_runs_its_command_as_one_step() {
     click(&mut h, "Create mask from selection");
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Add Layer Mask")), "Create mask from selection");
     assert!(h.query_by_label("Create mask from selection").is_none(), "the selection bar goes once the mask takes the selection");
+    // The layer mask's bar takes its place (#23454).
+    assert!(h.query_by_label("Subtract from mask").is_some(), "the layer mask bar shows");
+    assert_eq!(inspect_task_bar(&mut h)["visible"], json!(true), "ui.inspect reports the layer mask bar");
 
     let mut h = harness();
     let before = history(&h);
     click(&mut h, "Fill");
     assert!(h.state().dialog_open(), "Fill opens Edit › Fill");
     assert_eq!(history(&h), before, "and changes nothing until it is confirmed");
+}
+
+/// #29027: the Layer menu greys Reveal Selection on the Background, the bar's icon does not.
+#[test]
+fn create_mask_turns_the_background_into_a_masked_layer_in_one_step() {
+    let mut h = harness();
+    let before = history(&h);
+    let background = h.state().session.active().unwrap().doc.background().expect("the document starts on its Background").id;
+    click(&mut h, "Create mask from selection");
+
+    let st = h.state().session.active().unwrap();
+    let layer = st.doc.layer(background).unwrap();
+    assert_eq!(layer.name, "Layer 0");
+    assert!(st.doc.background().is_none(), "a normal layer now");
+    let mask = &layer.mask.as_ref().expect("the selection became the mask").surface;
+    assert!(mask.pixel(100, 100)[0] > mask.pixel(10, 10)[0], "it shows the selected part and hides the rest");
+    assert!(st.doc.selection.is_none(), "the mask takes the selection");
+    assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Add Layer Mask")));
+    assert!(h.query_by_label("Subtract from mask").is_some(), "the layer mask bar takes the bar's place");
+
+    run(&mut h, "edit.undo", json!({}));
+    let doc = &h.state().session.active().unwrap().doc;
+    assert!(doc.background().is_some_and(|l| l.id == background && l.mask.is_none()), "one undo brings the Background back");
+    assert!(doc.selection.is_some(), "and the selection");
+}
+
+/// Indexed Color has no layer masks, so its Background keeps the icon off.
+#[test]
+fn create_mask_stays_greyed_on_an_indexed_background() {
+    let mut h = harness();
+    run(&mut h, "image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false}));
+    assert_eq!(h.state().session.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
+    if h.state().session.active().unwrap().doc.selection.is_none() {
+        run(&mut h, "select.rect", json!({"x": 50, "y": 60, "width": 120, "height": 80}));
+    }
+    assert!(h.get_by_label("Create mask from selection").accesskit_node().is_disabled(), "the icon is greyed");
+    let before = history(&h);
+    click(&mut h, "Create mask from selection");
+    assert_eq!(history(&h), before, "the greyed icon does nothing");
+}
+
+/// A Background with Lock All would refuse the command, so its icon stays greyed.
+#[test]
+fn create_mask_stays_greyed_on_a_background_with_lock_all() {
+    let mut h = harness();
+    run(&mut h, "layer.lockLayers", json!({"all": true}));
+    assert!(h.state().session.active().unwrap().doc.background().is_some_and(|l| l.locks.all), "the Background has Lock All");
+    assert!(h.get_by_label("Create mask from selection").accesskit_node().is_disabled(), "the icon is greyed");
+    let before = history(&h);
+    click(&mut h, "Create mask from selection");
+    assert_eq!(history(&h), before, "the greyed icon does nothing");
 }
 
 #[test]

@@ -110,6 +110,20 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        self.open_bytes_placed_with(name, bytes, path, slot, order, Vec::new())
+    }
+
+    /// [`Self::open_bytes_placed`] with `extra` warnings from before the decode, shown and
+    /// returned with the import's own.
+    pub(crate) fn open_bytes_placed_with(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+        extra: Vec<String>,
+    ) -> Result<Vec<String>, String> {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
@@ -117,7 +131,7 @@ impl PhotocraftApp {
         // (warnings are shown then).
         if self.background_jobs {
             jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(extra);
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
@@ -138,7 +152,9 @@ impl PhotocraftApp {
                 Ok(result) => result,
                 Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
                     jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-                    return Ok(Vec::new());
+                    // The job decodes the bytes alone, so these are shown now.
+                    notices::io_warnings(self, name, &extra);
+                    return Ok(extra);
                 }
                 Err(error) => return Err(error.to_string()),
             };
@@ -158,7 +174,8 @@ impl PhotocraftApp {
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).
-        let warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        let mut warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        warnings.extend(extra);
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
@@ -269,8 +286,11 @@ impl PhotocraftApp {
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
-            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            // Contents with a file of their own are still unsaved there (#27790): go on to save that too.
+            if !self.session.active().is_some_and(|st| st.path.is_some() && st.is_dirty()) {
+                let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+                return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            }
         }
         if let Some(path) = path {
             return self.save_to(path, choices);

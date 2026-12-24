@@ -152,6 +152,37 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Whether the Character/Paragraph-panel key `key` with `value` sets anything in a style.
+fn usable_panel_key(key: &str, value: &Value) -> bool {
+    match key {
+        // A value that is not a boolean or an integer that fits `u16` would be stored as 1 or truncated.
+        "features" => value
+            .as_object()
+            .is_some_and(|m| !m.is_empty() && m.values().all(|v| v.as_bool().is_some() || v.as_u64().is_some_and(|x| u16::try_from(x).is_ok()))),
+        "variations" => value.as_object().is_some_and(|m| !m.is_empty() && m.values().all(Value::is_number)),
+        _ => {
+            let one = Value::Object(std::iter::once((key.to_string(), value.clone())).collect());
+            let chr = touched(perturbed_char(), |st| {
+                apply_char_props(st, &one);
+            });
+            let para = touched(perturbed_para(), |st| {
+                apply_para_props(st, &one);
+            });
+            !chr.is_empty() || !para.is_empty()
+        }
+    }
+}
+
+/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
+/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
+/// nothing and adds no History step.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
+        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+    }
+    Ok(())
+}
+
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
 /// (`size_pt`, `align`: values as in `type.info`) or the Character/Paragraph panel keys of
 /// `type.setStyle` (`size`, `font`, `align`, …).
@@ -192,6 +223,11 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
         check_list(&f).map_err(|m| bad(cmd, m))?;
+        // Every key has to set something on its own, else it would be dropped without a word.
+        let unusable: Vec<&str> = friendly.iter().filter(|(k, x)| !usable_panel_key(k, x)).map(|(k, _)| k.as_str()).collect();
+        if !unusable.is_empty() {
+            return Err(bad(cmd, format!("unknown or unusable style attributes: {}", unusable.join(", "))));
+        }
         let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
@@ -210,8 +246,16 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         let fp = touched(perturbed_para(), |st| {
             apply_para_props(st, &f);
         });
-        if fc.is_empty() && fp.is_empty() {
-            return Err(bad(cmd, format!("unknown style attributes: {}", friendly.keys().cloned().collect::<Vec<_>>().join(", "))));
+        // `features` and `variations` objects add to what is there, so `touched` cannot see them:
+        // a style stores what they build from nothing, so the object is the style's whole list
+        // (the given features replace the ones it held, unlike `type.setStyle` on text).
+        let mut built = CharStyle::default();
+        apply_char_props(&mut built, &f);
+        let built = ts::char_attrs(&built);
+        for key in ["features", "variations"] {
+            if let Some(value) = built.get(key).filter(|_| f.get(key).is_some()) {
+                fc.insert(key.into(), value.clone());
+            }
         }
         c.extend(fc);
         pa.extend(fp);
@@ -331,6 +375,41 @@ fn commit(s: &mut Session, label: &str, new: TextStyles, target: &[Target], op: 
     s.edit(label, |doc, _| Ok(apply_styles(doc, &new, target, op)))
 }
 
+/// Edits the Character Styles list without a history state, as in the reference application
+/// (#27593). A command that carries a text edit's coalesce key (New) is part of that edit's state;
+/// any other key, such as a script's, changes nothing.
+fn edit_character_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+    let is_text_edit = |key: &String| key.starts_with("type-");
+    let record = s.coalesce_request.as_ref().is_some_and(is_text_edit);
+    let text_edit = s.active().and_then(|st| st.coalesce.clone()).filter(is_text_edit);
+    let out = s.edit_with(label, record, f)?;
+    // An unrecorded edit ends the coalescing. A text edit in progress goes on, so what is typed
+    // next still joins its one state and Cancel takes all of it back. Its Undo Typing steps are
+    // forgotten, as at any edit outside the text edit: a step back would restore the list from
+    // before this edit, while the journal (an Actions recording) keeps the edit.
+    if !record && let Some(st) = s.active_mut() {
+        if text_edit.is_some() {
+            st.type_steps = Default::default();
+        }
+        st.coalesce = text_edit;
+    }
+    Ok(out)
+}
+
+/// Replaces the document's styles with `new`, which changes only the Character Styles list and no
+/// style that text uses.
+fn commit_character_list(s: &mut Session, label: &str, new: TextStyles) -> Result<()> {
+    edit_character_list(s, label, |doc, _| {
+        doc.text_styles = new;
+        Ok(())
+    })
+}
+
+/// Whether any type layer of `doc` has text in character style `id`.
+fn character_style_in_use(doc: &Document, id: u32) -> bool {
+    doc.walk().into_iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if t.runs.iter().any(|r| r.style.style_sheet == Some(id))))
+}
+
 // Shared by history-backed commands and isolated preview documents.
 fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
     let old = doc.text_styles.clone();
@@ -445,24 +524,46 @@ fn styles(s: &Session) -> Result<TextStyles> {
 }
 
 fn char_json(d: &CharacterStyleDef, styles: &TextStyles) -> Value {
-    json!({ "id": d.id, "name": d.name, "attrs": d.attrs, "resolved": styles.resolve_char(None, Some(d.id), FAMILY) })
+    json!({ "id": d.id, "name": d.name, "attrs": d.attrs, "resolved": styles.resolve_char_def(None, Some(d), FAMILY) })
 }
 
 fn para_json(d: &ParagraphStyleDef, styles: &TextStyles) -> Value {
-    json!({ "id": d.id, "name": d.name, "paragraphAttrs": d.para_attrs, "characterAttrs": d.char_attrs, "resolved": { "paragraph": styles.resolve_para(Some(d.id)), "character": styles.resolve_char(Some(d.id), None, FAMILY) } })
+    json!({ "id": d.id, "name": d.name, "paragraphAttrs": d.para_attrs, "characterAttrs": d.char_attrs, "resolved": { "paragraph": styles.resolve_para_def(Some(d)), "character": styles.resolve_char_def(Some(d), None, FAMILY) } })
+}
+
+/// Styles with an id already seen are dropped (id lookups resolve to the first, so the first wins)
+/// and named in `warnings`. `listed` is the id of the entry the list starts with (Basic Paragraph,
+/// or No Character Style), which is always id 0 (`para_style(0)` is Basic Paragraph whatever id
+/// its definition stores): a stored style with that id could never be selected either.
+fn first_by_id<'a, T>(defs: &'a [T], listed: u32, id: impl Fn(&T) -> u32, name: impl Fn(&T) -> &str, warnings: &mut Vec<String>) -> Vec<&'a T> {
+    let mut seen = HashSet::from([listed]);
+    let mut out = Vec::new();
+    for d in defs {
+        if seen.insert(id(d)) {
+            out.push(d);
+        } else {
+            warnings.push(format!("duplicate style id {} (`{}`) ignored: the first style with that id wins", id(d), name(d)));
+        }
+    }
+    out
 }
 
 fn list(s: &Session, p: &Value, paragraph: bool) -> Result<Value> {
     let st = styles(s)?;
     let cur = current(s, p);
+    let mut warnings = Vec::new();
     Ok(if paragraph {
-        let mut v = vec![para_json(&st.basic, &st)];
-        v.extend(st.paragraph.iter().map(|d| para_json(d, &st)));
-        json!({ "styles": v, "current": cur })
+        // Basic Paragraph is addressed by id 0, not by the id its definition happens to store: a
+        // stored style with that id is a different, selectable style.
+        let mut basic = para_json(&st.basic, &st);
+        basic["id"] = json!(0);
+        let mut v = vec![basic];
+        v.extend(first_by_id(&st.paragraph, 0, |d| d.id, |d| &d.name, &mut warnings).into_iter().map(|d| para_json(d, &st)));
+        json!({ "styles": v, "current": cur, "warnings": warnings })
     } else {
         let mut v = vec![json!({ "id": 0, "name": ts::NO_CHARACTER_STYLE, "attrs": {} })];
-        v.extend(st.character.iter().map(|d| char_json(d, &st)));
-        json!({ "styles": v, "current": cur })
+        v.extend(first_by_id(&st.character, 0, |d| d.id, |d| &d.name, &mut warnings).into_iter().map(|d| char_json(d, &st)));
+        json!({ "styles": v, "current": cur, "warnings": warnings })
     })
 }
 
@@ -512,7 +613,11 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         (Vec::new(), Op::default())
     };
-    commit(s, if paragraph { "New Paragraph Style" } else { "New Character Style" }, st, &target, op)?;
+    if paragraph || apply {
+        commit(s, if paragraph { "New Paragraph Style" } else { "New Character Style" }, st, &target, op)?;
+    } else {
+        commit_character_list(s, "New Character Style", st)?;
+    }
     Ok(json!({ "id": id, "name": name }))
 }
 
@@ -547,7 +652,11 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.character.insert(pos, CharacterStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     };
-    commit(s, "Duplicate Style", st, &[], Op::default())?;
+    if paragraph {
+        commit(s, "Duplicate Style", st, &[], Op::default())?;
+    } else {
+        commit_character_list(s, "Duplicate Style", st)?;
+    }
     Ok(json!({ "id": new_id, "name": name }))
 }
 
@@ -557,7 +666,7 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
     // Text keeps its look: references are dropped and the attributes become overrides.
     let mut n = 0;
-    s.edit("Delete Style", |doc, _| {
+    let edit = |doc: &mut Document, _: &mut Option<LayerId>| {
         if paragraph {
             doc.text_styles.paragraph.retain(|d| d.id != id);
         } else {
@@ -584,12 +693,23 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
                 }
             }
             if hit {
+                let shown = (t.cache.clone(), t.cache_from_file);
                 refresh_at(dpi, format, t);
+                // The characters keep their attributes. Drawn again, text whose font isn't
+                // installed would change its look, with no state to undo that.
+                if !paragraph && shown.0.is_some() {
+                    (t.cache, t.cache_from_file) = shown;
+                }
                 n += 1;
             }
         }
         Ok(())
-    })?;
+    };
+    if paragraph {
+        s.edit("Delete Style", edit)?;
+    } else {
+        edit_character_list(s, "Delete Style", edit)?;
+    }
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
@@ -605,7 +725,11 @@ fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else if let Some(d) = st.char_style_mut(id) {
         d.name = name.clone();
     }
-    commit(s, "Rename Style", st, &[], Op::default())?;
+    if paragraph {
+        commit(s, "Rename Style", st, &[], Op::default())?;
+    } else {
+        commit_character_list(s, "Rename Style", st)?;
+    }
     Ok(json!({ "id": id, "name": name }))
 }
 
@@ -661,11 +785,38 @@ pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Doc
     Ok(shown)
 }
 
+/// The reference application's History names for two steps, which Redefine records one after the other (#27592).
+const CLEAR_CHARACTER_OVERRIDES: &str = "Clear Character Overrides";
+const MODIFY_CHARACTER_STYLE: &str = "Modify named Character Style";
+
+/// Whether the active layer is type with text in the character style `id`.
+fn active_layer_uses(s: &Session, id: u32) -> bool {
+    let text = s.active().and_then(|st| text_of(&st.doc, st.active_layer?));
+    text.is_some_and(|t| t.char_runs().iter().any(|run| run.style.style_sheet == Some(id)))
+}
+
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
+    let state = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    let before = state(s);
     let (st, id) = prepare_options(styles(s)?, p, paragraph)?;
-    let layers = commit(s, "Style Options", st, &[], Op::default())?;
+    let in_use = paragraph || s.active().is_some_and(|d| character_style_in_use(&d.doc, id));
+    let layers = if in_use {
+        commit(s, "Style Options", st, &[], Op::default())?
+    } else {
+        commit_character_list(s, "Style Options", st)?;
+        0
+    };
     let mut v = list(s, &json!({}), paragraph)?;
     v["layers"] = json!(layers);
+    // A style of a layer that isn't active was not measured and keeps the name (#27592), and so does a state that an
+    // earlier command made and this one joined.
+    if !paragraph
+        && state(s) != before
+        && active_layer_uses(s, id)
+        && let Some(st) = s.active_mut()
+    {
+        st.history.set_current_label(MODIFY_CHARACTER_STYLE);
+    }
     v["id"] = json!(id);
     Ok(v)
 }
@@ -685,7 +836,13 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         Op { set_char: Some(r), clear_char: clear, ..Op::default() }
     };
-    let n = commit(s, if paragraph { "Apply Paragraph Style" } else { "Apply Character Style" }, st, &target, op)?;
+    // None and several layers at once were not measured and keep the name (#27592).
+    let label = match (r, target.as_slice()) {
+        _ if paragraph => "Apply Paragraph Style",
+        (Some(_), [_]) => "Apply named Character Style",
+        _ => "Apply Character Style",
+    };
+    let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
 }
 
@@ -693,7 +850,9 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     let st = styles(s)?;
     let target = target_ranges(s, p)?;
     let op = if paragraph { Op { clear_para: true, clear_char: true, ..Op::default() } } else { Op { clear_char: true, ..Op::default() } };
-    let n = commit(s, "Clear Override", st, &target, op)?;
+    // In a text edit it was not measured and keeps the name (#27592).
+    let label = if paragraph || s.coalesce_request.is_some() { "Clear Override" } else { CLEAR_CHARACTER_OVERRIDES };
+    let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
@@ -706,6 +865,8 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         None if paragraph => para.style_sheet.unwrap_or(0),
         None => run.style_sheet.ok_or_else(|| bad(cmd, "the selected text has no character style"))?,
     };
+    // Redefine was measured outside a text edit, on text with something the style lacks (#27592).
+    let mut two_states = !paragraph && s.coalesce_request.is_none();
     if paragraph {
         let char_keys: HashSet<String> = run.style_sheet.and_then(|c| st.char_style(c)).map(|d| d.attrs.keys().cloned().collect()).unwrap_or_default();
         let c_over: StyleAttrs = st.char_overrides(&run, Some(id).filter(|i| *i != 0), FAMILY).into_iter().filter(|(k, _)| !char_keys.contains(k)).collect();
@@ -715,12 +876,37 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
+        let in_style = run.style_sheet == Some(id);
         let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
+        two_states &= span.0 < span.1 && !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.attrs.extend(over);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
+    // Two states, as in the reference application: the text lets go of its overrides, then the style takes them.
+    // Anything else stays the one state it was.
+    if two_states {
+        let old = styles(s)?;
+        let written = s.active().and_then(|st| text_of(&st.doc, layer)).cloned();
+        let take = Op { set_char: Some(Some(id)), ..Op::default() };
+        commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { clear_char: true, ..take })?;
+        let modified = s.edit(MODIFY_CHARACTER_STYLE, |doc, _| {
+            // From the text as it was before the first state: a run over paragraphs of different styles can have more
+            // overrides than the style took, and those stay.
+            if let (Some(LayerContent::Text(t)), Some(written)) = (doc.layer_mut(layer).map(|l| &mut l.content), written) {
+                *t = written;
+            }
+            Ok(apply_styles(doc, &st, &target, take))
+        });
+        return match modified {
+            Ok(n) => Ok(json!({ "id": id, "layers": n, "current": current(s, p) })),
+            Err(error) => {
+                s.rollback();
+                Err(error)
+            }
+        };
+    }
     let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     let n = commit(s, if paragraph { "Redefine Paragraph Style" } else { "Redefine Character Style" }, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
@@ -733,7 +919,7 @@ macro_rules! target_doc {
 }
 macro_rules! attrs_doc {
     () => {
-        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…)}"##
+        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
     };
 }
 
@@ -789,7 +975,7 @@ macro_rules! style_specs {
                 label: concat!("List ", $noun, " Styles"),
                 menu: &[],
                 shortcut: None,
-                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool}}"#),
+                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool},"warnings":[string] (a style whose id repeats an earlier one is left out and named)}"#),
                 enabled: has_doc,
                 journal: false,
                 run: |s, p| list(s, p, $paragraph),
@@ -805,4 +991,15 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "../character_styles_history_names_tests.rs"]
+mod character_styles_history_names_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../character_styles_list_history_tests.rs"]
+mod character_styles_list_history_tests;
+
+#[cfg(test)]
+#[path = "../character_style_set_features_tests.rs"]
+mod character_style_set_features_tests;

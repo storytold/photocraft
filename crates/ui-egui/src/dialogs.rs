@@ -155,7 +155,7 @@ pub(crate) mod params {
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
-        ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
+        ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
@@ -474,6 +474,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
+            if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -503,6 +509,9 @@ pub(crate) mod params {
             }
             if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
                 super::file_forms::choose_droplet_output(app, id);
+            }
+            if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) && footer.as_deref() == Some(super::file_forms::SCRIPT_PATH_PICK) {
+                super::file_forms::browse_script_events_script(app, id);
             }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
@@ -616,6 +625,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
+    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -755,6 +765,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
+    adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
@@ -811,7 +822,9 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
 pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<(), String> {
     // A prompt answers Escape with its escape button, as an answer its family takes; the host's own cancel is a result
     // that reaches no family (it stands for a replaced prompt).
+    let mut gpu_fallback = false;
     let escape = app.framework.dialogs.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<StandardPrompt>()).and_then(|prompt| {
+        gpu_fallback = crate::gpu_status::is_fallback_prompt(prompt);
         let choice = prompt.escape_choice()?;
         prompt.set_choice(choice);
         Some(())
@@ -822,6 +835,9 @@ pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Res
     }
     if !app.framework.dialogs.cancel_by_id(ctx, id) {
         return Err(format!("no dialog {}", id.value()));
+    }
+    if gpu_fallback {
+        app.ui.gpu_fallback_notice = None;
     }
     take_results(app, ctx);
     Ok(())
@@ -1062,6 +1078,8 @@ pub(crate) mod convert_tool_presets_dialog;
 mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
+#[cfg(test)]
+mod custom_smart_filter_edit_tests;
 pub mod dds_options_ui;
 mod define_brush_dialog;
 #[cfg(test)]
@@ -1072,9 +1090,14 @@ mod define_pattern_dialog;
 mod define_pattern_dialog_tests;
 #[cfg(test)]
 mod define_pattern_empty_name_tests;
+#[cfg(test)]
+mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
+pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+#[cfg(test)]
+mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
@@ -1084,6 +1107,8 @@ mod droplet_ok_validation_tests;
 mod duplicate_layer_layout_tests;
 #[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
+#[cfg(test)]
+mod duplicate_layer_same_document_artboard_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
@@ -1115,6 +1140,8 @@ pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 #[cfg(test)]
 mod image_size_resolution_unit_tests;
+#[cfg(test)]
+mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
@@ -1146,6 +1173,8 @@ mod paths_export_default_tests;
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
+#[cfg(test)]
+mod proof_setup_ok_tests;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 #[cfg(test)]

@@ -31,7 +31,7 @@ pub(super) struct PrefPages {
     plug_ins: prefs::PlugIns,
     #[serde(rename = "type")]
     type_: prefs::TypePrefs,
-    enhanced_controls: prefs::EnhancedControls,
+    enhanced_controls: EnhancedControlsPage,
     raw_defaults: prefs::RawDefaults,
     integrations: prefs::Integrations,
 }
@@ -303,6 +303,42 @@ impl Default for NotificationsPage {
     }
 }
 
+/// The Enhanced Controls page (#25897), in its order: the Haptic Response box's requirement line and its check box, then
+/// PhotoCraft's own rows. The line is a placeholder the window draws as its own row and never writes back; the other
+/// fields are `prefs::EnhancedControls`' own.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct EnhancedControlsPage {
+    haptic_requirements: String,
+    haptic_feedback: bool,
+    zoom_with_trackpad_pinch: bool,
+    rotate_view_with_trackpad: bool,
+    touch_gestures: bool,
+    scrubby_slider_acceleration: bool,
+}
+
+impl Default for EnhancedControlsPage {
+    fn default() -> Self {
+        Self::of(&prefs::EnhancedControls::default())
+    }
+}
+
+impl EnhancedControlsPage {
+    fn of(settings: &prefs::EnhancedControls) -> Self {
+        // Every field by name, so a new setting can't be left off the page unnoticed.
+        let prefs::EnhancedControls { scrubby_slider_acceleration, touch_gestures, zoom_with_trackpad_pinch, rotate_view_with_trackpad, haptic_feedback } =
+            settings.clone();
+        Self {
+            haptic_requirements: String::new(),
+            haptic_feedback,
+            zoom_with_trackpad_pinch,
+            rotate_view_with_trackpad,
+            touch_gestures,
+            scrubby_slider_acceleration,
+        }
+    }
+}
+
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
 /// nothing is saved for it.
@@ -335,6 +371,8 @@ pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 /// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+/// The Haptic Response box's requirement line (#25897); no setting behind it.
+pub(super) const HAPTIC_REQUIREMENTS: &str = "enhancedControls.hapticRequirements";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
@@ -350,6 +388,11 @@ pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 pub(super) mod raw_workflow_presets;
 
 impl PrefPages {
+    /// The Interface page's settings.
+    pub(super) fn interface(&self) -> &prefs::Interface {
+        &self.interface
+    }
+
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
@@ -374,7 +417,7 @@ impl PrefPages {
             guides_grid_and_slices: prefs.guides_grid_and_slices.clone(),
             plug_ins: prefs.plug_ins.clone(),
             type_: prefs.type_.clone(),
-            enhanced_controls: prefs.enhanced_controls.clone(),
+            enhanced_controls: EnhancedControlsPage::of(&prefs.enhanced_controls),
             raw_defaults: prefs.raw_defaults.clone(),
             integrations: prefs.integrations.clone(),
         }
@@ -386,9 +429,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            // The General button and the two Notifications lines live only in the window's draft; the engine has no
+            // The General button, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
             // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
-            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
+            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS) {
                 continue;
             }
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
@@ -448,7 +491,28 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     if path == "general.colorPicker" {
         labelled.sort_by_key(|(id, _)| *id != "system");
     }
+    if path == "general.imageInterpolation" {
+        for (id, label) in &mut labelled {
+            if let Some(hinted) = interpolation_label(id) {
+                *label = hinted.into();
+            }
+        }
+    }
     labelled
+}
+
+/// General › Image Interpolation's entries with the reference application's hints (#25919). Kept apart from
+/// [`choice_label`], whose ids other settings share (RAW Defaults has a `bilinear` too).
+fn interpolation_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "nearestNeighbor" => "Nearest Neighbor (preserve hard edges)",
+        "bilinear" => "Bilinear",
+        "bicubic" => "Bicubic (best for smooth gradients)",
+        "bicubicSmoother" => "Bicubic Smoother (best for enlargement)",
+        "bicubicSharper" => "Bicubic Sharper (best for reduction)",
+        "bicubicAutomatic" => "Bicubic Automatic",
+        _ => return None,
+    })
 }
 
 /// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
@@ -600,6 +664,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     plugins_page(&mut rules);
+    enhanced_controls_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -620,9 +685,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    for path in ["unitsAndRulers.columnWidth", "unitsAndRulers.gutter", "unitsAndRulers.printResolution", "unitsAndRulers.screenResolution"] {
-        tweak(&mut rules, path, |r| r.custom());
-    }
+    units_rulers_page(&mut rules);
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // Hover layer bounds (#18994): all three rows draw themselves - Line Color is a colour dropdown
     // with Custom… and a swatch, Panel Color the same dropdown without them, and width an editable
@@ -744,6 +807,20 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
+/// Preferences › Enhanced Controls (#25897): the Haptic Response box with its requirement line and check box, then
+/// PhotoCraft's own rows below it. The line's row carries the box's title as its label, which the window doesn't draw,
+/// so the search offers Haptic Response.
+fn enhanced_controls_page(rules: &mut BTreeMap<String, SettingRule>) {
+    const HAPTIC_GROUP: &str = "Haptic Response";
+    tweak(rules, HAPTIC_REQUIREMENTS, |r| r.label(HAPTIC_GROUP).group(HAPTIC_GROUP).custom_rows());
+    tweak(rules, "enhancedControls.hapticFeedback", |r| {
+        r.label("Enable Haptic Feedback").help("Enable haptic feedback for supported pointer devices").group(HAPTIC_GROUP)
+    });
+    for key in ["zoomWithTrackpadPinch", "rotateViewWithTrackpad"] {
+        tweak(rules, &format!("enhancedControls.{key}"), |r| r.untitled_group("below haptic response"));
+    }
+}
+
 /// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
 /// stored custom colours share the Grid Colors row with the live sample.
 fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
@@ -755,6 +832,24 @@ fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
     tweak(rules, GAMUT_COLOR, |r| r.label("Color:").group("Gamut Warning").custom());
     tweak(rules, GAMUT_OPACITY, |r| r.label("Opacity:").group("Gamut Warning").custom());
+}
+
+/// Preferences › Units & Rulers (#26003): the reference application's four groups and labels, which
+/// `dialogs::PageColumns` sets in two columns. The rows the app draws carry their hover text in `custom_rows.rs`.
+fn units_rulers_page(rules: &mut BTreeMap<String, SettingRule>) {
+    use super::custom_rows::{COLUMN_WIDTH, COLUMN_WIDTH_UNIT, GUTTER, GUTTER_UNIT, POINT_SIZE, PRINT_RESOLUTION, SCREEN_RESOLUTION};
+    const RESOLUTIONS: &str = "New Document Preset Resolutions";
+    tweak(rules, "unitsAndRulers.rulers", |r| r.label("Rulers:").group("Units"));
+    tweak(rules, "unitsAndRulers.typeUnits", |r| r.label("Type:").help("Units to use for type").group("Units"));
+    tweak(rules, COLUMN_WIDTH, |r| r.label("Width:").group("Column Size").custom());
+    tweak(rules, GUTTER, |r| r.label("Gutter:").group("Column Size").custom());
+    // Each number's row draws its unit beside it (#26005).
+    for unit in [COLUMN_WIDTH_UNIT, GUTTER_UNIT] {
+        tweak(rules, unit, |r| r.hidden());
+    }
+    tweak(rules, PRINT_RESOLUTION, |r| r.label("Print Resolution:").group(RESOLUTIONS).custom());
+    tweak(rules, SCREEN_RESOLUTION, |r| r.label("Screen Resolution:").group(RESOLUTIONS).custom());
+    tweak(rules, POINT_SIZE, |r| r.label("Point/Pica Size").group("Point/Pica Size").custom_rows());
 }
 
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
@@ -1018,8 +1113,6 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
         "createNewLayerWhenBrushing" => "Create new layer when brushing",
-        // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
-        "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
         // Export › PNG's option, as the reference application labels it (#13785).
@@ -1162,6 +1255,9 @@ mod general_page_tests;
 #[path = "../color_picker_choice_tests.rs"]
 mod color_picker_choice_tests;
 #[cfg(test)]
+#[path = "../image_interpolation_labels_tests.rs"]
+mod image_interpolation_labels_tests;
+#[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
 
@@ -1171,6 +1267,10 @@ mod file_handling_layout_tests;
 #[cfg(test)]
 #[path = "tools_page_layout_tests.rs"]
 mod tools_page_layout_tests;
+
+#[cfg(test)]
+#[path = "enhanced_controls_haptic_tests.rs"]
+mod enhanced_controls_haptic_tests;
 
 #[cfg(test)]
 #[path = "plugins_page_groups_tests.rs"]

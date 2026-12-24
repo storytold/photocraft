@@ -243,6 +243,22 @@ fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
     assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
 }
 
+/// #25389: a changed box greys the Properties menu's closing rows in its own document alone, also while it is still
+/// being applied and another document is shown.
+#[test]
+fn a_box_applying_in_the_background_greys_the_closing_rows_of_its_own_document_only() {
+    let (mut app, ..) = moved_place();
+    let home = app.session.active_index().unwrap();
+    let held = |app: &PhotocraftApp| (crate::panels::registry::entry("properties").unwrap().close_held)(app);
+    commit(&mut app);
+    assert!(committing(&app).is_some() && held(&app), "the box is being applied");
+    app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert!(committing(&app).is_some() && app.session.active_index() != Some(home), "another document is shown meanwhile");
+    assert!(!held(&app), "it has no box");
+    assert!(app.session.set_active(home));
+    assert!(held(&app), "the box's own document");
+}
+
 #[test]
 fn a_refused_apply_closes_a_failed_preview() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
@@ -863,6 +879,7 @@ fn opening_and_restoring_a_stored_smart_warp_does_not_prompt() {
         "the active document has a mounted transform preview"
     );
     assert!(super::unsaved_transform(&app).is_none(), "opening the stored Warp is clean");
+    assert!(!(crate::panels::registry::entry("properties").unwrap().close_held)(&app), "nor does it grey the Properties menu's closing rows");
     let opening = session_warp(&app).clone();
     assert!(opening.stored, "the existing Smart Warp is stored");
     set_warp(&mut app, Warp::none(opening.warp.bounds));
@@ -2936,11 +2953,50 @@ fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
     assert!(open(&app).session.warp().is_none(), "Warp mode ends");
     assert!(held_warp(open(&app), pv).is_some(), "the warp is held");
     assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
+    assert!((crate::panels::registry::entry("properties").unwrap().close_held)(&app), "and it greys the Properties menu's closing rows");
     assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
     assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    let shapes = navigator_shapes(&app, &ctx, picture);
+    let Some(egui::Shape::Mesh(mesh)) = shapes.first() else { panic!("the Navigator draws the layer") };
+    let top = || mesh.vertices.iter().filter(|v| v.uv.y == 0.0).map(|v| v.pos.y);
+    let (highest, lowest) = (top().fold(f32::MAX, f32::min), top().fold(f32::MIN, f32::max));
+    assert!(lowest - highest > 1.0, "the Navigator draws the held bend: its top edge spans y {highest} to {lowest}");
     enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "Warp mode goes on with the held warp");
     assert!(hidden(&app.transform_preview.as_ref().unwrap().textures), "on Warp's texels, with the mask");
+}
+
+/// The layers clipped to a moving base are drawn by the Navigator's composite, which doesn't bend: under a warp
+/// held in a box mode the Navigator keeps them, and leaves the bend out.
+#[test]
+fn the_navigator_keeps_the_layers_clipped_to_a_base_under_a_held_warp() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    let base = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("clip", |doc, _| {
+            let mut top = photocraft_doc::Layer::raster("top", photocraft_color::PixelFormat::RGBA8);
+            top.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 64, 64), &[0.0, 1.0, 0.0, 1.0]);
+            top.clipped = true;
+            doc.layers.push(top);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let warp = open(&app).session.warp().expect("in Warp").warp.clone();
+    let bent = Warp { style: WarpStyle::Arc, bend: 50.0, ..warp };
+    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(bent, false)), 0.0);
+    hold_warp(&mut app);
+    assert!(held_warp(open(&app), app.transform_preview.as_ref().unwrap()).is_some(), "the warp is held");
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    navigator_shapes(&app, &ctx, picture);
+    let composites = app.transform_preview.as_ref().unwrap().navigator_styled.get().map(|p| p.builds());
+    assert_eq!(composites, Some(1), "the base and the layer clipped to it are composited for the Navigator");
 }
 
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
@@ -3127,14 +3183,23 @@ fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
     assert_eq!(h.get_by_label("Horizontal skew").value().as_deref(), Some("0 °"));
 }
 
+#[path = "warp_toggle_guides_tests.rs"]
+mod warp_toggle_guides_tests;
+
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
+
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
 
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 
 #[path = "warp_bend_handle_tests.rs"]
 mod warp_bend_handle_tests;
+
+#[path = "warp_undo_floor_tests.rs"]
+mod warp_undo_floor_tests;
 
 // ---- A smart object's box keeps referencing its own bounds ----
 
@@ -3206,6 +3271,38 @@ fn scaling_a_reopened_smart_object_box_keeps_its_rotation() {
     }
 }
 
+/// A layer from a PSD that stores twice its contents' pixel size opens in a box around its art, and the preview
+/// starts exactly on it (#27064).
+#[test]
+fn a_layer_stored_at_another_size_opens_with_its_preview_in_place() {
+    let mut app = turned_smart_object();
+    let exported = photocraft_io::export(&app.session.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let mut doc = photocraft_io::import("stored.psd", &exported.bytes).unwrap().document;
+    let id = doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    let want = photocraft_engine::smart_cmds::placed_box(&doc, doc.layer(id).unwrap()).unwrap().1;
+    let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) else { panic!("a smart object") };
+    let raw = sm.psd_raw.clone().expect("a placed record");
+    let (w, h) = photocraft_io::smart_map::stored_size(&photocraft_io::smart_map::parse_sold(&raw).unwrap().descriptor).unwrap();
+    sm.psd_raw = photocraft_io::smart_map::rebase_sold_size(&raw, (2.0 * w, 2.0 * h)).map(std::sync::Arc::new);
+    for v in &mut sm.transform.m[..4] {
+        *v /= 2.0;
+    }
+    app.session.add_document(doc, None);
+    app.session.select_layer(id).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let t = open(&app);
+    for (got, want) in quad_of(t).iter().flatten().zip(want.iter().flatten()) {
+        assert!((got - want).abs() < 1e-6, "the box is around the art: {:?} vs {want:?}", quad_of(t));
+    }
+    let (frame, map) = (t.placed.unwrap().frame, t.doc_map().unwrap());
+    for at in BoxState::from_rect(frame).quad {
+        let got = map.apply(at);
+        assert!((got.x - at.x).abs() < 1e-6 && (got.y - at.y).abs() < 1e-6, "the preview starts at {got:?}, the art is at {at:?}");
+    }
+}
+
 /// A placed object can be moved back to its source rectangle. The framework regards that quad
 /// as its own identity, but it is a real change from the object's opened placement.
 #[test]
@@ -3274,10 +3371,10 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
     assert!(t.doc_map().is_some());
 }
 
-/// Under a perspective placement the reopened box's reference point is where the contents' centre lands, not
-/// the average of the box's corners.
+/// Under a perspective placement the reopened box's reference point is the average of the box's corners, as measured
+/// in the reference application (#25396), not where the contents' centre lands.
 #[test]
-fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
+fn a_perspective_smart_object_box_pivots_on_the_average_of_its_corners() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.session.execute("edit.transform", json!({"quad": [[8, 8], [40, 16], [40, 32], [8, 40]]})).unwrap();
@@ -3287,9 +3384,9 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     let t = open(&app);
     let (s, pivot, q) = (rect_of(t), t.session.pivot(), quad_of(t));
     let centre = photocraft_engine::smart_cmds::placement(&active_smart(&app)).apply((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0);
-    assert!((pivot.x - centre.0).abs() < 1e-6 && (pivot.y - centre.1).abs() < 1e-6, "{pivot:?} vs {centre:?}");
-    let average = q.iter().map(|p| p[0] / 4.0).sum::<f64>();
-    assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
+    let average = [0, 1].map(|axis| q.iter().map(|p| p[axis] / 4.0).sum::<f64>());
+    assert!((pivot.x - average[0]).abs() < 1e-6 && (pivot.y - average[1]).abs() < 1e-6, "{pivot:?} vs {average:?}");
+    assert!((pivot.x - centre.0).abs() > 1.0, "the placement is in perspective, so the contents' centre is elsewhere");
 }
 
 /// A paragraph's box frames the session, but the preview keeps the letters that draw outside it
@@ -3400,6 +3497,10 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
 }
 
 #[cfg(test)]
+#[path = "warp_arrow_keys_tests.rs"]
+mod warp_arrow_keys_tests;
+
+#[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
 
@@ -3498,6 +3599,9 @@ mod free_transform_smart_filter_preview_tests;
 #[path = "warp_guide_options_tests.rs"]
 mod warp_guide_options_tests;
 
+#[path = "warp_edge_handles_tests.rs"]
+mod warp_edge_handles_tests;
+
 /// With several layers selected the active layer's unlinked mask still has a box of its own; a linked one moves with
 /// the layers.
 #[test]
@@ -3515,3 +3619,6 @@ fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
         assert_eq!(open(&app).target.is_some(), !linked, "linked {linked}");
     }
 }
+
+#[path = "options_bar_end_buttons_tests.rs"]
+mod options_bar_end_buttons_tests;

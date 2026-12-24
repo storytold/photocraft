@@ -588,7 +588,7 @@ generated; never edit it by hand.
 
 ```sh
 cargo xtask scorecard            # regenerate docs/scorecard.md
-cargo xtask scorecard --check    # what CI runs: fails if the committed file is stale
+cargo xtask scorecard --check    # fails if the committed file is stale; the CI step only warns
 cargo xtask perf                 # full benchmark run (tens of minutes, release build)
 cargo xtask perf --quick         # small synthetic documents (about a minute once built)
 cargo xtask perf --update-baseline   # also write perf/baseline.json from this run (refused when contended)
@@ -695,7 +695,8 @@ nobody measured on that machine.
 bench `--json` support through `photocraft_testkit::perf::{row, report, write_report}`, then add a
 `[[scenario]]` to `perf/budgets.toml` and run `cargo xtask scorecard`.
 
-**CI.** `ci.yml` runs `cargo xtask scorecard --check`. `perf-nightly.yml` runs `cargo xtask perf`
+**CI.** The gate's `scorecard` step fails when the scorecard can't be generated, and warns when the committed
+file is stale: pull requests that are each current can be stale once merged together. `perf-nightly.yml` runs `cargo xtask perf`
 on a fixed macOS runner every night (and on demand), posts the table as the job summary, uploads
 `results.json`, and fails on a broken budget or regression. It never runs on pull requests: the
 release build of the benches alone takes longer than PR CI should. To give the nightly runner
@@ -776,7 +777,7 @@ except Place, which is a job that `poll_jobs` steps on the UI thread (a *coopera
 ## Indexed Color timings
 
 The stock Indexed Color dialog exposes Matte: None, Foreground Color, Background Color,
-White, Black, 50% Gray, Netscape Gray and Other… (the shared Color Picker). Choosing Other…
+White, Black, 50% Gray, Netscape Gray and Custom… (the shared Color Picker). Choosing Custom…
 opens the picker without replacing the current matte; Cancel leaves that choice unchanged, and
 OK commits the picked `#rrggbb` in document RGB coordinates. Automation accepts `matte` as
 `none`, `foreground`, `background`, `white`, `black`, `gray` (50% Gray, encoded

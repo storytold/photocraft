@@ -8,6 +8,7 @@ use craft::ui::runtime::commands::CommandRef;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::delete_character_styles_prompt;
 
 /// The panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
@@ -19,6 +20,39 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
 pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
     false
+}
+
+/// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
+fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize, end: usize) -> bool {
+    let (mut at, mut last) = (0, None::<T>);
+    runs.into_iter().all(|(len, value)| {
+        let from = at;
+        at += len;
+        if at <= start || from >= end {
+            return true;
+        }
+        let same = last.as_ref().is_none_or(|last| *last == value);
+        last = Some(value);
+        same
+    })
+}
+
+/// Whether a running text edit has characters selected that all have the same formatting. What New does with mixed
+/// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
+/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
+/// that stays in a background document is not one: the command applies in the active document, where its layer id
+/// is missing or names another layer.
+fn edits_one_look(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
+        return false;
+    }
+    let Some((_, Some([start, end]))) = crate::type_tool::target(app) else { return false };
+    let Some(text) = crate::type_tool::target_text(app) else { return false };
+    let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
+    let (start, end) = (byte(start), byte(end));
+    alike(text.char_runs().into_iter().map(|run| (run.len, run.style)), start, end)
+        && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
 }
 
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
@@ -59,7 +93,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            super::run(app, &format!("{prefix}.apply"), p);
+            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592).
+            if super::run(app, &format!("{prefix}.apply"), p).is_some() && !paragraph && id != 0 {
+                crate::type_tool::name_edit_history(app);
+            }
         }
         Some(TextStyleAction::ClearOverride) => {
             super::run(app, &format!("{prefix}.clearOverride"), tgt.clone());
@@ -70,17 +107,32 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
+            // The reference application starts a character style empty while no text is edited (#27572).
+            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
+            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // not made from the selection (no target in the active document) is not put on any text.
+            let applied = !paragraph && from_selection && edits_one_look(app);
+            if applied {
+                p["apply"] = json!(true);
+            }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
                 app.ui.type_panels.options = Some((paragraph, nid as u32));
+                // Applied, it is part of the edit's one state, also as its first step.
+                if applied {
+                    crate::type_tool::name_edit_history(app);
+                }
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
+        // Deleting a character style asks first (#27579).
+        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
@@ -113,3 +165,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "character_styles_edit_history_tests.rs"]
+mod character_styles_edit_history_tests;

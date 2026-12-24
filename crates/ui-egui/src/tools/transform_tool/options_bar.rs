@@ -21,6 +21,7 @@ use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, war
 use super::commit::{apply_box, cancel};
 use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
+use crate::dialogs::filter_dialog::warp_text_styles;
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
 
@@ -63,10 +64,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -146,7 +148,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ctx.request_repaint();
     }
     if out.apply && !app.properties_transform_holds_enter {
-        apply_box(app);
+        match app.ui.transform.as_ref().filter(|t| t.session.warp().is_some()).map(|t| t.id) {
+            // After the canvas has read its keys: an arrow pressed with Enter belongs to the warp.
+            Some(session) => {
+                app.warp_apply_waits = Some(session);
+                ctx.request_repaint();
+            }
+            None => apply_box(app),
+        }
     } else if out.discard {
         cancel(app);
     }
@@ -181,8 +190,31 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
         _ => None,
     });
     if let Some(press) = last {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press);
+            // Any new press ends the pick before it.
+            data.remove_temp::<u64>(egui::Id::unique("pc-popup-click"));
+        });
     }
+    // The press or release of a click in a popup, for `popup_just_clicked`.
+    if input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. })) {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| {
+            let press = data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press"));
+            if matches!(press, Some(LastPress::Pointer { in_popup: true, .. })) {
+                data.insert_temp(egui::Id::unique("pc-popup-click"), pass);
+            }
+        });
+    }
+}
+
+/// The passes a list may take to report the row a click picked.
+const PICK_PASSES: u64 = 4;
+
+/// Whether the pointer has just clicked in an open popup, so a change that arrives now is a pick from it.
+pub(crate) fn popup_just_clicked(ctx: &egui::Context) -> bool {
+    let clicked = ctx.data(|data| data.get_temp::<u64>(egui::Id::unique("pc-popup-click")));
+    clicked.is_some_and(|pass| ctx.cumulative_pass_nr().saturating_sub(pass) <= PICK_PASSES)
 }
 
 /// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
@@ -277,7 +309,7 @@ fn guide_gear(guides: &mut WarpGuideOptions, alert: &mut Option<RangeAlert>, ui:
                 .value()
                 .cloned();
             if let Some(picked) = picked {
-                guides.show = picked;
+                guides.set_show(picked);
             }
         });
     });
@@ -364,6 +396,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
+}
+
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
 /// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
@@ -371,6 +409,8 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 /// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
+    // The icons and groups of the reference's menu, shared with Warp Text (#29007).
+    let entry = |s: WarpStyle| entry(s).icon(warp_text_styles::style_icon(s)).starts_group(warp_text_styles::starts_transform_group(s));
     WarpStyle::all()
         .filter(|s| *s != WarpStyle::None)
         .map(|s| match s {
@@ -427,7 +467,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
             match style {
-                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b),
+                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b).with_corners(&w.corners),
                 WarpStyle::None if on_type => Warp::none(b),
                 WarpStyle::None => Warp::custom(BezierMesh::identity(b, 1, 1), b),
                 // A box too thin for a cylinder keeps its shape.
@@ -525,6 +565,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
         crate::dialogs::alerts::report_error(app, error);
     }
 }
+
+#[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]

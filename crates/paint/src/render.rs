@@ -940,7 +940,11 @@ pub struct CoverageMap {
     tiles: FxHashMap<u64, CovTile>,
     nc: usize,
     bounds: Rect,
+    /// Tiles whose coverage changed since the last composite.
     dirty: HashSet<(i32, i32)>,
+    /// Also count a tile as dirty when a dab over it changed nothing: with a Dual Brush the pixels
+    /// can change there all the same.
+    mark_touched: bool,
 }
 
 impl CoverageMap {
@@ -997,19 +1001,16 @@ impl CoverageMap {
                     use rayon::prelude::*;
                     // Only genuinely parallel work takes ownership of tiles out of the map. A new tile's
                     // zeroing is the expensive part of a large dab, so it happens on the workers.
-                    let mut tiles: Vec<_> = keys
-                        .into_iter()
-                        .map(|(key, tr)| {
-                            self.dirty.insert(key);
-                            (key, tr, self.tiles.remove(&tile_key(key)))
-                        })
-                        .collect();
-                    tiles.par_iter_mut().for_each(|(key, tr, slot)| {
+                    let mut tiles: Vec<_> = keys.into_iter().map(|(key, tr)| (key, tr, self.tiles.remove(&tile_key(key)), false)).collect();
+                    tiles.par_iter_mut().for_each(|(key, tr, slot, changed)| {
                         let tile = slot.get_or_insert_with(CovTile::new);
                         dab.prepare(tile);
-                        dab.tile(*tr, *key, tile);
+                        *changed = dab.tile(*tr, *key, tile);
                     });
-                    for (key, _, tile) in tiles {
+                    for (key, _, tile, changed) in tiles {
+                        if changed || self.mark_touched {
+                            self.dirty.insert(key);
+                        }
                         if let Some(tile) = tile {
                             self.tiles.insert(tile_key(key), tile);
                         }
@@ -1027,8 +1028,9 @@ impl CoverageMap {
         for (key, tr) in keys {
             let tile = self.tiles.entry(tile_key(key)).or_insert_with(CovTile::new);
             dab.prepare(tile);
-            dab.tile(tr, key, tile);
-            self.dirty.insert(key);
+            if dab.tile(tr, key, tile) || self.mark_touched {
+                self.dirty.insert(key);
+            }
         }
     }
 
@@ -1042,7 +1044,7 @@ impl CoverageMap {
     /// stroke changes it (see [`StrokeRenderer::tail_preview`]), else this map's own.
     fn finished_subset(&self, tail: Option<&Self>, keys: &HashSet<(i32, i32)>) -> Self {
         let tile = |k: &(i32, i32)| tail.and_then(|t| t.tiles.get(&tile_key(*k))).or_else(|| self.tiles.get(&tile_key(*k))).map(|t| (tile_key(*k), t.clone()));
-        Self { tiles: keys.iter().filter_map(tile).collect(), nc: self.nc, bounds: tail.map_or(self.bounds, |t| t.bounds), dirty: HashSet::new() }
+        Self { tiles: keys.iter().filter_map(tile).collect(), nc: self.nc, bounds: tail.map_or(self.bounds, |t| t.bounds), ..Self::default() }
     }
 
     /// Union two passes of the same brush stroke without applying opacity twice where they
@@ -1128,9 +1130,10 @@ impl DabValues<'_> {
         }
     }
 
-    /// Adds the dab over `tr` (within tile `(tx, ty)`) to `tile`.
+    /// Adds the dab over `tr` (within tile `(tx, ty)`) to `tile`. Returns whether that changed the tile.
     #[inline(always)]
-    fn tile(self, tr: Rect, (tx, ty): (i32, i32), tile: &mut CovTile) {
+    fn tile(self, tr: Rect, (tx, ty): (i32, i32), tile: &mut CovTile) -> bool {
+        let mut changed = false;
         let DabValues { vals, rect, w, ceil, color, depth, nc } = self;
         if color.is_none() && depth.is_none() {
             // A plain dab can update contiguous coverage spans without per-pixel channel checks.
@@ -1146,10 +1149,11 @@ impl DabValues<'_> {
                     let old = *dst;
                     let next = old + value * (ceil - old);
                     let unchanged = (value <= 0.0) | (next <= old);
+                    changed |= (ceil > old) & !unchanged;
                     *dst = if (ceil > old) & !unchanged { next } else { old };
                 }
             }
-            return;
+            return changed;
         }
         for y in tr.y0..tr.y1 {
             let row = (y - rect.y0) as usize * w;
@@ -1161,6 +1165,7 @@ impl DabValues<'_> {
                 }
                 let ti = trow + (x - tx * COV_TILE) as usize;
                 if let (Some(dv), Some(slot)) = (depth.and_then(|dp| dp.get(row + (x - rect.x0) as usize)), tile.depth.get_mut(ti)) {
+                    changed |= *dv > *slot;
                     *slot = slot.max(*dv);
                 }
                 let c = tile.cov[ti];
@@ -1181,9 +1186,11 @@ impl DabValues<'_> {
                 } else if nv <= c {
                     continue;
                 }
+                changed = true;
                 tile.cov[ti] = nv;
             }
         }
+        changed
     }
 }
 
@@ -1204,6 +1211,9 @@ pub struct StrokeRenderer {
     dual_buf: Vec<Dab>,
     all_dabs: Option<Vec<Dab>>,
     regions: RegionPool,
+    /// The tiles the tail of the last [`composite_live`](Self::composite_live) changed (with a
+    /// Dual Brush: touched).
+    tail_keys: HashSet<(i32, i32)>,
     /// Dabs whose rectangle misses this one are not rasterized (see [`with_clip`](Self::with_clip)).
     clip: Option<Rect>,
     /// Dab-rectangle pixels the stroke may still rasterize (see [`MAX_STROKE_DAB_AREA`]).
@@ -1360,6 +1370,7 @@ impl StrokeRenderer {
                         dual_buf: Vec::new(),
                         all_dabs: None,
                         regions: RegionPool::default(),
+                        tail_keys: HashSet::new(),
                         clip: p.clip,
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
@@ -1415,7 +1426,7 @@ impl StrokeRenderer {
         Self {
             ctx: BrushContext::new(brush).for_format(fmt),
             generator: DabGenerator::new(brush, zoom),
-            cov: CoverageMap::new(nc),
+            cov: CoverageMap { mark_touched: brush.dual_brush.enabled, ..CoverageMap::new(nc) },
             dual: brush.dual_brush.enabled.then(|| CoverageMap::new(0)),
             fmt,
             per_dab_color,
@@ -1426,6 +1437,7 @@ impl StrokeRenderer {
             dual_buf: Vec::new(),
             all_dabs: None,
             regions: RegionPool::default(),
+            tail_keys: HashSet::new(),
             clip: None,
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
@@ -1610,6 +1622,14 @@ impl StrokeRenderer {
     /// tail touches with the tail rendered in, so its `composite` draws exactly those tiles as
     /// [`finish`](Self::finish) would leave them. `None` when finishing adds nothing.
     pub fn tail_preview(&self) -> Option<StrokeRenderer> {
+        let mut t = self.tail_changes()?;
+        // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
+        t.cov.dirty.extend(t.cov.tiles.keys().copied().map(tile_coords));
+        Some(t)
+    }
+
+    /// [`tail_preview`](Self::tail_preview) that composites only the tiles the tail changes.
+    fn tail_changes(&self) -> Option<StrokeRenderer> {
         let mut generator = self.generator.clone();
         let (mut dabs, mut duals) = (Vec::new(), Vec::new());
         generator.finish(&mut dabs, &mut duals);
@@ -1632,6 +1652,7 @@ impl StrokeRenderer {
             nc: m.nc,
             bounds: m.bounds,
             dirty: HashSet::new(),
+            mark_touched: m.mark_touched,
         };
         let mut t = StrokeRenderer {
             ctx: self.ctx.clone(),
@@ -1647,6 +1668,7 @@ impl StrokeRenderer {
             dual_buf: duals,
             all_dabs: None,
             regions: RegionPool::default(),
+            tail_keys: HashSet::new(),
             clip: self.clip,
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
@@ -1654,52 +1676,55 @@ impl StrokeRenderer {
             bitmap_threshold: self.bitmap_threshold,
         };
         t.raster_pending();
-        // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
-        t.cov.dirty.extend(t.cov.tiles.keys().copied().map(tile_coords));
         Some(t)
     }
 
     /// One step of a live preview that shows the stroke as finishing it now would (see
     /// [`tail_preview`](Self::tail_preview)): takes back the previous step's tail `old`, composites
     /// the tiles that changed, then the new tail. Returns the damage and the new tail's rectangle
-    /// (the next step's `old`).
+    /// (the next step's `old`). `old` must be the tail rectangle the previous `composite_live` call
+    /// on this renderer returned, or `Rect::EMPTY` on the first call: only the tiles that call
+    /// saved are taken back, clipped to `old`.
     ///
-    /// A tile the tail redraws is composited once, by the tail: it starts from `pre` and covers
-    /// at least what the stroke's own composite would write there. And `old` is copied back from
-    /// `pre` only where no tile composite rewrites it anyway. Big brushes' tails span hundreds
-    /// of tiles, so doing both twice cost as much as the rest of the frame.
+    /// Only tiles whose coverage the new dabs, the previous tail or the new tail changed are
+    /// composited: inside a big hard brush nearly all of them are full already. With a Dual Brush
+    /// every tile the tails and dabs touch is redrawn, as its pixels can change without the
+    /// stroke's coverage changing. A tile the tail changes is composited once, by the tail: it
+    /// starts from `pre` and covers at least what the stroke's own composite would write there. And
+    /// the previous tail is copied back from `pre` only where no tile composite rewrites it anyway.
     pub fn composite_live(&mut self, old: Rect, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> (Rect, Rect) {
-        let mut tail = self.tail_preview();
-        let redrawn_by_tail: HashSet<u64> = tail.as_ref().map(|t| t.cov.tiles.keys().copied().collect()).unwrap_or_default();
-        if !old.is_empty() {
+        let mut tail = if self.dual.is_some() { self.tail_preview() } else { self.tail_changes() };
+        let tail_keys = tail.as_ref().map(|t| t.cov.dirty.clone()).unwrap_or_default();
+        let before = std::mem::replace(&mut self.tail_keys, tail_keys);
+        if self.dual.is_some() {
             self.mark_dirty(old);
-            let bounds = self.bounds();
-            let tail_bounds = tail.as_ref().map_or(Rect::EMPTY, |t| t.bounds());
-            let mut region = Vec::new();
-            for ty in old.y0.div_euclid(COV_TILE)..=(old.y1 - 1).div_euclid(COV_TILE) {
-                for tx in old.x0.div_euclid(COV_TILE)..=(old.x1 - 1).div_euclid(COV_TILE) {
-                    let tile = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE);
-                    let part = tile.intersect(&old);
-                    let written = if redrawn_by_tail.contains(&tile_key((tx, ty))) {
-                        tile.intersect(&tail_bounds)
-                    } else if self.cov.tiles.contains_key(&tile_key((tx, ty))) {
-                        tile.intersect(&bounds)
-                    } else {
-                        Rect::EMPTY
-                    };
-                    if part.is_empty() || written.contains_rect(&part) {
-                        continue;
-                    }
-                    pre.read_region_into(part, &mut region);
-                    target.write_region(part, &region);
-                }
-            }
         }
-        self.cov.dirty.retain(|k| !redrawn_by_tail.contains(&tile_key(*k)));
-        let mut dmg = old.union(&self.composite(pre, target, selection, lock_transparency, false));
+        let bounds = self.bounds();
+        let tail_bounds = tail.as_ref().map_or(Rect::EMPTY, |t| t.bounds());
+        let mut region = Vec::new();
+        let mut dmg = Rect::EMPTY;
+        for key in before {
+            let (tx, ty) = key;
+            let part = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&old);
+            let written = if self.tail_keys.contains(&key) {
+                part.intersect(&tail_bounds)
+            } else if self.cov.tiles.contains_key(&tile_key(key)) {
+                self.cov.dirty.insert(key);
+                part.intersect(&bounds)
+            } else {
+                Rect::EMPTY
+            };
+            if part.is_empty() || written == part {
+                continue;
+            }
+            pre.read_region_into(part, &mut region);
+            target.write_region(part, &region);
+            dmg = dmg.union(&part);
+        }
+        self.cov.dirty.retain(|k| !self.tail_keys.contains(k));
+        dmg = dmg.union(&self.composite(pre, target, selection, lock_transparency, false));
         let tail_rect = tail.as_mut().map_or(Rect::EMPTY, |t| t.composite(pre, target, selection, lock_transparency, false));
-        dmg = dmg.union(&tail_rect);
-        (dmg, tail_rect)
+        (dmg.union(&tail_rect), tail_rect)
     }
 
     /// Mark the coverage tiles over `r` for the next `composite` (e.g. to redraw over a preview).
@@ -1716,9 +1741,9 @@ impl StrokeRenderer {
         }
     }
 
-    /// The coverage tiles touched since the last call (or `composite`), as one rectangle clipped to
+    /// The coverage tiles changed since the last call (or `composite`), as one rectangle clipped to
     /// the stroke bounds, and forget them: what a live preview that composites its own paint has
-    /// to redraw.
+    /// to redraw. A Dual Brush stroke counts every tile a dab touched.
     pub fn take_dirty_rect(&mut self) -> Rect {
         let r = self
             .cov
@@ -1785,8 +1810,8 @@ impl StrokeRenderer {
 
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
     /// pre-stroke surface; pass a clone of the target taken before the first `push`). With
-    /// `all = false` only tiles touched since the last composite are processed (interactive use).
-    /// Returns the damaged rectangle.
+    /// `all = false` only tiles changed since the last composite are processed (interactive use);
+    /// a Dual Brush stroke counts every tile a dab touched. Returns the damaged rectangle.
     pub fn composite(&mut self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool, all: bool) -> Rect {
         let keys: Vec<(i32, i32)> = if all {
             self.cov.dirty.clear();
@@ -1871,6 +1896,14 @@ impl StrokeRenderer {
                                 continue;
                             }
                             k = 1.0;
+                        }
+                        if let Some(opacity) = b.threshold_selection {
+                            // The selection decides whether the pixel paints, never how much: a
+                            // blend by its level would snap to another table colour (#27097).
+                            if opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = m.min(1.0);
                         }
                         if k <= 0.0 {
                             continue;
@@ -2099,7 +2132,6 @@ impl RoundTip {
         let (cx, cy) = center;
         let (ro, _) = dab_axes(d, aliased, false);
         let reach = if aliased { rm } else { profile.reach().max(rm) };
-        // The batched round dabs are not the hard ellipse `rasterize_round` draws for a roundness below 1.
         Self {
             cx,
             cy,

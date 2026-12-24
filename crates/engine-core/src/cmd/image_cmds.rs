@@ -226,9 +226,23 @@ fn whole_px(v: f64, min: f64, max: f64) -> f32 {
 
 /// [`scale_effects`] for a preview that draws a style at a reduced resolution: pattern scales
 /// follow `k` exactly, so the preview matches the style it stands for (a 2 % pattern drawn at a
-/// quarter of the size is 0.5 %, not the dialog's 1 % minimum).
+/// quarter of the size is 0.5 %, not the dialog's 1 % minimum). Pattern phases are in pixels, so
+/// they follow `k` too.
 pub fn scale_effects_preview(fx: &mut Effects, k: f32) {
     scale_effects_with(fx, k, false);
+    let phase = |p: &mut (f32, f32)| *p = (p.0 * k, p.1 * k);
+    for e in &mut fx.items {
+        match e {
+            Effect::Stroke(s) => phase(&mut s.fill.phase),
+            Effect::BevelEmboss(b) => {
+                if let Some(t) = &mut b.texture {
+                    phase(&mut t.phase);
+                }
+            }
+            Effect::PatternOverlay { phase: p, .. } => phase(p),
+            _ => {}
+        }
+    }
 }
 
 fn scale_effects_with(fx: &mut Effects, k: f32, clamp: bool) {
@@ -1987,7 +2001,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.crop",
             "Crop",
             ["Image"],
-            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)"##,
+            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. With deleteCroppedPixels on and a visible, unlocked pixel layer at full opacity and fill opacity, blend mode Normal, without a layer or vector mask, not clipped, with default Blend If and no channel excluded from blending, without layer effects, with default advanced blending options, outside any frame or artboard (all of this holding for the groups around it too, whose blend mode may also be Pass Through), with non-transparent pixels of the original canvas inside the frame to sample, active above a Background, only that layer is filled, from its own pixels, and the Background takes the background colour. If that layer has a lower opacity, another blend mode, a mask, a clipping mask, Blend If ranges, excluded channels, layer effects or other advanced blending options, or is in such a group, a frame or an artboard, both it and the Background are filled. Otherwise the fill targets the Background, or the active pixel layer if there is no Background.)"##,
             has_doc,
             crop
         ),

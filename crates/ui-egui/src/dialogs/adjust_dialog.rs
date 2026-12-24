@@ -559,7 +559,7 @@ pub(crate) fn add_point(app: &mut PhotocraftApp, at: [f64; 2], every_channel: bo
 /// the reference application's Photo Filter reopens at Warming Filter (85) and 25 % every time,
 /// but with Preserve Luminosity as last confirmed (measured 2026-11-08, #9879). ⌥ still reopens
 /// at all the last settings ([`open_last`]).
-const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity"), ("colorBalance", "preserveLuminosity")];
+const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity")];
 const COLOR_BALANCE_PREVIEW: &str = "ui.colorBalancePreview";
 
 // Selective Color keeps these two choices only for this session (#26546). The full saved settings still serve Open Last.
@@ -581,12 +581,22 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
     saved_value::<Option<Value>>(app.ctx(), &last_key(kind))
 }
 
-/// Opens the dialog for `command` at the kind's neutral settings, except the [`KEEPS_LAST`] ones,
-/// which keep their last confirmed value.
+/// A normal Color Balance dialog shares just Preserve Luminosity with the engine's layer commands.
+fn dialog_start_params(app: &PhotocraftApp, command: &str) -> Value {
+    if command == "image.adjustments.colorBalance" {
+        json!({"preserveLuminosity": app.session.edit_state.color_balance_preserve_luminosity.unwrap_or(true)})
+    } else {
+        json!({})
+    }
+}
+
+/// Opens the dialog for `command` at the kind's neutral settings, except the settings the dialog
+/// remembers and the shared Color Balance choice.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let remember_choices = matches!(kind, "colorBalance" | "selectiveColor");
-    let id = open_on_target(app, command, &json!({}), remember_choices).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    let id =
+        open_on_target(app, command, &dialog_start_params(app, command), remember_choices).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let last = last_confirmed(app, kind);
     let mut kept: Map<String, Value> = KEEPS_LAST
         .iter()
@@ -815,6 +825,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
+        depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
     }
 }
 
@@ -980,11 +991,25 @@ pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
     }
 }
 
+/// Sync the document depth an open Levels dialog's Auto follows (#25741), before the host renders the dialog: a
+/// conversion under the open dialog (the control channel, the CLI) changes the rule the next Auto uses, even when
+/// that Auto comes in the pass right after the conversion.
+pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "levels")
+        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
+        && let Ok(mut shared) = open.setup.lock()
+        && shared.depth != depth
+    {
+        shared.depth = depth;
+    }
+}
+
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the
 /// adjustment's shortcut, ⌥⌘L / ⌥⌘M, #8900), or at the neutral ones when there are none or they
 /// don't fit the current colour mode.
 pub fn open_last(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    let params = dialog_start_params(app, command);
+    let id = open_with_params_checked(app, command, &params).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let Some(open) = app.adjust_open.as_ref().filter(|open| open.id == id) else { return Ok(id) };
     if matches!(kind, "levels" | "curves") && open.unresolved {
@@ -992,6 +1017,12 @@ pub fn open_last(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, Str
     }
     let mode = open.mode;
     let Some(mut last) = last_confirmed(app, kind) else { return Ok(id) };
+    // Last-settings recall still uses the shared Color Balance checkbox rather than its older dialog value.
+    if kind == "colorBalance"
+        && let Some(object) = last.as_object_mut()
+    {
+        object.insert("preserveLuminosity".into(), params["preserveLuminosity"].clone());
+    }
     // Recall settings in the current plane's space, independently of the target they came from.
     if matches!(kind, "levels" | "curves") && mode == ColorMode::Grayscale {
         last = photocraft_engine::adjust_params::gray_tone_params(&last);

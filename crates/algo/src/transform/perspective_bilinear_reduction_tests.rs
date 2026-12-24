@@ -227,7 +227,7 @@ fn other_interpolation_paths_and_bilinear_enlargement_match_exactly() {
     let rect = Rect::new(0, 0, 16, 16);
     src.fill_rect(rect, &[0.25, 0.5, 0.75, 1.0]);
     src.fill_rect(Rect::new(3, 0, 4, 16), &[1.0, 0.0, 0.0, 0.5]);
-    for (scale, interpolation) in [(0.25, Interp::Nearest), (0.25, Interp::Bicubic), (2.0, Interp::Bilinear)] {
+    for (scale, interpolation) in [(0.25, Interp::Nearest), (2.0, Interp::Bilinear)] {
         let h = Homography([scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0]);
         let clip = Rect::new(0, 0, (16.0 * scale) as i32, (16.0 * scale) as i32);
         let before = warp_surface_clipped(&src, rect, &h, interpolation, clip).unwrap();
@@ -237,6 +237,11 @@ fn other_interpolation_paths_and_bilinear_enlargement_match_exactly() {
     let h = Homography([0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0]);
     let direct = warp_surface_clipped(&src, rect, &h, Interp::Bilinear, Rect::new(0, 0, 4, 4)).unwrap();
     assert_eq!(direct.pixel(0, 1), vec![0.25, 0.5, 0.75, 1.0], "Free Transform keeps direct Bilinear sampling");
+    // Free Transform's Bicubic repeats the edge (#28926), the crop's does not: a quarter is the plain resize.
+    let quarter = Rect::new(0, 0, 4, 4);
+    let resized = crate::resample::resize_surface(&src, 0.25, 0.25, Resample::Bicubic).read_region(quarter);
+    let crop = warp_surface_clipped_for_crop(&src, rect, &h, Interp::Bicubic, quarter).unwrap().read_region(quarter);
+    assert!(crop.iter().zip(&resized).all(|(a, b)| (a - b).abs() < 1e-5), "Bicubic: {crop:?} vs {resized:?}");
 }
 
 #[test]

@@ -1344,8 +1344,9 @@ fn a_locked_group_locks_its_contents() {
 fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
-    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let above = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    select_all(&mut s, &[bg, above]);
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it with another layer (#27147).
     let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();

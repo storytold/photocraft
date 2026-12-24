@@ -15,7 +15,7 @@ use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, T
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -567,6 +567,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
     let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -633,11 +634,20 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
+/// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
+/// a component above 1.0 keeps its stored value.
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
+    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    if mask || crate::panels::color::alpha_target(app) {
+        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
+        if mask && rgb8 && !crate::panels::color::alpha_target(app) {
+            return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+        }
         return colors.map(|c| {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
@@ -653,14 +663,21 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if one_channel {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
     }
+    // Two targeted channels keep the stored colours.
+    let linear = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32)
+        && photocraft_engine::color_channels::selected(&app.session).is_none();
+    if linear {
+        let encode = |v: f32| if v > 1.0 { v } else { photocraft_color::convert::linear_to_srgb(v) };
+        return colors.map(|[r, g, b, a]| [encode(r), encode(g), encode(b), a]);
+    }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
     }
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
 }
 
-/// What a one-channel target shows for a tool colour (#17567): the flat 8-bit grey level a brush writes into a
-/// colour channel (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
+/// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
+/// writes there (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
 /// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
 /// `None` when a conversion fails.
 fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
@@ -756,8 +773,16 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 mod toolbar_bitmap_swatch_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
+mod toolbar_mask_swatch_grey_level_tests;
+
+#[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_32_bit_swatch_tests.rs"]
+mod toolbar_32_bit_swatch_tests;
 
 #[cfg(test)]
 #[path = "../screen_mode_button_shift_click_tests.rs"]

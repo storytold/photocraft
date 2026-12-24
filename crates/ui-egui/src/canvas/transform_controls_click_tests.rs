@@ -1,4 +1,4 @@
-//! #25468: clicking a Move corner opens Free Transform without making an edit.
+//! #25468, #26897: a click on a Move transform handle or in the rotate zone opens Free Transform without making an edit.
 
 use super::{PhotocraftApp, Tool, TransformMode};
 use crate::canvas::testing;
@@ -94,22 +94,45 @@ fn corner_click_opens_the_unchanged_box_and_enter_or_escape_leaves_no_history() 
 }
 
 #[test]
-fn inside_edge_and_rotation_clicks_and_corners_of_other_views_stay_with_move() {
+fn a_click_on_any_control_opens_the_unchanged_box_at_every_zoom() {
     let mut h = move_controls();
-    for at in [[250.0, 250.0], [400.0, 275.0], [414.0, 350.0]] {
-        click(&mut h, at);
-        assert!(h.state().ui.transform.is_none(), "click at {at:?}");
-    }
-    for (zoom, rotation) in [(2.0, 0.0), (1.0, 30.0)] {
+    let before = h.state().session.active().unwrap();
+    let (doc, steps) = (before.doc.clone(), before.history.past_len());
+    for (view, (zoom, rotation)) in [(0.5, 0.0), (1.0, 0.0), (2.0, 0.0), (1.0, 30.0)].into_iter().enumerate() {
         show_at(&mut h, zoom, rotation, [300.0, 275.0]);
-        click(&mut h, [400.0, 350.0]);
-        assert!(h.state().ui.transform.is_none(), "corners at zoom {zoom}, rotation {rotation} stay drag-only");
+        // A corner, an edge handle, and 15 screen pixels past the corner along both axes: the rotate zone.
+        let past = 15.0 / f64::from(zoom);
+        for (control, at) in [[400.0, 350.0], [400.0, 275.0], [400.0 + past, 350.0 + past]].into_iter().enumerate() {
+            click(&mut h, at);
+            let t = h.state().ui.transform.as_ref().unwrap_or_else(|| panic!("click at {at:?}, zoom {zoom}, rotation {rotation}"));
+            assert_eq!(t.quad_array(), [[200.0, 200.0], [400.0, 200.0], [400.0, 350.0], [200.0, 350.0]], "{at:?} at {zoom}");
+            // Each control is closed with both keys over the views.
+            let key = if (view + control) % 2 == 0 { Key::Enter } else { Key::Escape };
+            h.key_press(key);
+            h.run_steps(6);
+            assert!(h.state().ui.transform.is_none(), "{key:?} closes Free Transform");
+            let after = h.state().session.active().unwrap();
+            assert_eq!(after.doc, doc);
+            assert_eq!(after.history.past_len(), steps);
+        }
+    }
+}
+
+#[test]
+fn clicks_inside_and_past_the_rotate_zone_stay_with_move() {
+    let mut h = move_controls();
+    for zoom in [0.5, 1.0, 2.0] {
+        show_at(&mut h, zoom, 0.0, [300.0, 275.0]);
+        for at in [[260.0, 250.0], [400.0 + 60.0 / f64::from(zoom), 275.0]] {
+            click(&mut h, at);
+            assert!(h.state().ui.transform.is_none(), "click at {at:?}, zoom {zoom}");
+        }
     }
 }
 
 /// Opening the session would drop the piece into its layer, a history step Escape leaves behind.
 #[test]
-fn a_corner_click_keeps_floating_pixels_floating() {
+fn a_click_on_a_control_keeps_floating_pixels_floating() {
     let mut h = move_controls();
     let app = h.state_mut();
     app.run("select.rect", json!({"x": 200, "y": 200, "width": 200, "height": 150})).unwrap();
@@ -118,9 +141,11 @@ fn a_corner_click_keeps_floating_pixels_floating() {
     let corner = super::frame(h.state()).expect("the controls frame the piece");
     assert_eq!([corner.x1, corner.y1], [420.0, 360.0]);
     let steps = h.state().session.active().unwrap().history.past_len();
-    click(&mut h, [420.0, 360.0]);
-    let after = h.state().session.active().unwrap();
-    assert!(photocraft_engine::float_cmds::floating(after).is_some(), "the piece still floats");
-    assert_eq!(after.history.past_len(), steps);
-    assert!(h.state().ui.transform.is_none());
+    for at in [[420.0, 360.0], [420.0, 285.0], [435.0, 375.0]] {
+        click(&mut h, at);
+        let after = h.state().session.active().unwrap();
+        assert!(photocraft_engine::float_cmds::floating(after).is_some(), "the piece still floats after a click at {at:?}");
+        assert_eq!(after.history.past_len(), steps);
+        assert!(h.state().ui.transform.is_none());
+    }
 }

@@ -103,6 +103,16 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
+    /// Target alpha channel `i` of `n` in a document with `colors` colour channels and show it alone, as a click on
+    /// its row does.
+    pub(super) fn target_alpha_alone(&mut self, i: usize, n: usize, colors: usize) {
+        self.target = ChannelTarget::Alpha(i);
+        self.all_inks = false;
+        self.selected_colors.clear();
+        self.adjustment_icon = None;
+        self.color_hidden = vec![true; colors];
+        self.alpha_visible = (0..n).map(|c| c == i).collect();
+    }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
     /// deleted target leaves the composite with every colour channel shown.
     pub(crate) fn remove_alpha(&mut self, i: usize) {
@@ -146,6 +156,19 @@ impl ChannelView {
         if let Some(ChannelTarget::Alpha(t)) = self.before_quick_mask {
             self.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
         }
+    }
+    /// The document's colour mode changed, from one with `before` colour channels to one with
+    /// `after`: the new channels are not the old ones, so no index carries over (#29067). A targeted
+    /// colour channel becomes the composite and every colour channel is shown. An alpha channel or a
+    /// mask stays the target, and one shown without any colour channel stays shown that way.
+    pub(crate) fn change_mode(&mut self, before: usize, after: usize) {
+        let color = matches!(self.target, ChannelTarget::Color(_));
+        let hidden = !color && self.visible_colors(before) == 0;
+        if color {
+            self.target = ChannelTarget::Composite;
+        }
+        self.selected_colors.clear();
+        self.color_hidden = if hidden { vec![true; after] } else { Vec::new() };
     }
     /// The layer mask shown on the canvas (#196) and how, if its layer still has a mask.
     pub fn shown_layer_mask<'a>(&self, doc: &'a Document) -> Option<(&'a photocraft_doc::LayerMask, crate::mask_view_cmds::MaskViewMode)> {
@@ -224,9 +247,10 @@ pub(super) fn touch(st: &mut DocState) {
 // Channel names and formats
 
 /// The mode used to label channel rows. Indexed documents expose one palette index
-/// channel even though their editable pixel surfaces are stored as RGB.
+/// channel even though their editable pixel surfaces are stored as RGB, and Bitmap
+/// documents one channel of their own even though they are stored as gray.
 pub fn display_mode(doc: &Document) -> ColorMode {
-    if doc.mode == ColorMode::Indexed { ColorMode::Indexed } else { doc.pixel_format().mode }
+    if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) { doc.mode } else { doc.pixel_format().mode }
 }
 
 /// Colour channel names of a document mode (the rows under the composite).
@@ -236,6 +260,7 @@ pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
         ColorMode::Lab => &["Lightness", "a", "b"],
         ColorMode::Grayscale => &["Gray"],
         ColorMode::Indexed => &["Index"],
+        ColorMode::Bitmap => &["Bitmap"],
         _ => &["Red", "Green", "Blue"],
     }
 }
@@ -247,6 +272,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
         ColorMode::Lab => "Lab",
         ColorMode::Grayscale => "Gray",
         ColorMode::Indexed => "Index",
+        ColorMode::Bitmap => "Bitmap",
         _ => "RGB",
     }
 }
@@ -277,10 +303,15 @@ pub(crate) enum RedoView {
     DeleteAlpha(usize),
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
+    /// New Channel: the channel it made at this index is targeted and shown alone (#29057).
+    TargetAlpha(usize),
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
     ExitQuickMask,
+    /// Another colour mode, from one with `before` colour channels to one with `after`:
+    /// [`ChannelView::change_mode`].
+    ChangeMode { before: usize, after: usize },
     /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
     /// that view back.
     Whole(Box<ChannelView>),
@@ -291,6 +322,7 @@ impl RedoView {
         match *self {
             Self::DeleteAlpha(i) => v.remove_alpha(i),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
+            Self::TargetAlpha(i) => v.target_alpha_alone(i, doc.channels.len(), color_count(doc)),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
                 v.before_quick_mask = ink.then_some(v.target);
@@ -311,6 +343,7 @@ impl RedoView {
                     v.all_inks = every_ink;
                 }
             }
+            Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
     }
@@ -322,11 +355,31 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
-    let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
+    if let (Some(st), Some((from, view))) = (s.active_mut(), before) {
+        keep_step_view(st, from, view, redo);
+    }
+}
+
+/// Keep `view` for the undo of the step just recorded, which started from the state `from`, and
+/// `redo` for its redo. A step folded into the one before it made no state of its own (`from` is
+/// the current one): undo then leaves both, for the view the first kept or else `view`, and redo
+/// makes the changes of both.
+pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView, redo: Option<RedoView>) {
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    if from == to {
+        if st.coalesce.is_none() {
+            return;
+        }
+        if let Some((.., kept)) = st.undo_channel_views.iter_mut().find(|(_, kept_to, ..)| *kept_to == to) {
+            kept.extend(redo);
+            return;
+        }
+        let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
+        from = earlier;
+    }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
-    st.undo_channel_views.push((from, to, view, redo));
+    st.undo_channel_views.push((from, to, view, redo.into_iter().collect()));
 }
 
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
@@ -346,7 +399,9 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some(redo) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id).and_then(|(.., redo)| redo.clone()) else { return };
+    let Some((.., redo)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
     let doc = st.doc.clone();
-    redo.apply(&mut st.channel_view, &doc);
+    for change in redo {
+        change.apply(&mut st.channel_view, &doc);
+    }
 }

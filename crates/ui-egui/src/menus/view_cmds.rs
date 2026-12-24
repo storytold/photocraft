@@ -26,8 +26,8 @@ pub(crate) use arrange::{document_area_laid_out, document_is_floating};
 pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub(crate) use dispatch::opentype_deferral;
 pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, show_dashed};
+pub(crate) use dispatch::{flip_checked, opentype_deferral};
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
@@ -144,8 +144,6 @@ pub struct ViewOptions {
     #[serde(skip)]
     #[memo_props(covered_by = "snap_to", reason = "the active document's targets are `snap_to`; the others are drawn only once active")]
     pub snap_to_docs: HashMap<DocId, SnapTo>,
-    /// View › Flip Horizontal: mirror the view only (the document is untouched).
-    pub flip_horizontal: bool,
     /// View › Pixel Aspect Ratio preset id ("square", "d1DvNtsc", …) and its correction toggle.
     pub pixel_aspect: String,
     pub pixel_aspect_correction: bool,
@@ -185,7 +183,6 @@ impl Default for ViewOptions {
             snap_to: SnapTo::default(),
             snap_to_doc: None,
             snap_to_docs: HashMap::new(),
-            flip_horizontal: false,
             pixel_aspect: "square".into(),
             // Photoshop shows non-square pixels corrected until the user turns it off.
             pixel_aspect_correction: true,
@@ -359,8 +356,8 @@ pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("d1DvNtscWidescreen", 1.21),
     ("hdv1080", 1.33),
     ("d1DvPalWidescreen", 1.46),
-    ("dvcproHd1080", 1.5),
     ("anamorphic2To1", 2.0),
+    ("dvcproHd1080", 1.5),
 ];
 
 /// Whether `id` is a factory pixel aspect ratio's id.
@@ -395,6 +392,10 @@ mod save_a_copy_name_tests;
 #[cfg(test)]
 #[path = "view_cmds/arrange_enabled_tests.rs"]
 mod arrange_enabled_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_float_keeps_panes_tests.rs"]
+mod arrange_float_keeps_panes_tests;
 
 #[cfg(test)]
 #[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]

@@ -92,6 +92,40 @@ fn rotate_arbitrary_keeps_the_background_opaque_with_a_translucent_background_co
 }
 
 #[test]
+fn rotate_arbitrary_turns_a_generative_backgrounds_variations() {
+    let mut s = session(40, 20, 8, "rgb");
+    s.edit("Generative Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let shown = doc.layers[0].surface().unwrap().clone();
+        let mut hidden = Surface::new(fmt);
+        hidden.fill_rect(Rect::new(0, 0, 40, 20), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        // An asymmetric marker on the right, so the turn's direction and angle show in the result.
+        hidden.fill_rect(Rect::new(30, 5, 40, 15), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+        doc.layers[0].generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("tools.setColors", json!({"background": "#00ff00"})).unwrap();
+    s.execute("image.rotation.arbitrary", json!({"angle": 30})).unwrap();
+    s.execute("layer.generative.selectVariation", json!({"index": 1})).unwrap();
+    let d = doc(&s);
+    let (w, h) = (d.size.width as i32, d.size.height as i32);
+    let surf = d.layers[0].surface().unwrap();
+    assert_eq!(surf.rgba(0, 0), [0.0, 1.0, 0.0, 1.0], "the uncovered corner is background colour");
+    assert_eq!(surf.rgba(w - 1, h - 1), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(surf.rgba(w / 2, h / 2), [1.0, 0.0, 0.0, 1.0], "the variation's own pixels, turned");
+    // The marker's centre (35, 10) is 15 px right of the old centre. Turned 30° clockwise it lands
+    // 15·cos30 right of and 15·sin30 below the new centre. A -30° turn would put it above, a 210°
+    // turn on the left and no turn at all near the middle row.
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let at = |dx: f64, dy: f64| surf.rgba((f64::from(w) / 2.0 + dx).floor() as i32, (f64::from(h) / 2.0 + dy).floor() as i32);
+    assert_eq!(at(15.0 * cs, 15.0 * sn), [0.0, 0.0, 1.0, 1.0], "the marker turned 30° clockwise");
+    assert_eq!(at(15.0 * cs, -15.0 * sn), [0.0, 1.0, 0.0, 1.0], "not turned the other way: background colour there");
+    assert_eq!(at(-15.0 * cs, -15.0 * sn), [1.0, 0.0, 0.0, 1.0], "not turned 210°: the variation's red there");
+    assert_eq!(at(15.0, 0.0), [1.0, 0.0, 0.0, 1.0], "not left unturned: red where the marker was");
+}
+
+#[test]
 fn straighten_keeps_the_full_precision_angle() {
     // Rounded to f32 this angle crosses a whole pixel: 1003 px instead of 1002, so a rotated crop
     // that sized its canvas with `rotated_size` at f64 would land 1 px off.
@@ -984,8 +1018,8 @@ fn modes_round_trip_through_pcraft() {
     assert_eq!(back.mode, ColorMode::Indexed);
 }
 
-/// Leaving Duotone for a colour mode keeps the printed look (#2383): the converted pixels are
-/// the displayed ink colours, through the destination profile. Grayscale drops the inks.
+/// Leaving Duotone for a colour mode or Grayscale keeps the printed look (#2383, #29017): the
+/// converted pixels are the displayed ink colours, through the destination profile.
 #[test]
 fn duotone_to_colour_modes_keeps_the_ink_colours() {
     use craft_cms::{Builtin, Transform};
@@ -1005,7 +1039,6 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 });
                 s.execute("image.mode.duotone", cfg.clone()).unwrap();
                 let before = s.active().unwrap().doc.clone();
-                let gray: Vec<f32> = (0..16).map(|x| before.layers[0].surface().unwrap().pixel(x, 1)[0]).collect();
                 let shown = photocraft_compose::render(&display_document(&before).unwrap(), Rect::from_xywh(0, 1, 16, 1)).into_px();
                 s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
                 let d = doc(&s);
@@ -1019,22 +1052,18 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 };
                 assert_eq!(d.mode, target, "{ctx}");
                 let srgb = Builtin::Srgb.profile();
-                let dst = crate::color_cmds::working_profile(target);
+                let dst = s.color().working(target);
                 let t = Transform::new(srgb, &dst, s.color().settings.intent(), s.color().settings.bpc).unwrap();
                 for x in 0..16 {
                     let got = surf.pixel(x, 1);
-                    let want: Vec<f32> = if target == ColorMode::Grayscale {
-                        vec![gray[x as usize]]
-                    } else {
-                        let mut o = [0.0f32; 16];
-                        t.eval(&shown[x as usize][..3], &mut o).unwrap();
-                        o[..target.color_channels()].to_vec()
-                    };
+                    let mut o = [0.0f32; 16];
+                    t.eval(&shown[x as usize][..3], &mut o).unwrap();
+                    let want = &o[..target.color_channels()];
                     // The display's gradient map samples the inks at 33 stops; dark CMYK
                     // separations magnify that a little, more so with the trilinear Lab tables
                     // of craft-libs#4055.
                     let tol = if target == ColorMode::Cmyk { 0.035 } else { 0.02 };
-                    for (g, w) in got.iter().zip(&want) {
+                    for (g, w) in got.iter().zip(want) {
                         assert!((g - w).abs() < tol, "{ctx} x={x}: got {got:?}, want {want:?}");
                     }
                 }
