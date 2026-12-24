@@ -177,7 +177,7 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn reverse(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
-    s.edit("Reverse", |doc, _| {
+    s.edit("Reverse Layers", |doc, _| {
         let background = crate::background_cmds::background_id(doc);
         let ids = top_level(doc, &sel);
         if ids.len() < 2 {

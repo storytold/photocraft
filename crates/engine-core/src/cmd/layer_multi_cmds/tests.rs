@@ -2219,7 +2219,7 @@ fn duplicate_hide_lock_and_reverse_selected() {
     select_all(&mut s, &[a, b, c]);
     s.execute("layer.arrange.reverse", json!({})).unwrap();
     assert_eq!(doc(&s).layers.iter().skip(1).map(|l| l.id).collect::<Vec<_>>(), vec![c, b, a]);
-    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse"));
+    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse Layers"));
 }
 
 #[test]

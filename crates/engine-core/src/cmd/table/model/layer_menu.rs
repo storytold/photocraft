@@ -271,13 +271,13 @@ fn order_and_clipping() -> Vec<CommandSpec> {
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Bring to Front",
+            "Bring To Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Send to Back",
+            "Send To Back",
             i32::MIN
         )),
         cmd!(
