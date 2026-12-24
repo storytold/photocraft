@@ -111,6 +111,19 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // An empty Black & White target stays enabled, but must refuse before dispatch drops a
+        // floating selection: dropping it would move the selection and add a History step.
+        // Shadows/Highlights likewise (#26564).
+        if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::black_white_refusal(self, &run_params)?;
+        }
+        if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Content-Aware Fill on a locked layer likewise (#23469).
+        if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
+            crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
@@ -169,6 +182,9 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
+            return r;
+        }
         // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
         // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
         if spec.id == "edit.defineCustomShape"
@@ -226,6 +242,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -251,6 +270,11 @@ impl Session {
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
+        // A type convert command naming its layer is judged on that layer, not on the selection the
+        // menu reads (#27881).
+        if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
+            return r;
+        }
         // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
         // no longer lists also while no layer is active; the menu (no params) still needs an active layer (#10882).
         if spec.id == "select.isolateLayers" && params.get("on").and_then(Value::as_bool) == Some(false) {
@@ -274,7 +298,13 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
-        channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
+        // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
+        // the menu reads (#26177).
+        channel_cmds::mask_target_enabled(self, spec.id, params)
+            .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .unwrap_or_else(|| (spec.enabled)(self))
     }
 
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
@@ -420,15 +450,23 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // The view the document had before another colour mode replaced its channels (#29067).
+        let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
+        if view_before_mode.is_some() {
+            let after = channel_cmds::color_count(&st.doc);
+            st.channel_view.change_mode(channel_cmds::color_count(&before), after);
+        }
+        crate::select_extra_cmds::isolate_new_layers(st, &before);
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
-        // points with their pixels and drops the ones that land outside the new canvas. View
-        // state: not a history step. A mapped edit (the four above) gives the exact map; any other
+        // points with their pixels and drops the ones that land outside the new canvas. The step
+        // keeps both lists, for Undo and Redo. A mapped edit (the four above) gives the exact map; any other
         // size change falls back to dropping whatever is now outside.
         let mut samplers_removed = 0;
+        let samplers_before = st.color_samplers.clone();
         // The points sit on pixel centres (#11725), so they follow the geometry map, the one the
         // symmetry gets: `sampler_map` is that map shifted for pixel indices (a flip or rotation).
         if let Some(a) = sampler_map.and(symmetry_map) {
@@ -468,15 +506,16 @@ impl Session {
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.edit_from = from;
+        let can_coalesce = st.history.can_undo() || st.history.recorded_before().is_some();
         if record {
-            let coalesced = key.is_some() && st.coalesce == key && st.history.can_undo();
+            let coalesced = key.is_some() && st.coalesce == key && can_coalesce;
             let limit = st.history.max_states;
             st.type_steps.note(key.as_deref(), coalesced, &before, fold, limit);
         }
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
-        } else if key.is_none() || st.coalesce != key || !st.history.can_undo() {
+        } else if key.is_none() || st.coalesce != key || !can_coalesce {
             st.history.set_current_layers(prior);
             st.history.record(label, before.clone(), layers);
             let changes = visibility_changes(&before, &st.doc);
@@ -489,6 +528,17 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
+        let mode_changed = view_before_mode.is_some();
+        // Multichannel's channels are document channels, whose indices its own commands follow.
+        let multichannel = [before.mode, st.doc.mode].contains(&photocraft_color::ColorMode::Multichannel);
+        if record
+            && !multichannel
+            && let (Some(view), Some(from)) = (view_before_mode, from)
+        {
+            let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
+            channel_cmds::keep_step_view(st, from, view, Some(redo));
+        }
+        st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {
@@ -498,6 +548,9 @@ impl Session {
         st.last_damage = damage;
         st.record_damage();
         self.samplers_removed += samplers_removed;
+        if mode_changed {
+            crate::action_history::note_mode_step(self);
+        }
         // An `Arc` clone (history keeps the same document); dropped when the command ends.
         #[cfg(any(test, debug_assertions))]
         {

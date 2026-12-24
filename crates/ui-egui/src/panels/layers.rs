@@ -193,6 +193,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    if out.requests_taken {
+        crate::haptics::on_layer_drop(app, out.drop_preview);
+    }
     // Record the Layers panel's geometry and last listed row for external file drops. Both docked
     // (`Background`) and floating in-root (`Middle`) Layers panels take drops; `finish_external_drop`
     // (called from `panel_docking::show` outside `DockArea` / `MemoView`) refreshes `frame`/`slots`
@@ -502,6 +505,10 @@ mod quick_mask_tint_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_background_lock_hint_tests.rs"]
+mod background_lock_hint_tests;
 
 #[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]

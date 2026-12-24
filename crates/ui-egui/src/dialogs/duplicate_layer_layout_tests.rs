@@ -77,6 +77,28 @@ fn several_layers_leave_duplicate_empty_and_as_greyed_and_empty() {
     assert_eq!(r#as.accesskit_node().value().as_deref(), Some(""), "and empty");
 }
 
+/// #28113: a Background keeps its name in a new document, so As: is greyed on it; another destination frees it again.
+#[test]
+fn a_background_greys_as_on_its_name_only_for_new() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in ["Card", "Poster"] {
+        app.run("file.new", json!({"width": 40, "height": 30, "name": name})).unwrap();
+    }
+    let card = app.session.documents()[0].doc.id.0.to_string();
+    super::duplicate_layer_ui::open(&mut app).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let id = top(h.state());
+    set(h.state_mut(), id, "name", json!("Foo")).unwrap();
+    for (document, greyed, shown) in [("new", true, "Background"), (card.as_str(), false, "Foo")] {
+        set(h.state_mut(), id, "document", json!(document)).unwrap();
+        h.run_steps(4);
+        let r#as = field(&h, "As");
+        assert_eq!(r#as.accesskit_node().is_disabled(), greyed, "{document}");
+        assert_eq!(r#as.accesskit_node().value().as_deref(), Some(shown), "{document}");
+    }
+}
+
 #[test]
 fn the_destination_name_is_always_shown_and_takes_input_only_for_new() {
     let mut h = dialog(false);

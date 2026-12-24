@@ -203,6 +203,27 @@ fn closed_documents_release_navigator_and_canvas_records() {
     assert!(app.navigator_textures.is_empty());
 }
 
+/// #17186: the Navigator's texture for the layers over an open transform box goes with its document.
+#[test]
+fn a_closed_document_releases_the_navigators_covering_texture() {
+    let mut app = app_on_two_displays();
+    let ctx = app.ctx().clone();
+    let first = app.session.active().unwrap().doc.id;
+    // The texture lasts as long as a box is open on the document.
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(app.transform_preview.is_some(), "a box is open");
+    let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| d.insert_temp(crate::transform_tool::navigator_above_key(first), ((0u64, 0u64, 0u64), tex)));
+    app.run("file.new", json!({"width":32,"height":32})).unwrap();
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_some(), "an open document keeps its texture");
+    drop(app.session.close(0));
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_none(), "the closed document's covering texture goes");
+    let _: Option<crate::transform_tool::NavigatorAbove> = None;
+}
+
 /// The revision of document `idx`'s canvas composite on `output` this pass, recorded as shown, as a display draws it.
 fn composite_revision(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Revision {
     let prep = CompositePrep::new(app, ctx, idx, output, None).expect("an open document");
@@ -1010,6 +1031,21 @@ fn damage_grows_by_nested_effect_reach() {
     assert_eq!(effect_reach(&[group.clone()]), 2 * m);
     group.visible = false;
     assert_eq!(effect_reach(&[group]), 0);
+}
+
+#[test]
+fn damage_grows_by_every_clarity_layer_past_the_tile_margin_cap() {
+    // Eight Clarity layers reach further together than the margin a tile renders with: a stroke
+    // under them still changes the composite that far out (#22746).
+    use photocraft_doc::{Adjustment, Layer, LayerContent};
+    let adj = Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 0.0 };
+    let mut layers: Vec<Layer> = (0..8).map(|i| Layer::new(format!("clarity {i}"), LayerContent::Adjustment(adj.clone()))).collect();
+    let summed = 8 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    assert!(effect_reach(&layers) >= summed, "{} < {summed}", effect_reach(&layers));
+    // Dehaze takes its haze colour from the whole image: a stroke anywhere can change all of it.
+    layers.push(Layer::new("dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 40.0 })));
+    assert!(effect_reach(&layers) >= photocraft_compose::adjust::WHOLE_IMAGE_REACH);
 }
 
 /// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by

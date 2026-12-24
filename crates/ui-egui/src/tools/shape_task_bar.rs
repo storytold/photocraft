@@ -68,14 +68,19 @@ struct Target {
 }
 
 fn target(app: &PhotocraftApp) -> Option<Target> {
+    target_with(app, crate::view_cmds::chrome_hiding(app))
+}
+
+/// [`target`] with whether the shell hides the task bars, as the caller read it.
+fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !app.ui.panels.context_task_bar
         || app.ui.tool == Tool::Crop
         || app.ui.transform.is_some()
         || app.transform_preview.is_some()
         || app.dialog_open()
         || crate::canvas::tools::in_gesture(app)
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841), Shift+Tab with the dock.
+        || chrome_hiding
     {
         return None;
     }
@@ -89,6 +94,11 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
     let LayerContent::Shape(shape) = &layer.content else { return None };
     // Only a live rectangle was measured in the reference; other shapes keep no bar.
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+        return None;
+    }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
@@ -153,7 +163,7 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };
@@ -401,3 +411,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;

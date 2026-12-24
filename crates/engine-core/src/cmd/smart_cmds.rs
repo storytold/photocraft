@@ -133,10 +133,11 @@ fn has_smart(s: &Session) -> std::result::Result<(), String> {
 /// New Smart Object via Copy, Edit Contents, Convert to Layers and Rasterize: greyed with
 /// Lock All on a smart object the item would run on, and refused by the same check before
 /// anything changes. Measured in the reference application (#18460). The partial locks
-/// (pixels, position, artboard) were not measured and keep today's behaviour.
+/// (pixels, position, artboard) were not measured and keep today's behaviour. A Lock All group
+/// locks the smart objects inside it the same way (`Document::effective_locks`).
 fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if ids.iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+    if ids.iter().any(|id| d.doc.layer(*id).is_some() && d.doc.effective_locks(*id).all) {
         return Err("the smart object is locked (Lock All)".into());
     }
     Ok(())
@@ -226,6 +227,29 @@ fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
         _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
     }
 }
+/// Export Contents runs on smart object `id`: its file is kept in the document (#27007). A graphic linked to a library
+/// was not measured and stays enabled.
+fn exportable(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let l = doc.layer(id).ok_or("no active layer")?;
+    match &l.content {
+        LayerContent::Smart(sm) if is_linked_outside(&doc.metadata, l) && !photocraft_io::linked::is_library_linked(&doc.metadata, &sm.source) => {
+            Err("the smart object is linked; Export Contents works on an embedded smart object".into())
+        }
+        LayerContent::Smart(_) => Ok(()),
+        other => Err(format!("the layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Export Contents without `layer`: exactly one smart object selected, an embedded one (#27007).
+fn one_exportable_smart(s: &Session) -> std::result::Result<(), String> {
+    unmixed(s)?;
+    has_smart(s)?;
+    let Some(layers) = selected_layers(s)? else { return Ok(()) };
+    if layers.len() > 1 {
+        return Err("several smart objects are selected; Export Contents works on one smart object".into());
+    }
+    exportable(s, s.active().and_then(|d| d.active_layer).ok_or("no active layer")?)
+}
 /// Several layers selected that mix smart objects with other layers (#18459, observed in the
 /// reference with a smart object and a pixel layer, in either order): Convert to Smart Object,
 /// Update All Modified Content, Embed All Linked, Convert to Linked… and Convert to Layers stay
@@ -301,6 +325,12 @@ fn only_smart_selected_unlocked(s: &Session) -> std::result::Result<(), String> 
 fn top_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     top_selected_smart(s)?;
     targets_unlocked(s, |s, p| Ok(vec![contents::edit_target(s, p)?]))
+}
+/// Replace Contents and Relink to File: the smart object (and every instance sharing its contents)
+/// is not fully locked. Measured in the reference application (#26177).
+fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
+    unmixed(s).and_then(|_| has_smart(s))?;
+    targets_unlocked(s, contents::replace_targets)
 }
 fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     any_selected_smart(s)?;
@@ -410,6 +440,43 @@ fn convertible(s: &Session) -> std::result::Result<(), String> {
     }
     super::enabled::has_layer(s)
 }
+/// Convert to Smart Object and Convert for Smart Filters naming their layer wrap only that layer, whatever else is
+/// selected (`placing::convert_targets`): the lock that counts is that layer's, not the selection's (#26177).
+/// `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_convert_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let base: fn(&Session) -> std::result::Result<(), String> = match id {
+        "layer.smartObjects.convertToSmartObject" => convertible,
+        "filter.convertForSmartFilters" => not_smart,
+        _ => return None,
+    };
+    let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    Some(base(s).and_then(|_| none_locked(s, &[layer])))
+}
+/// Replace Contents and Relink to File naming their layer: judged on that smart object and every
+/// instance sharing its contents, not on the active layer, as the run does (#26177).
+pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if !matches!(id, "layer.smartObjects.replaceContents" | "layer.smartObjects.relinkToFile") {
+        return None;
+    }
+    crate::commands::explicit_layer(s, p).ok().flatten()?;
+    Some(contents::replace_targets(s, p).map_err(|e| e.to_string()).and_then(|ids| none_locked(s, &ids)))
+}
+/// Export Contents naming its layer exports that smart object whatever else is selected (#27007). A `layer` that
+/// names no layer is refused with its reason, as the run does, instead of judging the selection.
+pub(crate) fn explicit_export_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartObjects.exportContents" {
+        return None;
+    }
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if s.active()?.doc.layer(layer).is_none() {
+        return Some(Err(format!("no layer with id {}", layer.0)));
+    }
+    Some(exportable(s, layer))
+}
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
     super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
@@ -418,7 +485,9 @@ fn not_smart(s: &Session) -> std::result::Result<(), String> {
 /// Convert to Smart Object: also live on a layer that is already a smart object, which it nests in a new one, as
 /// the reference does (#18485); a multi-layer selection nests any smart object in it the same way.
 fn convertible_to_smart(s: &Session) -> std::result::Result<(), String> {
-    convertible(s)
+    convertible(s)?;
+    // Lock All on a layer it would wrap greys the item, as in the reference application (#26177).
+    targets_unlocked(s, placing::convert_targets)
 }
 
 macro_rules! spec {
@@ -440,7 +509,9 @@ mod source;
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
-pub use contents::{Fit, commit_child, contents_of, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes};
+pub use contents::{
+    Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
+};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
@@ -450,9 +521,9 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
+pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;
 pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
@@ -493,7 +564,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert for Smart Filters",
             &["Filter"],
             r##"{"layer":id?} (default: combine selected layers)"##,
-            not_smart,
+            |s| not_smart(s).and_then(|_| targets_unlocked(s, placing::convert_targets)),
             convert
         ),
         spec!("layer.convertToMockup", "Convert to Mockup", &["Layer"], r#"{"mode":str?}"#, mockup::enabled, |s, p| {
@@ -551,7 +622,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace Contents…",
             SO,
             r##"{"layer":id?,"path":str,"fit":"contents"|"cover"|"contain"|"none"?} → {layer,instances,warnings} — fit "contents" (the default) fills every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. "cover" and "contain" keep the new contents’ shape, scaled uniformly to cover the frame or to fit inside it and centred on it (what a cover extends past the frame is not cropped; a later Replace Contents fills the box these contents were placed in); "none" keeps each placement as it is, so the new contents show at their own pixel size from the old placement’s origin (a warp is kept as it is too, over the old contents’ box, so new contents of another size are warped by that box). Any other fit is refused with nothing changed. warnings report an instance whose frame couldn’t be measured or rescaled (its transform was kept), contents of another shape being stretched to fill the frame or extending past it, a warp "none" left on the old contents’ box, a smart filter that isn’t applied, and each instance (named with its id) whose warp from the PSD couldn’t be read, so it is drawn without that warp"##,
-            |s| unmixed(s).and_then(|_| has_smart(s)),
+            replaceable_smart,
             replace_contents
         ),
         spec!(
@@ -559,20 +630,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export Contents…",
             SO,
             r##"{"layer":id?,"path":str (another extension than the contents' own exports them in that format)}"##,
-            |s| unmixed(s).and_then(|_| has_smart(s)),
+            one_exportable_smart,
             export_contents
         ),
-        spec!(
-            "layer.smartObjects.relinkToFile",
-            "Relink to File…",
-            SO,
-            r##"{"layer":id?,"path":str}"##,
-            |s| unmixed(s).and_then(|_| has_smart(s)),
-            |s, p| {
-                let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-                set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
-            }
-        ),
+        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
+            lock_all(s, &contents::replace_targets(s, p)?)?;
+            let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
+            set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
+        }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
             "Update Modified Content",
@@ -597,7 +662,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.updateChanged",
             "Update Changed Linked Content",
             &[],
-            "{} — re-render the active document's linked smart objects whose files changed on disk since they were last seen (size or modification time); the desktop app does this by itself every two seconds, as Photoshop does while a document is open. Files seen for the first time are only remembered. One Update Modified Content undo step per file → {updated: [layer ids], warnings?: [str]}; warnings is only there when an updated layer's warp from the PSD couldn't be read, so it is drawn without that warp",
+            "{} — re-render the active document's linked smart objects whose files changed on disk since they were last seen (size or modification time); the desktop app does this by itself every two seconds, as Photoshop does while a document is open. Files seen for the first time are only remembered. One Update Smart Objects undo step per file → {updated: [layer ids], warnings?: [str]}; warnings is only there when an updated layer's warp from the PSD couldn't be read, so it is drawn without that warp",
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
@@ -751,6 +816,8 @@ mod unpack;
 mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod export_contents_enabled_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]

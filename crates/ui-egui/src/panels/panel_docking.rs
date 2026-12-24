@@ -154,6 +154,13 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
         actions.push(width);
     }
     let (next, closed) = planned(app, &actions)?;
+    // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
+    // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
+    // move or close.
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if next.layout().place(&agent).is_some() && app.ui.docking.layout().place(&agent).is_none() && !crate::agent_panel::offered(app) {
+        return Err(crate::agent_panel::NOT_OFFERED.to_owned());
+    }
     // The dock may still be drawing the previous layout while it collects the open action.
     if let Some(panel) = reveal.filter(|panel| next.layout().opens_in_flyout(panel)) {
         app.ui.flyout = Some(panel);
@@ -551,6 +558,7 @@ struct Panels<'a> {
 impl DockPanels<String> for Panels<'_> {
     /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
+        self.app.framework.windows.note(panel, ui);
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
@@ -585,6 +593,7 @@ impl DockPanels<String> for Panels<'_> {
             return Some(match at {
                 GroupAt::Measure(width) => super::toolbar::measure(self.app, ui, width),
                 GroupAt::Show(rect) => {
+                    self.app.framework.windows.note(TOOLBAR, ui);
                     // The rail is a memoized view of the framework: it replays while nothing it reads changed.
                     super::toolbar::toolbar(self.app, ui);
                     fit_toolbar(self.app, ui, rect.height());
@@ -692,6 +701,83 @@ pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.interface";
 fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     let on = app.session.prefs().workspace.auto_show_hidden_panels;
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
+}
+
+/// The label of a shortcut is the command's definition, independent of its current selection or state.
+fn shortcut_command_label(app: &PhotocraftApp, command: &CommandRef) -> String {
+    static APP_LABELS: std::sync::LazyLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::LazyLock::new(|| {
+        let mut labels = std::collections::HashMap::new();
+        for (id, label, ..) in photocraft_engine::prefs::bindable_items() {
+            labels.entry(id).or_insert(label);
+        }
+        for &(_, label, _, id) in crate::menu_catalog::CATALOG {
+            if label != "---" {
+                labels.entry(id).or_insert(label.trim_end_matches('…'));
+            }
+        }
+        labels
+    });
+    let language = crate::i18n::current();
+    if let Some(&label) = APP_LABELS.get(command.id.as_str()) {
+        return crate::i18n::tr_id(language, &command.id, label).to_owned();
+    }
+    let resolved = craft::ui::runtime::commands::resolve(app.ctx(), command.clone());
+    let label = resolved.catalog_label.as_deref().unwrap_or(&command.id);
+    crate::i18n::tr_id(language, &command.id, label).to_owned()
+}
+
+/// The shortcut catalog includes commands from every selection state.
+fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
+    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, String, CommandRef)>) {
+        for row in rows {
+            match row {
+                PanelRow::Submenu(label, children) => walk(children, panel, title, &format!("{prefix}{} \u{203a} ", label.as_str()), app, out),
+                PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
+                    walk(std::slice::from_ref(&**inner), panel, title, prefix, app, out);
+                }
+                _ => {
+                    let Some(command) = panel_row_command(row) else { continue };
+                    let label = match row {
+                        PanelRow::Labelled(label, _) => label.as_str().to_owned(),
+                        _ => shortcut_command_label(app, command),
+                    };
+                    out.push((panel.to_owned(), title.to_owned(), format!("{prefix}{label}"), command.clone()));
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for entry in registry::PANELS {
+        let items = match entry.id {
+            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "layers" => super::layers_panel_ui::shortcut_rows(app),
+            "actions" => super::actions::menu::shortcut_rows(),
+            _ => (entry.rows)(app),
+        };
+        let first = rows.len();
+        walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
+        if entry.id == super::preset_browser::TOOL_PRESETS.id {
+            // SavedSet is a file-specific UI action that opens a replace prompt,
+            // not an engine command. Keep it in the live flyout and Menus tab.
+            use super::preset_browser::ToolPresetsCommand;
+            use craft::ui::runtime::commands::CommandSet as _;
+            rows.drain(first..)
+                .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .for_each(|row| rows.push(row));
+        }
+    }
+    rows
+}
+
+/// Shortcut rows ordered by panel name and command label.
+pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, CommandRef)> {
+    let lang = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let mut rows: Vec<_> =
+        crate::i18n::with_language(lang, || shortcut_flyout_commands(app)).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows
 }
 
 /// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
@@ -1268,6 +1354,21 @@ fn newer(docking: &Value) -> bool {
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
+    close_unoffered_agent(app);
+}
+
+/// Closes the Agent panel, its place kept, while this run does not offer it: a layout saved with the AI-MCP flag on
+/// does not bring it back with the flag off, as no other route opens it then. A workspace switch ([`load`]) checks at
+/// once; a launch checks on the first frame ([`crate::agent_panel::tick`]), once the desktop app has installed the
+/// launcher's switch that [`crate::agent_panel::offered`] reads.
+pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if !app.ui.docking.layout().contains(&agent) || crate::agent_panel::offered(app) {
+        return;
+    }
+    if let Err(error) = Arc::make_mut(&mut app.ui.docking).apply(Action::close(agent), false, |panel: &String| permissions(panel)) {
+        app.ui.status = error.to_string();
+    }
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it

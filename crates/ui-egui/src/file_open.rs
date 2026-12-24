@@ -116,8 +116,10 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
 /// Place Embedded's dialog, waiting its turn in the document the command was given in.
 pub(crate) enum DropPlace {
     /// Destination captured when the file is dropped, before a later pointer move: the frame
-    /// under the pointer, and the Layers spot it was dropped on (`None`: above the active layer).
-    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId>, row: Option<RowDrop> },
+    /// under the pointer, the Layers spot it was dropped on (`None`: above the active layer), and
+    /// whether this entry came from a drag-and-drop (so multi-page PDFs split into pages) rather
+    /// than File › Place Embedded's file picker.
+    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId>, row: Option<RowDrop>, from_drop: bool },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
@@ -367,12 +369,14 @@ impl PhotocraftApp {
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
+        // Read before the bytes are decoded, so the type in them lays out in its own fonts.
+        let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
             // The path and Open Recent are recorded when the background open finishes.
             crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(fonts.warnings);
         }
-        self.open_bytes_placed(&display_name(path), bytes, Some(path), slot, order)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -421,8 +425,15 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). Preset files (brushes, gradients) go the usual way.
+        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        // The native ABR importer bounds both its background absolute-path read
+        // and the byte snapshot retained for a relative path.
+        if ext == "abr"
+            && let Some(result) = crate::preset_files_ui::open_path(self, path)
+        {
+            return result.map(|()| Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
@@ -667,7 +678,7 @@ impl PhotocraftApp {
                     continue;
                 }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame, row });
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame, row, from_drop: true });
                 }
                 continue;
             }
@@ -827,10 +838,13 @@ impl PhotocraftApp {
         self.prune_drop_chains();
     }
 
-    /// Forget chained layers for drop groups that have no files left in flight or queued.
+    /// Forget chained layers for older drop groups that have no files left in flight or queued.
+    /// Keep the latest `drop_group` so browser files still being read asynchronously do not lose
+    /// their stacking anchor when an earlier file in the same drop finishes first.
     fn prune_drop_chains(&mut self) {
         self.drop_chains.retain(|group, _| {
-            self.placing_group == Some(*group)
+            *group == self.drop_group
+                || self.placing_group == Some(*group)
                 || self.drop_places.iter().any(|(_, place)| matches!(place, DropPlace::At { row: Some(r), .. } if r.group == *group))
         });
     }
@@ -895,13 +909,13 @@ impl PhotocraftApp {
                 return;
             };
             let (next, dest) = match next {
-                DropPlace::At { source, frame, row } => (*source, Some((frame, row))),
+                DropPlace::At { source, frame, row, from_drop } => (*source, Some((frame, row, from_drop))),
                 next => (next, None),
             };
-            self.placing_group = dest.and_then(|(_, row)| row).map(|row| row.group);
+            self.placing_group = dest.and_then(|(_, row, _)| row).map(|row| row.group);
             let params = dest.map_or_else(
                 || serde_json::json!({}),
-                |(frame, row)| {
+                |(frame, row, _)| {
                     let mut p = serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))});
                     match row.map(|row| self.row_slot(row)) {
                         Some(RowSlot::Above(id)) => p["above"] = serde_json::json!(id.0),
@@ -913,14 +927,12 @@ impl PhotocraftApp {
             );
             // A PDF of several pages dropped on the canvas or Layers panel (not on a frame, which
             // takes one image) is placed page by page, a layer each, instead of as one layer
-            // holding every page side by side (#13136). Only a drop: a desktop drop is a `File`
-            // (with the frame under the pointer, if any), a web canvas drop is a bare `Bytes` and
-            // a web Layers drop carries a `row`. Files chosen in File › Place Embedded's dialog
-            // (a `Path`, or `Bytes` with `frame: None, row: None`) are placed as that dialog
-            // places a single file.
+            // holding every page side by side (#13136). Only a drop (`from_drop`, or a bare web
+            // canvas `Bytes`): files chosen in File › Place Embedded's dialog (`Path`, or `Bytes`
+            // with `from_drop: false`) are placed as that dialog places a single file.
             let split_pdf = match &next {
-                DropPlace::File(_) => dest.is_none_or(|(frame, _)| frame.is_none()),
-                DropPlace::Bytes(..) => dest.is_none() || dest.is_some_and(|(frame, row)| frame.is_none() && row.is_some()),
+                DropPlace::File(_) => dest.is_none_or(|(frame, _, _)| frame.is_none()),
+                DropPlace::Bytes(..) => dest.is_none() || dest.is_some_and(|(frame, _, from_drop)| from_drop && frame.is_none()),
                 _ => false,
             };
             let next = match split_pdf.then(|| self.dropped_pdf_pages(&next)).flatten() {
@@ -972,8 +984,8 @@ impl PhotocraftApp {
                     // page that fails in a background job is.
                     if !pages.is_empty() {
                         let rest = DropPlace::Pages { source, pages };
-                        let queued = match dest.and_then(|(_, row)| row) {
-                            Some(row) => DropPlace::At { source: Box::new(rest), frame: None, row: Some(row) },
+                        let queued = match dest.and_then(|(_, row, _)| row) {
+                            Some(row) => DropPlace::At { source: Box::new(rest), frame: None, row: Some(row), from_drop: true },
                             None => rest,
                         };
                         self.drop_places.push_front((active, queued));
@@ -1097,7 +1109,7 @@ impl PhotocraftApp {
                 crate::file_dialog::PickedFile::Path(path) => DropPlace::Path(path),
                 crate::file_dialog::PickedFile::Contents(name, bytes) => DropPlace::Bytes(name, bytes),
             };
-            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None, row: None }));
+            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None, row: None, from_drop: false }));
         }
         self.place_next_dropped(ctx);
     }
@@ -1113,8 +1125,8 @@ impl PhotocraftApp {
             self.queue_drop(
                 doc,
                 match dest {
-                    DropDest::Row(row) => DropPlace::At { source: Box::new(place), frame: None, row: Some(row) },
-                    DropDest::Layers => DropPlace::At { source: Box::new(place), frame: None, row: None },
+                    DropDest::Row(row) => DropPlace::At { source: Box::new(place), frame: None, row: Some(row), from_drop: true },
+                    DropDest::Layers => DropPlace::At { source: Box::new(place), frame: None, row: None, from_drop: true },
                     DropDest::Canvas | DropDest::Open => place,
                 },
             );

@@ -12,12 +12,20 @@ pub(crate) struct ShowDefaults {
     pub(crate) smart_guides: bool,
     pub(crate) canvas_guides: bool,
     pub(crate) artboard_guides: bool,
+    /// See [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
 }
 
 impl Default for ShowDefaults {
     fn default() -> Self {
         let show = Show::default();
-        Self { grid: Extras::default().grid, smart_guides: show.smart_guides, canvas_guides: show.canvas_guides, artboard_guides: show.artboard_guides }
+        Self {
+            grid: Extras::default().grid,
+            smart_guides: show.smart_guides,
+            canvas_guides: show.canvas_guides,
+            artboard_guides: show.artboard_guides,
+            grid_over_extras: false,
+        }
     }
 }
 
@@ -43,6 +51,9 @@ pub(crate) struct PerDocShow {
     pub(crate) slices: bool,
     pub(crate) canvas_guides: bool,
     pub(crate) artboard_guides: bool,
+    /// Grid was turned on while View › Extras was off, so it shows without Extras (#18532) until Extras is next turned
+    /// off (#28098).
+    pub(crate) grid_over_extras: bool,
 }
 
 impl PerDocShow {
@@ -58,6 +69,7 @@ impl PerDocShow {
             slices: fixed.slices,
             canvas_guides: defaults.canvas_guides,
             artboard_guides: defaults.artboard_guides,
+            grid_over_extras: defaults.grid_over_extras,
         }
     }
 
@@ -73,12 +85,14 @@ impl PerDocShow {
             slices: s.slices,
             canvas_guides: s.canvas_guides,
             artboard_guides: s.artboard_guides,
+            grid_over_extras: ui.document_show.grid_over_extras,
         }
     }
 
     pub(crate) fn apply_to_ui(self, ui: &mut UiState) {
         ui.extras.grid = self.grid;
         ui.extras.guides = self.guides;
+        ui.document_show.grid_over_extras = self.grid_over_extras;
         self.apply_to_show(&mut ui.view.show);
     }
 
@@ -101,6 +115,19 @@ pub(crate) struct DocumentShow {
     pub(crate) generation: u64,
     pub(crate) values: HashMap<DocId, PerDocShow>,
     pub(crate) defaults: ShowDefaults,
+    /// The active document's [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
+}
+
+impl DocumentShow {
+    /// View › Extras was turned off: it hides the grid of every document, however each was turned on.
+    pub(crate) fn extras_turned_off(&mut self) {
+        self.grid_over_extras = false;
+        self.defaults.grid_over_extras = false;
+        for show in self.values.values_mut() {
+            show.grid_over_extras = false;
+        }
+    }
 }
 
 /// Pixel aspect ratio (width / height of a pixel) of a preset id.
@@ -190,6 +217,9 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if defaults.grid != def.grid {
         m.insert("grid".into(), Value::Bool(defaults.grid));
     }
+    if defaults.grid && defaults.grid_over_extras && !v.extras {
+        m.insert("gridOverExtras".into(), Value::Bool(true));
+    }
     if defaults.guides() != def.guides {
         m.insert("guides".into(), Value::Bool(defaults.guides()));
     }
@@ -246,6 +276,10 @@ pub fn restore(app: &mut PhotocraftApp) {
     if let Some(on) = flag("grid") {
         app.ui.extras.grid = on;
         app.ui.document_show.defaults.grid = on;
+    }
+    if let Some(on) = flag("gridOverExtras") {
+        app.ui.document_show.grid_over_extras = on;
+        app.ui.document_show.defaults.grid_over_extras = on;
     }
     if let Some(on) = flag("snap") {
         app.ui.extras.snap = on;
