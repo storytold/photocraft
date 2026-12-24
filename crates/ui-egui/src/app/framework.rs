@@ -110,6 +110,7 @@ pub(crate) fn install(
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
+    ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
