@@ -85,12 +85,22 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rate = FrameRate::from_f64(f64::from(tl.fps));
     let duration = tl.duration as i64;
     let current = tl.current as i64;
+    // A playhead that moves under a running job makes the document another one, and the job's result is discarded; a
+    // prompt that asked about the document as it was refuses its answer the same way. Playback waits for both on the
+    // playhead's frame.
+    let held = app.session.active_job().is_some() || app.dialog_open();
     let clock = &mut app.ui.timeline.clock;
     clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
 
     // Playback: the playhead follows the clock; the next pass is asked for at the next frame boundary.
     let mut frame_from_clock = None;
     if clock.is_playing() {
+        // Play starts the clock waiting for its first frames. PhotoCraft has none to wait for, so the step ends the wait.
+        let _ = clock.step(now, true);
+        if held {
+            // The clock waits with the playhead, so playback goes on from this frame and does not jump ahead.
+            clock.seek(now, rate.tick_of(current));
+        }
         let at = clock.position(now);
         let frame = rate.frame_at(at);
         if frame != current {
@@ -284,6 +294,95 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().ui.timeline.playing(), "scrubbing pauses playback");
         assert!(frame(&h) > 0);
+    }
+
+    /// The panel over a document with a timeline of 100 frames at 10 fps, playing, each pass `dt` seconds after the
+    /// one before.
+    fn playing_panel(dt: f32) -> Harness<'static, Box<PhotocraftApp>> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+        app.run("timeline.create", json!({"duration": 100, "fps": 10.0})).unwrap();
+        let mut h =
+            Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(dt).build_ui_state(|ui, app| body(app, ui), app);
+        h.run_steps(2);
+        play(&mut h);
+        h
+    }
+
+    /// The playhead's frame after each of `passes` passes.
+    fn watch(h: &mut Harness<'static, Box<PhotocraftApp>>, passes: usize) -> Vec<u64> {
+        (0..passes)
+            .map(|_| {
+                h.step();
+                frame(h)
+            })
+            .collect()
+    }
+
+    /// Play left the clock waiting for frames and nothing ended the wait, so the playhead never left its frame.
+    #[test]
+    fn playback_moves_the_playhead_forward() {
+        // A tenth of a frame per pass.
+        let mut h = playing_panel(0.01);
+        let before = frame(&h);
+        let seen = watch(&mut h, 60);
+        assert!(h.state().ui.timeline.playing());
+        assert!(frame(&h) > before, "the playhead moved on from frame {before}: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1), "one frame at a time while the passes keep up: {seen:?}");
+    }
+
+    /// A playhead that moves under a running job (a filter that takes a while) changes the document the job works on,
+    /// and its result is discarded: playback waits for the job on the playhead's frame and goes on from there.
+    #[test]
+    fn playback_waits_for_a_job_on_the_document_and_goes_on_after_it() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Half a frame per pass.
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let gate = Arc::new(AtomicBool::new(false));
+        let open = Arc::clone(&gate);
+        let work = move |job: &photocraft_engine::jobs::JobCtx| {
+            while !open.load(Ordering::Relaxed) {
+                job.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        let started = h.state_mut().session.start_job("test.hold", json!({}), "Held Job", true, work, |_, ()| Ok(json!({"applied": true}))).unwrap();
+        let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
+
+        let before = frame(&h);
+        let during = watch(&mut h, 12);
+        assert!(during.iter().all(|at| *at == before), "the playhead waits for the job: {during:?}");
+        assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
+
+        gate.store(true, Ordering::Relaxed);
+        assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
+        let after = watch(&mut h, 12);
+        assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
+        assert!(after.last().is_some_and(|at| *at > before), "and moves on: {after:?}");
+    }
+
+    /// A prompt asks about the document as it is and refuses its answer once the document changed: under an open dialog
+    /// the playhead waits, and playback goes on from its frame when the dialog has closed.
+    #[test]
+    fn playback_waits_under_an_open_dialog_and_goes_on_after_it() {
+        use craft::ui::dialog::{PromptKind, StandardPrompt};
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let ctx = h.state().ctx().clone();
+        let id = h.state_mut().framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
+
+        let before = frame(&h);
+        let during = watch(&mut h, 12);
+        assert!(during.iter().all(|at| *at == before), "the playhead waits under the dialog: {during:?}");
+        assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
+
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        let after = watch(&mut h, 12);
+        assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
+        assert!(after.last().is_some_and(|at| *at > before), "and moves on: {after:?}");
     }
 
     /// #18171: the panel lists a track per layer and the audio track, never one for the Background; Layer from
