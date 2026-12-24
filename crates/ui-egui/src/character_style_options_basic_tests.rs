@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::panels::type_panels_ui::{options_dialog, styles};
 
-type Window = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type Window = Harness<'static, Box<PhotocraftApp>>;
 
 const ROMAN: &str = "Standard vertical Roman alignment";
 
@@ -41,7 +41,7 @@ fn window(paragraph: bool, attrs: Value) -> (Window, [u64; 2], u32) {
 }
 
 /// [`window`] with the options of its character style open.
-fn opened(attrs: Value) -> (Window, [u64; 2]) {
+pub(crate) fn opened(attrs: Value) -> (Window, [u64; 2]) {
     let (mut h, layers, style) = window(false, attrs);
     options_dialog::open(h.state_mut(), style).unwrap();
     h.run_steps(4);
@@ -49,7 +49,7 @@ fn opened(attrs: Value) -> (Window, [u64; 2]) {
 }
 
 /// The attributes the pending style sets.
-fn pending(h: &Window) -> Value {
+pub(crate) fn pending(h: &Window) -> Value {
     let open = h.state().framework.dialogs.open_dialogs();
     let fields = open.into_iter().find(|open| open.key.as_deref() == Some(options_dialog::KEY)).and_then(|open| open.fields);
     fields.expect("the options are open")["attrs"].clone()
@@ -83,7 +83,7 @@ fn press(h: &mut Window, at: egui::Pos2) {
     h.run_steps(5);
 }
 
-fn click(h: &mut Window, role: Role, label: &str) {
+pub(crate) fn click(h: &mut Window, role: Role, label: &str) {
     let at = control(h, role, label).0.center();
     press(h, at);
 }
@@ -92,15 +92,27 @@ fn include(h: &mut Window, row: &str) {
     click(h, Role::CheckBox, &format!("Include {row}"));
 }
 
-/// Types `text` over what the Kerning field holds and commits it.
 fn type_kerning(h: &mut Window, text: &str) {
-    click(h, Role::SpinButton, "Kerning");
+    type_number(h, "Kerning", text);
+}
+
+/// Types `text` over what the number field `field` holds and commits it.
+pub(crate) fn type_number(h: &mut Window, field: &str, text: &str) {
+    click(h, Role::SpinButton, field);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(2);
     h.event(Event::Text(text.to_owned()));
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(4);
+}
+
+/// Closes the alert over the options, when one is open.
+pub(crate) fn close_alert(h: &mut Window) {
+    if let Some(alert) = h.query_by_role(Role::AlertDialog) {
+        alert.get_by_label("OK").click();
+        h.run_steps(4);
+    }
 }
 
 /// The names in the open list, from top to bottom.
@@ -201,6 +213,7 @@ fn kerning_ends_at_its_limits_and_leaves_no_old_number() {
     for (typed, number) in [("20000", 10000.0), ("-2000", -1000.0), ("-120", -120.0)] {
         type_kerning(&mut h, typed);
         assert_eq!(pending(&h), json!({"kerning": "Off", "kern": number}), "{typed}");
+        close_alert(&mut h);
     }
     for name in ["Optical", "Metrics"] {
         type_kerning(&mut h, "50");

@@ -13,6 +13,7 @@ use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::text::RangeAlert;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
 use photocraft_doc::{DocId, TextStyles};
 use photocraft_engine::type_styles_cmds::edited_styles;
@@ -113,8 +114,10 @@ pub(crate) struct CharacterStyleOptions {
     fonts: Option<FontSourceState>,
     /// The Color row's swatch was pressed, until [`take`] opens the picker.
     pick_color: bool,
-    /// The alerts of numbers typed outside their range and of text that is no size, until [`take`] opens them.
-    alerts: Vec<Alert<'static>>,
+    /// The number typed outside its range in this pass, until [`take`] opens its alert.
+    out_of_range: Option<(RangeAlert, Env)>,
+    /// The size's entry that was no number in this pass, until [`take`] opens its alert.
+    invalid_size: Option<(RangeAlert, Env)>,
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
 }
@@ -215,7 +218,7 @@ impl StackDialog for CharacterStyleOptions {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
-        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, alerts, refusal, .. } = self;
+        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, out_of_range, invalid_size, refusal, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
@@ -245,9 +248,12 @@ impl StackDialog for CharacterStyleOptions {
                         }
                         let mut out = editor.show(ui);
                         *pick_color |= out.requests.take_color().is_some();
-                        let env = Env::of(ui);
-                        alerts.extend(out.out_of_range.iter().map(|range| Alert::range(title.clone(), range, &env)));
-                        alerts.extend(out.invalid_size.iter().map(|range| Alert::restored(title.clone(), range, &env)));
+                        if let Some(range) = out.out_of_range.take() {
+                            *out_of_range = Some((range, Env::of(ui)));
+                        }
+                        if let Some(range) = out.invalid_size.take() {
+                            *invalid_size = Some((range, Env::of(ui)));
+                        }
                         for event in &out.edits {
                             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                                 edits.extend(edit_of(&entry, false, after));
@@ -346,7 +352,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         unit: crate::type_tool::doc_unit(app),
         fonts: None,
         pick_color: false,
-        alerts: Vec::new(),
+        out_of_range: None,
+        invalid_size: None,
         refusal: None,
     };
     Ok(app.framework.dialogs.open(dialog))
@@ -373,12 +380,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
-        let alerts = std::mem::take(&mut open.alerts);
+        let (out_of_range, invalid_size) = (open.out_of_range.take(), open.invalid_size.take());
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
-        for alert in alerts {
-            let _ = crate::dialogs::alerts::show(app, alert);
+        let title = Label::from(tl!("Character Style Options"));
+        if let Some((range, env)) = out_of_range {
+            crate::dialogs::alerts::show(app, Alert::range(title.clone(), &range, &env));
+        }
+        if let Some((range, env)) = invalid_size {
+            crate::dialogs::alerts::show(app, Alert::restored(title, &range, &env));
         }
         let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {
