@@ -978,8 +978,8 @@ fn main() -> eframe::Result {
             app.services.window_frame = window_frame::service(cc, integrated_frame);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
-            // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
-            // precise crosshair for painting tools while it is toggled on (#1758).
+            // Caps Lock state: the canvas shows the precise crosshair for painting tools while it is
+            // toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
             // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
             // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared
