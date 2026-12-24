@@ -111,6 +111,8 @@ mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
 #[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
+#[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
