@@ -57,13 +57,39 @@ fn a_visit_does_not_count_once_the_starting_document_has_closed() {
         assert!(s.set_active(index));
     }
     let start = s.active().map(|st| st.doc.id);
-    let used = s.use_order();
+    // Visit D, close the starting document and end the visits there.
+    assert!(s.visit(3));
     assert!(s.close(2).is_some());
-    // Visit D and end the visits there.
-    assert!(s.set_active(2));
-    s.return_from_visits(start, used);
+    s.return_from_visits(start);
     assert_eq!(active_name(&s), "B");
     assert!(s.set_active(0));
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "B");
+}
+
+#[test]
+fn a_switch_made_while_a_run_waits_is_kept() {
+    let mut s = opened();
+    assert!(s.set_active(1));
+    let start = s.active().map(|st| st.doc.id);
+    assert!(s.visit(0));
+    assert!(s.set_active(2));
+    assert!(s.visit(3));
+    s.return_from_visits(start);
+    assert_eq!(active_name(&s), "B");
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "C");
+}
+
+#[test]
+fn a_temporary_switch_during_a_run_does_not_count_the_visited_document() {
+    let mut s = opened();
+    assert!(s.set_active(1));
+    assert!(s.visit(0));
+    let used = s.use_order();
+    assert!(s.set_active(2));
+    assert!(s.set_active(0));
+    s.restore_use_order(used);
     s.execute("file.close", json!({})).unwrap();
     assert_eq!(active_name(&s), "B");
 }

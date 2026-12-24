@@ -175,8 +175,8 @@ pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
-pub use session::move_item;
 use session::restore_target;
+pub use session::{UseOrder, move_item};
 pub(crate) use session::{carry_visibility, visibility_changes};
 pub use state::LiveCommit;
 

@@ -1847,8 +1847,6 @@ impl Session {
 struct OpenedBatch {
     originals: Vec<(u64, String, String)>,
     previous: Option<u64>,
-    /// The order of use when the run started, put back with `previous`.
-    used: Vec<photocraft_doc::DocId>,
     planned: Option<Vec<String>>,
     format: String,
     policy: BatchPolicy,
@@ -1902,7 +1900,6 @@ impl OpenedBatch {
         Ok(Self {
             originals,
             previous,
-            used: s.use_order(),
             planned,
             format: format.to_owned(),
             policy: policy.clone(),
@@ -1925,8 +1922,16 @@ impl OpenedBatch {
         None
     }
 
-    /// Executes one original document. A later call starts at the next identity.
+    /// Executes one original document. A later call starts at the next identity. The documents the
+    /// turn activates do not count as used; what the user activates between turns does.
     fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
+        let used = s.use_order();
+        let turn = self.turn(s, steps);
+        s.keep_use_order(used);
+        turn
+    }
+
+    fn turn(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
         let index = self.done;
         let (id, name, path) = self.originals.get(index)?;
         self.done += 1;
@@ -2043,9 +2048,9 @@ impl OpenedBatch {
         )
         .err()
         .map(|error| error.to_string());
-        // The tab and order of use from before the run come back first, so that closing that tab goes to
-        // the document used before it, not to one the run visited. A closed starting tab gives way to the last used one.
-        s.return_from_visits(self.previous.map(photocraft_doc::DocId), self.used);
+        // The tab from before the run comes back first, so that closing it goes to the document used before
+        // it, not to one the run visited. A closed starting tab gives way to the last used one.
+        s.return_from_visits(self.previous.map(photocraft_doc::DocId));
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {

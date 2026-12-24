@@ -7,6 +7,6 @@ mod execute;
 mod history;
 mod layers;
 
-pub use documents::move_item;
+pub use documents::{UseOrder, move_item};
 pub use history::fix_selection;
 pub(crate) use history::{carry_visibility, restore_target, visibility_changes};

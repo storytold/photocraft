@@ -15,6 +15,14 @@ pub fn move_item<T>(v: &mut Vec<T>, i: usize, to: usize) -> Option<usize> {
     Some(to)
 }
 
+/// The order of use as [`Session::use_order`] took it.
+#[derive(Clone)]
+pub struct UseOrder {
+    order: Vec<photocraft_doc::DocId>,
+    /// The document that was active then without counting as used: a run was visiting it.
+    uncounted: Option<photocraft_doc::DocId>,
+}
+
 impl Session {
     /// A session on the process's command registry. It installs nothing itself: the process
     /// installs the commands first (`photocraft_engine::Session::new()`, or an engine crate's
@@ -119,29 +127,50 @@ impl Session {
 
     /// The order of use, for a caller that makes another document active for its own work and then goes back:
     /// [`Self::restore_use_order`] undoes what the visit recorded.
-    pub fn use_order(&self) -> Vec<photocraft_doc::DocId> {
-        self.used_order.clone()
+    pub fn use_order(&self) -> UseOrder {
+        let uncounted = self.active().map(|st| st.doc.id).filter(|id| self.used_order.last() != Some(id));
+        UseOrder { order: self.used_order.clone(), uncounted }
     }
 
     /// Put back an order taken with [`Self::use_order`], once the caller's own document is active again.
-    /// Documents opened in between stay in the order, as used after the ones it holds.
-    pub fn restore_use_order(&mut self, mut order: Vec<photocraft_doc::DocId>) {
+    /// Documents opened in between stay in the order, as used after the ones it holds. A document that was
+    /// only being visited when the order was taken still does not count.
+    pub fn restore_use_order(&mut self, used: UseOrder) {
+        let uncounted = used.uncounted;
+        self.keep_use_order(used);
+        if self.active().map(|st| st.doc.id) != uncounted {
+            self.note_used();
+        }
+    }
+
+    /// [`Self::restore_use_order`] while the visited document stays active: it does not count as used.
+    pub(crate) fn keep_use_order(&mut self, used: UseOrder) {
+        let mut order = used.order;
         let opened: Vec<_> = self.used_order.iter().copied().filter(|id| !order.contains(id)).collect();
         order.extend(opened);
         self.used_order = order;
         self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
-        self.note_used();
     }
 
-    /// End a run of visits: make `previous` active again, or, once it has closed, the document of `order` used
-    /// most recently, then put the order back. The document the run visited last does not count as used.
-    pub fn return_from_visits(&mut self, previous: Option<photocraft_doc::DocId>, order: Vec<photocraft_doc::DocId>) {
+    /// Make document `index` active for a run that may wait on the user, without counting it as used. What the
+    /// user activates meanwhile counts as usual. End the run with [`Self::return_from_visits`].
+    pub fn visit(&mut self, index: usize) -> bool {
+        let used = self.use_order();
+        let found = self.set_active(index);
+        self.keep_use_order(used);
+        found
+    }
+
+    /// End a run of visits: make `previous` active again, or, once it has closed, the document used most
+    /// recently. The document the run visited last does not count as used.
+    pub fn return_from_visits(&mut self, previous: Option<photocraft_doc::DocId>) {
         let position = |id: photocraft_doc::DocId| self.docs.iter().position(|st| st.doc.id == id);
-        let back = previous.and_then(position).or_else(|| order.iter().rev().find_map(|&id| position(id)));
+        let back = previous.and_then(position).or_else(|| self.used_order.iter().rev().find_map(|&id| position(id)));
         if let Some(index) = back {
             self.set_active(index);
+            // Also when the run's last visit was to this document, which `set_active` then does not count.
+            self.note_used();
         }
-        self.restore_use_order(order);
     }
 
     /// The documents whose close keeps the neighbouring-tab choice in place of the order of use.
