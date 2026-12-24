@@ -15,7 +15,7 @@ use photocraft_algo::{
 };
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::Rect;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
@@ -287,7 +287,35 @@ fn extrude(p: &Value) -> FilterParams {
     }
 }
 
-/// Filter › Stylize › Oil Paint parameters.
+/// What Oil Paint starts with, and what a command that leaves a value out runs with (#31302).
+const OIL_PAINT_START: [(&str, f64); 6] =
+    [("stylization", 4.0), ("cleanliness", 2.3), ("scale", 0.8), ("bristleDetail", 10.0), ("angle", -60.0), ("shine", 1.3)];
+
+fn fill_in(params: &mut Map<String, Value>, values: &[(&str, f64)]) {
+    for (key, value) in values {
+        params.entry(*key).or_insert_with(|| json!(value));
+    }
+}
+
+/// `recorded`, the parameters of an Oil Paint smart filter, with every value it renders with.
+pub fn oil_paint_filter_params(recorded: &Map<String, Value>) -> Map<String, Value> {
+    let mut all = recorded.clone();
+    if let FilterParams::OilPaint { stylization, cleanliness, scale, bristle_detail, angle, shine, .. } = oil_paint(&Value::Object(recorded.clone())) {
+        let values = [
+            ("stylization", stylization),
+            ("cleanliness", cleanliness),
+            ("scale", scale),
+            ("bristleDetail", bristle_detail),
+            ("angle", angle),
+            ("shine", shine),
+        ];
+        fill_in(&mut all, &values.map(|(key, value)| (key, f64::from(value))));
+    }
+    all
+}
+
+/// Filter › Stylize › Oil Paint parameters. A command brings every value ([`prepare`]). Only a smart filter saved
+/// before #31302 may leave some out, and it keeps the ones the filter started with then.
 fn oil_paint(p: &Value) -> FilterParams {
     FilterParams::OilPaint {
         stylization: f(p, "stylization", 4.0).clamp(0.1, 10.0),
@@ -520,6 +548,11 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     {
         m.entry("foreground").or_insert_with(|| json!(s.tools.foreground));
         m.entry("background").or_insert_with(|| json!(s.tools.background));
+    }
+    if id == "filter.stylize.oilPaint"
+        && let Value::Object(m) = &mut out
+    {
+        fill_in(m, &OIL_PAINT_START);
     }
     out
 }
@@ -785,7 +818,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.stylize.oilPaint",
             "Oil Paint…",
             ["Filter", "Stylize"],
-            r##"{"stylization":0.1..10=4,"cleanliness":0..10=5,"scale":0.1..10=1,"bristleDetail":0..10=5,"lighting":bool=true,"angle":-180..180=-60,"shine":0..10=1}"##
+            r##"{"stylization":0.1..10=4,"cleanliness":0..10=2.3,"scale":0.1..10=0.8,"bristleDetail":0..10=10,"lighting":bool=true,"angle":-180..180=-60,"shine":0..10=1.3}"##
         ),
         cmd!(
             "filter.stylize.tiles",

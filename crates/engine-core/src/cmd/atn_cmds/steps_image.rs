@@ -733,13 +733,15 @@ fn integer(v: &D) -> Option<i32> {
     }
 }
 
-/// Oil Paint's keys in recorded order: (key, param, Photoshop's default, the command's default).
-const OIL_PAINT: &[(&str, &str, f64, f64)] = &[
-    ("stylization", "stylization", 4.0, 4.0),
-    ("cleanliness", "cleanliness", 2.299_999_952_316_28, 5.0),
-    ("brushScale", "scale", 0.800_000_011_920_93, 1.0),
-    ("microBrush", "bristleDetail", 10.0, 5.0),
+/// Oil Paint's keys in recorded order: (key, param, Photoshop's default). The command starts with
+/// the same values (#31302).
+const OIL_PAINT: &[(&str, &str, f64)] = &[
+    ("stylization", "stylization", 4.0),
+    ("cleanliness", "cleanliness", 2.299_999_952_316_28),
+    ("brushScale", "scale", 0.800_000_011_920_93),
+    ("microBrush", "bristleDetail", 10.0),
 ];
+const OIL_PAINT_SHINE: f64 = 1.299_999_952_316_28;
 
 /// `filter.stylize.oilPaint`'s ranges (the light direction's is the command's -180..180). Photoshop
 /// clamps a recorded value outside them when the step plays, so the import clamps it too; export
@@ -763,8 +765,7 @@ fn oil_paint_clamped(param: &str, n: f64) -> f64 {
     OIL_PAINT_LIMITS.iter().find(|(p, ..)| *p == param).map_or(n, |(_, min, max)| n.clamp(*min, *max))
 }
 
-/// Oil Paint (`oilPaint`). Missing keys take Photoshop's defaults, which differ from the
-/// command's for cleanliness, scale, bristle detail and shine, so they are written out. A
+/// Oil Paint (`oilPaint`). Missing keys take Photoshop's defaults, which are written out. A
 /// setting of another number type or with a unit keeps the Photoshop step; one outside the
 /// command's ranges is clamped, as Photoshop clamps it.
 pub(super) fn oil_paint_from(d: &Descriptor) -> Mapped {
@@ -781,15 +782,15 @@ fn oil_paint_params(d: &Descriptor) -> Option<Map<String, Value>> {
     }
     let mut p = Map::new();
     p.insert("lighting".into(), setting(d, "lightingOn", boolean, true)?.into());
-    for (key, param, ps, _) in OIL_PAINT {
+    for (key, param, ps) in OIL_PAINT {
         p.insert((*param).into(), oil_paint_clamped(param, setting(d, key, double, *ps)?).into());
     }
     p.insert("angle".into(), oil_paint_clamped("angle", setting(d, "LghD", |v| integer(v).map(f64::from), -60.0)?).into());
-    p.insert("shine".into(), oil_paint_clamped("shine", setting(d, "specularity", double, 1.299_999_952_316_28)?).into());
+    p.insert("shine".into(), oil_paint_clamped("shine", setting(d, "specularity", double, OIL_PAINT_SHINE)?).into());
     Some(p)
 }
 
-/// Every key in recorded order, the command's defaults for what the step leaves out. The light
+/// Every key in recorded order, the defaults for what the step leaves out. The light
 /// direction is an integer: a fractional angle would replay rounded, so the step is refused, as
 /// is a setting outside the command's ranges.
 pub(super) fn oil_paint_to(_: &str, p: &Value) -> Option<Descriptor> {
@@ -809,10 +810,10 @@ pub(super) fn oil_paint_to(_: &str, p: &Value) -> Option<Descriptor> {
         return None;
     }
     let mut d = desc("null").with("lightingOn", D::Boolean(lighting));
-    for (key, param, _, ours) in OIL_PAINT {
-        d = d.with(key, D::Double(num(param, *ours)?));
+    for (key, param, default) in OIL_PAINT {
+        d = d.with(key, D::Double(num(param, *default)?));
     }
-    Some(d.with("LghD", D::Integer(angle as i32)).with("specularity", D::Double(num("shine", 1.0)?)))
+    Some(d.with("LghD", D::Integer(angle as i32)).with("specularity", D::Double(num("shine", OIL_PAINT_SHINE)?)))
 }
 
 /// A unit double in `unit`: the step saves `Amnt` in `#Prc` and the radius in `#Pxl`, so a

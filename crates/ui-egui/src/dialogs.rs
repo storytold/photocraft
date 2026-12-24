@@ -1150,6 +1150,8 @@ pub mod new_guide_ui;
 pub mod new_layer_ui;
 #[cfg(test)]
 mod number_field_letter_filter_tests;
+#[cfg(test)]
+mod oil_paint_old_smart_filter_tests;
 pub mod open_prompt;
 pub mod palette;
 pub mod paragraph_text_size;
