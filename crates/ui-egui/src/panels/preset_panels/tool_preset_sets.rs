@@ -141,9 +141,10 @@ fn refuse(app: &mut PhotocraftApp, message: String) {
     alerts::alert(app, message);
 }
 
-/// Whether loading the saved set at `path` failed because no file is there any more.
+/// Whether loading the saved set at `path` failed because no file is there any more: the engine's error for opening the
+/// file, which starts with the path. Another `Other` refusal (the open live-shape question, say) is not this.
 fn file_is_gone(path: &str, error: &EngineError) -> bool {
-    matches!(error, EngineError::Other(_)) && matches!(std::path::Path::new(path).try_exists(), Ok(false))
+    matches!(error, EngineError::Other(text) if text.starts_with(&format!("{path}: "))) && matches!(std::path::Path::new(path).try_exists(), Ok(false))
 }
 
 /// Why a command refused, without its id: the control channel's text names the command, an alert must not.
