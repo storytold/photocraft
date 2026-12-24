@@ -181,3 +181,36 @@ fn a_cylinder_moves_with_its_type_in_one_step() {
         }
     }
 }
+
+/// Well-formed values that reach past the renderer's limit are refused for that, not for their number or order.
+#[test]
+fn a_cylinder_beyond_the_renderers_limit_is_refused_for_its_reach() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": [0.0, 1e12, 1e12, 0.0, 0.5, 0.5, 0.9]})).unwrap_err().to_string();
+    assert!(err.contains("reaches too far past the type"), "{err}");
+    assert!(!err.contains("seven numbers"), "{err}");
+    assert!(text(&s).warp.is_none());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// Type is warped over its text box, so a `rect` that is empty or too large, or a layer with no pixels to bound, does
+/// not stop the command.
+#[test]
+fn a_type_warp_does_not_depend_on_rect_or_the_layers_pixel_bounds() {
+    let mut s = type_session([1.0, 0.0, 0.0, 1.0, 100.0, 250.0]);
+    let values = over(doc_box(&s), 0.5);
+    for rect in [json!([0, 0, 0, 0]), json!([0, 0, 200_000, 10])] {
+        let r = s.execute("edit.transform.warp", json!({"style": "cylinder", "values": values, "rect": rect})).unwrap();
+        assert!(r["changed"].is_boolean(), "{r}");
+        assert!(text(&s).warp.as_ref().is_some_and(photocraft_text::warp::is_cylinder));
+    }
+    s.edit("clear", |doc, id| {
+        let Some(LayerContent::Text(t)) = doc.layer_mut(id.unwrap()).map(|l| &mut l.content) else { panic!("type") };
+        t.cache = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.transform.warp", json!({"style": "none"})).unwrap();
+    assert!(text(&s).warp.is_none());
+}

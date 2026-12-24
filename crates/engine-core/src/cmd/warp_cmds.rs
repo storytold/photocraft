@@ -193,6 +193,7 @@ pub fn warp_from_params(cmd: &str, p: &Value, rect: [f64; 4]) -> Result<Warp> {
 
 const CYLINDER_VALUES: &str =
     "a cylinder needs `values`: seven numbers [left, bottom, right, top, top depth, bottom depth, wrap 0..1], the right silhouette right of the left one";
+const CYLINDER_TOO_FAR: &str = "the cylinder reaches too far past the type to draw: its values are well-formed, but one lies beyond the renderer's limit";
 const CYLINDER_SHAPE: &str = "a cylinder is horizontal, with no hDistort or vDistort";
 
 /// The cylinder `w` carried through `h` over the box `b` (its warp box's image), when `h` only
@@ -474,6 +475,12 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, Rect)> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = crate::commands::layer_param(s, p)?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    // Warp on type bends its text box: `rect` and the layer's pixel bounds are not used, so neither can refuse it.
+    if let LayerContent::Text(t) = &layer.content
+        && let Some(b) = type_warp_box(&st.doc, t)
+    {
+        return Ok((id, b.doc));
+    }
     let rect = match p.get("rect").and_then(Value::as_array) {
         Some(r) if r.len() == 4 => {
             let v: Vec<i32> = r.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
@@ -581,7 +588,7 @@ fn type_cylinder(s: &Session, cmd: &str, id: LayerId, w: &Warp) -> Result<photoc
     // What the renderer can't draw is refused, not stored flat.
     match photocraft_text::warp::Warp::new(&tw, b.text.map(|v| v as f32)) {
         Some(_) => Ok(tw),
-        None => Err(bad(cmd, CYLINDER_VALUES)),
+        None => Err(bad(cmd, CYLINDER_TOO_FAR)),
     }
 }
 
