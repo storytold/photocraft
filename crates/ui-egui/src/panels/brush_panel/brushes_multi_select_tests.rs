@@ -284,6 +284,31 @@ fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
     assert_eq!(ran(&h, "brush.presets.move"), 3, "one move for each");
 }
 
+/// Inside one group each move shifts the places of the presets around it: dragged down, those still to move sit above
+/// the ones already moved; dragged up, below them.
+#[test]
+fn a_drag_of_several_presets_within_one_group_keeps_their_order() {
+    let presets = ["Ink", "Chalk", "Pencil", "Wash", "Rake", "Sponge"].map(|name| (name, "Kit"));
+    for (picked, after, order) in [
+        (["Ink", "Chalk", "Pencil"], "Rake", [3, 4, 0, 1, 2, 5]),
+        (["Wash", "Rake", "Sponge"], "Ink", [0, 3, 4, 5, 1, 2]),
+        // Some above the drop and some below it.
+        (["Ink", "Pencil", "Sponge"], "Wash", [1, 3, 0, 2, 5, 4]),
+    ] {
+        let mut h = app_with(PresetView::List, &presets);
+        mark(&mut h);
+        click(&mut h, picked[0], Modifiers::NONE);
+        click(&mut h, picked[1], Modifiers::COMMAND);
+        click(&mut h, picked[2], Modifiers::COMMAND);
+        let from = row(&h, &format!("{}, 20 px", picked[1]));
+        let to = row(&h, &format!("{after}, 20 px")) + egui::vec2(0.0, 8.0);
+        drag(&mut h, from, to);
+        assert_eq!(marks(&h, "Kit"), order, "{picked:?} after {after}");
+        assert_eq!(selected(&h), picked, "{picked:?} after {after}: they stay selected");
+        assert_eq!(ran(&h, "brush.presets.move"), 3, "{picked:?} after {after}: one move for each");
+    }
+}
+
 /// Position and name of the last one alone would hide that the others moved too.
 #[test]
 fn a_move_of_several_presets_announces_how_many_and_where() {
