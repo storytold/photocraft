@@ -96,6 +96,22 @@ fn other_rows_names_target_no_mask() {
     }
 }
 
+/// The target waits for the select: one that never lands must not target the mask of the layer that stays active.
+#[test]
+fn a_name_click_whose_select_is_refused_targets_no_mask() {
+    let (mut app, rows) = app();
+    click(&mut app, rows.pixel, Some(LayerPart::Pixels));
+    assert!(!app.layer_mask_targeted());
+    let ctx = app.ctx().clone();
+    let actions = vec![
+        ("layer.select".into(), json!({"layer": 999_999, "mode": "replace"})),
+        (super::ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK.into(), json!({"layer": rows.masked.0, "was_active": false})),
+    ];
+    super::run_actions(&mut app, &ctx, actions);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(rows.pixel), "the refused select leaves the pixel layer active");
+    assert!(!app.layer_mask_targeted(), "the pixel layer's mask is not targeted");
+}
+
 /// Not measured, so unchanged: these select the board and leave its mask untargeted.
 #[test]
 fn a_select_that_is_no_plain_click_on_the_name_targets_no_mask() {
