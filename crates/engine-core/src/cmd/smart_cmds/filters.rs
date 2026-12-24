@@ -288,6 +288,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         (new_map_asked.then_some(request), edited_params)
     };
     let document = s.active().and_then(|st| st.path.as_deref()).map(std::path::PathBuf::from);
+    let map_layer_given = new.get("mapLayer").is_some();
     let new_map = if let Some(request) = map_request {
         // The old embedded map, if the edit passed it back, gives way to the one named.
         let mut request = crate::filters_ext::displace_request(&request);
@@ -333,12 +334,17 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                 (slot, n) => *slot = n,
             }
         }
-        // The dialog's "None" is not a setting: kept, it would block writing the filter to PSD.
-        if f.command == DISPLACE
-            && crate::filters_ext::map_document(&f.params).is_none()
-            && let Some(params) = f.params.as_object_mut()
-        {
-            params.remove("mapDocument");
+        // The dialog's "None" and its empty rows are no settings: kept, they would block writing the filter to PSD.
+        // A stored `mapLayer` is one of the old map's, not of a new one that stays a file.
+        if f.command == DISPLACE {
+            let no_document = crate::filters_ext::map_document(&f.params).is_none();
+            let no_path = crate::filters_ext::map_path(&f.params).is_none();
+            let no_layer = f.params.get("mapLayer").is_some_and(Value::is_null) || (new_map.is_some() && !map_layer_given);
+            if let Some(params) = f.params.as_object_mut() {
+                for (key, _) in [("mapDocument", no_document), ("mapPath", no_path), ("mapLayer", no_layer)].into_iter().filter(|(_, drop)| *drop) {
+                    params.remove(key);
+                }
+            }
         }
         let mut warning = None;
         if let Some((map, path)) = &new_map {
