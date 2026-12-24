@@ -136,6 +136,23 @@ impl PrefixCache {
         }
     }
 
+    /// The CPU compositor stopped drawing `doc`: drops its composites and turns the cache off until the
+    /// next [`PrefixCache::set_budget`], so a cancelled render still finishing can't fill it again.
+    /// Does nothing while the cache holds another document.
+    pub fn release(&self, doc: DocId) {
+        let mut inner = self.lock();
+        if inner.context.as_ref().is_none_or(|d| d.id == doc) {
+            inner.clear();
+            inner.budget = 0;
+        }
+    }
+
+    /// Whether composites of document `doc` are held.
+    pub fn holds(&self, doc: DocId) -> bool {
+        let inner = self.lock();
+        inner.bytes > 0 && inner.context.as_ref().is_some_and(|d| d.id == doc)
+    }
+
     /// Bytes of composites held.
     pub fn bytes(&self) -> u64 {
         self.lock().bytes

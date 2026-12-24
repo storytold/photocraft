@@ -369,11 +369,11 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     if present && current {
         // An adjustment preview composited where the view was: catch up where it moved to.
         if let Some(r) = crate::adjust_preview::uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         if let Some(r) = crate::adjust_preview::live_uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         // Blend previews keep offscreen pixels untouched until the view reaches them.
@@ -401,18 +401,20 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - budget_start;
     let defer = crate::background_redraw::enabled(app);
     // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
-    // Sizing them counts every tile History holds, so frames the GPU draws skip it while none are held.
+    // Sizing them counts every tile History holds, so frames the GPU draws skip it while
+    // none of this document's are held.
     let prefix = gpu.cpu_prefix();
     let prefix_budget = || crate::background_redraw::prefix_budget(app, id);
-    let held = prefix.bytes() > 0;
+    let held = prefix.holds(id);
     if held {
         prefix.set_budget(prefix_budget());
     }
     let ask = if held { None } else { Some(&prefix_budget as &dyn Fn() -> u64) };
     let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer, ask);
-    if held && r.kind == "gpu-full" {
-        // The GPU draws all of the document again (its compositor was still building, say).
-        prefix.clear();
+    if r.kind == "gpu-full" {
+        // The GPU draws all of the document again (its compositor was still building, say). Also when
+        // none are held: a redraw cancelled just now may still be compositing its last batch.
+        prefix.release(id);
     }
     app.perf.gpu_layer_fit = gpu.layer_fit();
     if r.kind == "lost" || r.kind == crate::gpu_canvas::REFRESH_OVER_BUDGET {
