@@ -348,9 +348,14 @@ pub(super) fn replace_raw_document(
     if let Some(st) = s.documents().get(index) {
         r.document.resolution_dpi = st.doc.resolution_dpi;
     }
+    let old_instance = s.instance_of(doc_id);
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
     let replacement = s.documents().get(opened).ok_or(photocraft_engine::EngineError::NoDocument)?.doc.id;
+    // An order of use taken before, by a re-develop job that visited the raw, gives the replacement the old one's place.
+    if let Some(old) = old_instance {
+        s.note_replaced(old, replacement);
+    }
     let index = match s.execute("document.move", json!({"document": opened, "to": index})) {
         Ok(moved) => moved.get("document").and_then(Value::as_u64).map_or(opened, |i| i as usize),
         Err(_) => opened,

@@ -298,6 +298,9 @@ impl PhotocraftApp {
             crate::layer_filter_ui::per_document::follow_document(self);
             self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
         }
+        // A close here follows the layout as it is now, also when an earlier request of the same control drain,
+        // or an earlier step of an action, rearranged the windows without a sync in between.
+        self.refresh_neighbour_closes();
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
@@ -861,6 +864,18 @@ impl PhotocraftApp {
         self.ui.document_show.defaults.canvas_guides = on;
     }
 
+    /// Tell the session which documents keep the neighbouring-tab choice when they close: the ones in floating
+    /// windows or arranged panes.
+    fn refresh_neighbour_closes(&mut self) {
+        let windows = &self.ui.document_windows;
+        let panes = windows.arrangement.is_some() && windows.docked.len() > 1;
+        let mut apart: Vec<DocId> = windows.floating.iter().flat_map(|(group, _)| group.documents.iter().map(|key| key.doc)).collect();
+        if panes {
+            apart.extend(windows.docked.iter().flat_map(|group| group.documents.iter().map(|key| key.doc)));
+        }
+        self.session.set_neighbour_close_documents(apart);
+    }
+
     /// Bring the shell's per-document state back in line with the engine's open documents, after
     /// a command may have opened, closed or reordered them: tool work in progress that belongs to
     /// another document or tool is cancelled, each view and window follows its document to its new
@@ -993,14 +1008,7 @@ impl PhotocraftApp {
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;
-        // Closing in a floating window or an arranged pane keeps the neighbouring-tab choice.
-        let windows = &self.ui.document_windows;
-        let panes = windows.arrangement.is_some() && windows.docked.len() > 1;
-        let mut apart: Vec<DocId> = windows.floating.iter().flat_map(|(group, _)| group.documents.iter().map(|key| key.doc)).collect();
-        if panes {
-            apart.extend(windows.docked.iter().flat_map(|group| group.documents.iter().map(|key| key.doc)));
-        }
-        self.session.set_neighbour_close_documents(apart);
+        self.refresh_neighbour_closes();
         self.sync_mask_targets();
         // With no document left, no canvas paints the Levels clipping display to drop its cache.
         if self.session.documents().is_empty() {

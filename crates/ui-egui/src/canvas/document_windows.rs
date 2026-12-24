@@ -1188,14 +1188,17 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
 
 /// After a close in the floating window `window`, which held the keyboard when `focused`: a window of tabs stays with
 /// its other tabs and keeps the keyboard, and no focus gain follows, so the view it shows now is the active one, as a
-/// focus gain on it would make it (#16893). Another window that took the keyboard in this pass (`activated_by`) keeps
-/// the view its focus gain activated; a window that is gone activates nothing.
+/// focus gain on it would make it (#16893); the neighbouring tab the close picked first does not count as used.
+/// Another window that took the keyboard in this pass (`activated_by`) keeps the view its focus gain activated; a
+/// window that is gone activates nothing.
 fn activate_shown(app: &mut PhotocraftApp, window: u64, focused: bool, activated_by: Option<u64>) {
     if focused
         && activated_by.is_none_or(|by| by == window)
         && let Some(shown) = window_shows(app, window)
         && active_key(app) != Some(shown)
     {
+        // The neighbouring tab the close picked first was a stop-gap: only the view the window shows counts as used.
+        app.session.discard_provisional_use();
         activate_view(app, shown);
     }
 }

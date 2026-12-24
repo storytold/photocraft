@@ -29,6 +29,9 @@ pub struct Run {
     current: Option<DocId>,
     /// The tab that was active when the run started, shown again at the end.
     active: Option<DocId>,
+    /// `active` when another run (an Opened Files Batch waiting on a question) was only visiting it as this one
+    /// started: it stays uncounted at the end.
+    active_visited: Option<DocId>,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
     /// The current document's revision when its save started, the one the save writes: the job
@@ -77,6 +80,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
             queue,
             current: None,
             active,
+            active_visited: app.session.visited_active(),
             journal: 0,
             revision: 0,
             wrote: false,
@@ -259,7 +263,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     // Once that tab has closed, the one used most recently: the run's own visits don't count as use.
-    app.session.return_from_visits(run.active);
+    app.session.return_from_visits(run.active, run.active_visited);
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))

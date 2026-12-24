@@ -1847,6 +1847,8 @@ impl Session {
 struct OpenedBatch {
     originals: Vec<(u64, String, String)>,
     previous: Option<u64>,
+    /// `previous` when another run was only visiting it as this one started: it stays uncounted at the end.
+    previous_visited: Option<u64>,
     planned: Option<Vec<String>>,
     format: String,
     policy: BatchPolicy,
@@ -1874,6 +1876,7 @@ impl OpenedBatch {
             return Err(EngineError::NoDocument);
         }
         let previous = s.active().map(|state| state.doc.id.0);
+        let previous_visited = s.visited_active().map(|id| id.0);
         let virtual_inputs: Vec<BatchInput> = originals.iter().map(|(_, _, path)| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
         let planned = if output.is_empty() {
             None
@@ -1900,6 +1903,7 @@ impl OpenedBatch {
         Ok(Self {
             originals,
             previous,
+            previous_visited,
             planned,
             format: format.to_owned(),
             policy: policy.clone(),
@@ -2050,7 +2054,7 @@ impl OpenedBatch {
         .map(|error| error.to_string());
         // The tab from before the run comes back first, so that closing it goes to the document used before
         // it, not to one the run visited. A closed starting tab gives way to the last used one.
-        s.return_from_visits(self.previous.map(photocraft_doc::DocId));
+        s.return_from_visits(self.previous.map(photocraft_doc::DocId), self.previous_visited.map(photocraft_doc::DocId));
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {

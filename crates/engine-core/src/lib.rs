@@ -176,7 +176,7 @@ pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
 use session::restore_target;
-pub use session::{UseOrder, move_item};
+pub use session::{DocInstance, UseOrder, move_item};
 pub(crate) use session::{carry_visibility, visibility_changes};
 pub use state::LiveCommit;
 
@@ -234,6 +234,16 @@ pub struct Session {
     /// Documents in the order they were last active, most recent last: closing the active one goes
     /// back along it.
     used_order: Vec<photocraft_doc::DocId>,
+    /// The opening each open document id belongs to: an id that was closed and opened again is a new opening.
+    document_instances: std::collections::HashMap<photocraft_doc::DocId, DocInstance>,
+    /// The number the next opening takes ([`Self::document_instances`]).
+    next_document_instance: u64,
+    /// Openings that were closed to put a document under a new id, with the opening that took their place.
+    /// An order of use taken before gives the replacement the old document's place.
+    replaced_documents: Vec<(DocInstance, DocInstance)>,
+    /// The document a close picked as a stop-gap (a neighbouring tab of a floating window or pane), with the order of
+    /// use as it was before: [`Session::discard_provisional_use`] takes the pick back out of the order.
+    provisional_use: Option<(photocraft_doc::DocId, Vec<photocraft_doc::DocId>)>,
     /// Documents whose close keeps the neighbouring-tab choice: the shell's floating windows and arranged panes.
     neighbour_close_documents: Vec<photocraft_doc::DocId>,
     active: Option<usize>,

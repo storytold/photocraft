@@ -60,7 +60,7 @@ fn a_visit_does_not_count_once_the_starting_document_has_closed() {
     // Visit D, close the starting document and end the visits there.
     assert!(s.visit(3));
     assert!(s.close(2).is_some());
-    s.return_from_visits(start);
+    s.return_from_visits(start, None);
     assert_eq!(active_name(&s), "B");
     assert!(s.set_active(0));
     s.execute("file.close", json!({})).unwrap();
@@ -75,7 +75,7 @@ fn a_switch_made_while_a_run_waits_is_kept() {
     assert!(s.visit(0));
     assert!(s.set_active(2));
     assert!(s.visit(3));
-    s.return_from_visits(start);
+    s.return_from_visits(start, None);
     assert_eq!(active_name(&s), "B");
     s.execute("file.close", json!({})).unwrap();
     assert_eq!(active_name(&s), "C");
@@ -114,6 +114,95 @@ fn a_document_listed_for_the_neighbour_choice_closes_to_the_next_tab() {
     }
     let apart = s.active().map(|st| st.doc.id).into_iter().collect();
     s.set_neighbour_close_documents(apart);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "C");
+}
+
+fn position_of(s: &Session, id: photocraft_doc::DocId) -> usize {
+    s.documents().iter().position(|st| st.doc.id == id).unwrap()
+}
+
+#[test]
+fn a_document_replaced_under_a_new_id_during_a_visit_keeps_its_place_in_the_order() {
+    let mut s = opened();
+    // B, C, D: the user is on D and used C before it.
+    for index in [1, 2, 3] {
+        assert!(s.set_active(index));
+    }
+    let used = s.use_order();
+    // A job visits B, which is closed and opened again under another id.
+    assert!(s.set_active(1));
+    let old = s.documents()[1].doc.id;
+    let instance = s.instance_of(old).unwrap();
+    assert!(s.close(1).is_some());
+    s.add_document(Document::new("B2", photocraft_geom::Size::new(2, 2), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8), None);
+    let new = s.active().unwrap().doc.id;
+    s.note_replaced(instance, new);
+    let d = s.documents().iter().position(|st| st.doc.name == "D").unwrap();
+    assert!(s.set_active(d));
+    s.restore_use_order(used);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "C");
+    assert_eq!(position_of(&s, new), s.documents().len() - 1);
+}
+
+#[test]
+fn a_document_reopened_under_a_closed_id_during_a_visit_counts_as_opened_then() {
+    let mut s = opened();
+    for index in [1, 2, 3] {
+        assert!(s.set_active(index));
+    }
+    let used = s.use_order();
+    let id = s.documents()[1].doc.id;
+    assert!(s.close(1).is_some());
+    let mut again = Document::new("B", photocraft_geom::Size::new(2, 2), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    again.id = id;
+    s.add_document(again, None);
+    let d = s.documents().iter().position(|st| st.doc.name == "D").unwrap();
+    assert!(s.set_active(d));
+    s.restore_use_order(used);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(s.active().map(|st| st.doc.id), Some(id));
+}
+
+#[test]
+fn the_neighbour_a_floating_close_picks_first_does_not_count_when_the_window_activates_another() {
+    let mut s = opened();
+    // A, D, B in use order; B and E share a floating window, C and D stay docked.
+    for index in [0, 3, 1] {
+        assert!(s.set_active(index));
+    }
+    let apart = [s.documents()[1].doc.id, s.documents()[4].doc.id].to_vec();
+    s.set_neighbour_close_documents(apart);
+    assert!(s.close(1).is_some());
+    // The stop-gap pick is the document after the closed tab; the window then shows E.
+    assert_eq!(active_name(&s), "C");
+    s.discard_provisional_use();
+    let e = s.documents().iter().position(|st| st.doc.name == "E").unwrap();
+    assert!(s.set_active(e));
+    let d = s.documents().iter().position(|st| st.doc.name == "D").unwrap();
+    assert!(s.set_active(d));
+    s.set_neighbour_close_documents(Vec::new());
+    assert!(s.close(e).is_some());
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "A");
+}
+
+#[test]
+fn a_run_that_started_on_a_visited_tab_leaves_it_uncounted() {
+    let mut s = opened();
+    // A, B, C: a first run visits A while the user used C last... then a second run starts there.
+    for index in [1, 2] {
+        assert!(s.set_active(index));
+    }
+    assert!(s.visit(0));
+    let start = s.active().map(|st| st.doc.id);
+    let visited = s.visited_active();
+    assert_eq!(visited, start);
+    assert!(s.visit(3));
+    s.return_from_visits(start, visited);
+    assert_eq!(active_name(&s), "A");
+    // The run only visited A: closing it goes back to C, the document the user used last.
     s.execute("file.close", json!({})).unwrap();
     assert_eq!(active_name(&s), "C");
 }
