@@ -1,5 +1,6 @@
 //! Stylize: Diffuse, Extrude, Tiles, Trace Contour, Wind.
 
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 mod extrude;
@@ -84,6 +85,16 @@ pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
 }
 
+/// How high a cell with this average colour rises with Level-based heights, 0 to 1: in RGB the plain
+/// average of the three channels, not their luminance. The other modes were not measured and keep theirs.
+fn level_height(ctx: &Ctx, col: &[f32]) -> f32 {
+    let level = match (ctx.mode, col) {
+        (ColorMode::Rgb, [r, g, b, ..]) => (r + g + b) / 3.0,
+        _ => luma(ctx, col),
+    };
+    level.clamp(0.0, 1.0)
+}
+
 /// Extrude: the bounds are cut into square cells. Blocks are pushed toward
 /// the viewer (front faces shift away from the bounds' centre by their
 /// height, with shaded sides); Pyramids raise four shaded triangular faces.
@@ -129,7 +140,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
             }
         }
         crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
-        let h = if spec.level_based { luma(ctx, &acc[..n]).clamp(0.0, 1.0) } else { hash01(gx, gy, 21, spec.seed) };
+        let h = if spec.level_based { level_height(ctx, &acc[..n]) } else { hash01(gx, gy, 21, spec.seed) };
         (acc, h)
     };
     let shade = |px: &mut [f32], col: &[f32], k: f32| {
