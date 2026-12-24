@@ -184,12 +184,13 @@ pub(crate) fn layer_new_mode_enabled(s: &Session) -> std::result::Result<(), Str
     }
 }
 
-/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277) and in
+/// Layer Via Cut needs a pixel selection (#30547). It is greyed while a group around the active layer has Lock All (#18277) and in
 /// Bitmap, Indexed Color and Multichannel documents (#18163). A Lock All on the layer itself and
 /// the other lock kinds were not measured: the entry stays enabled and running it is refused.
 fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
     layer_new_mode_enabled(s)?;
     has_pixels(s)?;
+    super::has_selection(s)?;
     let d = s.active().ok_or("no document open")?;
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
     let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
@@ -1660,6 +1661,10 @@ mod flatten_history_match_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_enabled_tests.rs"]
+mod layer_via_cut_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
