@@ -39,6 +39,8 @@ pub(super) struct Shown {
     edits: Vec<TransformEdit<SessionWarp>>,
     /// The box's snap lines, for the session's canvas tool to hand to the host.
     snapped: Vec<SnapLine>,
+    /// The part of the box the open press holds.
+    held: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
     discard: bool,
@@ -82,16 +84,31 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
+        // The pass that lands or cancels a drag ends it; the button is down for the passes between its steps.
+        pv.warp_grid.pressed = busy || ui.ctx().input(|i| i.pointer.primary_down());
     }
     let mut need_warp = false;
+    let mut turned = None;
+    let settings = super::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
+        let hint = t.hint_state();
+        let angle = crate::haptics::box_angle(t.session.quad());
         need_warp = apply_edits(t, &edits, now);
+        turned = (held == Some(BoxPart::Outside)).then(|| (angle, crate::haptics::box_angle(t.session.quad())));
+        t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
+        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
+        if t.hint_state() != hint {
+            ui.ctx().request_repaint();
+        }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
+    }
+    if let Some((before, after)) = turned {
+        crate::haptics::on_rotation(app, craft::ui::runtime::pointer::mods(ui.ctx()).shift, before, after);
     }
     if need_warp && let Err(error) = begin::enter_warp(app, ui.ctx()) {
         app.ui.status = error;
@@ -109,7 +126,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         // Enter after a click in the Properties › Transform fields stays in the panel (#18645).
         Some(ApplyBy::Key) if app.properties_transform_holds_enter => {}
         // The placement menu's Place (#16732) applies as Enter does.
-        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
+        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit::apply_box(app),
         // A far press applies by its own rule, also when its click ends in the same pass (#25012).
         _ if let Some(at) = far_press => {
             commit::apply_far_press(app, at);
@@ -205,6 +222,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     None => show(ui),
                 };
                 out.far_press = far_plain_press(ui, t, shown.held);
+                out.held = shown.held;
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
@@ -579,7 +597,7 @@ pub(super) fn guide_look(options: &WarpGuideOptions) -> WarpGuides {
 /// The warp grid, or the cylinder editor for a cylinder, with its events for the caller to apply.
 pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
     if w.warp.style == WarpStyle::Cylinder {
-        if let Some(values) = warp::cylinder_values(&w.warp) {
+        if let Some(values) = w.cylinder() {
             let shown = CylinderWarp::new("Warp cylinder", Bind::given(values), &w.mesh).show_at(ui, rect);
             out.busy |= gesture_open(&shown.values.events);
             out.cylinder = Some(shown.values.events);
@@ -590,14 +608,10 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     if w.on_type {
         return;
     }
-    // A preset style fitted as one patch: a split cuts it as it is.
-    let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
-    let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
     let split = pv.split;
-    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
-    if preset {
-        grid = grid.preset();
-    }
+    // `preset`: a split cuts the mesh as it is. The Default grid's thirds are only guide lines, so a split of it adds
+    // its own line and nothing at the thirds (#27820); a grid of several patches has none to add.
+    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation)).preset();
     if let Some(split) = split {
         grid = grid.split(split);
     }
@@ -615,9 +629,9 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     // A preset style's one square, over the grid so it takes the press first (#22370).
     if let Some((at, per_unit)) = warp::bend_handle(&w.warp) {
         // The handle stays under the pointer: the bend whose handle lies nearest to where the drag took it.
-        let pressed = w.warp.clone();
-        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x, to.y]);
-        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at, per_unit).rule(rule).show_at(ui, rect);
+        let (pressed, moved) = (w.warp.clone(), w.moved);
+        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x - moved.x, to.y - moved.y]);
+        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at + moved, per_unit).rule(rule).show_at(ui, rect);
         out.busy |= gesture_open(&shown.bend.events);
         out.bend = Some(shown.bend.events);
     }
@@ -627,14 +641,14 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
 /// (#12493): Warp is open and not committing, not a cylinder (its own editor) and not over type (no grid, #12499).
 pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return false };
-    pv.committing.is_none() && t.session.warp().is_some_and(|w| w.warp.style != WarpStyle::Cylinder && !w.on_type)
+    pv.committing.is_none() && t.session.warp().is_some_and(SessionWarp::draws_grid)
 }
 
 /// Warp's right-click menu, as the reference lists it in Warp (#12493): the session's menu (Free Transform / the box
 /// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
 /// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
-/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides is always enabled here.
 pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
     let mut entries: Vec<Entry<TransformChoice>> = t
         .session
@@ -645,13 +659,13 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
                 choice @ (TransformChoice::SplitWarpHorizontally
                 | TransformChoice::SplitWarpVertically
                 | TransformChoice::SplitWarpCrosswise
-                | TransformChoice::RemoveWarpSplit),
+                | TransformChoice::RemoveWarpSplit
+                | TransformChoice::ToggleGuides),
             ) => {
-                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                // The session greys Remove Warp Split always; Edit › Transform's rules decide it and Toggle Guides.
                 let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
                 entry.enabled(enabled)
             }
-            Some(TransformChoice::ToggleGuides) => entry.enabled(false),
             _ => entry,
         })
         .collect();
@@ -683,6 +697,7 @@ fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
         TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
         TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
         TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        TransformChoice::ToggleGuides => Some("edit.transform.toggleWarpGuides"),
         _ => None,
     }
 }
@@ -775,7 +790,7 @@ fn display_image(image: &egui::ColorImage, display: &photocraft_engine::display_
 fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
     let path = pv.path.as_ref()?;
     let source = crate::vector_ui::edit_path(path, OUTLINE_KEY);
-    let warp = t.session.warp().map(|w| w.warp.clone()).or_else(|| super::held_warp(t, pv));
+    let warp = t.session.warp().map(SessionWarp::applied).or_else(|| super::held_warp(t, pv));
     let (map, bends): (Box<dyn Fn(Point) -> Option<Point>>, bool) = match warp {
         Some(w) => (
             Box::new(move |p| {
@@ -921,7 +936,7 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
     }
     let t = app.ui.transform.as_ref()?;
     let held = app.transform_preview.as_ref().and_then(|pv| super::held_warp(t, pv));
-    if let Some(w) = t.session.warp().map(|w| w.warp.clone()).or(held) {
+    if let Some(w) = t.session.warp().map(SessionWarp::applied).or(held) {
         return Some(
             PointMap::new(move |p| {
                 let (x, y) = w.map(p.x, p.y);

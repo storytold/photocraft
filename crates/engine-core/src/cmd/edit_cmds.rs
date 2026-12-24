@@ -748,7 +748,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let moved = shifted(&clip.surface, dx, dy);
     let target = PixelFormat::new(fmt.mode, fmt.sample, true);
     let surf = if moved.format() == target { moved } else { moved.convert(target) };
-    let id = s.edit("Paste", |doc, active| {
+    // Paste in Place names its step after itself, as the reference does (#29685).
+    let id = s.edit(if in_place { "Paste in Place" } else { "Paste" }, |doc, active| {
         let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
         *crate::pixels_mut(&mut l)? = surf;
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
@@ -1265,7 +1266,11 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
-    let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
+    let mut p = json!({});
+    // A transform that named no method repeats without one, so it finds the same default.
+    if let Some(method) = last.get("interpolation") {
+        p["interpolation"] = method.clone();
+    }
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
             let h = transform_again_homography(r, q)?;
@@ -1663,3 +1668,7 @@ mod transform_again_needs_prior_tests;
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]
 mod layer_new_special_modes_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_special_history_tests.rs"]
+mod edit_paste_special_history_tests;
