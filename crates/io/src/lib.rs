@@ -908,8 +908,6 @@ fn import_psd(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.05);
 
-    // Read before the conversion, which moves the global blocks into the document.
-    let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
     // Charged to what this import's allowance has left, while its admission is still held.
     let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
     let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
@@ -919,6 +917,7 @@ fn import_psd(
     }
     *damaged = psd_damaged;
     document.name = name.to_string();
+    let txt2 = document.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"Txt2").and_then(|(_, _, d)| photocraft_text::psd::parse_txt2(d));
     text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
     // The file's merged image shows its layers as they were read; a file whose layers were not
     // all read shows something the document does not have.

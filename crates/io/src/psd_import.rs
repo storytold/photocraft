@@ -1648,7 +1648,7 @@ fn psd_to_document_global(
     file: &PsdFile,
     ctl: &photocraft_raster::Interrupt,
     decoded: Option<craft_psd::Result<Vec<u8>>>,
-    global: Vec<PsdGlobalBlock>,
+    mut global: Vec<PsdGlobalBlock>,
     preflighted: bool,
 ) -> Option<(Document, Vec<String>, bool, Option<crate::IoError>)> {
     // Legacy conversion APIs return warnings rather than Result. Reject before metadata or
@@ -1674,6 +1674,20 @@ fn psd_to_document_global(
     } else {
         None
     };
+    // A newer Txt2 from another editor takes precedence over a private copy
+    // that editor may have passed through. Keep unrelated unknown blocks.
+    let mut has_text = global.iter().any(|(_, key, _)| key == b"Txt2");
+    global.retain_mut(|(_, key, data)| {
+        if *key != crate::text_import::PRIVATE_TEXT || !crate::text_import::sparse_native_text(data) {
+            return true;
+        }
+        if has_text {
+            return false;
+        }
+        *key = *b"Txt2";
+        has_text = true;
+        true
+    });
     let (mode, layered, multichannel, depth) = import_format(file);
     let h = &file.header;
     let mut warnings = Vec::new();

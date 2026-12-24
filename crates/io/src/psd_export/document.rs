@@ -250,10 +250,15 @@ fn export_supported_document(
         global_blocks.push(block);
     }
     if let Some(txt2) = txt2 {
-        let mut tb = TaggedBlock::new(*b"Txt2", txt2.clone());
-        tb.signature = *b"8BIM";
-        tb.padding = Some(vec![0; (4 - txt2.len() % 4) % 4]);
-        global_blocks.push(tb);
+        // Keep the original indices and text-only settings without asking
+        // other readers to interpret the sparse model as document engine data.
+        let key = if crate::text_import::sparse_native_text(&txt2) {
+            ex.warnings.push("Text layout was saved in a PhotoCraft block. Other editors may ask to update the editable type layers.".into());
+            crate::text_import::PRIVATE_TEXT
+        } else {
+            *b"Txt2"
+        };
+        global_blocks.push(global_block(*b"8BIM", key, &txt2));
     }
     // Resources regenerated from the document (`Some(None)`: dropped) replace their preserved
     // copies: layer comps and slices while edited, the timeline while the preserved one no longer
