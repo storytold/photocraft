@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new"}"##,
+            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
             has_selection,
             save_selection
         ),
