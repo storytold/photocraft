@@ -13,6 +13,9 @@ use crate::{EngineError, Result};
 const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
+    ("filter.stylize.extrude", "size"),
+    ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
