@@ -120,6 +120,45 @@ fn a_panel_beside_the_documents_starts_narrow() {
     }
 }
 
+/// A floating window, or a panel alone in a resized column, docks in a new column at the width it had; a panel taken
+/// out of a resized column that stays starts narrow.
+#[test]
+fn a_new_column_keeps_the_width_its_panel_brings() {
+    let dock_left = |h: &mut AppHarness, kind: &str| {
+        let to = Target::at(TOOLBAR.to_owned(), DockPlacement::column(true));
+        let action = match kind {
+            "window" => Action::move_window("paths".to_owned(), to),
+            "group" => Action::move_group("paths".to_owned(), to),
+            _ => Action::move_panel("paths".to_owned(), to),
+        };
+        invoke(h, "window.panel.layout", json!({"action": action}));
+    };
+    for kind in ["window", "group", "panel"] {
+        let mut h = harness(vec2(1440.0, 900.0));
+        invoke(&mut h, "window.panel.float", json!({"panel": "paths", "x": 500, "y": 120, "width": 400, "height": 300}));
+        dock_left(&mut h, kind);
+        let width = shown(&h, "paths").x;
+        assert!((width - 400.0).abs() <= 6.0, "{kind} from a floating window: {width}");
+    }
+
+    let mut h = harness(vec2(1440.0, 900.0));
+    dock_left(&mut h, "panel");
+    invoke(&mut h, "window.panel.layout", json!({"action": Action::resize_column("paths".to_owned(), 330.0)}));
+    let before = shown(&h, "paths").x;
+    invoke(
+        &mut h,
+        "window.panel.layout",
+        json!({"action": Action::move_group("paths".to_owned(), Target::at("color".to_owned(), DockPlacement::column(false)))}),
+    );
+    assert!(near(shown(&h, "paths").x, before), "alone in its column: {} after {before}", shown(&h, "paths").x);
+
+    let mut h = harness(vec2(1440.0, 900.0));
+    invoke(&mut h, "window.panel.layout", json!({"action": Action::resize_column("paths".to_owned(), 420.0)}));
+    dock_left(&mut h, "panel");
+    let width = shown(&h, "paths").x;
+    assert!((width - 238.0).abs() <= 6.0, "out of a column that stays: {width}");
+}
+
 /// The toolbar's column is as wide as its tools wherever it docks.
 #[test]
 fn the_toolbar_keeps_its_own_width_in_a_new_column() {

@@ -232,8 +232,8 @@ fn icon_rail_expand(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<A
 /// The size a panel that `actions` newly dock beside or below the documents starts at, in place of the model's share of
 /// their room or a neighbouring column's width (#28298): [`registry::SIDE_WIDTH`] beside them, and below them the height
 /// of its panels ([`registry::row_height`]). `None` for every other move, for a panel that comes back to its own place,
-/// for a whole column that moves, and where `actions` set a size themselves. The dock shows nothing smaller than its
-/// panels' least size.
+/// for a floating window or a whole column that brings its width along, and where `actions` set a size themselves. The
+/// dock shows nothing smaller than its panels' least size.
 fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Action<String>> {
     if actions.iter().any(|action| matches!(action, Action::ResizeSplit { .. } | Action::ResizeColumn { .. })) {
         return None;
@@ -267,8 +267,16 @@ fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Acti
     match layout.place(panel)? {
         // A column of steps, the toolbar's, has a width of its own.
         place @ PanelPlace::Dock { .. } => {
-            let column = layout.column(&place).filter(|column| column.steps.is_none());
-            column.map(|_| Action::resize_column(panel.clone(), registry::SIDE_WIDTH))
+            let column = layout.column(&place).filter(|column| column.steps.is_none())?;
+            let live = app.ui.docking.layout();
+            let brings_width = live.place(panel).is_some_and(|from| match &from {
+                PanelPlace::Floating { .. } => true,
+                PanelPlace::Dock { .. } => live
+                    .column(&from)
+                    .is_some_and(|source| source.width.is_some() && source.panels().all(|moved| column.panels().any(|panel| panel == moved))),
+                _ => false,
+            });
+            (!brings_width).then(|| Action::resize_column(panel.clone(), registry::SIDE_WIDTH))
         }
         PanelPlace::Node(path) => {
             let (&second, split) = path.split_last()?;
