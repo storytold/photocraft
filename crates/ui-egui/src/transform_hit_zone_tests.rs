@@ -222,10 +222,18 @@ fn a_middle_drag_pans_the_canvas_under_the_warp_controls() {
             }
             crate::canvas::testing::shown(&mut app);
             let before = app.ui.transform.as_ref().unwrap().session.warp().expect("Warp mode").clone();
+            let box_before = *app.ui.transform.as_ref().unwrap().session.state();
             let panned = drag_and_measure_pan(&mut app, egui::PointerButton::Middle, at, MIDDLE_DRAG);
             assert!((panned - MIDDLE_DRAG).length() < 1.0, "{kind}, {place}: the canvas pans by the distance dragged: {panned:?}");
             let session = &app.ui.transform.as_ref().expect("Warp mode stays open").session;
             assert_eq!(session.warp(), Some(&before), "{kind}, {place}: the warp is unchanged");
+            assert_eq!(*session.state(), box_before, "{kind}, {place}: the box is unchanged");
+
+            if place == "a handle" {
+                drag_and_measure_pan(&mut app, egui::PointerButton::Primary, at, MIDDLE_DRAG);
+                let session = &app.ui.transform.as_ref().expect("Warp mode stays open").session;
+                assert_ne!(session.warp(), Some(&before), "{kind}: a primary drag at the same point edits the warp");
+            }
         }
     }
 }
