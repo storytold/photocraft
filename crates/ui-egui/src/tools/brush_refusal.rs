@@ -25,6 +25,8 @@ pub const CONTENT: &str = "Could not use the {tool} because the content of the l
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
+/// The Brush's alert when more than one layer is selected (#31937).
+pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
 /// command with the same words.
@@ -172,6 +174,11 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     }
     if let Some(message) = named_group_alert(app, tool, hidden) {
         return Some(message);
+    }
+    // Several selected layers give the Brush no single layer to paint, so this comes before the alerts about the active
+    // layer. An alpha channel, the Quick Mask or a filter mask as the target was not measured and paints as before.
+    if tool == Tool::Brush && several_layers_targeted(app) {
+        return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", tl!("brush tool"))]));
     }
     if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
         return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
@@ -370,6 +377,13 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
 }
 
+/// Whether more than one layer is selected and a layer's pixels or mask, not a channel, Quick Mask or filter mask, are
+/// the target.
+fn several_layers_targeted(app: &PhotocraftApp) -> bool {
+    let target = crate::canvas::paint_target(app);
+    (pixels_target(&target) || mask_target(&target)) && app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+}
+
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
@@ -477,6 +491,10 @@ mod mixer_brush_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
 mod brush_adjustment_content_tests;
+
+#[cfg(test)]
+#[path = "brush_several_layers_alert_tests.rs"]
+mod brush_several_layers_alert_tests;
 
 #[cfg(test)]
 #[path = "../brush_hidden_alpha_alert_tests.rs"]
