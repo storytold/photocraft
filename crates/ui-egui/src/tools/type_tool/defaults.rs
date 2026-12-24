@@ -201,6 +201,22 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
     (c, para)
 }
 
+/// A newly chosen family or style brings its own width and slant, as it does on a layer, so the
+/// `wdth` and `slnt` values kept for new type that it replaces go. They are compared with the
+/// family the tool options hold now: call this before `type_font` takes the chosen family, since
+/// the font pickers set it ahead of applying the choice. Before the font scan ends there are no
+/// axes to read, and the font controls are not shown.
+pub(super) fn drop_replaced_shape_defaults(app: &mut PhotocraftApp, props: &serde_json::Map<String, serde_json::Value>) {
+    if !(props.contains_key("font") || props.contains_key("fontStyle")) || photocraft_text::try_shared().is_none() {
+        return;
+    }
+    let o = &mut app.ui.tool_options;
+    let family = o.type_font.clone();
+    if let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut) {
+        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
+    }
+}
+
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
 /// An explicit size also becomes the active document's choice for new horizontal type.
@@ -209,16 +225,8 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
+    drop_replaced_shape_defaults(app, props);
     let o = &mut app.ui.tool_options;
-    // A newly chosen family or style brings its own width and slant, as it does on a layer. Before
-    // the font scan ends there are no axes to read, and the font controls are not shown.
-    let family = o.type_font.clone();
-    if (props.contains_key("font") || props.contains_key("fontStyle"))
-        && photocraft_text::try_shared().is_some()
-        && let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut)
-    {
-        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
-    }
     for (key, value) in props {
         match key.as_str() {
             "font" => {
