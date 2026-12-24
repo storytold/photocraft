@@ -280,8 +280,9 @@ mod tests {
         // The pipe lives in its own temporary folder, which is removed even when the test fails.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pipe");
-        rustix::fs::mknodat(rustix::fs::CWD, &path, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0)
-            .expect("a named pipe could not be made");
+        // The `mkfifo` utility, because `rustix::fs::mknodat` is unavailable on Apple targets.
+        let status = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success(), "mkfifo failed with {status}");
         // Read on another thread, so that a reader that waits fails the test instead of hanging it.
         let (send, receive) = std::sync::mpsc::channel();
         let pipe = path.clone();
