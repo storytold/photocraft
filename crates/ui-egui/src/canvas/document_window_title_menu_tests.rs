@@ -210,31 +210,36 @@ fn a_right_click_the_system_reports_opens_the_menu() {
 fn an_entry_acts_on_the_document_the_window_shows() {
     let mut d = Desktop::new();
     let at = d.band();
+    for label in &ROWS[1..] {
+        d.h.state_mut().session.set_active(1);
+        d.steps(1);
+        d.click(at, PointerButton::Secondary);
+        d.pick(label);
+        assert_eq!(d.active(), "floated", "{label}");
+        assert!(d.labels().is_empty(), "{label} closes the menu");
+        let dialog = d.h.state().top_dialog().unwrap_or_else(|| panic!("{label} opens its dialog"));
+        let ctx = d.h.ctx.clone();
+        crate::dialogs::cancel(d.h.state_mut(), &ctx, dialog).unwrap();
+        d.steps(2);
+        assert!(!d.h.state().dialog_open());
+    }
+
+    d.h.state_mut().session.set_active(1);
+    d.steps(1);
     d.click(at, PointerButton::Secondary);
     d.pick("Duplicate…");
     let documents = d.h.state().session.documents();
     assert_eq!(documents.iter().map(|st| st.doc.size.width).collect::<Vec<_>>(), [200, 320, 200], "the window's document is copied");
-
-    for label in &ROWS[1..] {
-        let mut d = Desktop::new();
-        let at = d.band();
-        d.click(at, PointerButton::Secondary);
-        d.pick(label);
-        assert_eq!(d.active(), "floated", "{label}");
-        assert!(d.h.state().dialog_open(), "{label} opens its dialog");
-        assert!(d.labels().is_empty(), "{label} closes the menu");
-    }
 }
 
 #[test]
 fn an_entry_is_enabled_as_in_the_menu_bar() {
     let mut d = Desktop::new();
     let at = d.band();
+    // The press gives the window the keyboard before the menu opens on the release.
+    d.host.borrow_mut().focused = true;
     d.click(at, PointerButton::Secondary);
     assert!(d.rows().iter().all(|row| row.enabled));
-    // The click gave the window the keyboard.
-    d.host.borrow_mut().focused = true;
-    d.steps(1);
     d.send(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     d.steps(3);
     assert!(d.labels().is_empty(), "Esc closes the menu");
