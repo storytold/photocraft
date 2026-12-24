@@ -38,12 +38,16 @@ fn black_background(modes: &[(&str, serde_json::Value)], auto_select: bool) -> B
 
 /// A Move-tool drag 20 px to the left: the messages of the alerts it leaves open, which are then closed.
 fn drag_left(app: &mut PhotocraftApp) -> Vec<String> {
+    drag_left_with(app, Modifiers::NONE)
+}
+
+fn drag_left_with(app: &mut PhotocraftApp, mods: Modifiers) -> Vec<String> {
     use craft::ui::dialog::StackDialog;
 
     use crate::canvas::{ToolEvent, tool_event};
-    tool_event(app, ToolEvent::Down { x: 40.0, y: 30.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Move { x: 20.0, y: 30.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Up { x: 20.0, y: 30.0 }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Down { x: 40.0, y: 30.0, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: 20.0, y: 30.0, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Up { x: 20.0, y: 30.0 }, mods);
     let ctx = app.ctx().clone();
     let dialogs = &mut app.framework.dialogs;
     let ids: Vec<_> = dialogs.stack().ids().collect();
@@ -102,4 +106,18 @@ fn an_rgb_background_is_still_refused() {
     assert_eq!(drag_left(&mut app), [MESSAGE]);
     assert_eq!(steps(&app), before, "nothing moved");
     assert!(background_at(&app, 70, 30) < 0.5, "the Background stayed put");
+}
+
+/// #27888: these documents take no copy of a layer, so an ⌥-drag is refused; it must not move the original instead.
+#[test]
+fn a_copying_drag_is_refused_and_leaves_the_background_in_place() {
+    let bitmap = [("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))];
+    for modes in [&[("image.mode.indexedColor", json!({}))][..], &bitmap[..]] {
+        let mut app = black_background(modes, false);
+        let before = steps(&app);
+        assert_eq!(drag_left_with(&mut app, Modifiers::ALT), [MESSAGE], "{modes:?}");
+        assert_eq!(steps(&app), before, "{modes:?}: nothing recorded");
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), 1, "{modes:?}: no copy");
+        assert!(background_at(&app, 70, 30) < 0.5, "{modes:?}: the Background stayed put");
+    }
 }

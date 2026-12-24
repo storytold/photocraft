@@ -13,12 +13,13 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::overlay;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{apply_box, cancel};
-use super::warp::{edit_session_warp, set_warp};
+use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
@@ -42,6 +43,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let t = t.clone();
     let ctx = ui.ctx().clone();
+    let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
@@ -128,17 +130,84 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.status = error;
         }
     }
+    // A click on one of the Warp group's buttons leaves the key focus on it, where Enter would press it again. A button
+    // pressed with the keyboard keeps the focus, so the bar stays usable by keyboard.
+    let button_pressed = out.reset_warp || warp_out.edits.iter().any(|edit| matches!(edit, WarpFieldsEdit::Split(_) | WarpFieldsEdit::Orientation { .. }));
+    let hand_over = popup_picked || (button_pressed && ctx.input(|i| i.pointer.any_released()));
     for edit in warp_out.edits {
         warp_edit(app, edit);
     }
     if out.reset_warp {
         reset_warp(app);
     }
+    if hand_over && let Some(transform) = app.ui.transform.as_mut() {
+        // The canvas takes the keys once no popup or dialog is up, so the next Enter applies the warp (#27757).
+        transform.canvas_focus_pending = true;
+        ctx.request_repaint();
+    }
     if out.apply && !app.properties_transform_holds_enter {
-        apply_box(app);
+        match app.ui.transform.as_ref().filter(|t| t.session.warp().is_some()).map(|t| t.id) {
+            // After the canvas has read its keys: an arrow pressed with Enter belongs to the warp.
+            Some(session) => {
+                app.warp_apply_waits = Some(session);
+                ctx.request_repaint();
+            }
+            None => apply_box(app),
+        }
     } else if out.discard {
         cancel(app);
     }
+}
+
+/// Whether a list or popup opened from the Warp bar was open when the bar last ran.
+#[derive(Clone, Copy, Default)]
+struct BarPopupOpen(bool);
+
+/// The window's last press, as far as it can have closed a list of the Warp bar.
+#[derive(Clone, Copy, Default)]
+enum LastPress {
+    /// Enter or Space, the keys that press a row or a list's button.
+    Pick,
+    /// A pointer press: its viewport, where it landed and whether that was in an open popup.
+    Pointer { viewport: egui::ViewportId, at: egui::Pos2, in_popup: bool },
+    /// Any other key (Escape backs out of a list, Tab leaves it), or no press yet.
+    #[default]
+    Other,
+}
+
+/// Notes the frame's last press for [`bar_popup_closed`]. It reads the raw input before the frame: an open list takes
+/// its keys before the bar runs, and closes a pass or two later. The popups are the ones the press lands on.
+pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
+    let last = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, .. } => Some(LastPress::Pick),
+        egui::Event::Key { pressed: true, .. } => Some(LastPress::Other),
+        egui::Event::PointerButton { pos, pressed: true, .. } => {
+            let in_popup = overlay::open_popups(ctx).iter().any(|(.., popup)| popup.contains(*pos));
+            Some(LastPress::Pointer { viewport: input.viewport_id, at: *pos, in_popup })
+        }
+        _ => None,
+    });
+    if let Some(press) = last {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+    }
+}
+
+/// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
+/// Enter, Space or a press in a popup or the bar. Any other close leaves the key focus alone: it stays where Escape, Tab
+/// or a press elsewhere put it.
+fn bar_popup_closed(ui: &egui::Ui) -> bool {
+    let bar = ui.max_rect();
+    let viewport = ui.ctx().viewport_id();
+    let open = overlay::open_popups(ui.ctx()).iter().any(|(_, anchor, _)| bar.intersects(*anchor));
+    ui.data_mut(|data| {
+        let was = std::mem::replace(data.get_temp_mut_or_default::<BarPopupOpen>(egui::Id::unique("pc-warp-bar-popup")), BarPopupOpen(open));
+        let by_pick = match data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press")).unwrap_or_default() {
+            LastPress::Pick => true,
+            LastPress::Pointer { viewport: pressed_in, at, in_popup } => pressed_in == viewport && (in_popup || bar.contains(at)),
+            LastPress::Other => false,
+        };
+        was.0 && !open && by_pick
+    })
 }
 
 /// Whether the Warp guide-line popup is open, kept by the framework per viewer (#12501).
@@ -215,7 +284,7 @@ fn guide_gear(guides: &mut WarpGuideOptions, alert: &mut Option<RangeAlert>, ui:
                 .value()
                 .cloned();
             if let Some(picked) = picked {
-                guides.show = picked;
+                guides.set_show(picked);
             }
         });
     });
@@ -351,7 +420,9 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             return;
         }
         WarpFieldsEdit::Grid(n) => {
-            let _ = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "size": n }));
+            if let Err(error) = change_grid(app, n, n) {
+                crate::dialogs::alerts::report_error(app, error);
+            }
             return;
         }
         // Grid › Custom… asks for the columns and rows first (#12502).
@@ -395,7 +466,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
 /// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    set_reset_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }
@@ -430,15 +501,34 @@ fn open_custom_grid(app: &mut PhotocraftApp) {
     });
 }
 
-/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, the surface
-/// kept, as one step of the transform session. Cancel never gets here and changes nothing.
+/// The columns and rows the Custom Grid Size dialog's `fields` give, whole numbers within the dialog's range.
+fn custom_grid_counts(fields: &DialogFields) -> Option<(usize, usize)> {
+    let count = |key: &str| fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as usize);
+    Some((count(COLUMNS)?, count(ROWS)?))
+}
+
+/// The command OK in the Custom Grid Size dialog runs, with its values, for the automation policy to judge when the
+/// dialog is confirmed (the dialog's own key is no command); `None` for fields that give no grid.
+pub(crate) fn custom_grid_command(fields: serde_json::Value) -> Option<(String, serde_json::Value)> {
+    let (columns, rows) = custom_grid_counts(&serde_json::from_value::<DialogFields>(fields).ok()?)?;
+    Some(("edit.transform.warpGrid".to_owned(), json!({ "columns": columns, "rows": rows })))
+}
+
+/// Judges OK in Custom Grid Size before it closes: a grid change that has to ask while another question is open is
+/// refused with the reason under the rows, so the dialog stays open and nothing is dropped.
+pub(crate) fn check_custom_grid(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else { return Ok(()) };
+    grid_refusal(app, columns, rows).map_or(Ok(()), |reason| Err(Label::from(reason)))
+}
+
+/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, as one step of
+/// the transform session ([`change_grid`]). Cancel never gets here and changes nothing.
 pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as u64);
-    let (Some(columns), Some(rows)) = (count(COLUMNS), count(ROWS)) else {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else {
         crate::dialogs::alerts::report_error(app, "the Custom Grid Size dialog has no columns or rows");
         return;
     };
-    if let Err(error) = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "columns": columns, "rows": rows })) {
+    if let Err(error) = change_grid(app, columns, rows) {
         crate::dialogs::alerts::report_error(app, error);
     }
 }
@@ -448,9 +538,17 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
 mod warp_custom_grid_dialog_tests;
 
 #[cfg(test)]
+#[path = "warp_grid_change_tests.rs"]
+mod warp_grid_change_tests;
+
+#[cfg(test)]
 #[path = "interpolation_label_tests.rs"]
 mod interpolation_label_tests;
 
 #[cfg(test)]
 #[path = "warp_style_menu_tests.rs"]
 mod warp_style_menu_tests;
+
+#[cfg(test)]
+#[path = "warp_bar_enter_tests.rs"]
+mod warp_bar_enter_tests;
