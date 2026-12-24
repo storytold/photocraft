@@ -405,6 +405,13 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
             skip = 0.0;
         }
     }
+    // A zero-length gap at the start is already over: the next on phase begins at the first
+    // point, even on a one-point path that never enters the walk below. A zero-length on
+    // phase is not skipped: it is the cap dot.
+    while idx % 2 == 1 && left <= 1e-12 {
+        idx = (idx + 1) % pat.len();
+        left = pat[idx];
+    }
     let mut out = Vec::new();
     let mut cur: Option<Polyline> = if idx.is_multiple_of(2) { Some(Polyline { pts: vec![pts[0]], knot: vec![true], closed: false }) } else { None };
     'walk: for (wi, w) in pts.windows(2).enumerate() {
@@ -512,6 +519,8 @@ mod tests {
         let dot = line(&[(5.0, 5.0)], false);
         assert_eq!(dash_polyline(&dot, &[0.0, 12.0], 0.0).len(), 1);
         assert!(dash_polyline(&dot, &[0.0, 12.0], 6.0).is_empty());
+        // A zero-length gap ending at the point does not hide the on phase after it.
+        assert_eq!(dash_polyline(&dot, &[1.0, 0.0, 1.0, 1.0], 1.0).len(), 1);
         // The kept piece really draws: a round cap on it is a disc at the end point.
         let st = StrokeStyle { width: 4.0, cap: LineCap::Round, dashes: vec![0.0, 12.0], ..Default::default() };
         let polys = stroke_polygons(std::slice::from_ref(&pl), &st, 0.1);
@@ -606,7 +615,7 @@ mod tests {
         let d = dash_polyline(&pl, &[4.0, 2.0, 1.0, 3.0], -10.0);
         assert_eq!(
             d.iter().map(|p| (p.pts.first().unwrap().0, p.pts.last().unwrap().0)).collect::<Vec<_>>(),
-            [(0.0, 4.0), (6.0, 7.0), (10.0, 14.0), (16.0, 17.0), (20.0, 24.0), (26.0, 27.0)]
+            [(0.0, 4.0), (6.0, 7.0), (10.0, 14.0), (16.0, 17.0), (20.0, 24.0), (26.0, 27.0), (30.0, 30.0)]
         );
     }
 }
