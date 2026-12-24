@@ -453,6 +453,8 @@ mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod displace_map_depth_tests;
+#[cfg(test)]
 mod displace_map_modes_tests;
 #[cfg(test)]
 mod displace_map_transparency_tests;
