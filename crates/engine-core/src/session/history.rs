@@ -12,10 +12,24 @@ impl Session {
     /// In a run started with Use Legacy Undo Shortcuts it is Step Backward, part of a run of
     /// steps the legacy ⌘Z takes back as one state change ([`Self::legacy_toggle`]).
     pub fn undo(&mut self) -> bool {
+        let taken = self.step_back();
+        self.note_undo_or_redo(taken);
+        taken
+    }
+
+    /// The move [`Self::undo`] makes, for Step Backward and Toggle Last State: Toggle Last State stays available after
+    /// it (#29663).
+    pub(crate) fn step_back(&mut self) -> bool {
         let anchor = self.step_run_anchor();
         let taken = self.history_move(|s| s.undo_step(History::undo));
         self.continue_step_run(anchor, taken);
         taken
+    }
+
+    fn note_undo_or_redo(&mut self, taken: bool) {
+        if taken && let Some(st) = self.active_mut() {
+            st.history.note_undo_or_redo();
+        }
     }
 
     /// Runs a history move with the layer and mask bookkeeping every move takes.
@@ -166,6 +180,13 @@ impl Session {
     /// In a run started with Use Legacy Undo Shortcuts it is Step Forward, part of a run of steps
     /// (see [`Self::undo`]).
     pub fn redo(&mut self) -> bool {
+        let taken = self.step_forward();
+        self.note_undo_or_redo(taken);
+        taken
+    }
+
+    /// The move [`Self::redo`] makes, for Step Forward and Toggle Last State ([`Self::step_back`]).
+    pub(crate) fn step_forward(&mut self) -> bool {
         let anchor = self.step_run_anchor();
         let taken = self.history_move(|s| s.redo_step(History::redo));
         self.continue_step_run(anchor, taken);
