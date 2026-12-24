@@ -23,7 +23,7 @@ fn changes(color: [f32; 3], set: &[(&str, f32)]) -> Vec<[f32; 3]> {
     }
     let fp = FilterParams::FilterGallery { effects: vec![e] };
     let out = apply_tiled(&s, &fp, b, b, None, 256, Some(b)).read_region(b);
-    out.chunks_exact(4).map(|p| [p[0] - color[0], p[1] - color[1], p[2] - color[2]]).collect()
+    out.as_chunks::<4>().0.iter().map(|p| [p[0] - color[0], p[1] - color[1], p[2] - color[2]]).collect()
 }
 
 fn spread(d: &[[f32; 3]]) -> f32 {
