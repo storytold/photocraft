@@ -143,7 +143,7 @@ fn clicks_in_one_batch(h: &mut H, pos: Pos2, key: Option<Key>, clicks: &[Modifie
 }
 
 /// Only the press that ended the edit commits: a later one in the same batch is a stroke, also when the paint tool
-/// refused the first (a Command-click), and so is a click after Enter.
+/// refused the first (a Command-click), and so is a click after Enter or Tab.
 #[test]
 fn a_later_click_in_the_same_batch_is_a_stroke() {
     let command = Modifiers::COMMAND;
@@ -151,6 +151,7 @@ fn a_later_click_in_the_same_batch_is_a_stroke() {
         ("two clicks", None, &[Modifiers::NONE, Modifiers::NONE][..]),
         ("a Command-click first", None, &[command, Modifiers::NONE][..]),
         ("Enter first", Some(Key::Enter), &[Modifiers::NONE][..]),
+        ("Tab first", Some(Key::Tab), &[Modifiers::NONE][..]),
     ] {
         let mut h = harness();
         // Else the Command-click deselects the layer the next stroke paints on.

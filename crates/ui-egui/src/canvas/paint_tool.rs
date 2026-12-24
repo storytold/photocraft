@@ -223,20 +223,34 @@ fn press_in_field_id() -> egui::Id {
     egui::Id::unique("press_while_a_field_was_edited")
 }
 
-/// Notes, before the pass handles its input, whether a text field has the keyboard.
-pub(crate) fn note_editing(ctx: &egui::Context) {
+fn tab_before_press_id() -> egui::Id {
+    egui::Id::unique("tab_before_the_press_of_the_pass")
+}
+
+/// Notes, before the pass handles its input, whether a text field has the keyboard, and whether a Tab press comes
+/// before the batch's first primary press. egui takes a Tab that moves the focus out of the pass's events, so only the
+/// raw batch tells.
+pub(crate) fn note_editing(ctx: &egui::Context, raw_input: &egui::RawInput) {
     let editing = ctx.text_edit_focused();
-    ctx.data_mut(|data| data.insert_temp(editing_before_pass_id(), editing));
+    let is_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. });
+    let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
+    let tab_before_press = raw_input.events.iter().position(is_press).is_some_and(|press| raw_input.events.iter().take(press).any(is_tab));
+    ctx.data_mut(|data| {
+        data.insert_temp(editing_before_pass_id(), editing);
+        data.insert_temp(tab_before_press_id(), tab_before_press);
+    });
 }
 
 /// Notes at the start of a pass, which carries one press at most, whether its primary press ends the edit of a text
-/// field: one had the keyboard, and Enter or Escape did not end the edit before the press.
+/// field: one had the keyboard, and Enter, Escape or Tab (which moves the focus away: see [`note_editing`]) did not end
+/// the edit before the press.
 pub(crate) fn note_press(ctx: &egui::Context) {
     let is_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. });
     let ends_edit = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. });
     let ended_before = ctx.input(|i| i.events.iter().position(is_press).map(|press| i.events.iter().take(press).any(ends_edit)));
     ctx.data_mut(|data| match ended_before {
         Some(ended_before) => {
+            let ended_before = ended_before || data.get_temp(tab_before_press_id()).unwrap_or(false);
             let editing = data.get_temp(editing_before_pass_id()).unwrap_or(false);
             data.insert_temp(press_in_field_id(), editing && !ended_before);
         }
