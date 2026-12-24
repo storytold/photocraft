@@ -561,6 +561,8 @@ impl Headless {
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
             })?;
+        } else if let Some(st) = self.session.document_mut(doc.id) {
+            st.copied_to(&target.to_string_lossy());
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }

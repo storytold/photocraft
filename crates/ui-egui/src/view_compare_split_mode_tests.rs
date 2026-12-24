@@ -234,6 +234,64 @@ fn the_pens_eraser_end_gives_the_earlier_tool_back() {
     assert_eq!((on(h.state()), h.state().stylus.tool_before_eraser), (false, Some(Tool::Brush)));
 }
 
+/// Starting takes the tool away, which would lose what waits for Enter or Esc.
+#[test]
+fn it_waits_for_an_open_edit() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::PerspectiveCrop;
+    h.run_steps(2);
+    let corner = Pos2::new(image_x(&h, 40.0), canvas(&h).center().y);
+    click(&mut h, corner);
+    assert!(crate::perspective_crop_ui::pending(h.state()) && crate::perspective_crop_ui::quad(h.state()).is_none(), "one corner is set");
+    assert!(enabled(&h, COMMAND), "clicked corners leave the menus alone");
+    let corners = [(100.0, 50.0), (300.0, 60.0), (310.0, 250.0), (90.0, 240.0)].map(|(x, y)| craft::behavior::kurbo::Point::new(x, y));
+    h.state_mut().canvas_tools.perspective.tool.set(Some(corners));
+    assert!(!enabled(&h, COMMAND), "a complete Perspective Crop quad");
+    crate::perspective_crop_ui::cancel(h.state_mut());
+    h.run_steps(2);
+    assert!(enabled(&h, COMMAND));
+
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    assert!(crate::cam_transform::begin(h.state_mut(), [40, 0]));
+    assert!(!enabled(&h, COMMAND), "a Content-Aware Move box");
+    crate::cam_transform::cancel(h.state_mut());
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
+    assert!(h.state().distort.perspective.is_some());
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err());
+    assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
+}
+
+#[test]
+fn picking_hand_again_does_not_bring_it_back() {
+    let mut h = compared();
+    for tool in [Tool::Eraser, Tool::Hand] {
+        crate::tool_memory::select(h.state_mut(), tool);
+    }
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand));
+}
+
+#[test]
+fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("refused".into()))));
+    h.state_mut().automation_input = true;
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err());
+    assert!(on(h.state()), "a refused Close");
+    h.state_mut().automation_input = false;
+
+    let _ = invoke(&mut h, "file.close", json!({"document": 0}));
+    assert!(on(h.state()), "another document's Close");
+}
+
 #[test]
 fn another_document_ends_it_and_does_not_show_it() {
     let mut h = harness();
