@@ -67,18 +67,24 @@ fn click_id() -> egui::Id {
     egui::Id::unique("replace-color-thumbnail-click")
 }
 
-/// The pixels Replace Color edits, on the proxy: the active layer's own, or the composite when the
-/// active layer has no pixels of its own.
-fn layer_pixels(app: &PhotocraftApp, proxy: &Document) -> Vec<[f32; 4]> {
+/// The pixels Replace Color edits, on the proxy: those of the surface `params` target (a layer
+/// mask, filter mask, alpha channel or Quick Mask), else the active layer's own, or the composite
+/// when the active layer has no pixels of its own.
+fn target_pixels(app: &PhotocraftApp, proxy: &Document, params: &Value) -> Result<Vec<[f32; 4]>, String> {
     let area = proxy.bounds();
-    let layer = app.session.active().and_then(|d| d.active_layer).and_then(|id| proxy.layer(id)).and_then(|l| l.surface());
-    match layer {
-        Some(surf) => {
-            let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
-            surf.read_rgba_into(area, &mut px);
-            px
-        }
-        None => photocraft_compose::render(proxy, area).into_px(),
+    let read = |surf: &photocraft_raster::Surface| {
+        let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
+        surf.read_rgba_into(area, &mut px);
+        px
+    };
+    let active = app.session.active().and_then(|d| d.active_layer);
+    if photocraft_engine::channel_cmds::gray_target(params).is_some() {
+        let surf = photocraft_engine::channel_cmds::read_target_surface(proxy, active, params).map_err(|e| e.to_string())?;
+        return Ok(read(surf));
+    }
+    match active.and_then(|id| proxy.layer(id)).and_then(|l| l.surface()) {
+        Some(surf) => Ok(read(surf)),
+        None => Ok(photocraft_compose::render(proxy, area).into_px()),
     }
 }
 
@@ -90,11 +96,23 @@ fn proxy_of(doc: &Document) -> (u32, Arc<Document>) {
 }
 
 /// The Selection view: how much (0..1) OK would change each proxy pixel, from the command's own
-/// matcher, or why it can't say.
+/// matcher times the document's selection (which the command blends its edit through, so it is
+/// applied here and not in the matcher), or why it can't say.
 fn selection_mask(app: &PhotocraftApp, proxy: &Document, k: u32, params: &Value) -> Result<Vec<f32>, String> {
     let m = ReplaceColorMatch::new(&app.session, params).map_err(|e| e.to_string())?;
-    let px = layer_pixels(app, proxy);
-    Ok(m.coverage(&px, proxy.size.width as usize, k as f32, [0.0, 0.0]).into_iter().map(|v| v.clamp(0.0, 1.0)).collect())
+    let px = target_pixels(app, proxy, params)?;
+    let w = proxy.size.width as usize;
+    let mut mask: Vec<f32> = m.coverage(&px, w, k as f32, [0.0, 0.0]).into_iter().map(|v| v.clamp(0.0, 1.0)).collect();
+    if let Some(selection) = &proxy.selection {
+        let mut row = vec![1.0f32; w];
+        for (y, cover) in mask.chunks_mut(w.max(1)).enumerate() {
+            selection.sample_row_strided(i32::try_from(y).unwrap_or(i32::MAX), 0, 1, 0, &mut row);
+            for (v, s) in cover.iter_mut().zip(&row) {
+                *v *= s.clamp(0.0, 1.0);
+            }
+        }
+    }
+    Ok(mask)
 }
 
 /// The Image view: the proxy as the canvas shows it.
@@ -185,8 +203,10 @@ pub(crate) fn click(app: &mut PhotocraftApp, id: DialogId, at: [f64; 2], mods: M
     crate::filter_dialog::replace_color_sample(app, id, at, mods)
 }
 
-/// The texture of `image`, kept by the texture cache under `key`.
-fn texture(ctx: &egui::Context, image: &Arc<egui::ColorImage>, key: (&'static str, u64)) -> SizedTexture {
+/// The texture of `image`, kept by the texture cache under `key`: the view, the document and its
+/// revision, and what the mask was drawn for (0 for the image). The cache keeps the first picture
+/// made for a key, so the key must name everything the picture depends on.
+fn texture(ctx: &egui::Context, image: &Arc<egui::ColorImage>, key: (&'static str, DocId, u64, u64)) -> SizedTexture {
     let [w, h] = image.size;
     let id = TextureCache::texture(ctx, key, || (**image).clone());
     SizedTexture::new(id, egui::vec2(w as f32, h as f32))
@@ -201,7 +221,8 @@ pub(crate) fn row() -> Param {
         let state = match &pictures {
             None => PreviewState::Pending(None),
             Some(p) => {
-                let (picture, key) = if image { (Some(&p.image), ("image", p.revision)) } else { (p.mask.as_ref(), ("mask", p.mask_key)) };
+                let (picture, key) =
+                    if image { (Some(&p.image), ("image", p.doc, p.revision, 0)) } else { (p.mask.as_ref(), ("mask", p.doc, p.revision, p.mask_key)) };
                 match picture {
                     None => PreviewState::Pending(None),
                     Some(Ok(img)) => PreviewState::Ready(texture(ui.ctx(), img, key)),

@@ -108,6 +108,40 @@ fn selection_matches_what_ok_changes() {
     }
 }
 
+/// OK blends its edit through the selection, so Selection shows only the selected part of what
+/// matches, and what is selected only in part as grey.
+#[test]
+fn selection_limits_what_the_thumbnail_shows() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "#ff0000"})).unwrap();
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(canvas_click(&mut app, 5.0, 5.0, egui::Modifiers::NONE));
+    let (mask, [w, _]) = mask_values(&mut app).unwrap();
+    assert!(mask[5 * w + 5] > 0.9, "selected and matching: {}", mask[5 * w + 5]);
+    assert!(mask[5 * w + 30] < 0.1, "matching but not selected: {}", mask[5 * w + 30]);
+}
+
+/// With a layer mask targeted, Selection judges the mask's pixels, as OK does, not the layer's.
+#[test]
+fn a_targeted_layer_mask_is_what_the_thumbnail_judges() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "#ff0000"})).unwrap();
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    set(&mut app, id, "target", FieldValue::Json(json!("mask")));
+    set(&mut app, id, "color", FieldValue::Color([1.0, 1.0, 1.0]));
+    passes(&mut app, 2);
+    let (mask, _) = mask_values(&mut app).unwrap();
+    assert!(mask.iter().all(|&v| v > 0.9), "the white mask matches white");
+    set(&mut app, id, "color", FieldValue::Color([1.0, 0.0, 0.0]));
+    let (mask, _) = mask_values(&mut app).unwrap();
+    assert!(mask.iter().all(|&v| v < 0.1), "the red layer is not what OK reads");
+}
+
 /// Clicking the thumbnail samples like a click on the image; Shift adds.
 #[test]
 fn clicking_the_thumbnail_samples() {
