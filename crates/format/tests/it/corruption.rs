@@ -235,6 +235,120 @@ fn salvaging_does_not_cover_other_damage_or_limits() {
     assert!(matches!(load_from_bytes_salvaging(&bytes, &tight), Err(FormatError::LimitExceeded(_))));
 }
 
+/// `bytes` with its manifest changed by `f`.
+fn with_manifest(bytes: &[u8], f: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
+    rebuild(bytes, |n, d| {
+        Some(if n == "manifest.json" {
+            let mut manifest = serde_json::from_slice(&d).unwrap();
+            f(&mut manifest);
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            d
+        })
+    })
+}
+
+/// One layer with two different tiles side by side.
+fn two_tiles() -> Vec<u8> {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(600, 20), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Sky", doc.pixel_format());
+    for (x, value) in [(5, 0.25), (300, 0.75)] {
+        layer.surface_mut().unwrap().write_pixel(x, 5, &[value, 0.0, 1.0, 1.0]);
+    }
+    doc.layers.push(layer);
+    save_to_bytes(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// The file names each tile by its hash; a name that is no hash is damage to the manifest, not to a tile.
+#[test]
+fn salvaging_refuses_a_malformed_tile_hash() {
+    for hash in ["", "../manifest", "xyz"] {
+        let bytes = with_manifest(&two_tiles(), |m| m["document"]["layers"][0]["content"]["surface"]["tiles"][0]["hash"] = hash.into());
+        let result = salvage(&bytes);
+        assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("invalid tile hash")), "{hash:?}: {result:?}");
+    }
+}
+
+/// Two tiles at one place are refused whichever of them is damaged: no part is reported blank and then filled.
+#[test]
+fn salvaging_refuses_two_tiles_at_one_place() {
+    let bytes = with_manifest(&two_tiles(), |m| {
+        let tiles = &mut m["document"]["layers"][0]["content"]["surface"]["tiles"];
+        tiles[1]["tx"] = tiles[0]["tx"].clone();
+    });
+    let tiles = tile_names(&bytes);
+    assert_eq!(tiles.len(), 2);
+    for bad in &tiles {
+        let result = salvage(&rebuild(&bytes, |n, d| (n != bad).then_some(d)));
+        assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("duplicate tile")), "{result:?}");
+    }
+    // Also when both name the same damaged tile.
+    let twice = with_manifest(&bytes, |m| {
+        let tiles = &mut m["document"]["layers"][0]["content"]["surface"]["tiles"];
+        tiles[1]["hash"] = tiles[0]["hash"].clone();
+    });
+    let result = salvage(&rebuild(&twice, |n, d| (!n.starts_with("tiles/")).then_some(d)));
+    assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("duplicate tile")), "{result:?}");
+}
+
+/// A tile that is intact but of another size than its surface needs is a manifest that is wrong, not a damaged tile.
+#[test]
+fn salvaging_refuses_an_intact_tile_of_another_size() {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(300, 20), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Sky", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(5, 5, &[0.25, 0.0, 1.0, 1.0]);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_pixel(5, 5, &[0.5]);
+    layer.mask = Some(mask);
+    doc.layers.push(layer);
+    let bytes = with_manifest(&save_to_bytes(&doc, &SaveOptions::default()).unwrap(), |m| {
+        let layer = &mut m["document"]["layers"][0];
+        // The mask's tile is smaller than a layer's.
+        layer["content"]["surface"]["tiles"][0]["hash"] = layer["mask"]["surface"]["tiles"][0]["hash"].clone();
+    });
+    let result = salvage(&bytes);
+    assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("expected")), "{result:?}");
+}
+
+/// A damaged area of a Smart Filter mask is reported as the mask's, not as the layer's pixels.
+#[test]
+fn a_damaged_smart_filter_mask_is_named() {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(300, 20), ColorMode::Rgb, SampleType::U8);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_pixel(5, 5, &[0.5]);
+    let mut smart = rich_doc(ColorMode::Rgb, SampleType::U8).walk().iter().find_map(|(_, _, l)| match &l.content {
+        photocraft_doc::LayerContent::Smart(smart) => Some(smart.clone()),
+        _ => None,
+    });
+    let smart = smart.as_mut().expect("the sample has a smart object");
+    smart.cache = None;
+    smart.filter_mask = Some(mask);
+    let mut layer = photocraft_doc::Layer::raster("Logo", doc.pixel_format());
+    layer.content = photocraft_doc::LayerContent::Smart(smart.clone());
+    doc.layers.push(layer);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(tile_names(&bytes).len(), 1);
+    let (_, damage) = salvage(&rebuild(&bytes, |n, d| (!n.starts_with("tiles/")).then_some(d))).unwrap();
+    assert_eq!(damage, [Damage { part: "the smart filter mask of layer \"Logo\"".into(), tiles: 1 }]);
+}
+
+/// A missing tile takes nothing from the load's memory budget; what was decompressed does, damaged or not.
+#[test]
+fn a_missing_tile_leaves_its_share_of_the_budget() {
+    let bytes = two_tiles();
+    let one_tile = LoadOptions { max_total_bytes: 256 * 256 * 4, ..LoadOptions::default() };
+    assert!(matches!(load_from_bytes_with(&bytes, &one_tile), Err(FormatError::LimitExceeded(_))), "two tiles don't fit");
+    let tiles = tile_names(&bytes);
+    for bad in &tiles {
+        let (doc, damage) = load_from_bytes_salvaging(&rebuild(&bytes, |n, d| (n != bad).then_some(d)), &one_tile).unwrap();
+        assert_eq!(damage, [Damage { part: "layer \"Sky\"".into(), tiles: 1 }]);
+        assert_eq!(doc.layers[0].surface().unwrap().tile_count(), 1, "the other tile is read");
+    }
+    // Swapped contents are decompressed before the hash shows it.
+    let swapped = rebuild(&bytes, |n, d| Some(if n == tiles[0] { entry_bytes(&bytes, &tiles[1]) } else { d }));
+    assert!(matches!(load_from_bytes_salvaging(&swapped, &one_tile), Err(FormatError::LimitExceeded(_))));
+}
+
 #[test]
 fn missing_manifest_is_error() {
     let b = rebuild(&sample(), |n, d| (n != "manifest.json").then_some(d));
