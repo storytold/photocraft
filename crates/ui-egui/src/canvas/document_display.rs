@@ -649,7 +649,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(picture) => Some(Prepared::Gpu(picture)),
             None => {
                 // A mapped picture has no pixels past the document, and an overlay lies on the whole of it.
-                let whole = pattern || crate::crop_ui::shows_beyond_canvas(app) || overlay.is_some();
+                // The pixel grid reads the picture in document pixels where the zoom on screen (a zoom ease may run
+                // between the stored one and the target) is past its own threshold.
+                let grid_reads = app.ui.view.shows(app.ui.view.show.pixel_grid) && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+                let whole = pattern || crate::crop_ui::shows_beyond_canvas(app) || overlay.is_some() || grid_reads;
                 let shown = (!whole).then(|| (view.zoom, super::textures::redraw_focus(&given, &drawn)));
                 CompositePrep::in_view(app, ctx, idx, output, live.as_ref(), shown).map(Prepared::Cpu)
             }

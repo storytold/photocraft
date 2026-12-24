@@ -57,10 +57,12 @@ impl DragPicture {
         let from = s.shifted_from();
         if let Some(c) = self.copies.iter_mut().find(|c| (c.from.0, c.k) == (from.0, k)) {
             c.used = true;
+            // Whole reduced texels: a move that is no multiple of `k` leaves the copy up to half a texel off a fresh
+            // reduction (the release draws the document itself).
             let step = |to: i32, at: i32| ((f64::from(to) - f64::from(at)) / f64::from(k)).round() as i32;
             return match (step(from.1, c.from.1), step(from.2, c.from.2)) {
                 (0, 0) => c.small.clone(),
-                (dx, dy) => c.small.translated(dx, dy, c.small.tile_bounds()),
+                (dx, dy) => photocraft_compose::proxy::translate_average(&c.small, s, k, size, dx, dy),
             };
         }
         let small = photocraft_compose::proxy::downsample_average(s, k, size);
@@ -88,7 +90,7 @@ pub(super) fn show_part(
     (zoom, visible): (f32, Rect),
 ) -> Option<Rect> {
     let bounds = p.doc.bounds();
-    // From 500 % the pixel grid reads the document's own pixels.
+    // From 500 % the pixel grid reads the document's own pixels (the caller leaves the part out where the grid reads).
     let zoomed = !(zoom > 0.0 && zoom <= 5.0);
     if p.reduced || zoomed || ctx.viewport_id() != egui::ViewportId::ROOT || !ctx.input(|i| i.pointer.any_down()) {
         return None;

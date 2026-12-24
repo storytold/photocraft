@@ -60,48 +60,8 @@ pub fn downsample_average(s: &Surface, k: u32, size: Size) -> Surface {
         return s.clone();
     }
     let k = k.min(1 << 10) as i32;
-    let (n, alpha) = (s.channels(), s.format().alpha);
-    let b = s.tile_bounds();
-    let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
-    let small = Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1));
-    // How many of the pixels of column (or row) `at` lie before the document's `end`; all, off the document.
-    let within = |at: i32, end: u32| match i64::from(end) - i64::from(at) * i64::from(k) {
-        left if (1..i64::from(k)).contains(&left) => left as usize,
-        _ => k as usize,
-    };
-    let average = |r: Rect| -> Option<(Rect, Vec<f32>)> {
-        let from = Rect::new(r.x0.saturating_mul(k), r.y0.saturating_mul(k), r.x1.saturating_mul(k), r.y1.saturating_mul(k));
-        if !s.has_tiles_in(from) {
-            return None;
-        }
-        let w = r.width() as usize * n;
-        let mut out = vec![0.0f32; w * r.height() as usize];
-        let mut row = vec![0.0f32; from.width() as usize * n];
-        let cols: Vec<usize> = (r.x0..r.x1).map(|x| within(x, size.width)).collect();
-        for (line, at) in out.chunks_exact_mut(w).zip(r.y0..r.y1) {
-            let rows = within(at, size.height);
-            for y in (at.saturating_mul(k)..).take(rows) {
-                row.fill(0.0);
-                s.read_samples_into(Rect::new(from.x0, y, from.x1, y.saturating_add(1)), &mut row);
-                for ((sum, cell), &cols) in line.chunks_exact_mut(n).zip(row.chunks_exact(n * k as usize)).zip(&cols) {
-                    for px in cell.chunks_exact(n).take(cols) {
-                        let a = if alpha { px[n - 1] } else { 1.0 };
-                        let (color, last) = sum.split_at_mut(n - usize::from(alpha));
-                        color.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * a);
-                        last.iter_mut().for_each(|sum| *sum += a);
-                    }
-                }
-            }
-            for (px, &cols) in line.chunks_exact_mut(n).zip(&cols) {
-                let count = (cols * rows) as f32;
-                let (color, last) = px.split_at_mut(n - usize::from(alpha));
-                let weight = last.first().copied().unwrap_or(count);
-                color.iter_mut().for_each(|v| *v = if weight > 0.0 { *v / weight } else { 0.0 });
-                last.iter_mut().for_each(|v| *v /= count);
-            }
-        }
-        Some((r, out))
-    };
+    let small = reduced_bounds(s, k);
+    let average = |r: Rect| average_cells(s, k, size, r);
     let tiles = small.tiles().map(|c| c.rect().intersect(&small));
     #[cfg(not(target_arch = "wasm32"))]
     let tiles: Vec<_> = {
@@ -112,6 +72,87 @@ pub fn downsample_average(s: &Surface, k: u32, size: Size) -> Surface {
     let tiles: Vec<_> = tiles.filter_map(average).collect();
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
     out.write_regions_par(&tiles.iter().map(|(r, px)| (*r, px.as_slice())).collect::<Vec<_>>());
+    out
+}
+
+/// The cells `s` reduced by `k` covers.
+fn reduced_bounds(s: &Surface, k: i32) -> Rect {
+    let b = s.tile_bounds();
+    let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
+    Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1))
+}
+
+/// The averaged cells `r` of `s` reduced by `k` ([`downsample_average`]) and their samples; `None` where `s` has no
+/// tile in them.
+fn average_cells(s: &Surface, k: i32, size: Size, r: Rect) -> Option<(Rect, Vec<f32>)> {
+    let (n, alpha) = (s.channels(), s.format().alpha);
+    // How many of the pixels of column (or row) `at` lie before the document's `end`; all, off the document.
+    let within = |at: i32, end: u32| match i64::from(end) - i64::from(at) * i64::from(k) {
+        left if (1..i64::from(k)).contains(&left) => left as usize,
+        _ => k as usize,
+    };
+    let from = Rect::new(r.x0.saturating_mul(k), r.y0.saturating_mul(k), r.x1.saturating_mul(k), r.y1.saturating_mul(k));
+    if !s.has_tiles_in(from) {
+        return None;
+    }
+    let w = r.width() as usize * n;
+    let mut out = vec![0.0f32; w * r.height() as usize];
+    let mut row = vec![0.0f32; from.width() as usize * n];
+    let cols: Vec<usize> = (r.x0..r.x1).map(|x| within(x, size.width)).collect();
+    for (line, at) in out.chunks_exact_mut(w).zip(r.y0..r.y1) {
+        let rows = within(at, size.height);
+        for y in (at.saturating_mul(k)..).take(rows) {
+            row.fill(0.0);
+            s.read_samples_into(Rect::new(from.x0, y, from.x1, y.saturating_add(1)), &mut row);
+            for ((sum, cell), &cols) in line.chunks_exact_mut(n).zip(row.chunks_exact(n * k as usize)).zip(&cols) {
+                for px in cell.chunks_exact(n).take(cols) {
+                    let a = if alpha { px[n - 1] } else { 1.0 };
+                    let (color, last) = sum.split_at_mut(n - usize::from(alpha));
+                    color.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * a);
+                    last.iter_mut().for_each(|sum| *sum += a);
+                }
+            }
+        }
+        for (px, &cols) in line.chunks_exact_mut(n).zip(&cols) {
+            let count = (cols * rows) as f32;
+            let (color, last) = px.split_at_mut(n - usize::from(alpha));
+            let weight = last.first().copied().unwrap_or(count);
+            color.iter_mut().for_each(|v| *v = if weight > 0.0 { *v / weight } else { 0.0 });
+            last.iter_mut().for_each(|v| *v /= count);
+        }
+    }
+    Some((r, out))
+}
+
+/// `small`, the reduction of a surface by [`downsample_average`] at `k`, moved by (`dx`, `dy`) cells to stand for `s`,
+/// that surface moved by about as many pixels as that. The document's last column and row, when `k` does not divide its
+/// size, average only the part inside it: the cells there and those the old ones moved to are averaged again from
+/// `s`, so the edge stays as opaque as in a fresh reduction.
+pub fn translate_average(small: &Surface, s: &Surface, k: u32, size: Size, dx: i32, dy: i32) -> Surface {
+    let mut out = small.translated(dx, dy, small.tile_bounds());
+    let k = k.min(1 << 10) as i32;
+    if k <= 1 {
+        return out;
+    }
+    let area = reduced_bounds(s, k);
+    // The partly covered cell of a side, and the one the moved copy holds the old partial cell in.
+    let edge = |len: u32, by: i32| {
+        let partly = by != 0 && !len.is_multiple_of(k as u32);
+        partly.then(|| (len / k as u32) as i32).map(|e| [e, e.saturating_add(by)])
+    };
+    let mut strips = Vec::new();
+    for x in edge(size.width, dx).into_iter().flatten() {
+        strips.push(Rect::new(x, area.y0, x.saturating_add(1), area.y1));
+    }
+    for y in edge(size.height, dy).into_iter().flatten() {
+        strips.push(Rect::new(area.x0, y, area.x1, y.saturating_add(1)));
+    }
+    for r in strips.into_iter().map(|r| r.intersect(&area)).filter(|r| !r.is_empty()) {
+        match average_cells(s, k, size, r) {
+            Some((r, px)) => out.write_regions_par(&[(r, px.as_slice())]),
+            None => out.fill_rect(r, &s.default_pixel()),
+        }
+    }
     out
 }
 
@@ -356,6 +397,34 @@ mod tests {
                 assert_eq!(d.pixel(x, y), px, "at {x}, {y}");
             }
             assert_ne!(downsample_average(&s, 4, Size::new(12, 8)).pixel(2, 1), px, "inside the document the layer's own edge is soft");
+        }
+    }
+
+    #[test]
+    fn a_moved_copy_has_the_edge_coverage_of_a_fresh_reduction() {
+        let size = Size::new(10, 7);
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let layer = |r: Rect| {
+            let mut s = Surface::new(PixelFormat::RGBA8);
+            s.fill_rect(r, &red);
+            s
+        };
+        let small = downsample_average(&layer(Rect::new(0, 0, 10, 7)), 4, size);
+        // One cell right: the cells the old edge moved to, and the new edge, are as a fresh reduction has them.
+        let moved = layer(Rect::new(4, 0, 14, 7));
+        let right = translate_average(&small, &moved, 4, size, 1, 0);
+        let fresh = downsample_average(&moved, 4, size);
+        let naive = small.translated(1, 0, small.tile_bounds());
+        for (x, y) in [(0, 0), (1, 0), (2, 0), (3, 0), (1, 1), (3, 1)] {
+            assert_eq!(right.pixel(x, y), fresh.pixel(x, y), "at {x}, {y}");
+        }
+        assert_ne!(naive.pixel(3, 0), fresh.pixel(3, 0), "the plain move keeps the old edge's coverage");
+        // One cell down.
+        let moved = layer(Rect::new(0, 4, 10, 11));
+        let down = translate_average(&small, &moved, 4, size, 0, 1);
+        let fresh = downsample_average(&moved, 4, size);
+        for (x, y) in [(0, 0), (0, 1), (0, 2), (1, 2), (2, 1), (2, 2)] {
+            assert_eq!(down.pixel(x, y), fresh.pixel(x, y), "at {x}, {y}");
         }
     }
 
