@@ -358,8 +358,9 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         st.tab_mode_and_depth()
     };
-    // "RGB/8*" and "RGB/8#" (#14240, #27810); the Assign Profile preview counts.
-    let mark = if quick_mask || mask { "" } else { profile_mark(app, st) };
+    // "RGB/8*" and "RGB/8#" (#14240, #27810); the Assign Profile preview counts. A 32-bit document's mark goes with
+    // its depth, which the Crop Preview title replaces with 8.
+    let mark = if quick_mask || mask || (crop_preview && bits == 32) { "" } else { profile_mark(app, st) };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {

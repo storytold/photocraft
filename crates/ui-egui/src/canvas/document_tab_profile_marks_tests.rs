@@ -76,5 +76,5 @@ fn documents_that_were_not_measured_keep_the_plain_title() {
     assert_title(&app(json!({"width": 40, "height": 30, "depth": 32, "profile": "none"})), "(RGB/32)");
     assert_title(&new("gray", 32), "(Gray/32)");
     assert_title(&new("lab", 8), "(Lab/8)");
-    assert_title(&new("bitmap", 8), "(Bitmap)");
+    assert_title(&app(json!({"width": 40, "height": 30, "mode": "bitmap"})), "(Bitmap)");
 }
