@@ -1073,13 +1073,37 @@ fn apply_transform(
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
     let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-    let content = surf.content_bounds();
-    let src = interp.opaque.filter(|_| !surf.default_is_clear()).map_or(content, |area| area.union(&content));
+    let filled;
+    let (surf, src) = match interp.opaque.filter(|_| !surf.default_is_clear()) {
+        Some(area) => {
+            filled = filled_over(surf, area)?;
+            (&filled, area)
+        }
+        None => (surf, surf.content_bounds()),
+    };
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
         None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
     }
     .ok_or(EngineError::Cancelled)
+}
+
+/// `surf` with alpha, opaque over `area` and clear outside it. A warp leaves out the tiles a surface doesn't
+/// hold, so those of an opaque default pixel are put in; whole ones share one tile.
+fn filled_over(surf: &Surface, area: Rect) -> Result<Surface> {
+    let fmt = surf.format();
+    let source = surf.try_convert(PixelFormat::new(fmt.mode, fmt.sample, true))?;
+    let mut out = Surface::new(source.format());
+    let solid = out.try_solid_tile(&source.default_pixel())?;
+    for c in area.tiles() {
+        let part = c.rect().intersect(&area);
+        if part == c.rect() {
+            out.put_tiles([(c, source.tile(c).unwrap_or(&solid).clone())]);
+        } else {
+            out.try_write_region(part, &crate::allocation::read_region(&source, part, "transforming pixels")?)?;
+        }
+    }
+    Ok(out)
 }
 
 /// The selected pixels a transform or warp moves out of a pixel layer.

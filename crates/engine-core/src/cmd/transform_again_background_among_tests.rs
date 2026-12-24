@@ -99,7 +99,8 @@ fn again_takes_a_selected_or_linked_background_along() {
 /// scaled with the rest.
 #[test]
 fn the_black_of_a_background_without_alpha_stays_opaque() {
-    for last in [box_scale(), matrix_scale()] {
+    let by = |interpolation: &str| json!({"matrix": [0.5, 0, 0, 0.5, 100, 100], "interpolation": interpolation});
+    for last in [box_scale(), by("nearest"), by("bilinear"), by("bicubic"), by("bicubicAutomatic")] {
         for white in [Rect::EMPTY, Rect::new(300, 200, 700, 500)] {
             let (mut s, bg, _) = scaled_by(last.clone());
             s.edit("no alpha", |doc, _| {
