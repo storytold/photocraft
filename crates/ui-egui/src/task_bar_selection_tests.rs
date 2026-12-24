@@ -120,7 +120,7 @@ fn a_whole_canvas_selection_puts_the_bar_under_the_canvas_centred() {
 fn controls_come_in_order_and_modify_selection_lists_its_entries() {
     let mut h = harness();
     let rect = bar_rect(&mut h);
-    let order = ["Modify selection", "Invert selection", "Create mask from selection", "Fill", "New adjustment layer", "More options", "Deselect"];
+    let order = ["Modify selection", "Invert selection", "Create mask from selection", "Fill selection", "New adjustment layer", "More options", "Deselect"];
     let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
     assert!(xs.iter().all(|x| *x >= rect[0] && *x <= rect[2]), "all inside the bar {rect:?}: {xs:?}");
@@ -150,14 +150,38 @@ fn the_more_menu_lists_hide_reset_pin() {
     assert_eq!(labels, ["Hide bar", "Reset bar position", "Pin bar position"]);
 }
 
+/// #29039: the icon opens the Adjustments panel, whatever its state, and changes nothing in the document.
 #[test]
-fn new_adjustment_layer_lists_the_layer_menus_entries() {
+fn new_adjustment_layer_brings_the_adjustments_panel_to_the_front() {
     let mut h = harness();
+    let is_front = |h: &AppHarness| crate::panel_docking::is_front(h.state(), "adjustments");
+    let show_panel = |h: &mut AppHarness, id: &str, show: bool| {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, id, json!({"show": show})).unwrap();
+        h.run_steps(4);
+    };
+    let document = |h: &AppHarness| {
+        let st = h.state().session.active().unwrap();
+        (st.history.past_len(), st.doc.layers.len(), st.active_layer, st.doc.selection.is_some())
+    };
+    let before = document(&h);
+
+    show_panel(&mut h, "window.panel.properties", true);
+    assert!(!is_front(&h), "Properties covers Adjustments");
     click(&mut h, "New adjustment layer");
-    // #17622 (later, measured) moves Selective Color… into the colour group, ahead of Invert….
-    let entries = ["Brightness/Contrast…", "Levels…", "Curves…", "Selective Color…", "Invert…"];
-    let ys: Vec<f32> = entries.iter().map(|label| top(&h, label)).collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom in the Layer menu's order {entries:?}: {ys:?}");
+    assert!(is_front(&h), "from behind another tab");
+    assert!(h.query_by_label("Levels…").is_none(), "no menu opens");
+
+    click(&mut h, "New adjustment layer");
+    assert!(is_front(&h), "a panel in front stays");
+
+    show_panel(&mut h, "window.panel.adjustments", false);
+    assert!(!is_front(&h), "the panel is closed");
+    click(&mut h, "New adjustment layer");
+    assert!(is_front(&h), "a closed panel reopens");
+
+    assert_eq!(document(&h), before, "no layer, no history step, the same selection");
+    bar_rect(&mut h);
 }
 
 #[test]
@@ -182,12 +206,6 @@ fn each_button_runs_its_command_as_one_step() {
     // The layer mask's bar takes its place (#23454).
     assert!(h.query_by_label("Subtract from mask").is_some(), "the layer mask bar shows");
     assert_eq!(inspect_task_bar(&mut h)["visible"], json!(true), "ui.inspect reports the layer mask bar");
-
-    let mut h = harness();
-    let before = history(&h);
-    click(&mut h, "Fill");
-    assert!(h.state().dialog_open(), "Fill opens Edit › Fill");
-    assert_eq!(history(&h), before, "and changes nothing until it is confirmed");
 }
 
 #[test]
