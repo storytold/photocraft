@@ -62,9 +62,8 @@ fn span(lines: &[SnapLine], along: Axis, at: i32) -> Option<(f64, f64)> {
 #[test]
 fn a_sideways_drag_draws_the_start_centre_and_bottom() {
     let lines = drag(&mut document(START, false), START, [667, 400]);
-    for y in [460, 520] {
-        assert_eq!(span(&lines, Axis::X, y), Some((600.0, 817.0)), "y={y}: {lines:?}");
-    }
+    assert_eq!(span(&lines, Axis::X, 460), Some((675.0, 742.0)), "centre to centre (#17238): {lines:?}");
+    assert_eq!(span(&lines, Axis::X, 520), Some((600.0, 817.0)), "{lines:?}");
 }
 
 #[test]
