@@ -1446,6 +1446,12 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.assignProfile" if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::assign_profile_layers_alert::asks(app) => {
             Some(Ok(dialog_reply(crate::dialogs::assign_profile_layers_alert::open(app))))
         }
+        // Flatten Image with a hidden layer asks before it discards it (#30584).
+        crate::dialogs::flatten_hidden_alert::COMMAND
+            if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::flatten_hidden_alert::asks(app) =>
+        {
+            crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
+        }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
             use crate::dialogs::convert_layers_filters_prompt::{Before, before};
