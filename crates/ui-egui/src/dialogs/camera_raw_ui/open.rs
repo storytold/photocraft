@@ -180,13 +180,11 @@ fn attach_decode(raw: &mut RawOpen) {
         (None, Some(p)) => std::fs::read(p).ok().map(std::borrow::Cow::Owned),
         _ => None,
     };
-    if let Some(b) = file {
-        raw.decoded = photocraft_io::raw::take_kept_decode(&b);
-        let kept = if raw.decoded.is_none() { photocraft_io::raw::kept_tone_curve(&b) } else { None };
-        if raw.decoded.is_none() && kept.is_none() {
-            raw.decoded = photocraft_io::raw::RawDecode::new(&b).ok().map(std::sync::Arc::new);
-        }
-        raw.curve = kept.or_else(|| raw.decoded.as_ref().map(|d| d.tone_curve().to_vec())).map(std::sync::Arc::new);
+    if let Some(b) = file
+        && let Ok(found) = photocraft_io::raw::preview_decode(&b)
+    {
+        raw.decoded = found.decoded;
+        raw.curve = Some(std::sync::Arc::new(found.tone_curve));
     }
 }
 
