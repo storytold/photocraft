@@ -1236,6 +1236,16 @@ fn sample_points(p: &Value) -> std::result::Result<Vec<(f32, f32)>, String> {
 /// Pixels plus an optional coverage mask.
 type Sample = (Vec<[f32; 4]>, Option<Vec<f32>>);
 
+/// `layer` of `doc` drawn alone, for reading its colours. A 32-bit document's samples are linear,
+/// which only a render that knows the document can tell.
+pub(crate) fn layer_alone(doc: &Document, layer: &photocraft_doc::Layer, area: photocraft_geom::Rect) -> photocraft_compose::Buffer {
+    if doc.depth == photocraft_color::SampleType::F32 {
+        photocraft_compose::render_layer_in(doc, layer, area)
+    } else {
+        photocraft_compose::render_layer(layer, area)
+    }
+}
+
 fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Result<Sample> {
     let area = doc.bounds();
     // Straight RGBA (16 B a pixel), and with the selection a coverage mask (4 B), over the whole
@@ -1256,9 +1266,9 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
                 // clone so the source document's visibility/history/revision remain untouched.
                 let mut source = l.clone();
                 source.visible = true;
-                photocraft_compose::render_layer(&source, area).into_px()
+                layer_alone(doc, &source, area).into_px()
             } else {
-                photocraft_compose::render_layer(l, area).into_px()
+                layer_alone(doc, l, area).into_px()
             }
         }
         None => photocraft_compose::flatten(doc).into_px(),
